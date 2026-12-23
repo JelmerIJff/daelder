@@ -1,12 +1,27 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
+  <img alt="Frugalbird: bookkeeping for Dutch sole traders. Self-hosted, with an MCP server." src="docs/images/banner-light.png">
+</picture>
+
 # Frugalbird
+
+[![CI](https://github.com/JelmerIJff/frugalbird/actions/workflows/ci.yml/badge.svg)](https://github.com/JelmerIJff/frugalbird/actions/workflows/ci.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-1b2833)](LICENSE)
 
 Self-hosted double-entry bookkeeping for Dutch sole traders (*eenmanszaak*), with an MCP server so an AI
 assistant can work in the same books.
+
+[Install](#install) · [What it does](#what-it-does) · [Your data](#your-data) · [Develop](#develop)
 
 > **Nederlands:** Frugalbird is een boekhoudapp voor een Nederlandse eenmanszaak met kwartaalaangifte btw. Je draait
 > hem zelf, op je eigen computer. De app en de boekhoudkundige documentatie zijn in het Nederlands; deze README en de
 > regels voor bijdragen zijn in het Engels. Beginnen: [docs/deploy.md](docs/deploy.md). Waarom iets zo geboekt wordt,
 > met bron: [docs/beslissingen.md](docs/beslissingen.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
+  <img alt="The dashboard: the VAT to pay this quarter, bank transactions to process, open invoices and the VAT return in short" src="docs/images/dashboard-light.png">
+</picture>
 
 ## What it does
 
@@ -21,6 +36,26 @@ assistant can work in the same books.
 - **MCP server**: the same use cases as the interface, over OAuth, for Claude or another MCP client. Closing periods,
   making manual entries final and importing an audit file are deliberately left out.
 
+**Bank transactions, processed with a few keys.** Pick a suggestion with a number, press Enter, on to the next one.
+
+![Processing bank transactions: the selected row is marked and opens with two suggested purchase invoices](docs/images/bank.png)
+
+| Invoices | VAT return |
+|---|---|
+| ![A draft sales invoice with one line and the total](docs/images/invoice.png) | ![The VAT return of a quarter, per box](docs/images/vat.png) |
+
+<details>
+<summary><b>On a phone</b></summary>
+<br>
+<p>
+  <img alt="The dashboard on a phone" src="docs/images/phone-dashboard.png" width="250">
+  <img alt="The list of bank transactions on a phone" src="docs/images/phone-bank.png" width="250">
+  <img alt="Booking one transaction on a phone" src="docs/images/phone-booking.png" width="250">
+</p>
+</details>
+
+The names and amounts in the pictures are invented.
+
 Not supported: filing the VAT return, bank connections (PSD2), the small businesses scheme (KOR), quotes, recurring
 invoices, payroll and other legal forms than the *eenmanszaak*. [SPEC.md](SPEC.md) has the full scope (Dutch).
 
@@ -32,19 +67,49 @@ your accountant before you rely on them. The software comes without any warranty
 
 Frugalbird is not affiliated with or endorsed by Moneybird, ING or the Belastingdienst.
 
-## Run it for your own books
+## Install
 
-You need Docker with Compose, and `pnpm` for the short commands.
+You need Docker with Compose, on Linux, macOS or Windows (WSL 2). There are images for amd64 and arm64.
+
+**1. Make a folder and get the Compose file.**
 
 ```bash
-scripts/init-prod-env.sh
-pnpm prod up -d --build
-pnpm prod exec app frugalbird create-user --email you@example.com --name "Your Name" --administration "Company"
+mkdir -p frugalbird/backups && cd frugalbird
+curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/docker-compose.yml
 ```
 
-Open the link that the last command prints and register a passkey. The app runs on http://localhost:3100 and listens on
-`127.0.0.1` only. [docs/deploy.md](docs/deploy.md) (Dutch) covers updates, backups, restoring and connecting Claude.
-Exposing it to the internet is not a tested setup.
+**2. Generate the passwords and start.** The first command never overwrites an existing `.env`.
+
+```bash
+[ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
+docker compose up -d
+```
+
+**3. Create your user and administration.**
+
+```bash
+docker compose exec app frugalbird create-user --email you@example.com --name "Your Name" --administration "Company"
+```
+
+Open the link that this prints and register a passkey. The app runs on http://localhost:3100.
+
+| To | Run |
+|---|---|
+| Update | `docker compose pull && docker compose up -d` |
+| Stay on one version | Set `FRUGALBIRD_VERSION=0.1.0` in `.env` |
+| Make a backup now | `docker compose exec backup frugalbird backup` |
+| Read receipts automatically | Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`, then `docker compose up -d` |
+| Connect Claude Code | `claude mcp add --transport http frugalbird http://localhost:3100/mcp` |
+
+A backup is written to `backups/` at every start and once a day. Copy that folder **and `.env`** to another disk. Never run
+`docker compose down -v`: `-v` deletes your books.
+
+**Other devices.** The app listens on `127.0.0.1` only, and passkeys work on `localhost` or over HTTPS, not on
+`http://192.168.x.x`. To reach it from other devices, put a reverse proxy with HTTPS in front and generate `.env` with
+`init https://books.example.com`. Preferably keep it inside your own network or VPN: the app has not been hardened or
+audited for the open internet.
+
+[docs/deploy.md](docs/deploy.md) (Dutch) covers restoring, reopening a period, building the image yourself and all settings.
 
 ## Develop
 
