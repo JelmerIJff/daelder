@@ -1,0 +1,360 @@
+import { type McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { type Ctx, ServiceError } from '@/services/context';
+import { contactSchema, createContact, getContact, listContacts, updateContact } from '@/services/contacts';
+import { documentWithUrlSchema, getDocument } from '@/services/documents';
+import { createProduct, listProducts, productSchema, updateProduct } from '@/services/products';
+import {
+  createCreditNoteDraft,
+  createSalesInvoiceDraft,
+  getSalesInvoice,
+  listSalesInvoices,
+  salesInvoiceSchema,
+  salesInvoiceSummarySchema,
+  updateSalesInvoiceDraft,
+} from '@/services/sales-invoices';
+import { page, readOnly, run } from './server';
+
+/**
+ * Phase 3 tools (PLAN.md 8). Input in snake_case, amounts in integer cents, quantities in
+ * thousandths. Finalizing an invoice and deleting are not available via MCP.
+ */
+
+export { WRITE_TOOLS } from './tool-manifest';
+
+const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+const idempotencyKey = z.string().min(1).max(200).describe('Unieke sleutel per bedoelde wijziging; dezelfde sleutel met dezelfde invoer geeft hetzelfde antwoord.');
+const uuid = z.uuid();
+
+function requireWrite(ctx: Ctx) {
+  if (!ctx.scopes?.includes('write')) throw new ServiceError('forbidden', 'insufficient_scope: deze tool vereist de scope write.');
+}
+
+const contactFields = {
+  is_customer: z.boolean().optional(),
+  is_supplier: z.boolean().optional(),
+  company_name: z.string().max(200).optional(),
+  attention: z.string().max(200).nullable().optional(),
+  address_line1: z.string().max(200).nullable().optional(),
+  address_line2: z.string().max(200).nullable().optional(),
+  postal_code: z.string().max(20).nullable().optional(),
+  city: z.string().max(100).nullable().optional(),
+  country_code: z.string().regex(/^[A-Z]{2}$/).optional().describe('ISO 3166-1 alpha-2, bijvoorbeeld NL of DE.'),
+  email: z.string().max(200).nullable().optional(),
+  phone: z.string().max(40).nullable().optional(),
+  kvk_number: z.string().max(8).nullable().optional(),
+  vat_id: z.string().max(20).nullable().optional().describe('Btw-id, bijvoorbeeld NL123456789B01 of DE123456789.'),
+  payment_term_days: z.number().int().min(0).max(365).nullable().optional(),
+  default_sales_vat_code_id: uuid.nullable().optional(),
+  default_purchase_vat_code_id: uuid.nullable().optional(),
+  default_expense_account_id: uuid.nullable().optional(),
+  external_ref: z.string().max(100).nullable().optional(),
+};
+
+type ContactArgs = { [K in keyof typeof contactFields]?: z.infer<(typeof contactFields)[K]> };
+
+function contactToService(a: ContactArgs) {
+  const out = {
+    isCustomer: a.is_customer,
+    isSupplier: a.is_supplier,
+    companyName: a.company_name,
+    attention: a.attention,
+    addressLine1: a.address_line1,
+    addressLine2: a.address_line2,
+    postalCode: a.postal_code,
+    city: a.city,
+    countryCode: a.country_code,
+    email: a.email,
+    phone: a.phone,
+    kvkNumber: a.kvk_number,
+    vatId: a.vat_id,
+    paymentTermDays: a.payment_term_days,
+    defaultSalesVatCodeId: a.default_sales_vat_code_id,
+    defaultPurchaseVatCodeId: a.default_purchase_vat_code_id,
+    defaultExpenseAccountId: a.default_expense_account_id,
+    externalRef: a.external_ref,
+  };
+  return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
+}
+
+const lineInput = z
+  .object({
+    product_id: uuid.nullable().optional().describe('Product: vult omschrijving, prijs, btw-code en omzetrekening aan.'),
+    description: z.string().max(2000).optional(),
+    quantity_milli: z.number().int().optional().describe('Aantal in duizendsten: 1 stuk = 1000, 1,5 uur = 1500. Standaard 1000.'),
+    unit_price_cents: z.number().int().optional().describe('Prijs per eenheid excl. btw in centen.'),
+    vat_code_id: uuid.optional().describe('Btw-code voor verkoop (list_vat_codes).'),
+    revenue_account_id: uuid.optional().describe('Omzetrekening (list_ledger_accounts, type revenue).'),
+  })
+  .strict();
+
+function linesToService(lines: z.infer<typeof lineInput>[] | undefined) {
+  return lines?.map((l) => ({
+    productId: l.product_id,
+    description: l.description,
+    quantityMilli: l.quantity_milli,
+    unitPriceCents: l.unit_price_cents,
+    vatCodeId: l.vat_code_id,
+    revenueAccountId: l.revenue_account_id,
+  }));
+}
+
+const listBase = {
+  limit: z.number().int().min(1).max(100).default(100).describe('Maximaal aantal resultaten (1-100).'),
+  cursor: z.string().max(200).optional().describe('nextCursor van de vorige pagina.'),
+};
+
+export function registerSalesTools(server: McpServer, ctx: Ctx): void {
+  // ===== Read =====
+  server.registerTool(
+    'list_contacts',
+    {
+      title: 'Contacten',
+      description: 'Klanten en leveranciers. Zoek op naam, plaats, e-mail of btw-id.',
+      inputSchema: z.object({ ...listBase, search: z.string().max(100).optional(), role: z.enum(['customer', 'supplier']).optional(), include_archived: z.boolean().default(false) }).strict(),
+      outputSchema: page(contactSchema),
+      annotations: readOnly,
+    },
+    (a) => run(() => listContacts(ctx, { limit: a.limit, cursor: a.cursor, search: a.search, role: a.role, includeArchived: a.include_archived })),
+  );
+
+  server.registerTool(
+    'get_contact',
+    { title: 'Contact', description: 'Een contact op id.', inputSchema: z.object({ id: uuid }).strict(), outputSchema: contactSchema, annotations: readOnly },
+    (a) => run(() => getContact(ctx, a.id)),
+  );
+
+  server.registerTool(
+    'list_products',
+    {
+      title: 'Producten',
+      description: 'Producten en diensten met prijs (centen excl. btw), btw-code en omzetrekening.',
+      inputSchema: z.object({ ...listBase, search: z.string().max(100).optional(), include_archived: z.boolean().default(false) }).strict(),
+      outputSchema: page(productSchema),
+      annotations: readOnly,
+    },
+    (a) => run(() => listProducts(ctx, { limit: a.limit, cursor: a.cursor, search: a.search, includeArchived: a.include_archived })),
+  );
+
+  server.registerTool(
+    'list_sales_invoices',
+    {
+      title: 'Verkoopfacturen',
+      description: 'Verkoopfacturen en creditfacturen, nieuwste eerst. Bedragen in centen, altijd positief; een creditfactuur trekt ze af. openCents is het openstaande bedrag van een definitief stuk.',
+      inputSchema: z.object({ ...listBase, status: z.enum(['draft', 'final']).optional(), kind: z.enum(['invoice', 'credit_note']).optional(), contact_id: uuid.optional() }).strict(),
+      outputSchema: page(salesInvoiceSummarySchema),
+      annotations: readOnly,
+    },
+    (a) => run(() => listSalesInvoices(ctx, { limit: Math.min(a.limit, 100), cursor: a.cursor, status: a.status, kind: a.kind, contactId: a.contact_id })),
+  );
+
+  server.registerTool(
+    'get_sales_invoice',
+    {
+      title: 'Verkoopfactuur',
+      description: 'Een verkoopfactuur met regels, journaalpost-id en pdf-document-id (na de eerste keer renderen).',
+      inputSchema: z.object({ id: uuid }).strict(),
+      outputSchema: salesInvoiceSchema,
+      annotations: readOnly,
+    },
+    (a) => run(() => getSalesInvoice(ctx, a.id)),
+  );
+
+  server.registerTool(
+    'get_document',
+    {
+      title: 'Document',
+      description: 'Gegevens van een document en een download-URL die vijf minuten geldig is.',
+      inputSchema: z.object({ id: uuid }).strict(),
+      outputSchema: documentWithUrlSchema,
+      annotations: readOnly,
+    },
+    (a) => run(() => getDocument(ctx, a.id)),
+  );
+
+  // ===== Write =====
+  server.registerTool(
+    'create_contact',
+    {
+      title: 'Contact aanmaken',
+      description: 'Maakt een klant of leverancier aan.',
+      inputSchema: z.object({ ...contactFields, company_name: z.string().min(1).max(200), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: contactSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        const { idempotency_key, ...rest } = a;
+        return createContact(ctx, { ...(contactToService(rest) as Parameters<typeof createContact>[1]), idempotencyKey: idempotency_key });
+      }),
+  );
+
+  server.registerTool(
+    'update_contact',
+    {
+      title: 'Contact wijzigen',
+      description: 'Wijzigt de opgegeven velden van een contact. archived: true archiveert.',
+      inputSchema: z.object({ id: uuid, ...contactFields, archived: z.boolean().optional(), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: contactSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        const { idempotency_key, id, archived, ...rest } = a;
+        return updateContact(ctx, { id, archived, ...contactToService(rest), idempotencyKey: idempotency_key });
+      }),
+  );
+
+  const productFields = {
+    name: z.string().min(1).max(200),
+    description: z.string().max(2000).nullable().optional(),
+    unit: z.string().max(20).nullable().optional(),
+    unit_price_cents: z.number().int().describe('Prijs per eenheid excl. btw in centen.'),
+    vat_code_id: uuid.describe('Btw-code voor verkoop.'),
+    revenue_account_id: uuid.describe('Omzetrekening.'),
+  };
+
+  server.registerTool(
+    'create_product',
+    {
+      title: 'Product aanmaken',
+      description: 'Maakt een product of dienst aan.',
+      inputSchema: z.object({ ...productFields, idempotency_key: idempotencyKey }).strict(),
+      outputSchema: productSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return createProduct(ctx, { name: a.name, description: a.description, unit: a.unit, unitPriceCents: a.unit_price_cents, vatCodeId: a.vat_code_id, revenueAccountId: a.revenue_account_id, idempotencyKey: a.idempotency_key });
+      }),
+  );
+
+  server.registerTool(
+    'update_product',
+    {
+      title: 'Product wijzigen',
+      description: 'Wijzigt de opgegeven velden van een product. Bestaande facturen veranderen niet.',
+      inputSchema: z
+        .object({
+          id: uuid,
+          name: productFields.name.optional(),
+          description: productFields.description,
+          unit: productFields.unit,
+          unit_price_cents: productFields.unit_price_cents.optional(),
+          vat_code_id: productFields.vat_code_id.optional(),
+          revenue_account_id: productFields.revenue_account_id.optional(),
+          archived: z.boolean().optional(),
+          idempotency_key: idempotencyKey,
+        })
+        .strict(),
+      outputSchema: productSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return updateProduct(ctx, {
+          id: a.id,
+          name: a.name,
+          description: a.description,
+          unit: a.unit,
+          unitPriceCents: a.unit_price_cents,
+          vatCodeId: a.vat_code_id,
+          revenueAccountId: a.revenue_account_id,
+          archived: a.archived,
+          idempotencyKey: a.idempotency_key,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'create_sales_invoice_draft',
+    {
+      title: 'Factuurconcept maken',
+      description: 'Maakt een conceptfactuur. Een concept heeft geen nummer en boekt niets; definitief maken kan alleen in de app.',
+      inputSchema: z
+        .object({
+          contact_id: uuid,
+          invoice_date: z.iso.date().optional().describe('Factuurdatum (jjjj-mm-dd), standaard vandaag.'),
+          delivery_date: z.iso.date().nullable().optional(),
+          reference: z.string().max(200).nullable().optional(),
+          notes: z.string().max(2000).nullable().optional(),
+          lines: z.array(lineInput).max(200).default([]),
+          idempotency_key: idempotencyKey,
+        })
+        .strict(),
+      outputSchema: salesInvoiceSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return createSalesInvoiceDraft(ctx, {
+          contactId: a.contact_id,
+          invoiceDate: a.invoice_date,
+          deliveryDate: a.delivery_date,
+          reference: a.reference,
+          notes: a.notes,
+          lines: linesToService(a.lines),
+          idempotencyKey: a.idempotency_key,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'update_sales_invoice_draft',
+    {
+      title: 'Factuurconcept wijzigen',
+      description: 'Wijzigt een conceptfactuur; lines vervangt alle regels. Velden die je weglaat, blijven staan. Een definitieve factuur kan niet worden gewijzigd.',
+      inputSchema: z
+        .object({
+          id: uuid,
+          contact_id: uuid.optional(),
+          invoice_date: z.iso.date().optional(),
+          delivery_date: z.iso.date().nullable().optional(),
+          reference: z.string().max(200).nullable().optional(),
+          notes: z.string().max(2000).nullable().optional(),
+          lines: z.array(lineInput).max(200).optional(),
+          expected_version: z.string().max(50).optional().describe('version uit get_sales_invoice: weigert als het concept daarna is gewijzigd.'),
+          idempotency_key: idempotencyKey,
+        })
+        .strict(),
+      outputSchema: salesInvoiceSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return updateSalesInvoiceDraft(ctx, {
+          id: a.id,
+          expectedVersion: a.expected_version,
+          contactId: a.contact_id,
+          invoiceDate: a.invoice_date,
+          deliveryDate: a.delivery_date,
+          reference: a.reference,
+          notes: a.notes,
+          lines: linesToService(a.lines),
+          idempotencyKey: a.idempotency_key,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'create_credit_note_draft',
+    {
+      title: 'Creditfactuurconcept maken',
+      description: 'Maakt een concept-creditfactuur met de regels van een definitieve factuur. Pas de regels aan voor een gedeeltelijke creditering.',
+      inputSchema: z.object({ invoice_id: uuid, invoice_date: z.iso.date().optional(), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: salesInvoiceSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return createCreditNoteDraft(ctx, { invoiceId: a.invoice_id, invoiceDate: a.invoice_date, idempotencyKey: a.idempotency_key });
+      }),
+  );
+}

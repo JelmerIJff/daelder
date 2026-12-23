@@ -1,0 +1,162 @@
+import Anthropic from '@anthropic-ai/sdk';
+import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
+import OpenAI from 'openai';
+import { zodTextFormat } from 'openai/helpers/zod';
+import { EXTRACTION_PROMPT_VERSION, type ExtractionAnswer, extractionAnswerSchema } from '@/core/purchase';
+
+/**
+ * Reading a receipt or purchase invoice with the Claude API (PLAN.md 3, phase 4), or for now with
+ * OpenAI when only an OpenAI key is set (EXTRACTION_PROVIDER chooses explicitly). The answer is
+ * constrained to the strict Zod schema; the service validates it again in src/core before it
+ * becomes a proposal. Nothing here books anything.
+ */
+
+export interface ExtractorInput {
+  bytes: Uint8Array;
+  /** application/pdf, image/jpeg, image/png or image/webp (HEIC is converted first). */
+  mimeType: string;
+}
+
+export interface ExtractorOutput {
+  /** The parsed JSON answer, not yet validated. */
+  raw: unknown;
+  model: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+export interface Extractor {
+  readonly model: string;
+  readonly promptVersion: string;
+  extract(input: ExtractorInput): Promise<ExtractorOutput>;
+}
+
+export class ExtractionError extends Error {}
+
+export const DEFAULT_EXTRACTION_MODEL = 'claude-sonnet-5-5';
+
+/** Models that accept the server-side refusal fallback with `fallbacks: "default"`. */
+const SERVER_FALLBACK_MODELS = new Set(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-1', 'claude-fable-5-2']);
+
+const SYSTEM_PROMPT = `Je leest inkoopstukken uit voor de boekhouding van een Nederlandse eenmanszaak (de koper).
+Je krijgt één bon of factuur, als pdf of foto. Geef alleen wat er op het stuk staat; vul null in als een gegeven ontbreekt of onleesbaar is, en verzin niets.
+
+- Leverancier is de verkoper, nooit de koper. Btw-id en IBAN zonder spaties.
+- Bedragen als decimale tekst met een punt en twee decimalen ("1249.95"), zonder valutateken of duizendtallen.
+- total_amount is het totaal inclusief btw vóór verrekening van een vooruitbetaling of tegoed; amount_due alleen als het te betalen bedrag daarvan afwijkt.
+- vat_lines: een regel per btw-tarief, met grondslag en btw-bedrag zoals op het stuk. Staat er alleen een totaal inclusief btw en een percentage, bereken dan de grondslag als totaal min btw.
+- vat_treatment: "charged" bij Nederlandse btw; "reverse_charge" als er btw verlegd, reverse charge of Steuerschuldnerschaft des Leistungsempfängers staat; "intra_community" bij een intracommunautaire levering met 0% en btw-id's van beide partijen; "foreign_vat" als er btw van een ander land is berekend; "none" als er geen btw op het stuk staat.
+- customer_details_on_document is true als naam en adres van de koper op het stuk staan.
+- Datums als jjjj-mm-dd. Een creditfactuur is document_type "credit_note" met positieve bedragen.`;
+
+function claudeExtractor(model: string): Extractor {
+  const client = new Anthropic();
+  return {
+    model,
+    promptVersion: EXTRACTION_PROMPT_VERSION,
+    async extract(input) {
+      const data = Buffer.from(input.bytes).toString('base64');
+      const source: Anthropic.Beta.BetaContentBlockParam =
+        input.mimeType === 'application/pdf'
+          ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } }
+          : { type: 'image', source: { type: 'base64', media_type: input.mimeType as 'image/jpeg' | 'image/png' | 'image/webp', data } };
+      const withFallback = SERVER_FALLBACK_MODELS.has(model);
+      const response = await client.beta.messages.create({
+        model,
+        max_tokens: 16000,
+        ...(withFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
+        system: SYSTEM_PROMPT,
+        output_config: { effort: 'high', format: betaZodOutputFormat(extractionAnswerSchema) },
+        messages: [{ role: 'user', content: [source, { type: 'text', text: 'Lees dit inkoopstuk uit volgens het schema.' }] }],
+      });
+      if (response.stop_reason === 'refusal') throw new ExtractionError('Het model weigerde dit stuk uit te lezen.');
+      if (response.stop_reason === 'max_tokens') throw new ExtractionError('Het antwoord van het model was afgebroken.');
+      const text = response.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
+      let raw: unknown;
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        throw new ExtractionError('Het antwoord van het model is geen JSON.');
+      }
+      return { raw, model: response.model, inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens };
+    },
+  };
+}
+
+export const DEFAULT_OPENAI_MODEL = 'gpt-6.1-terra';
+
+/** The same schema and instructions through the OpenAI Responses API with structured outputs. */
+function openAiExtractor(model: string): Extractor {
+  const client = new OpenAI();
+  return {
+    model,
+    promptVersion: EXTRACTION_PROMPT_VERSION,
+    async extract(input) {
+      const data = Buffer.from(input.bytes).toString('base64');
+      const file: OpenAI.Responses.ResponseInputContent =
+        input.mimeType === 'application/pdf'
+          ? { type: 'input_file', filename: 'stuk.pdf', file_data: `data:application/pdf;base64,${data}` }
+          : { type: 'input_image', image_url: `data:${input.mimeType};base64,${data}`, detail: 'high' };
+      const response = await client.responses.create({
+        model,
+        instructions: SYSTEM_PROMPT,
+        input: [{ role: 'user', content: [file, { type: 'input_text', text: 'Lees dit inkoopstuk uit volgens het schema.' }] }],
+        text: { format: zodTextFormat(extractionAnswerSchema, 'inkoopstuk') },
+      });
+      if (response.status === 'incomplete') throw new ExtractionError(`Het antwoord van het model was afgebroken (${response.incomplete_details?.reason ?? 'onbekend'}).`);
+      const refusal = response.output.flatMap((o) => (o.type === 'message' ? o.content : [])).find((c) => c.type === 'refusal');
+      if (refusal) throw new ExtractionError('Het model weigerde dit stuk uit te lezen.');
+      let raw: unknown;
+      try {
+        raw = JSON.parse(response.output_text);
+      } catch {
+        throw new ExtractionError('Het antwoord van het model is geen JSON.');
+      }
+      return { raw, model: response.model, inputTokens: response.usage?.input_tokens ?? null, outputTokens: response.usage?.output_tokens ?? null };
+    },
+  };
+}
+
+/** A fixed answer for tests and e2e (EXTRACTION_MOCK=1). Invented data. */
+export const MOCK_ANSWER: ExtractionAnswer = {
+  document_type: 'invoice',
+  supplier: { name: 'Voorbeeld Hosting B.V.', vat_id: 'NL000099998B57', kvk_number: '12345678', country_code: 'NL', iban: 'NL91ABNA0417164300' },
+  invoice_number: 'VH-2026-0042',
+  invoice_date: '2026-03-02',
+  delivery_date: null,
+  due_date: '2026-03-16',
+  currency: 'EUR',
+  total_amount: '121.00',
+  amount_due: null,
+  vat_lines: [{ rate_percent: '21', base_amount: '100.00', vat_amount: '21.00' }],
+  vat_treatment: 'charged',
+  supply_type: 'services',
+  customer_details_on_document: true,
+  description: 'Hosting maart 2026',
+};
+
+export function mockExtractor(answer: unknown = MOCK_ANSWER): Extractor {
+  return {
+    model: 'mock',
+    promptVersion: EXTRACTION_PROMPT_VERSION,
+    async extract() {
+      return { raw: structuredClone(answer), model: 'mock', inputTokens: 0, outputTokens: 0 };
+    },
+  };
+}
+
+let override: Extractor | null = null;
+
+/** Tests replace the extractor; null restores the default. */
+export function setExtractor(e: Extractor | null): void {
+  override = e;
+}
+
+export function getExtractor(): Extractor {
+  if (override) return override;
+  if (process.env.EXTRACTION_MOCK === '1') return mockExtractor();
+  // Claude is the default (SPEC.md); OpenAI when chosen, or when only an OpenAI key is set.
+  const provider = process.env.EXTRACTION_PROVIDER || (!process.env.ANTHROPIC_API_KEY && process.env.OPENAI_API_KEY ? 'openai' : 'anthropic');
+  if (provider === 'openai') return openAiExtractor(process.env.OPENAI_MODEL || DEFAULT_OPENAI_MODEL);
+  return claudeExtractor(process.env.ANTHROPIC_MODEL || DEFAULT_EXTRACTION_MODEL);
+}

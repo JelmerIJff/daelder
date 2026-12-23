@@ -1,0 +1,119 @@
+import { formatEuro } from '@/core/money';
+import { type AccountAmount, type BalanceSheet, type PeriodStatus, type ProfitAndLoss, RUBRIC_LABELS } from '@/core/reports';
+import { formatDateNl } from '@/core/sales-invoice';
+import { type Rubric } from '@/core/vat';
+
+/** Everything printed on the year overview (SPEC.md 9): profit and loss, balance sheet, VAT per quarter. */
+export interface YearOverviewView {
+  year: number;
+  administrationName: string;
+  generatedOn: string;
+  profitAndLoss: ProfitAndLoss;
+  balanceSheet: BalanceSheet;
+  vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number }[];
+  periodStatus: PeriodStatus;
+}
+
+const esc = (s: string | null | undefined) =>
+  (s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+const eur = (cents: number) => esc(formatEuro(cents));
+
+function accountRows(rows: readonly AccountAmount[]): string {
+  if (rows.length === 0) return '<tr><td colspan="2" class="muted">Geen boekingen</td></tr>';
+  return rows.map((r) => `<tr><td>${esc(r.code)} ${esc(r.name)}</td><td class="num">${eur(r.amountCents)}</td></tr>`).join('');
+}
+
+/** VAT rows of the return: [label, picker] in the order of the form. */
+const VAT_ROWS: [string, (q: YearOverviewView['vatQuarters'][number]) => number][] = [
+  ...(['1a', '1b', '1e', '2a', '3b', '4a', '4b'] as const).flatMap((r): [string, (q: YearOverviewView['vatQuarters'][number]) => number][] => {
+    const base: [string, (q: YearOverviewView['vatQuarters'][number]) => number] = [`${r} ${RUBRIC_LABELS[r]}: omzet`, (q) => q.rubrics[r].baseCents];
+    const vat: [string, (q: YearOverviewView['vatQuarters'][number]) => number] = [`${r} btw`, (q) => q.rubrics[r].vatCents];
+    return r === '1e' || r === '3b' ? [base] : [base, vat];
+  }),
+  [`5a ${RUBRIC_LABELS['5a']}`, (q) => q.due5aCents],
+  [`5b ${RUBRIC_LABELS['5b']}`, (q) => q.input5bCents],
+  [RUBRIC_LABELS.total, (q) => q.totalCents],
+];
+
+/** A self-contained HTML page (no external resources) that Chromium prints to A4. */
+export function renderYearOverviewHtml(v: YearOverviewView): string {
+  const pl = v.profitAndLoss;
+  const b = v.balanceSheet;
+  const status = (q: number) => {
+    const s = v.periodStatus.quarters[q - 1];
+    return s?.fullLocked ? 'afgesloten (jaar)' : s?.vatLocked ? 'aangifte afgesloten' : 'open';
+  };
+  const vatHead = v.vatQuarters.map((q) => `<th class="num">K${q.quarter}</th>`).join('');
+  const vatRows = VAT_ROWS.map(([label, pick]) => {
+    const cells = v.vatQuarters.map((q) => `<td class="num">${eur(pick(q))}</td>`).join('');
+    const year = v.vatQuarters.reduce((a, q) => a + pick(q), 0);
+    return `<tr><td>${esc(label)}</td>${cells}<td class="num">${eur(year)}</td></tr>`;
+  }).join('');
+  return `<!doctype html>
+<html lang="nl"><head><meta charset="utf-8"><title>Jaaroverzicht ${v.year}</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm 18mm; }
+  * { box-sizing: border-box; }
+  body { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #1a1a1a; margin: 0; }
+  h1 { font-size: 18pt; font-weight: 600; margin: 0 0 2mm; }
+  h2 { font-size: 12pt; font-weight: 600; margin: 9mm 0 3mm; }
+  h3 { font-size: 10pt; font-weight: 600; margin: 4mm 0 2mm; }
+  .sub { color: #555; margin: 0 0 6mm; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 600; border-bottom: 1px solid #999; padding: 1.5mm 1mm; }
+  td { padding: 1.2mm 1mm; border-bottom: 1px solid #eee; vertical-align: top; }
+  tr.total td { font-weight: 700; border-top: 1px solid #999; border-bottom: none; }
+  .num { text-align: right; white-space: nowrap; }
+  .muted { color: #777; }
+  .cols { display: flex; gap: 8mm; }
+  .cols > div { flex: 1; }
+  .vat { page-break-before: always; }
+  .note { margin-top: 4mm; color: #555; font-size: 8.5pt; }
+</style></head>
+<body>
+<h1>Jaaroverzicht ${v.year}</h1>
+<p class="sub">${esc(v.administrationName)} · gemaakt op ${esc(formatDateNl(v.generatedOn))}${v.periodStatus.yearClosed ? ' · boekjaar afgesloten' : ' · boekjaar niet afgesloten'}</p>
+
+<h2>Winst-en-verliesrekening ${esc(formatDateNl(pl.period.from))} t/m ${esc(formatDateNl(pl.period.to))}</h2>
+<table>
+  <tr><th>Omzet</th><th class="num">Bedrag</th></tr>
+  ${accountRows(pl.revenue)}
+  <tr class="total"><td>Totaal omzet</td><td class="num">${eur(pl.revenueTotalCents)}</td></tr>
+</table>
+<table>
+  <tr><th>Kosten</th><th class="num">Bedrag</th></tr>
+  ${accountRows(pl.expenses)}
+  <tr class="total"><td>Totaal kosten</td><td class="num">${eur(pl.expenseTotalCents)}</td></tr>
+</table>
+<table><tr class="total"><td>Resultaat</td><td class="num">${eur(pl.resultCents)}</td></tr></table>
+
+<h2>Balans per ${esc(formatDateNl(b.date))}</h2>
+<div class="cols">
+  <div>
+    <h3>Activa</h3>
+    <table>${accountRows(b.assets)}<tr class="total"><td>Totaal activa</td><td class="num">${eur(b.assetsCents)}</td></tr></table>
+  </div>
+  <div>
+    <h3>Passiva</h3>
+    <table>
+      ${accountRows(b.equity)}
+      ${b.priorYearsResultCents !== 0 ? `<tr><td>Resultaat eerdere boekjaren (niet afgesloten)</td><td class="num">${eur(b.priorYearsResultCents)}</td></tr>` : ''}
+      <tr><td>Resultaat lopend boekjaar</td><td class="num">${eur(b.currentYearResultCents)}</td></tr>
+      ${accountRows(b.liabilities)}
+      <tr class="total"><td>Totaal passiva</td><td class="num">${eur(b.liabilitiesAndEquityCents)}</td></tr>
+    </table>
+  </div>
+</div>
+${b.balanced ? '' : '<p class="note">Let op: de balans is niet in evenwicht.</p>'}
+
+<div class="vat">
+<h2>Btw per kwartaal (exacte bedragen, op btw-datum)</h2>
+<table>
+  <tr><th>Rubriek</th>${vatHead}<th class="num">Jaar</th></tr>
+  ${vatRows}
+  <tr><td class="muted">Status</td>${v.vatQuarters.map((q) => `<td class="num muted">${esc(status(q.quarter))}</td>`).join('')}<td></td></tr>
+</table>
+<p class="note">De aangifte zelf rondt af op hele euro's (B9); dit overzicht toont de exacte bedragen uit de administratie. Rubrieken 1c, 1d, 3a en 3c worden niet ondersteund.</p>
+</div>
+</body></html>`;
+}

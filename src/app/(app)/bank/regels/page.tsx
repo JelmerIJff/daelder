@@ -1,0 +1,29 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { PageHeader } from '@/components/form-bits';
+import { Button } from '@/components/ui/button';
+import { allLedgerAccounts, allVatCodes } from '@/lib/lookups';
+import { requireSessionCtx } from '@/lib/session';
+import { listBookingRules } from '@/services/bank';
+import { RulesManager } from './rules-manager';
+
+export const metadata: Metadata = { title: 'Boekingsregels' };
+
+export default async function RegelsPage() {
+  const ctx = await requireSessionCtx();
+  const [rules, ledger, vatCodes] = await Promise.all([listBookingRules(ctx), allLedgerAccounts(ctx), allVatCodes(ctx)]);
+  return (
+    <div className="flex max-w-5xl flex-col gap-6">
+      <PageHeader
+        title="Boekingsregels"
+        description="Een regel vult een voorstel in voor een transactie; de eerste passende regel (laagste volgnummer) wint. Je bevestigt het voorstel zelf, of alles in één keer op de bankpagina."
+        actions={<Button variant="outline" nativeButton={false} render={<Link href="/bank" />}>Terug naar bank</Button>}
+      />
+      <RulesManager
+        rules={rules.items}
+        ledgerAccounts={ledger.filter((a) => !a.archived && !(a.systemRole && ['debtors', 'creditors', 'vat_payable', 'vat_receivable'].includes(a.systemRole))).map((a) => ({ id: a.id, code: a.code, name: a.name }))}
+        vatCodes={vatCodes.filter((v) => !v.archived).map((v) => ({ id: v.id, code: v.code, name: v.name }))}
+      />
+    </div>
+  );
+}

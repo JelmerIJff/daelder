@@ -1,0 +1,46 @@
+# Local development. `docker compose up -d` starts Postgres 18.
+# `docker compose --profile app up` also runs the app (migrate + seed + next dev) on :3000.
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    ports:
+      # Only on this computer: the development passwords are public.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    profiles: ["app"]
+    image: node:24-bookworm
+    working_dir: /app
+    command: sh -c "corepack enable && pnpm install --frozen-lockfile --config.confirmModulesPurge=false && pnpm db:bootstrap && pnpm db:migrate && pnpm db:seed && pnpm dev --hostname 0.0.0.0"
+    environment:
+      DATABASE_SUPERUSER_URL: postgres://postgres:postgres@db:5432/postgres
+      DATABASE_OWNER_URL: postgres://frugalbird_owner:owner-dev-password@db:5432/frugalbird
+      DATABASE_APP_URL: postgres://frugalbird_app:app-dev-password@db:5432/frugalbird
+      DATABASE_AUTH_URL: postgres://frugalbird_auth:auth-dev-password@db:5432/frugalbird
+      DATABASE_BACKUP_URL: postgres://frugalbird_backup:backup-dev-password@db:5432/frugalbird
+      APP_URL: http://localhost:3000
+      npm_config_store_dir: /app/node_modules/.pnpm-store
+      BETTER_AUTH_SECRET: dev-secret-change-me-dev-secret-change-me
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    volumes:
+      - .:/app
+      - app_node_modules:/app/node_modules
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  app_node_modules:

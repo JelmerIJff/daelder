@@ -1,0 +1,202 @@
+import { and, asc, desc, eq, inArray, lt } from 'drizzle-orm';
+import { z } from 'zod';
+import { validateJournalLines } from '@/core/journal';
+import { isVatTransfer } from '@/core/manual-entry';
+import { RUBRICS } from '@/core/vat';
+import { isRubricAllowed } from '@/core/vat-validation';
+import { type JournalSourceType, insertJournalEntry } from '@/db/journal-store';
+import { journalEntries, journalLines, ledgerAccounts, vatCodes } from '@/db/schema/public';
+import { type Tx } from '@/db/types';
+import { type Ctx, ServiceError, notFound } from './context';
+import { mutate, parseInput, read } from './run';
+
+const lineInput = z
+  .object({
+    ledgerAccountId: z.uuid(),
+    amountCents: z.number().int().refine((n) => n !== 0 && Number.isSafeInteger(n), 'Bedrag moet een geheel aantal centen zijn en niet 0'),
+    description: z.string().max(500).nullable().optional(),
+    vatCodeId: z.uuid().nullable().optional(),
+    vatRubric: z.enum(RUBRICS).nullable().optional(),
+    vatComponent: z.enum(['base', 'vat']).nullable().optional(),
+  })
+  .strict();
+
+export const postJournalEntryInput = z
+  .object({
+    date: z.iso.date(),
+    vatDate: z.iso.date().optional(),
+    description: z.string().trim().min(1).max(500),
+    lines: z.array(lineInput).min(2).max(500),
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const journalEntrySchema = z.object({
+  id: z.uuid(),
+  entryNo: z.number().int(),
+  date: z.string(),
+  vatDate: z.string(),
+  description: z.string(),
+  sourceType: z.string(),
+  reversesEntryId: z.uuid().nullable(),
+  createdVia: z.string(),
+  lines: z.array(
+    z.object({
+      lineNo: z.number().int(),
+      ledgerAccountId: z.uuid(),
+      amountCents: z.number().int(),
+      description: z.string().nullable(),
+      vatCodeId: z.uuid().nullable(),
+      vatRubric: z.string().nullable(),
+      vatComponent: z.string().nullable(),
+    }),
+  ),
+});
+export type JournalEntry = z.infer<typeof journalEntrySchema>;
+
+/** Books a balanced journal entry (memoriaal-style, source "manual"). */
+export async function postJournalEntry(ctx: Ctx, input: z.input<typeof postJournalEntryInput>): Promise<{ id: string; entryNo: number }> {
+  const { idempotencyKey, ...data } = parseInput(postJournalEntryInput, input);
+  const errors = validateJournalLines(data.lines.map((l) => ({ accountId: l.ledgerAccountId, amountCents: l.amountCents, vatCode: l.vatCodeId, vatRubric: l.vatRubric, vatComponent: l.vatComponent })));
+  if (errors.length > 0) throw new ServiceError('validation', 'De journaalpost is niet in balans of onvolledig.', errors);
+  return mutate(ctx, { action: 'journal_entry.post', entityType: 'journal_entry', input: data, idempotencyKey }, async (tx) => {
+    const codeIds = [...new Set(data.lines.flatMap((l) => (l.vatCodeId ? [l.vatCodeId] : [])))];
+    const codes = codeIds.length
+      ? await tx.select().from(vatCodes).where(and(eq(vatCodes.administrationId, ctx.administrationId), inArray(vatCodes.id, codeIds)))
+      : [];
+    for (const l of data.lines) {
+      if (!l.vatRubric || !l.vatComponent) continue;
+      const def = codes.find((c) => c.id === l.vatCodeId);
+      if (!def || !isRubricAllowed({ baseRubric: def.baseRubric as never, vatRubric: def.vatRubric as never, deductionRubric: def.deductionRubric as never }, l.vatRubric, l.vatComponent)) {
+        throw new ServiceError('validation', 'De rubriek hoort niet bij de btw-code van de regel.', { line: l });
+      }
+    }
+    // The reverse holds too (B38): a line on a VAT account carries its VAT rubric, unless the whole entry
+    // is a VAT transfer between the VAT accounts and Btw-afdracht. Otherwise the VAT accounts would no
+    // longer match the returns.
+    const roleRows = await tx
+      .select({ id: ledgerAccounts.id, systemRole: ledgerAccounts.systemRole })
+      .from(ledgerAccounts)
+      .where(and(eq(ledgerAccounts.administrationId, ctx.administrationId), inArray(ledgerAccounts.id, [...new Set(data.lines.map((l) => l.ledgerAccountId))])));
+    const roleOf = (id: string) => roleRows.find((r) => r.id === id)?.systemRole ?? null;
+    const transfer = isVatTransfer(data.lines.map((l) => ({ systemRole: roleOf(l.ledgerAccountId), hasVat: !!(l.vatCodeId || l.vatRubric) })));
+    if (!transfer) {
+      for (const l of data.lines) {
+        const role = roleOf(l.ledgerAccountId);
+        if ((role === 'vat_payable' || role === 'vat_receivable') && l.vatComponent !== 'vat') {
+          throw new ServiceError('validation', 'Een regel op Te betalen of Te vorderen btw heeft een btw-rubriek nodig, behalve bij een overboeking tussen de btw-rekeningen.', { line: l });
+        }
+      }
+    }
+    // VAT amounts belong on the VAT accounts: 5b on VAT receivable, VAT due on VAT payable.
+    const vatLines = data.lines.filter((l) => l.vatComponent === 'vat');
+    if (vatLines.length) {
+      const roles = await tx
+        .select({ id: ledgerAccounts.id, systemRole: ledgerAccounts.systemRole })
+        .from(ledgerAccounts)
+        .where(and(eq(ledgerAccounts.administrationId, ctx.administrationId), inArray(ledgerAccounts.id, vatLines.map((l) => l.ledgerAccountId))));
+      for (const l of vatLines) {
+        const role = roles.find((r) => r.id === l.ledgerAccountId)?.systemRole;
+        const expected = l.vatRubric === '5b' ? 'vat_receivable' : 'vat_payable';
+        if (role !== expected) throw new ServiceError('validation', `Een btw-bedrag in rubriek ${l.vatRubric} hoort op de rekening ${expected === 'vat_receivable' ? 'Te vorderen btw' : 'Te betalen btw'}.`, { line: l });
+      }
+    }
+    const entry = await insertJournalEntry(tx, ctx.administrationId, {
+      ...data,
+      sourceType: 'manual',
+      createdByUserId: ctx.userId,
+      createdVia: ctx.source,
+    });
+    return { result: entry, entityId: entry.id, summary: { entryNo: entry.entryNo, lines: data.lines.length } };
+  });
+}
+
+type EntryRow = typeof journalEntries.$inferSelect;
+
+/**
+ * Books the reversal of `original` inside the caller's transaction: same lines with opposite sign,
+ * dated in an open period (the database refuses a closed one). Refuses source types that have their
+ * own correction path, closing entries, imported history and an entry that is already reversed.
+ */
+export async function bookReversal(tx: Tx, ctx: Ctx, original: EntryRow, date: string, description?: string): Promise<{ id: string; entryNo: number }> {
+  if (date < original.date) throw new ServiceError('validation', 'Een tegenboeking kan niet eerder gedateerd zijn dan de oorspronkelijke boeking.');
+  if (original.reversesEntryId) throw new ServiceError('validation', 'Een tegenboeking kan niet zelf worden tegengeboekt.');
+  if (original.sourceType === 'sales_invoice') throw new ServiceError('validation', 'Corrigeer een verkoopfactuur met een creditfactuur.');
+  if (original.sourceType === 'purchase_document') throw new ServiceError('validation', 'Boek een inkoopstuk tegen via het inkoopstuk zelf; dan volgt een nieuw concept.');
+  if (original.sourceType === 'bank_transaction') throw new ServiceError('validation', 'Boek een banktransactie tegen via de transactie zelf; dan is ze weer onverwerkt.');
+  if (original.sourceType === 'vat_return' || original.sourceType === 'year_close') throw new ServiceError('validation', 'Een afsluitboeking kan niet worden tegengeboekt; de periode is afgesloten.');
+  if (original.sourceType === 'opening_balance' || original.sourceType === 'ledger_import' || original.ledgerImportId) {
+    throw new ServiceError('validation', 'Geïmporteerde historie is alleen-lezen; corrigeer met een memoriaalboeking in een open periode.');
+  }
+  const [already] = await tx
+    .select({ entryNo: journalEntries.entryNo })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.reversesEntryId, original.id)));
+  if (already) throw new ServiceError('conflict', `Deze boeking is al tegengeboekt (boeking ${already.entryNo}).`);
+  const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, original.id))).orderBy(asc(journalLines.lineNo));
+  return insertJournalEntry(tx, ctx.administrationId, {
+    date,
+    vatDate: date,
+    description: description ?? `Tegenboeking van boeking ${original.entryNo}`,
+    sourceType: original.sourceType as JournalSourceType,
+    reversesEntryId: original.id,
+    purchaseDocumentId: original.purchaseDocumentId,
+    manualEntryId: original.manualEntryId,
+    createdByUserId: ctx.userId,
+    createdVia: ctx.source,
+    lines: lines.map((l) => ({
+      ledgerAccountId: l.ledgerAccountId,
+      amountCents: -l.amountCents,
+      description: l.description,
+      vatCodeId: l.vatCodeId,
+      vatRubric: l.vatRubric as (typeof RUBRICS)[number] | null,
+      vatComponent: l.vatComponent as 'base' | 'vat' | null,
+      contactId: l.contactId,
+      salesInvoiceId: l.salesInvoiceId,
+      purchaseDocumentId: l.purchaseDocumentId,
+    })),
+  });
+}
+
+/** Books the reversal of an entry: same lines with opposite sign, dated in an open period. */
+export async function reverseJournalEntry(
+  ctx: Ctx,
+  input: { entryId: string; date: string; description?: string; idempotencyKey?: string },
+): Promise<{ id: string; entryNo: number }> {
+  const { idempotencyKey, ...data } = parseInput(
+    z.object({ entryId: z.uuid(), date: z.iso.date(), description: z.string().trim().min(1).max(500).optional(), idempotencyKey: z.string().min(1).max(200).optional() }).strict(),
+    input,
+  );
+  return mutate(ctx, { action: 'journal_entry.reverse', entityType: 'journal_entry', input: data, idempotencyKey }, async (tx) => {
+    const [original] = await tx.select().from(journalEntries).where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.id, data.entryId)));
+    if (!original) throw notFound('Journaalpost');
+    const entry = await bookReversal(tx, ctx, original, data.date, data.description);
+    return { result: entry, entityId: entry.id, summary: { reverses: original.id, entryNo: entry.entryNo } };
+  });
+}
+
+export async function getJournalEntry(ctx: Ctx, id: string): Promise<JournalEntry> {
+  return read(ctx, async (tx) => {
+    const [e] = await tx.select().from(journalEntries).where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.id, id)));
+    if (!e) throw notFound('Journaalpost');
+    const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, e.id)).orderBy(asc(journalLines.lineNo));
+    return journalEntrySchema.parse({ ...e, lines });
+  });
+}
+
+/** Entries newest first; `cursor` is the entry number of the last item of the previous page. */
+export async function listJournalEntries(ctx: Ctx, input: { limit?: number; cursor?: string } = {}): Promise<{ items: JournalEntry[]; nextCursor: string | null }> {
+  const q = parseInput(z.object({ limit: z.number().int().min(1).max(100).default(50), cursor: z.string().regex(/^\d+$/).optional() }), input);
+  return read(ctx, async (tx) => {
+    const entries = await tx
+      .select()
+      .from(journalEntries)
+      .where(and(eq(journalEntries.administrationId, ctx.administrationId), q.cursor ? lt(journalEntries.entryNo, Number(q.cursor)) : undefined))
+      .orderBy(desc(journalEntries.entryNo))
+      .limit(q.limit + 1);
+    const page = entries.slice(0, q.limit);
+    const lines = page.length ? await tx.select().from(journalLines).where(inArray(journalLines.entryId, page.map((e) => e.id))).orderBy(asc(journalLines.lineNo)) : [];
+    const items = page.map((e) => journalEntrySchema.parse({ ...e, lines: lines.filter((l) => l.entryId === e.id) }));
+    return { items, nextCursor: entries.length > q.limit ? String(page.at(-1)?.entryNo) : null };
+  });
+}

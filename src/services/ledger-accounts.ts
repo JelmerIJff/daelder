@@ -1,0 +1,111 @@
+import { and, asc, eq, gt, isNull } from 'drizzle-orm';
+import { z } from 'zod';
+import { ledgerAccounts } from '@/db/schema/public';
+import { type Ctx, ServiceError, notFound } from './context';
+import { type ListInput, type Page, listInput } from './pagination';
+import { mutate, parseInput, read } from './run';
+
+export const ledgerAccountSchema = z.object({
+  id: z.uuid(),
+  code: z.string(),
+  name: z.string(),
+  type: z.enum(['asset', 'liability', 'equity', 'revenue', 'expense']),
+  systemRole: z.string().nullable(),
+  defaultVatCodeId: z.uuid().nullable(),
+  archived: z.boolean(),
+});
+export type LedgerAccount = z.infer<typeof ledgerAccountSchema>;
+
+const columns = {
+  id: ledgerAccounts.id,
+  code: ledgerAccounts.code,
+  name: ledgerAccounts.name,
+  type: ledgerAccounts.type,
+  systemRole: ledgerAccounts.systemRole,
+  defaultVatCodeId: ledgerAccounts.defaultVatCodeId,
+  archivedAt: ledgerAccounts.archivedAt,
+};
+
+function toDto(r: { archivedAt: Date | null; type: string } & Omit<LedgerAccount, 'archived' | 'type'>): LedgerAccount {
+  const { archivedAt, ...rest } = r;
+  return { ...rest, type: rest.type as LedgerAccount['type'], archived: archivedAt !== null };
+}
+
+/** Ledger accounts ordered by code; `cursor` is the last code of the previous page. */
+export async function listLedgerAccounts(ctx: Ctx, input: ListInput = {}): Promise<Page<LedgerAccount>> {
+  const q = parseInput(listInput, input);
+  return read(ctx, async (tx) => {
+    const rows = await tx
+      .select(columns)
+      .from(ledgerAccounts)
+      .where(and(eq(ledgerAccounts.administrationId, ctx.administrationId), q.includeArchived ? undefined : isNull(ledgerAccounts.archivedAt), q.cursor ? gt(ledgerAccounts.code, q.cursor) : undefined))
+      .orderBy(asc(ledgerAccounts.code))
+      .limit(q.limit + 1);
+    const items = rows.slice(0, q.limit).map(toDto);
+    return { items, nextCursor: rows.length > q.limit ? (items.at(-1)?.code ?? null) : null };
+  });
+}
+
+export async function getLedgerAccount(ctx: Ctx, id: string): Promise<LedgerAccount> {
+  return read(ctx, async (tx) => {
+    const [row] = await tx.select(columns).from(ledgerAccounts).where(and(eq(ledgerAccounts.administrationId, ctx.administrationId), eq(ledgerAccounts.id, id)));
+    if (!row) throw notFound('Grootboekrekening');
+    return toDto(row);
+  });
+}
+
+export const createLedgerAccountInput = z
+  .object({
+    code: z.string().regex(/^[0-9A-Za-z.-]{1,10}$/),
+    name: z.string().trim().min(1).max(200),
+    type: z.enum(['asset', 'liability', 'equity', 'revenue', 'expense']),
+    defaultVatCodeId: z.uuid().nullable().optional(),
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export async function createLedgerAccount(ctx: Ctx, input: z.input<typeof createLedgerAccountInput>): Promise<LedgerAccount> {
+  const { idempotencyKey, ...data } = parseInput(createLedgerAccountInput, input);
+  return mutate(ctx, { action: 'ledger_account.create', entityType: 'ledger_account', input: data, idempotencyKey }, async (tx) => {
+    const [row] = await tx
+      .insert(ledgerAccounts)
+      .values({ administrationId: ctx.administrationId, ...data })
+      .returning(columns);
+    if (!row) throw new Error('insert returned nothing');
+    return { result: toDto(row), entityId: row.id, summary: { code: row.code } };
+  });
+}
+
+export const updateLedgerAccountInput = z
+  .object({
+    id: z.uuid(),
+    name: z.string().trim().min(1).max(200).optional(),
+    defaultVatCodeId: z.uuid().nullable().optional(),
+    archived: z.boolean().optional(),
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export async function updateLedgerAccount(ctx: Ctx, input: z.input<typeof updateLedgerAccountInput>): Promise<LedgerAccount> {
+  const { idempotencyKey, id, archived, ...data } = parseInput(updateLedgerAccountInput, input);
+  return mutate(ctx, { action: 'ledger_account.update', entityType: 'ledger_account', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
+    const [row] = await tx
+      .update(ledgerAccounts)
+      .set({ ...data, ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }) })
+      .where(and(eq(ledgerAccounts.administrationId, ctx.administrationId), eq(ledgerAccounts.id, id)))
+      .returning(columns);
+    if (!row) throw notFound('Grootboekrekening');
+    return { result: toDto(row), entityId: row.id, summary: { fields: Object.keys(data), archived } };
+  });
+}
+
+/** Deletes an account without journal lines and without system role. */
+export async function deleteLedgerAccount(ctx: Ctx, input: { id: string }): Promise<{ id: string }> {
+  const { id } = parseInput(z.object({ id: z.uuid() }).strict(), input);
+  return mutate(ctx, { action: 'ledger_account.delete', entityType: 'ledger_account', input: { id } }, async (tx) => {
+    const [row] = await tx.delete(ledgerAccounts).where(and(eq(ledgerAccounts.administrationId, ctx.administrationId), eq(ledgerAccounts.id, id))).returning({ id: ledgerAccounts.id, systemRole: ledgerAccounts.systemRole });
+    if (!row) throw notFound('Grootboekrekening');
+    if (row.systemRole) throw new ServiceError('validation', 'Een rekening met een systeemrol kan niet worden verwijderd.');
+    return { result: { id: row.id }, entityId: row.id };
+  });
+}

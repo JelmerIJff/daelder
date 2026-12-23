@@ -1,0 +1,194 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import pg from 'pg';
+import { assertStorageKey, type Storage } from '../lib/storage';
+import { bootstrapDatabase, type RoleUrls } from './admin';
+
+/**
+ * Backup and restore (PLAN.md fase 7). A backup is a folder with the database dump (pg_dump under
+ * the backup role), every document from storage and a manifest with sha256 hashes. The dump and the
+ * document list come from one snapshot, so the folder is consistent. Never imported by the app runtime.
+ */
+
+export const MANIFEST_VERSION = 1;
+const NAME = /^frugalbird-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z$/;
+
+export interface BackupManifest {
+  version: number;
+  createdAt: string;
+  database: { file: string; sha256: string; bytes: number };
+  documents: { key: string; sha256: string; bytes: number; mimeType: string }[];
+}
+
+/**
+ * pg_dump and pg_restore must match the server's major version. PG_TOOLS_DOCKER (an image such as
+ * postgres:18) runs them from that image instead, for a host with older tools. PG_BIN_DIR points
+ * at a specific installation.
+ */
+export function pgTool(tool: 'pg_dump' | 'pg_restore'): { cmd: string; args: string[] } {
+  const image = process.env.PG_TOOLS_DOCKER;
+  if (image) return { cmd: 'docker', args: ['run', '--rm', '-i', '--network', 'host', image, tool] };
+  const dir = process.env.PG_BIN_DIR;
+  return { cmd: dir ? path.join(dir, tool) : tool, args: [] };
+}
+
+async function runTool(tool: 'pg_dump' | 'pg_restore', args: string[], io: { stdin?: string; stdout?: string }): Promise<void> {
+  const { cmd, args: prefix } = pgTool(tool);
+  const child = spawn(cmd, [...prefix, ...args], { stdio: [io.stdin ? 'pipe' : 'ignore', io.stdout ? 'pipe' : 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr!.on('data', (d: Buffer) => (stderr += d.toString()));
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  const streams = Promise.all([
+    io.stdout ? pipeline(child.stdout!, createWriteStream(io.stdout)) : undefined,
+    io.stdin ? pipeline(createReadStream(io.stdin), child.stdin!) : undefined,
+  ]);
+  const [code] = await Promise.all([exited, streams.catch((e: unknown) => e)]);
+  // Never echo the arguments: they hold the connection URL with its password.
+  if (code !== 0) throw new Error(`${tool} failed (exit ${code}): ${stderr.trim()}`);
+  const streamError = await streams.then(() => undefined, (e: unknown) => e);
+  if (streamError) throw streamError;
+}
+
+export function sha256(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+async function fileSha256(file: string): Promise<{ sha256: string; bytes: number }> {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  for await (const chunk of createReadStream(file)) {
+    hash.update(chunk as Buffer);
+    bytes += (chunk as Buffer).byteLength;
+  }
+  return { sha256: hash.digest('hex'), bytes };
+}
+
+function backupName(now: Date): string {
+  return `frugalbird-${now.toISOString().slice(0, 19).replace(/:/g, '-')}Z`;
+}
+
+/** Writes a new backup folder into `dir` and returns its path. A half-written backup never has its final name. */
+export async function createBackup(opts: { backupUrl: string; storage: Storage; dir: string; now?: Date }): Promise<{ path: string; manifest: BackupManifest }> {
+  const name = backupName(opts.now ?? new Date());
+  const final = path.join(opts.dir, name);
+  const partial = path.join(opts.dir, `.${name}.partial`);
+  await rm(partial, { recursive: true, force: true });
+  await mkdir(path.join(partial, 'documents'), { recursive: true });
+
+  const client = new pg.Client({ connectionString: opts.backupUrl });
+  await client.connect();
+  try {
+    // One snapshot for the dump and the document list: every document row in the dump has its file.
+    await client.query('begin isolation level repeatable read read only');
+    const snapshot = (await client.query<{ id: string }>('select pg_export_snapshot() as id')).rows[0]!.id;
+    const dumpFile = path.join(partial, 'database.dump');
+    await runTool('pg_dump', ['--format=custom', `--snapshot=${snapshot}`, `--dbname=${opts.backupUrl}`], { stdout: dumpFile });
+    const docs = await client.query<{ storage_key: string; sha256: string; mime_type: string }>(
+      'select storage_key, sha256, mime_type from documents order by storage_key',
+    );
+    await client.query('commit');
+
+    const documents: BackupManifest['documents'] = [];
+    for (const d of docs.rows) {
+      assertStorageKey(d.storage_key);
+      const bytes = await opts.storage.get(d.storage_key);
+      if (sha256(bytes) !== d.sha256) throw new Error(`Document ${d.storage_key} does not match its sha256 in the database`);
+      const file = path.join(partial, 'documents', d.storage_key);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, bytes);
+      documents.push({ key: d.storage_key, sha256: d.sha256, bytes: bytes.byteLength, mimeType: d.mime_type });
+    }
+
+    const manifest: BackupManifest = {
+      version: MANIFEST_VERSION,
+      createdAt: (opts.now ?? new Date()).toISOString(),
+      database: { file: 'database.dump', ...(await fileSha256(dumpFile)) },
+      documents,
+    };
+    await writeFile(path.join(partial, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    await rename(partial, final);
+    return { path: final, manifest };
+  } catch (e) {
+    await client.query('rollback').catch(() => undefined);
+    await rm(partial, { recursive: true, force: true });
+    throw e;
+  } finally {
+    await client.end();
+  }
+}
+
+/** Removes the oldest complete backups in `dir` beyond `keep`. Returns the removed names. */
+export async function pruneBackups(dir: string, keep: number): Promise<string[]> {
+  if (!Number.isInteger(keep) || keep < 1) throw new Error('keep must be a positive integer');
+  const names = (await readdir(dir)).filter((n) => NAME.test(n)).sort();
+  const remove = names.slice(0, Math.max(0, names.length - keep));
+  for (const n of remove) await rm(path.join(dir, n), { recursive: true, force: true });
+  return remove;
+}
+
+/** Reads the manifest and checks every file against its sha256 before anything is restored. */
+export async function verifyBackup(from: string): Promise<BackupManifest> {
+  const manifest = JSON.parse(await readFile(path.join(from, 'manifest.json'), 'utf8')) as BackupManifest;
+  if (manifest.version !== MANIFEST_VERSION) throw new Error(`Unknown backup version ${manifest.version}`);
+  const db = await fileSha256(path.join(from, manifest.database.file));
+  if (db.sha256 !== manifest.database.sha256) throw new Error('The database dump does not match the manifest');
+  for (const d of manifest.documents) {
+    assertStorageKey(d.key);
+    const f = await fileSha256(path.join(from, 'documents', d.key));
+    if (f.sha256 !== d.sha256) throw new Error(`Document ${d.key} does not match the manifest`);
+  }
+  return manifest;
+}
+
+/**
+ * The newest backup in `dir`, checked against its manifest, if it is at most `maxAgeMs` old. Throws otherwise.
+ * For scripts that change closed books.
+ */
+export async function requireRecentBackup(dir: string, maxAgeMs: number, now = new Date()): Promise<string> {
+  const names = await readdir(dir).catch(() => [] as string[]);
+  const newest = names.filter((n) => NAME.test(n)).sort().at(-1);
+  if (newest) {
+    const from = path.join(dir, newest);
+    const age = now.getTime() - Date.parse((await verifyBackup(from)).createdAt);
+    if (age >= 0 && age <= maxAgeMs) return from;
+  }
+  throw new Error(`Geen backup van hooguit ${Math.round(maxAgeMs / 60_000)} minuten oud in ${dir}. Maak eerst een backup.`);
+}
+
+/**
+ * Restores a backup into an empty database (created with the four roles when missing) and puts the
+ * documents back into `storage`. Refuses a database that already has the schema.
+ */
+export async function restoreBackup(opts: { from: string; urls: RoleUrls; storage: Storage }): Promise<BackupManifest> {
+  const manifest = await verifyBackup(opts.from);
+  await bootstrapDatabase(opts.urls);
+
+  const owner = new pg.Client({ connectionString: opts.urls.ownerUrl });
+  await owner.connect();
+  try {
+    const r = await owner.query<{ n: number }>(`
+      select (select count(*) from pg_namespace where nspname in ('auth', 'app', 'drizzle'))::int
+           + (select count(*) from pg_tables where schemaname = 'public')::int as n`);
+    if (r.rows[0]!.n > 0) throw new Error('The target database is not empty; restore only into an empty database');
+  } finally {
+    await owner.end();
+  }
+
+  // As the owner role: objects become the owner's, the grants to the other roles come from the dump.
+  await runTool('pg_restore', ['--no-owner', '--exit-on-error', '--single-transaction', `--dbname=${opts.urls.ownerUrl}`], {
+    stdin: path.join(opts.from, manifest.database.file),
+  });
+
+  for (const d of manifest.documents) {
+    const bytes = new Uint8Array(await readFile(path.join(opts.from, 'documents', d.key)));
+    await opts.storage.put(d.key, bytes, d.mimeType);
+  }
+  return manifest;
+}

@@ -1,0 +1,70 @@
+import { type Cents } from './money';
+import { type Rubric, type VatComponent } from './vat';
+
+/** One journal line. Positive is debit, negative is credit. */
+export interface JournalLineDraft {
+  accountId: string;
+  amountCents: Cents;
+  description?: string | null;
+  vatCode?: string | null;
+  vatRubric?: Rubric | null;
+  vatComponent?: VatComponent | null;
+}
+
+export type JournalValidationError =
+  | { code: 'too_few_lines' }
+  | { code: 'not_integer'; line: number }
+  | { code: 'zero_amount'; line: number }
+  | { code: 'unbalanced'; differenceCents: Cents }
+  | { code: 'rubric_without_component_or_code'; line: number }
+  | { code: 'component_without_rubric'; line: number };
+
+export function validateJournalLines(lines: readonly JournalLineDraft[]): JournalValidationError[] {
+  const errors: JournalValidationError[] = [];
+  if (lines.length < 2) errors.push({ code: 'too_few_lines' });
+  let sum = 0n;
+  lines.forEach((l, i) => {
+    if (!Number.isSafeInteger(l.amountCents)) {
+      errors.push({ code: 'not_integer', line: i });
+      return;
+    }
+    if (l.amountCents === 0) errors.push({ code: 'zero_amount', line: i });
+    if (l.vatRubric && (!l.vatComponent || !l.vatCode)) errors.push({ code: 'rubric_without_component_or_code', line: i });
+    if (l.vatComponent && !l.vatRubric) errors.push({ code: 'component_without_rubric', line: i });
+    sum += BigInt(l.amountCents);
+  });
+  if (sum !== 0n) errors.push({ code: 'unbalanced', differenceCents: Number(sum) });
+  return errors;
+}
+
+export class UnbalancedEntryError extends Error {
+  constructor(public readonly errors: JournalValidationError[]) {
+    super(`Invalid journal entry: ${errors.map((e) => e.code).join(', ')}`);
+  }
+}
+
+export function assertValidJournalLines(lines: readonly JournalLineDraft[]): void {
+  const errors = validateJournalLines(lines);
+  if (errors.length > 0) throw new UnbalancedEntryError(errors);
+}
+
+export function isBalanced(lines: readonly JournalLineDraft[]): boolean {
+  return validateJournalLines(lines).length === 0;
+}
+
+/** The reversal of an entry: the same lines with the opposite sign. */
+export function reverseLines(lines: readonly JournalLineDraft[]): JournalLineDraft[] {
+  return lines.map((l) => ({ ...l, amountCents: -l.amountCents }));
+}
+
+/** Merges lines with the same account and VAT attributes; drops zero lines. Order of first appearance. */
+export function mergeLines(lines: readonly JournalLineDraft[]): JournalLineDraft[] {
+  const map = new Map<string, JournalLineDraft>();
+  for (const l of lines) {
+    const key = [l.accountId, l.vatCode ?? '', l.vatRubric ?? '', l.vatComponent ?? '', l.description ?? ''].join('|');
+    const prev = map.get(key);
+    if (prev) prev.amountCents += l.amountCents;
+    else map.set(key, { ...l });
+  }
+  return [...map.values()].filter((l) => l.amountCents !== 0);
+}

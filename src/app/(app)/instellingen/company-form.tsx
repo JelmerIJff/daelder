@@ -1,0 +1,80 @@
+'use client';
+
+import { useState, useTransition } from 'react';
+import { Field, FormError, FormSuccess } from '@/components/form-bits';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import type { ErrorDetail } from '@/lib/action';
+import type { Administration } from '@/services/administration';
+import { type CompanyValues, saveCompany } from './actions';
+
+export function CompanyForm({ administration: a }: { administration: Administration }) {
+  const [v, setV] = useState<CompanyValues>({
+    name: a.name,
+    legalName: a.legalName ?? '',
+    addressLine1: a.addressLine1 ?? '',
+    addressLine2: a.addressLine2 ?? '',
+    postalCode: a.postalCode ?? '',
+    city: a.city ?? '',
+    countryCode: a.countryCode,
+    kvkNumber: a.kvkNumber ?? '',
+    vatId: a.vatId ?? '',
+    iban: a.iban ?? '',
+    email: a.email ?? '',
+    phone: a.phone ?? '',
+    defaultPaymentTermDays: String(a.defaultPaymentTermDays),
+    invoiceFooter: a.invoiceFooter ?? '',
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [details, setDetails] = useState<ErrorDetail[] | undefined>();
+  const [saved, setSaved] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const set = (k: keyof CompanyValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setV((p) => ({ ...p, [k]: e.target.value }));
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSaved(null);
+    start(async () => {
+      const r = await saveCompany(v);
+      if (r.ok) setSaved('Bedrijfsgegevens opgeslagen.');
+      else {
+        setError(r.error);
+        setDetails(r.details);
+      }
+    });
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Bedrijfsgegevens</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+          <Field label="Naam" htmlFor="name"><Input id="name" value={v.name} onChange={set('name')} required /></Field>
+          <Field label="Juridische naam" htmlFor="legalName"><Input id="legalName" value={v.legalName} onChange={set('legalName')} /></Field>
+          <Field label="Adres" htmlFor="addressLine1"><Input id="addressLine1" value={v.addressLine1} onChange={set('addressLine1')} /></Field>
+          <Field label="Adres (regel 2)" htmlFor="addressLine2"><Input id="addressLine2" value={v.addressLine2} onChange={set('addressLine2')} /></Field>
+          <Field label="Postcode" htmlFor="postalCode"><Input id="postalCode" value={v.postalCode} onChange={set('postalCode')} /></Field>
+          <Field label="Plaats" htmlFor="city"><Input id="city" value={v.city} onChange={set('city')} /></Field>
+          <Field label="Land" htmlFor="countryCode" hint="Code van 2 letters, bijvoorbeeld NL."><Input id="countryCode" value={v.countryCode} onChange={set('countryCode')} maxLength={2} /></Field>
+          <Field label="KVK-nummer" htmlFor="kvkNumber"><Input id="kvkNumber" value={v.kvkNumber} onChange={set('kvkNumber')} inputMode="numeric" /></Field>
+          <Field label="Btw-id" htmlFor="vatId"><Input id="vatId" value={v.vatId} onChange={set('vatId')} /></Field>
+          <Field label="IBAN" htmlFor="iban"><Input id="iban" value={v.iban} onChange={set('iban')} /></Field>
+          <Field label="E-mailadres" htmlFor="email"><Input id="email" type="email" value={v.email} onChange={set('email')} /></Field>
+          <Field label="Telefoon" htmlFor="phone"><Input id="phone" value={v.phone} onChange={set('phone')} /></Field>
+          <Field label="Betaaltermijn (dagen)" htmlFor="defaultPaymentTermDays"><Input id="defaultPaymentTermDays" value={v.defaultPaymentTermDays} onChange={set('defaultPaymentTermDays')} inputMode="numeric" /></Field>
+          <Field label="Factuurvoettekst" htmlFor="invoiceFooter" className="sm:col-span-2"><Textarea id="invoiceFooter" value={v.invoiceFooter} onChange={set('invoiceFooter')} /></Field>
+          <div className="flex flex-col gap-3 sm:col-span-2">
+            <FormError error={error} details={details} />
+            <FormSuccess message={saved} />
+            <div><Button type="submit" disabled={pending}>{pending ? 'Bezig met opslaan...' : 'Bedrijfsgegevens opslaan'}</Button></div>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}

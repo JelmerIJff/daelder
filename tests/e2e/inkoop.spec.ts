@@ -1,0 +1,104 @@
+import { randomUUID } from 'node:crypto';
+import { type Page, expect, test } from '@playwright/test';
+import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
+
+// Purchase flow through the UI with the mocked extraction (EXTRACTION_MOCK=1 in playwright.config.ts): upload a
+// generated pdf, review the proposal, create the supplier, pick the account, book, and check the journal entry in
+// the UI and the database. A second upload gets the remembered supplier and account; the same bytes give the same document.
+
+const ID_URL = /\/inkoop\/[0-9a-f-]{36}$/;
+
+/** A minimal valid pdf with a random comment, so every call has different bytes (and a different sha256). */
+function generatedPdf(): Buffer {
+  const body = [
+    '%PDF-1.4',
+    `% e2e ${randomUUID()}`,
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj',
+    'trailer << /Root 1 0 R /Size 4 >>',
+    '%%EOF',
+    '',
+  ].join('\n');
+  return Buffer.from(body, 'latin1');
+}
+
+async function upload(page: Page, file: Buffer, name: string): Promise<string> {
+  await page.goto('/inkoop');
+  await page.getByTestId('upload-input').setInputFiles({ name, mimeType: 'application/pdf', buffer: file });
+  await expect(page).toHaveURL(ID_URL, { timeout: 30_000 });
+  return page.url().split('/').pop()!;
+}
+
+/** Debit and credit cell texts of the journal line whose account name contains `account`. */
+async function journalLine(page: Page, account: string): Promise<{ debit: string; credit: string }> {
+  const row = page.getByTestId('journal-entry').getByTestId('journal-line').filter({ hasText: account });
+  await expect(row).toHaveCount(1);
+  const cells = row.getByRole('cell');
+  return { debit: ((await cells.nth(1).textContent()) ?? '').trim(), credit: ((await cells.nth(2).textContent()) ?? '').trim() };
+}
+
+test('purchase invoice from upload to booked journal entry, with a remembered supplier and deduplication', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+
+  // Upload: the mocked extraction fills the proposal
+  const file1 = generatedPdf();
+  const id1 = await upload(page, file1, 'hosting-maart.pdf');
+  await expect(page.getByTestId('extraction-succeeded')).toBeVisible();
+  await expect(page.getByLabel('Naam leverancier')).toHaveValue('Voorbeeld Hosting B.V.');
+  await expect(page.getByLabel('Btw-id leverancier')).toHaveValue('NL000099998B57');
+  await expect(page.getByLabel('Factuurnummer')).toHaveValue('VH-2026-0042');
+  await expect(page.getByLabel('Factuurdatum')).toHaveValue('2026-03-02');
+  await expect(page.getByLabel('Omschrijving', { exact: true })).toHaveValue('Hosting maart 2026');
+  await expect(page.getByLabel('Bedrag excl. btw regel 1')).toHaveValue('100,00');
+  await expect(page.getByTestId('total-vat')).toHaveText('EUR 21,00');
+  await expect(page.getByTestId('total-total')).toHaveText('EUR 121,00');
+  await expect(page.getByTestId('document-preview').locator('iframe')).toBeVisible();
+
+  // Nothing is booked without confirmation
+  const before = await ownerQuery<{ n: string }>('select count(*)::text as n from journal_entries where purchase_document_id = $1', [id1]);
+  expect(Number(before[0]!.n)).toBe(0);
+
+  // Create the supplier from the extraction, choose the account, book
+  await page.getByLabel('Kostenrekening regel 1').selectOption({ label: '4220 Hosting en domeinen' });
+  await page.getByRole('button', { name: 'Boeken' }).click();
+  await expect(page.getByTestId('journal-entry')).toBeVisible({ timeout: 20_000 });
+
+  // Journal entry in the UI
+  await expect(page.getByTestId('journal-entry').getByTestId('journal-line')).toHaveCount(3);
+  expect(await journalLine(page, 'Hosting en domeinen')).toEqual({ debit: 'EUR 100,00', credit: '' });
+  expect(await journalLine(page, 'Te vorderen btw')).toEqual({ debit: 'EUR 21,00', credit: '' });
+  expect(await journalLine(page, 'Crediteuren')).toEqual({ debit: '', credit: 'EUR 121,00' });
+  await expect(page.getByTestId('open-amount')).toHaveText('EUR 121,00');
+
+  // Journal entry in the database: balanced, exactly these amounts
+  const rows = await ownerQuery<{ amount_cents: string }>(
+    'select l.amount_cents::text as amount_cents from journal_lines l join journal_entries e on e.id = l.entry_id where e.purchase_document_id = $1 order by l.amount_cents',
+    [id1],
+  );
+  const amounts = rows.map((r) => Number(r.amount_cents));
+  expect(amounts.reduce((a, b) => a + b, 0)).toBe(0);
+  expect(amounts).toEqual([-12100, 2100, 10000]);
+
+  // Second document: supplier matched, account remembered
+  const id2 = await upload(page, generatedPdf(), 'hosting-april.pdf');
+  expect(id2).not.toBe(id1);
+  await expect(page.getByTestId('extraction-succeeded')).toBeVisible();
+  await expect(page.getByLabel('Leverancier', { exact: true }).locator('option:checked')).toHaveText('Voorbeeld Hosting B.V.');
+  await expect(page.getByLabel('Kostenrekening regel 1').locator('option:checked')).toHaveText('4220 Hosting en domeinen');
+  const second = await ownerQuery<{ n: string }>('select count(*)::text as n from journal_entries where purchase_document_id = $1', [id2]);
+  expect(Number(second[0]!.n)).toBe(0);
+
+  // The same bytes again land on the same document
+  const again = await upload(page, file1, 'hosting-maart-nog-eens.pdf');
+  expect(again).toBe(id1);
+
+  // The list shows both documents
+  await page.goto('/inkoop');
+  const list = page.getByTestId('purchase-list');
+  await expect(list.getByRole('row').filter({ hasText: 'Geboekt' })).toHaveCount(1);
+  await expect(list.getByRole('row').filter({ hasText: 'Concept' })).toHaveCount(1);
+  await expect(list).toContainText('EUR 121,00');
+});

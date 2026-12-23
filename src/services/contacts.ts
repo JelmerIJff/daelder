@@ -1,0 +1,185 @@
+import { and, asc, eq, gt, ilike, isNull, or } from 'drizzle-orm';
+import { z } from 'zod';
+import { contacts } from '@/db/schema/public';
+import { type Ctx, notFound } from './context';
+import { type Page } from './pagination';
+import { mutate, parseInput, read } from './run';
+
+export const contactSchema = z.object({
+  id: z.uuid(),
+  isCustomer: z.boolean(),
+  isSupplier: z.boolean(),
+  companyName: z.string(),
+  attention: z.string().nullable(),
+  addressLine1: z.string().nullable(),
+  addressLine2: z.string().nullable(),
+  postalCode: z.string().nullable(),
+  city: z.string().nullable(),
+  countryCode: z.string(),
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  kvkNumber: z.string().nullable(),
+  vatId: z.string().nullable(),
+  paymentTermDays: z.number().int().nullable(),
+  defaultExpenseAccountId: z.uuid().nullable(),
+  defaultPurchaseVatCodeId: z.uuid().nullable(),
+  defaultSalesVatCodeId: z.uuid().nullable(),
+  externalRef: z.string().nullable(),
+  archived: z.boolean(),
+});
+export type Contact = z.infer<typeof contactSchema>;
+
+const columns = {
+  id: contacts.id,
+  isCustomer: contacts.isCustomer,
+  isSupplier: contacts.isSupplier,
+  companyName: contacts.companyName,
+  attention: contacts.attention,
+  addressLine1: contacts.addressLine1,
+  addressLine2: contacts.addressLine2,
+  postalCode: contacts.postalCode,
+  city: contacts.city,
+  countryCode: contacts.countryCode,
+  email: contacts.email,
+  phone: contacts.phone,
+  kvkNumber: contacts.kvkNumber,
+  vatId: contacts.vatId,
+  paymentTermDays: contacts.paymentTermDays,
+  defaultExpenseAccountId: contacts.defaultExpenseAccountId,
+  defaultPurchaseVatCodeId: contacts.defaultPurchaseVatCodeId,
+  defaultSalesVatCodeId: contacts.defaultSalesVatCodeId,
+  externalRef: contacts.externalRef,
+  archivedAt: contacts.archivedAt,
+};
+
+function toDto(r: { archivedAt: Date | null } & Omit<Contact, 'archived'>): Contact {
+  const { archivedAt, ...rest } = r;
+  return { ...rest, archived: archivedAt !== null };
+}
+
+const text = (max: number) => z.string().trim().max(max).transform((s) => (s === '' ? null : s)).nullable();
+
+const contactFields = {
+  isCustomer: z.boolean(),
+  isSupplier: z.boolean(),
+  companyName: z.string().trim().min(1).max(200),
+  attention: text(200),
+  addressLine1: text(200),
+  addressLine2: text(200),
+  postalCode: text(20),
+  city: text(100),
+  countryCode: z.string().regex(/^[A-Z]{2}$/),
+  email: z.union([z.email(), z.literal('')]).transform((s) => (s === '' ? null : s)).nullable(),
+  phone: text(40),
+  kvkNumber: z.union([z.string().regex(/^\d{8}$/), z.literal('')]).transform((s) => (s === '' ? null : s)).nullable(),
+  vatId: z
+    .string()
+    .trim()
+    .transform((s) => s.replace(/[\s.]/g, '').toUpperCase())
+    .pipe(z.union([z.string().regex(/^[A-Z]{2}[0-9A-Z+*]{2,13}$/, 'Ongeldig btw-id'), z.literal('')]))
+    .transform((s) => (s === '' ? null : s))
+    .nullable(),
+  paymentTermDays: z.number().int().min(0).max(365).nullable(),
+  defaultExpenseAccountId: z.uuid().nullable(),
+  defaultPurchaseVatCodeId: z.uuid().nullable(),
+  defaultSalesVatCodeId: z.uuid().nullable(),
+  externalRef: text(100),
+};
+
+export const createContactInput = z
+  .object({
+    ...contactFields,
+    isCustomer: contactFields.isCustomer.default(true),
+    isSupplier: contactFields.isSupplier.default(false),
+    countryCode: contactFields.countryCode.default('NL'),
+    attention: contactFields.attention.optional(),
+    addressLine1: contactFields.addressLine1.optional(),
+    addressLine2: contactFields.addressLine2.optional(),
+    postalCode: contactFields.postalCode.optional(),
+    city: contactFields.city.optional(),
+    email: contactFields.email.optional(),
+    phone: contactFields.phone.optional(),
+    kvkNumber: contactFields.kvkNumber.optional(),
+    vatId: contactFields.vatId.optional(),
+    paymentTermDays: contactFields.paymentTermDays.optional(),
+    defaultExpenseAccountId: contactFields.defaultExpenseAccountId.optional(),
+    defaultPurchaseVatCodeId: contactFields.defaultPurchaseVatCodeId.optional(),
+    defaultSalesVatCodeId: contactFields.defaultSalesVatCodeId.optional(),
+    externalRef: contactFields.externalRef.optional(),
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export async function createContact(ctx: Ctx, input: z.input<typeof createContactInput>): Promise<Contact> {
+  const { idempotencyKey, ...data } = parseInput(createContactInput, input);
+  return mutate(ctx, { action: 'contact.create', entityType: 'contact', input: data, idempotencyKey }, async (tx) => {
+    const [row] = await tx.insert(contacts).values({ administrationId: ctx.administrationId, ...data }).returning(columns);
+    if (!row) throw new Error('insert returned nothing');
+    return { result: toDto(row), entityId: row.id, summary: { companyName: row.companyName } };
+  });
+}
+
+export const updateContactInput = z
+  .object({
+    id: z.uuid(),
+    ...Object.fromEntries(Object.entries(contactFields).map(([k, v]) => [k, v.optional()])),
+    archived: z.boolean().optional(),
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  } as { id: z.ZodUUID; archived: z.ZodOptional<z.ZodBoolean>; idempotencyKey: z.ZodOptional<z.ZodString> } & { [K in keyof typeof contactFields]: z.ZodOptional<(typeof contactFields)[K]> })
+  .strict();
+
+export async function updateContact(ctx: Ctx, input: z.input<typeof updateContactInput>): Promise<Contact> {
+  const { idempotencyKey, id, archived, ...data } = parseInput(updateContactInput, input);
+  return mutate(ctx, { action: 'contact.update', entityType: 'contact', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
+    const [row] = await tx
+      .update(contacts)
+      .set({ ...data, ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }) })
+      .where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, id)))
+      .returning(columns);
+    if (!row) throw notFound('Contact');
+    return { result: toDto(row), entityId: row.id, summary: { fields: Object.keys(data), archived } };
+  });
+}
+
+export async function getContact(ctx: Ctx, id: string): Promise<Contact> {
+  const cid = parseInput(z.uuid(), id);
+  return read(ctx, async (tx) => {
+    const [row] = await tx.select(columns).from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, cid)));
+    if (!row) throw notFound('Contact');
+    return toDto(row);
+  });
+}
+
+export const listContactsInput = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(100),
+    cursor: z.uuid().optional(),
+    includeArchived: z.boolean().default(false),
+    search: z.string().trim().max(100).optional(),
+    role: z.enum(['customer', 'supplier']).optional(),
+  })
+  .strict();
+
+/** Contacts ordered by id (creation order); `search` matches name, city, email or VAT id. */
+export async function listContacts(ctx: Ctx, input: z.input<typeof listContactsInput> = {}): Promise<Page<Contact>> {
+  const q = parseInput(listContactsInput, input);
+  return read(ctx, async (tx) => {
+    const pattern = q.search ? `%${q.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : undefined;
+    const rows = await tx
+      .select(columns)
+      .from(contacts)
+      .where(
+        and(
+          eq(contacts.administrationId, ctx.administrationId),
+          q.includeArchived ? undefined : isNull(contacts.archivedAt),
+          q.cursor ? gt(contacts.id, q.cursor) : undefined,
+          q.role === 'customer' ? eq(contacts.isCustomer, true) : q.role === 'supplier' ? eq(contacts.isSupplier, true) : undefined,
+          pattern ? or(ilike(contacts.companyName, pattern), ilike(contacts.city, pattern), ilike(contacts.email, pattern), ilike(contacts.vatId, pattern)) : undefined,
+        ),
+      )
+      .orderBy(asc(contacts.id))
+      .limit(q.limit + 1);
+    const items = rows.slice(0, q.limit).map(toDto);
+    return { items, nextCursor: rows.length > q.limit ? (items.at(-1)?.id ?? null) : null };
+  });
+}

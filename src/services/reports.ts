@@ -1,0 +1,977 @@
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import {
+  type BalanceSheet,
+  type IcpLine,
+  type IcpList,
+  type LedgerStatement,
+  type Period,
+  type PeriodStatus,
+  type ProfitAndLoss,
+  type ReportAccount,
+  type ReportLine,
+  RUBRIC_LABELS,
+  ReportError,
+  UNSUPPORTED_RUBRICS,
+  balanceSheet,
+  daysOverdue,
+  drillDown,
+  icpList,
+  ledgerStatement,
+  openItems,
+  periodStatus,
+  profitAndLoss,
+  quarterOf,
+  quarterPeriod,
+  resolvePeriod,
+  vatReport,
+  vatReturnDueDate,
+  yearPeriod,
+} from '@/core/reports';
+import { type AccountType } from '@/core/seed-data';
+import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
+import {
+  administrations,
+  bankAccounts,
+  bankTransactions,
+  contacts,
+  fiscalYearClosings,
+  journalEntries,
+  journalLines,
+  ledgerAccounts,
+  periodLocks,
+  purchaseDocuments,
+  salesInvoices,
+  vatCodes,
+  vatReturns,
+} from '@/db/schema/public';
+import { type Tx } from '@/db/types';
+import { type Ctx, ServiceError, notFound } from './context';
+import { parseInput, read } from './run';
+
+export { RUBRIC_LABELS, UNSUPPORTED_RUBRICS };
+
+/**
+ * Reports (SPEC.md 8, 10): the use-cases behind the report screens and the MCP read tools. Every
+ * report loads journal lines in the tenant transaction and hands them to the pure functions in
+ * src/core/reports.ts. Amounts are integer cents.
+ */
+
+// ===== Shared input =====
+
+const isoDate = z.iso.date();
+
+/** A period as from/to, as year and quarter, or as a whole year. */
+export const periodInput = z
+  .object({
+    from: isoDate.optional(),
+    to: isoDate.optional(),
+    year: z.number().int().min(1900).max(9999).optional(),
+    quarter: z.number().int().min(1).max(4).optional(),
+  })
+  .strict();
+export type PeriodInput = z.input<typeof periodInput>;
+
+export const periodSchema = z.object({ from: z.string(), to: z.string() });
+
+function period(input: z.infer<typeof periodInput>): Period {
+  try {
+    return resolvePeriod(input);
+  } catch (e) {
+    if (e instanceof ReportError) throw new ServiceError('validation', 'Ongeldige periode: geef van en tot, of een jaar (en kwartaal).', e.message);
+    throw e;
+  }
+}
+
+const offsetCursor = z.string().regex(/^\d{1,9}$/);
+
+function pageOf<T>(all: readonly T[], limit: number, cursor: string | undefined): { items: T[]; nextCursor: string | null } {
+  const start = cursor ? Number(cursor) : 0;
+  const items = all.slice(start, start + limit);
+  return { items, nextCursor: start + limit < all.length ? String(start + limit) : null };
+}
+
+/** Today in the Netherlands (YYYY-MM-DD). */
+export function todayInNetherlands(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Amsterdam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+// ===== Loading =====
+
+interface Books {
+  accounts: ReportAccount[];
+  byId: Map<string, ReportAccount>;
+  vatCodeById: Map<string, string>;
+}
+
+async function loadBooks(tx: Tx, administrationId: string): Promise<Books> {
+  const rows = await tx
+    .select({ id: ledgerAccounts.id, code: ledgerAccounts.code, name: ledgerAccounts.name, type: ledgerAccounts.type, systemRole: ledgerAccounts.systemRole })
+    .from(ledgerAccounts)
+    .where(eq(ledgerAccounts.administrationId, administrationId))
+    .orderBy(asc(ledgerAccounts.code));
+  const accounts = rows.map((r) => ({ ...r, type: r.type as AccountType }));
+  const codes = await tx.select({ id: vatCodes.id, code: vatCodes.code }).from(vatCodes).where(eq(vatCodes.administrationId, administrationId));
+  return { accounts, byId: new Map(accounts.map((a) => [a.id, a])), vatCodeById: new Map(codes.map((c) => [c.id, c.code])) };
+}
+
+interface LineFilter {
+  dateFrom?: string;
+  dateTo?: string;
+  vatDateFrom?: string;
+  vatDateTo?: string;
+  accountIds?: string[];
+  withRubric?: boolean;
+}
+
+/** Journal lines with their entry, filtered in SQL. */
+async function loadLines(tx: Tx, administrationId: string, f: LineFilter = {}): Promise<ReportLine[]> {
+  if (f.accountIds && f.accountIds.length === 0) return [];
+  const rows = await tx
+    .select({
+      entryId: journalLines.entryId,
+      entryNo: journalEntries.entryNo,
+      date: journalEntries.date,
+      vatDate: journalEntries.vatDate,
+      sourceType: journalEntries.sourceType,
+      fiscalYearClosingId: journalEntries.fiscalYearClosingId,
+      sourceId: sql<string | null>`coalesce(${journalEntries.salesInvoiceId}, ${journalEntries.purchaseDocumentId}, ${journalEntries.bankTransactionId}, ${journalEntries.manualEntryId}, ${journalEntries.vatReturnId}, ${journalEntries.fiscalYearClosingId}, ${journalEntries.ledgerImportId})`,
+      entryDescription: journalEntries.description,
+      lineNo: journalLines.lineNo,
+      accountId: journalLines.ledgerAccountId,
+      amountCents: journalLines.amountCents,
+      description: journalLines.description,
+      vatCodeId: journalLines.vatCodeId,
+      vatRubric: journalLines.vatRubric,
+      vatComponent: journalLines.vatComponent,
+      contactId: journalLines.contactId,
+      salesInvoiceId: journalLines.salesInvoiceId,
+      purchaseDocumentId: journalLines.purchaseDocumentId,
+    })
+    .from(journalLines)
+    .innerJoin(journalEntries, and(eq(journalEntries.administrationId, journalLines.administrationId), eq(journalEntries.id, journalLines.entryId)))
+    .where(
+      and(
+        eq(journalLines.administrationId, administrationId),
+        f.dateFrom ? gte(journalEntries.date, f.dateFrom) : undefined,
+        f.dateTo ? lte(journalEntries.date, f.dateTo) : undefined,
+        f.vatDateFrom ? gte(journalEntries.vatDate, f.vatDateFrom) : undefined,
+        f.vatDateTo ? lte(journalEntries.vatDate, f.vatDateTo) : undefined,
+        f.accountIds ? inArray(journalLines.ledgerAccountId, f.accountIds) : undefined,
+        f.withRubric ? isNotNull(journalLines.vatRubric) : undefined,
+      ),
+    )
+    .orderBy(asc(journalEntries.entryNo), asc(journalLines.lineNo));
+  return rows.map((r) => ({ ...r, vatRubric: r.vatRubric as Rubric | null, vatComponent: r.vatComponent as VatComponent | null }));
+}
+
+const accountIdsWithRole = (books: Books, roles: string[]) => books.accounts.filter((a) => a.systemRole && roles.includes(a.systemRole)).map((a) => a.id);
+
+// ===== Profit and loss =====
+
+const accountAmountSchema = z.object({ accountId: z.uuid(), code: z.string(), name: z.string(), amountCents: z.number().int() });
+
+export const profitAndLossSchema = z.object({
+  period: periodSchema,
+  revenue: z.array(accountAmountSchema).describe('Omzet per rekening, positief.'),
+  expenses: z.array(accountAmountSchema).describe('Kosten per rekening, positief.'),
+  revenueTotalCents: z.number().int(),
+  expenseTotalCents: z.number().int(),
+  resultCents: z.number().int().describe('Omzet min kosten; positief is winst.'),
+});
+
+/** Winst-en-verliesrekening over a period, by entry date (the year-end closing entry left out). */
+export async function getProfitAndLoss(ctx: Ctx, input: PeriodInput): Promise<ProfitAndLoss> {
+  const p = period(parseInput(periodInput, input));
+  return read(ctx, async (tx) => {
+    const books = await loadBooks(tx, ctx.administrationId);
+    const ids = books.accounts.filter((a) => a.type === 'revenue' || a.type === 'expense').map((a) => a.id);
+    return profitAndLoss(books.accounts, await loadLines(tx, ctx.administrationId, { dateFrom: p.from, dateTo: p.to, accountIds: ids }), p);
+  });
+}
+
+// ===== Balance sheet =====
+
+export const balanceSheetInput = z.object({ date: isoDate }).strict();
+
+export const balanceSheetSchema = z.object({
+  date: z.string(),
+  assets: z.array(accountAmountSchema).describe('Activa, debet positief.'),
+  liabilities: z.array(accountAmountSchema).describe('Schulden, credit positief.'),
+  equity: z.array(accountAmountSchema).describe('Eigen vermogen en privérekeningen, credit positief.'),
+  balances: z.record(z.string(), z.number().int()).describe('Saldo per rekeningcode, debet positief.'),
+  assetsCents: z.number().int(),
+  liabilitiesCents: z.number().int(),
+  equityCents: z.number().int(),
+  resultCents: z.number().int().describe('Resultaat dat nog niet naar het eigen vermogen is afgesloten.'),
+  currentYearResultCents: z.number().int().describe('Resultaat lopend boekjaar.'),
+  priorYearsResultCents: z.number().int().describe('Resultaat van eerdere jaren die nog niet zijn afgesloten.'),
+  liabilitiesAndEquityCents: z.number().int(),
+  balanced: z.boolean(),
+});
+
+/** Balans per date (inclusive), with "Resultaat lopend boekjaar" computed from revenue and expenses not yet closed. */
+export async function getBalanceSheet(ctx: Ctx, input: z.input<typeof balanceSheetInput>): Promise<BalanceSheet> {
+  const { date } = parseInput(balanceSheetInput, input);
+  return read(ctx, async (tx) => {
+    const books = await loadBooks(tx, ctx.administrationId);
+    return balanceSheet(books.accounts, await loadLines(tx, ctx.administrationId, { dateTo: date }), date);
+  });
+}
+
+// ===== VAT report =====
+
+
+const rubricEnum = z.enum(RUBRICS);
+const componentEnum = z.enum(['base', 'vat']);
+const amounts = z.object({ baseCents: z.number().int(), vatCents: z.number().int() });
+
+export const icpListSchema = z.object({
+  period: periodSchema,
+  items: z.array(
+    z.object({
+      vatId: z.string().nullable(),
+      countryCode: z.string().nullable(),
+      name: z.string().nullable(),
+      contactId: z.uuid().nullable(),
+      servicesCents: z.number().int(),
+    }),
+  ),
+  totalCents: z.number().int().describe('Gelijk aan rubriek 3b (omzet).'),
+  missingVatIdCents: z.number().int().describe('3b zonder btw-id van de klant.'),
+});
+
+export const vatDrillLineSchema = z.object({
+  entryId: z.uuid(),
+  entryNo: z.number().int(),
+  date: z.string(),
+  vatDate: z.string(),
+  sourceType: z.string(),
+  sourceId: z.uuid().nullable().describe('Het stuk waaruit de post komt (factuur, bon, banktransactie, ...).'),
+  entryDescription: z.string(),
+  lineNo: z.number().int(),
+  ledgerAccountId: z.uuid(),
+  ledgerAccountCode: z.string(),
+  ledgerAccountName: z.string(),
+  vatCodeId: z.uuid().nullable(),
+  vatCode: z.string().nullable(),
+  vatRubric: rubricEnum,
+  vatComponent: componentEnum,
+  amountCents: z.number().int().describe('Bedrag in het journaal, debet positief.'),
+  reportedCents: z.number().int().describe('Bijdrage aan de rubriek met het teken van de aangifte.'),
+  description: z.string().nullable(),
+  contactId: z.uuid().nullable(),
+  salesInvoiceId: z.uuid().nullable(),
+  purchaseDocumentId: z.uuid().nullable(),
+});
+export type VatDrillLineView = z.infer<typeof vatDrillLineSchema>;
+
+export const vatReportSchema = z.object({
+  period: periodSchema,
+  rubrics: z.record(rubricEnum, amounts).describe('Exacte bedragen per rubriek in centen, positief zoals op de aangifte.'),
+  due5aCents: z.number().int(),
+  input5bCents: z.number().int(),
+  totalCents: z.number().int().describe('5a min 5b: positief is te betalen, negatief terug te vragen.'),
+  labels: z.record(z.string(), z.string()),
+  unsupportedRubrics: z.array(rubricEnum).describe('Rubrieken die de app in v1 niet vult (B1).'),
+  notices: z.array(z.object({ code: z.string(), message: z.string() })),
+  icp: icpListSchema.describe('Rubriek 3b per klant, voor de ICP-opgave (die buiten de app blijft).'),
+  drillDown: z
+    .object({
+      rubric: rubricEnum,
+      component: componentEnum.nullable(),
+      totalReportedCents: z.number().int().describe('Som van alle regels van deze drill-down. Met een component gelijk aan dat rubriekbedrag; zonder component grondslag plus btw.'),
+      baseCents: z.number().int().describe('Som van de grondslagregels: gelijk aan de grondslag van de rubriek.'),
+      vatCents: z.number().int().describe('Som van de btw-regels: gelijk aan de btw van de rubriek.'),
+      items: z.array(vatDrillLineSchema),
+      nextCursor: z.string().nullable(),
+    })
+    .nullable(),
+});
+export type VatReportView = z.infer<typeof vatReportSchema>;
+
+export const vatReportInput = periodInput
+  .extend({
+    drillDown: z
+      .object({
+        rubric: rubricEnum,
+        component: componentEnum.optional(),
+        limit: z.number().int().min(1).max(100).default(100),
+        cursor: offsetCursor.optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+/** 3b lines with the customer: from the sales invoice snapshot, else from a contact on the entry. */
+async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<IcpLine[]> {
+  const rows = await tx.execute<{ amount_cents: number; vat_date: string; contact_id: string | null; name: string | null; vat_id: string | null; country_code: string | null }>(sql`
+    select l.amount_cents, e.vat_date,
+           coalesce(s.contact_id, lc.id) as contact_id,
+           coalesce(s.buyer_snapshot->>'companyName', lc.company_name) as name,
+           case when s.id is not null then s.buyer_snapshot->>'vatId' else lc.vat_id end as vat_id,
+           coalesce(s.buyer_snapshot->>'countryCode', lc.country_code) as country_code
+      from journal_lines l
+      join journal_entries e on e.administration_id = l.administration_id and e.id = l.entry_id
+      left join sales_invoices s on s.administration_id = e.administration_id and s.id = e.sales_invoice_id
+      left join lateral (
+        select c.id, c.company_name, c.vat_id, c.country_code
+          from journal_lines l2 join contacts c on c.administration_id = l2.administration_id and c.id = l2.contact_id
+         where l2.administration_id = l.administration_id and l2.entry_id = l.entry_id
+         order by (l2.contact_id = l.contact_id) desc nulls last, l2.line_no
+         limit 1) lc on true
+     where l.administration_id = ${administrationId} and l.vat_rubric = '3b' and l.vat_component = 'base'
+       and e.vat_date between ${p.from} and ${p.to}`);
+  return rows.rows.map((r) => ({
+    amountCents: Number(r.amount_cents),
+    vatDate: r.vat_date,
+    vatRubric: '3b',
+    vatComponent: 'base',
+    customer: r.contact_id || r.vat_id || r.name ? { contactId: r.contact_id, name: r.name, vatId: r.vat_id, countryCode: r.country_code } : null,
+  }));
+}
+
+function includesYearEnd(p: Period): boolean {
+  for (let y = Number(p.from.slice(0, 4)); y <= Number(p.to.slice(0, 4)); y++) if (p.from <= `${y}-12-31` && p.to >= `${y}-10-01`) return true;
+  return false;
+}
+
+/**
+ * Btw-overzicht per period by VAT date, exact per rubric, with the ICP list and optionally the
+ * drill-down of one rubric (paged). Whole-euro rounding (B9) is done by the VAT closing, not here.
+ */
+export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInput>): Promise<VatReportView> {
+  const q = parseInput(vatReportInput, input);
+  const p = period(q);
+  return read(ctx, async (tx) => {
+    const books = await loadBooks(tx, ctx.administrationId);
+    const report = vatReport(await loadLines(tx, ctx.administrationId, { vatDateFrom: p.from, vatDateTo: p.to, withRubric: true }), p);
+    const icp: IcpList = icpList(await loadIcpLines(tx, ctx.administrationId, p), p);
+    const notices: { code: string; message: string }[] = [];
+    if (includesYearEnd(p)) {
+      notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app (O7). Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
+    }
+    if (icp.missingVatIdCents !== 0) {
+      notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan voor de ICP-opgave.' });
+    }
+    let dd: VatReportView['drillDown'] = null;
+    if (q.drillDown) {
+      const lines = drillDown(report, q.drillDown.rubric, q.drillDown.component);
+      const pageLines = pageOf(lines, q.drillDown.limit, q.drillDown.cursor);
+      dd = {
+        rubric: q.drillDown.rubric,
+        component: q.drillDown.component ?? null,
+        totalReportedCents: lines.reduce((a, l) => a + l.reportedCents, 0),
+        baseCents: lines.reduce((a, l) => (l.vatComponent === 'base' ? a + l.reportedCents : a), 0),
+        vatCents: lines.reduce((a, l) => (l.vatComponent === 'vat' ? a + l.reportedCents : a), 0),
+        items: pageLines.items.map((l) => {
+          const acc = books.byId.get(l.accountId);
+          return {
+            entryId: l.entryId,
+            entryNo: l.entryNo,
+            date: l.date,
+            vatDate: l.vatDate,
+            sourceType: l.sourceType,
+            sourceId: l.sourceId ?? null,
+            entryDescription: l.entryDescription,
+            lineNo: l.lineNo,
+            ledgerAccountId: l.accountId,
+            ledgerAccountCode: acc?.code ?? '',
+            ledgerAccountName: acc?.name ?? '',
+            vatCodeId: l.vatCodeId ?? null,
+            vatCode: l.vatCodeId ? (books.vatCodeById.get(l.vatCodeId) ?? null) : null,
+            vatRubric: l.vatRubric,
+            vatComponent: l.vatComponent,
+            amountCents: l.amountCents,
+            reportedCents: l.reportedCents,
+            description: l.description ?? null,
+            contactId: l.contactId ?? null,
+            salesInvoiceId: l.salesInvoiceId ?? null,
+            purchaseDocumentId: l.purchaseDocumentId ?? null,
+          };
+        }),
+        nextCursor: pageLines.nextCursor,
+      };
+    }
+    return {
+      period: p,
+      rubrics: report.rubrics,
+      due5aCents: report.due5aCents,
+      input5bCents: report.input5bCents,
+      totalCents: report.totalCents,
+      labels: RUBRIC_LABELS,
+      unsupportedRubrics: [...UNSUPPORTED_RUBRICS],
+      notices,
+      icp,
+      drillDown: dd,
+    };
+  });
+}
+
+/** ICP list on its own (rubric 3b per customer VAT id). */
+export async function getIcpList(ctx: Ctx, input: PeriodInput): Promise<IcpList> {
+  const p = period(parseInput(periodInput, input));
+  return read(ctx, async (tx) => icpList(await loadIcpLines(tx, ctx.administrationId, p), p));
+}
+
+// ===== Open items =====
+
+export const listOpenItemsInput = z
+  .object({
+    date: isoDate.optional().describe('Peildatum; standaard alles tot nu.'),
+    kind: z.enum(['receivable', 'payable', 'all']).default('all'),
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: offsetCursor.optional(),
+  })
+  .strict();
+
+export const openItemSchema = z.object({
+  kind: z.enum(['sales_invoice', 'purchase_document']),
+  documentId: z.uuid(),
+  number: z.string().nullable(),
+  contactId: z.uuid().nullable(),
+  contactName: z.string().nullable(),
+  documentDate: z.string().nullable(),
+  dueDate: z.string().nullable(),
+  documentTotalCents: z.number().int().nullable().describe('Totaal van het stuk; een creditfactuur is negatief.'),
+  openCents: z.number().int().describe('Debiteur: nog te ontvangen. Crediteur: nog te betalen. Negatief is andersom.'),
+  daysOverdue: z.number().int(),
+});
+export type OpenItemView = z.infer<typeof openItemSchema>;
+
+const openSideSchema = z.object({ count: z.number().int(), totalCents: z.number().int(), unallocatedCents: z.number().int().describe('Saldo zonder factuur of bon (memoriaal, historie).') });
+
+export const openItemsSchema = z.object({
+  asOf: z.string().nullable(),
+  receivables: openSideSchema,
+  payables: openSideSchema,
+  items: z.array(openItemSchema),
+  nextCursor: z.string().nullable(),
+});
+export type OpenItemsView = z.infer<typeof openItemsSchema>;
+
+async function openItemViews(tx: Tx, ctx: Ctx, books: Books, asOf: string | undefined) {
+  const lines = await loadLines(tx, ctx.administrationId, { dateTo: asOf, accountIds: accountIdsWithRole(books, ['debtors', 'creditors']) });
+  const open = openItems(books.accounts, lines, asOf);
+  const salesIds = open.receivables.items.map((i) => i.documentId);
+  const purchaseIds = open.payables.items.map((i) => i.documentId);
+  const sales = salesIds.length
+    ? await tx
+        .select({ id: salesInvoices.id, number: salesInvoices.number, kind: salesInvoices.kind, contactId: salesInvoices.contactId, buyer: salesInvoices.buyerSnapshot, contactName: contacts.companyName, date: salesInvoices.invoiceDate, dueDate: salesInvoices.dueDate, totalCents: salesInvoices.totalCents })
+        .from(salesInvoices)
+        .innerJoin(contacts, and(eq(contacts.administrationId, salesInvoices.administrationId), eq(contacts.id, salesInvoices.contactId)))
+        .where(and(eq(salesInvoices.administrationId, ctx.administrationId), inArray(salesInvoices.id, salesIds)))
+    : [];
+  const purchases = purchaseIds.length
+    ? await tx
+        .select({ id: purchaseDocuments.id, number: purchaseDocuments.invoiceNumber, contactId: purchaseDocuments.contactId, contactName: contacts.companyName, date: purchaseDocuments.invoiceDate, dueDate: purchaseDocuments.dueDate, totalCents: purchaseDocuments.totalCents })
+        .from(purchaseDocuments)
+        .leftJoin(contacts, and(eq(contacts.administrationId, purchaseDocuments.administrationId), eq(contacts.id, purchaseDocuments.contactId)))
+        .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), inArray(purchaseDocuments.id, purchaseIds)))
+    : [];
+  const ref = asOf ?? todayInNetherlands();
+  const views: OpenItemView[] = [
+    ...open.receivables.items.map((i) => {
+      const s = sales.find((x) => x.id === i.documentId);
+      const total = s?.totalCents ?? null;
+      return {
+        kind: i.kind,
+        documentId: i.documentId,
+        number: s?.number ?? null,
+        contactId: s?.contactId ?? i.contactId,
+        contactName: (s?.buyer as { companyName?: string } | null)?.companyName ?? s?.contactName ?? null,
+        documentDate: s?.date ?? i.firstDate,
+        dueDate: s?.dueDate ?? null,
+        documentTotalCents: total === null ? null : s?.kind === 'credit_note' ? -total : total,
+        openCents: i.openCents,
+        daysOverdue: i.openCents > 0 ? daysOverdue(s?.dueDate ?? null, ref) : 0,
+      };
+    }),
+    ...open.payables.items.map((i) => {
+      const d = purchases.find((x) => x.id === i.documentId);
+      return {
+        kind: i.kind,
+        documentId: i.documentId,
+        number: d?.number ?? null,
+        contactId: d?.contactId ?? i.contactId,
+        contactName: d?.contactName ?? null,
+        documentDate: d?.date ?? i.firstDate,
+        dueDate: d?.dueDate ?? null,
+        documentTotalCents: d?.totalCents ?? null,
+        openCents: i.openCents,
+        daysOverdue: i.openCents > 0 ? daysOverdue(d?.dueDate ?? null, ref) : 0,
+      };
+    }),
+  ];
+  return { open, views };
+}
+
+/** Openstaande posten per factuur en bon as of a date, from the debtors and creditors lines. */
+export async function listOpenItems(ctx: Ctx, input: z.input<typeof listOpenItemsInput> = {}): Promise<OpenItemsView> {
+  const q = parseInput(listOpenItemsInput, input);
+  return read(ctx, async (tx) => {
+    const books = await loadBooks(tx, ctx.administrationId);
+    const { open, views } = await openItemViews(tx, ctx, books, q.date);
+    const selected = views.filter((v) => q.kind === 'all' || (q.kind === 'receivable' ? v.kind === 'sales_invoice' : v.kind === 'purchase_document'));
+    const side = (s: typeof open.receivables) => ({ count: s.items.length, totalCents: s.totalCents, unallocatedCents: s.unallocatedCents });
+    return { asOf: open.asOf, receivables: side(open.receivables), payables: side(open.payables), ...pageOf(selected, q.limit, q.cursor) };
+  });
+}
+
+// ===== Ledger account statement =====
+
+export const ledgerStatementInput = periodInput
+  .extend({
+    ledgerAccountId: z.uuid(),
+    limit: z.number().int().min(1).max(100).default(100),
+    cursor: offsetCursor.optional(),
+  })
+  .strict();
+
+export const statementLineSchema = z.object({
+  entryId: z.uuid(),
+  entryNo: z.number().int(),
+  date: z.string(),
+  sourceType: z.string(),
+  sourceId: z.uuid().nullable(),
+  entryDescription: z.string(),
+  lineNo: z.number().int(),
+  amountCents: z.number().int().describe('Debet positief, credit negatief.'),
+  balanceCents: z.number().int().describe('Saldo na deze regel, debet positief.'),
+  description: z.string().nullable(),
+  vatCode: z.string().nullable(),
+  vatRubric: z.string().nullable(),
+  vatComponent: z.string().nullable(),
+  contactId: z.uuid().nullable(),
+  salesInvoiceId: z.uuid().nullable(),
+  purchaseDocumentId: z.uuid().nullable(),
+});
+
+export const ledgerStatementSchema = z.object({
+  account: z.object({ id: z.uuid(), code: z.string(), name: z.string(), type: z.string() }),
+  period: periodSchema,
+  openingBalanceCents: z.number().int(),
+  debitCents: z.number().int(),
+  creditCents: z.number().int(),
+  closingBalanceCents: z.number().int(),
+  lineCount: z.number().int(),
+  items: z.array(statementLineSchema),
+  nextCursor: z.string().nullable(),
+});
+export type LedgerStatementView = z.infer<typeof ledgerStatementSchema>;
+
+/** Grootboekkaart: opening balance, the lines of the period with a running balance, closing balance. */
+export async function getLedgerAccountStatement(ctx: Ctx, input: z.input<typeof ledgerStatementInput>): Promise<LedgerStatementView> {
+  const q = parseInput(ledgerStatementInput, input);
+  const p = period({ from: q.from, to: q.to, year: q.year, quarter: q.quarter });
+  return read(ctx, async (tx) => {
+    const books = await loadBooks(tx, ctx.administrationId);
+    const account = books.byId.get(q.ledgerAccountId);
+    if (!account) throw notFound('Grootboekrekening');
+    const s: LedgerStatement = ledgerStatement(account.id, await loadLines(tx, ctx.administrationId, { dateTo: p.to, accountIds: [account.id] }), p);
+    const page = pageOf(s.lines, q.limit, q.cursor);
+    return {
+      account: { id: account.id, code: account.code, name: account.name, type: account.type },
+      period: p,
+      openingBalanceCents: s.openingBalanceCents,
+      debitCents: s.debitCents,
+      creditCents: s.creditCents,
+      closingBalanceCents: s.closingBalanceCents,
+      lineCount: s.lines.length,
+      items: page.items.map((l) => ({
+        entryId: l.entryId,
+        entryNo: l.entryNo,
+        date: l.date,
+        sourceType: l.sourceType,
+        sourceId: l.sourceId ?? null,
+        entryDescription: l.entryDescription,
+        lineNo: l.lineNo,
+        amountCents: l.amountCents,
+        balanceCents: l.balanceCents,
+        description: l.description ?? null,
+        vatCode: l.vatCodeId ? (books.vatCodeById.get(l.vatCodeId) ?? null) : null,
+        vatRubric: l.vatRubric ?? null,
+        vatComponent: l.vatComponent ?? null,
+        contactId: l.contactId ?? null,
+        salesInvoiceId: l.salesInvoiceId ?? null,
+        purchaseDocumentId: l.purchaseDocumentId ?? null,
+      })),
+      nextCursor: page.nextCursor,
+    };
+  });
+}
+
+export const trialBalanceSchema = z.object({
+  period: periodSchema,
+  items: z.array(
+    z.object({
+      accountId: z.uuid(),
+      code: z.string(),
+      name: z.string(),
+      type: z.string(),
+      openingBalanceCents: z.number().int(),
+      debitCents: z.number().int(),
+      creditCents: z.number().int(),
+      closingBalanceCents: z.number().int().describe('Debet positief; de som over alle rekeningen is 0.'),
+    }),
+  ),
+});
+export type TrialBalance = z.infer<typeof trialBalanceSchema>;
+
+/** Closing balance per ledger account over a period (the sum of all accounts is 0). */
+export async function getTrialBalance(ctx: Ctx, input: PeriodInput): Promise<TrialBalance> {
+  const p = period(parseInput(periodInput, input));
+  return read(ctx, async (tx) => {
+    const books = await loadBooks(tx, ctx.administrationId);
+    const lines = await loadLines(tx, ctx.administrationId, { dateTo: p.to });
+    const items = books.accounts
+      .map((a) => {
+        const s = ledgerStatement(a.id, lines, p);
+        return { accountId: a.id, code: a.code, name: a.name, type: a.type, openingBalanceCents: s.openingBalanceCents, debitCents: s.debitCents, creditCents: s.creditCents, closingBalanceCents: s.closingBalanceCents };
+      })
+      .filter((r) => r.openingBalanceCents !== 0 || r.debitCents !== 0 || r.creditCents !== 0);
+    return { period: p, items };
+  });
+}
+
+// ===== Journal =====
+
+export const SOURCE_TYPES = ['sales_invoice', 'purchase_document', 'bank_transaction', 'private_payment', 'manual', 'vat_return', 'year_close', 'opening_balance', 'ledger_import'] as const;
+
+export const searchJournalEntriesInput = z
+  .object({
+    from: isoDate.optional(),
+    to: isoDate.optional(),
+    sourceType: z.enum(SOURCE_TYPES).optional(),
+    ledgerAccountId: z.uuid().optional(),
+    search: z.string().trim().min(1).max(100).optional(),
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: z.string().regex(/^\d{1,15}$/).optional(),
+  })
+  .strict();
+
+export const journalEntryViewSchema = z.object({
+  id: z.uuid(),
+  entryNo: z.number().int(),
+  date: z.string(),
+  vatDate: z.string(),
+  description: z.string(),
+  sourceType: z.string(),
+  reversesEntryId: z.uuid().nullable(),
+  reversedByEntryId: z.uuid().nullable(),
+  salesInvoiceId: z.uuid().nullable(),
+  purchaseDocumentId: z.uuid().nullable(),
+  bankTransactionId: z.uuid().nullable(),
+  manualEntryId: z.uuid().nullable(),
+  vatReturnId: z.uuid().nullable(),
+  fiscalYearClosingId: z.uuid().nullable(),
+  ledgerImportId: z.uuid().nullable(),
+  createdVia: z.string(),
+  createdAt: z.string(),
+  lines: z.array(
+    z.object({
+      lineNo: z.number().int(),
+      ledgerAccountId: z.uuid(),
+      ledgerAccountCode: z.string(),
+      ledgerAccountName: z.string(),
+      amountCents: z.number().int().describe('Debet positief, credit negatief.'),
+      description: z.string().nullable(),
+      vatCodeId: z.uuid().nullable(),
+      vatCode: z.string().nullable(),
+      vatRubric: z.string().nullable(),
+      vatComponent: z.string().nullable(),
+      contactId: z.uuid().nullable(),
+      salesInvoiceId: z.uuid().nullable(),
+      purchaseDocumentId: z.uuid().nullable(),
+    }),
+  ),
+});
+export type JournalEntryView = z.infer<typeof journalEntryViewSchema>;
+
+/** Journaalposten newest first, filtered by date, source, ledger account and text; `cursor` is the entry number of the last item. */
+export async function searchJournalEntries(ctx: Ctx, input: z.input<typeof searchJournalEntriesInput> = {}): Promise<{ items: JournalEntryView[]; nextCursor: string | null }> {
+  const q = parseInput(searchJournalEntriesInput, input);
+  if (q.from && q.to && q.from > q.to) throw new ServiceError('validation', 'De begindatum ligt na de einddatum.');
+  return read(ctx, async (tx) => {
+    const books = await loadBooks(tx, ctx.administrationId);
+    const pattern = q.search ? `%${q.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : undefined;
+    const entries = await tx
+      .select()
+      .from(journalEntries)
+      .where(
+        and(
+          eq(journalEntries.administrationId, ctx.administrationId),
+          q.from ? gte(journalEntries.date, q.from) : undefined,
+          q.to ? lte(journalEntries.date, q.to) : undefined,
+          q.sourceType ? eq(journalEntries.sourceType, q.sourceType) : undefined,
+          q.cursor ? lt(journalEntries.entryNo, Number(q.cursor)) : undefined,
+          q.ledgerAccountId
+            ? sql`exists (select 1 from journal_lines x where x.administration_id = ${journalEntries.administrationId} and x.entry_id = ${journalEntries.id} and x.ledger_account_id = ${q.ledgerAccountId})`
+            : undefined,
+          pattern
+            ? sql`(${journalEntries.description} ilike ${pattern} or exists (select 1 from journal_lines x where x.administration_id = ${journalEntries.administrationId} and x.entry_id = ${journalEntries.id} and x.description ilike ${pattern}))`
+            : undefined,
+        ),
+      )
+      .orderBy(desc(journalEntries.entryNo))
+      .limit(q.limit + 1);
+    const page = entries.slice(0, q.limit);
+    const ids = page.map((e) => e.id);
+    const lines = ids.length
+      ? await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), inArray(journalLines.entryId, ids))).orderBy(asc(journalLines.lineNo))
+      : [];
+    const reversals = ids.length
+      ? await tx
+          .select({ id: journalEntries.id, reverses: journalEntries.reversesEntryId })
+          .from(journalEntries)
+          .where(and(eq(journalEntries.administrationId, ctx.administrationId), inArray(journalEntries.reversesEntryId, ids)))
+      : [];
+    const items = page.map((e) => ({
+      id: e.id,
+      entryNo: e.entryNo,
+      date: e.date,
+      vatDate: e.vatDate,
+      description: e.description,
+      sourceType: e.sourceType,
+      reversesEntryId: e.reversesEntryId,
+      reversedByEntryId: reversals.find((r) => r.reverses === e.id)?.id ?? null,
+      salesInvoiceId: e.salesInvoiceId,
+      purchaseDocumentId: e.purchaseDocumentId,
+      bankTransactionId: e.bankTransactionId,
+      manualEntryId: e.manualEntryId,
+      vatReturnId: e.vatReturnId,
+      fiscalYearClosingId: e.fiscalYearClosingId,
+      ledgerImportId: e.ledgerImportId,
+      createdVia: e.createdVia,
+      createdAt: e.createdAt.toISOString(),
+      lines: lines
+        .filter((l) => l.entryId === e.id)
+        .map((l) => ({
+          lineNo: l.lineNo,
+          ledgerAccountId: l.ledgerAccountId,
+          ledgerAccountCode: books.byId.get(l.ledgerAccountId)?.code ?? '',
+          ledgerAccountName: books.byId.get(l.ledgerAccountId)?.name ?? '',
+          amountCents: l.amountCents,
+          description: l.description,
+          vatCodeId: l.vatCodeId,
+          vatCode: l.vatCodeId ? (books.vatCodeById.get(l.vatCodeId) ?? null) : null,
+          vatRubric: l.vatRubric,
+          vatComponent: l.vatComponent,
+          contactId: l.contactId,
+          salesInvoiceId: l.salesInvoiceId,
+          purchaseDocumentId: l.purchaseDocumentId,
+        })),
+    }));
+    return { items, nextCursor: entries.length > q.limit ? String(page.at(-1)?.entryNo) : null };
+  });
+}
+
+// ===== Period status =====
+
+export const periodStatusInput = z.object({ year: z.number().int().min(1900).max(9999) }).strict();
+
+export const periodStatusSchema = z.object({
+  year: z.number().int(),
+  yearClosed: z.object({ closedAt: z.string() }).nullable(),
+  quarters: z.array(
+    z.object({
+      quarter: z.number().int(),
+      from: z.string(),
+      to: z.string(),
+      vatLocked: z.boolean().describe('Btw-slot: boekingen met btw in dit kwartaal worden geweigerd.'),
+      fullLocked: z.boolean().describe('Volledig slot: elke boeking in dit kwartaal wordt geweigerd.'),
+      vatReturn: z.object({ id: z.uuid(), periodStart: z.string(), periodEnd: z.string(), payableCents: z.number().int(), filedOn: z.string().nullable() }).nullable(),
+      returnDueDate: z.string().describe('Uiterste aangiftedatum (laatste dag van de maand na het kwartaal, O9).'),
+    }),
+  ),
+  reopenings: z
+    .array(
+      z.object({
+        kind: z.enum(['year', 'quarter']),
+        quarter: z.number().int().nullable(),
+        closedAt: z.string(),
+        reopenedAt: z.string(),
+        reopenedBy: z.string().nullable(),
+        reason: z.string(),
+      }),
+    )
+    .describe('Eerdere afsluitingen van dit jaar die zijn heropend, oudste eerst. Ze blijven zichtbaar nadat de periode opnieuw is afgesloten.'),
+});
+
+export interface Reopening {
+  kind: 'year' | 'quarter';
+  quarter: number | null;
+  closedAt: string;
+  reopenedAt: string;
+  reopenedBy: string | null;
+  reason: string;
+}
+
+export interface PeriodStatusView extends PeriodStatus {
+  reopenings: Reopening[];
+}
+
+/** Closings of the year that were reopened (reopen.ts), oldest first. */
+async function loadReopenings(tx: Tx, ctx: Ctx, year: number): Promise<Reopening[]> {
+  const r = await tx.execute<{ kind: 'year' | 'quarter'; quarter: number | null; closed_at: string; reopened_at: string; name: string | null; reason: string }>(sql`
+    select x.kind, x.quarter, to_json(x.closed_at) #>> '{}' as closed_at, to_json(x.reopened_at) #>> '{}' as reopened_at, u.name, x.reason
+      from (select 'year' as kind, null::int as quarter, closed_at, reopened_at, reopened_by_user_id as user_id, reopen_reason as reason
+              from fiscal_year_closings
+             where administration_id = ${ctx.administrationId} and year = ${year} and reopened_at is not null
+            union all
+            select 'quarter', extract(quarter from period_start)::int, created_at, reopened_at, reopened_by_user_id, reopen_reason
+              from vat_returns
+             where administration_id = ${ctx.administrationId} and extract(year from period_start) = ${year} and reopened_at is not null) x
+      left join auth.users u on u.id = x.user_id
+     order by x.reopened_at`);
+  return r.rows.map((x) => ({
+    kind: x.kind,
+    quarter: x.quarter,
+    closedAt: new Date(x.closed_at).toISOString(),
+    reopenedAt: new Date(x.reopened_at).toISOString(),
+    reopenedBy: x.name,
+    reason: x.reason,
+  }));
+}
+
+async function loadPeriodStatus(tx: Tx, ctx: Ctx, year: number): Promise<PeriodStatusView> {
+  const y = yearPeriod(year);
+  const locks = await tx
+    .select({ kind: periodLocks.kind, startDate: periodLocks.startDate, endDate: periodLocks.endDate })
+    .from(periodLocks)
+    .where(and(eq(periodLocks.administrationId, ctx.administrationId), isNull(periodLocks.releasedAt), lte(periodLocks.startDate, y.to), gte(periodLocks.endDate, y.from)));
+  const returns = await tx
+    .select({ id: vatReturns.id, periodStart: vatReturns.periodStart, periodEnd: vatReturns.periodEnd, payableCents: vatReturns.payableCents, filedOn: vatReturns.filedOn })
+    .from(vatReturns)
+    .where(and(eq(vatReturns.administrationId, ctx.administrationId), isNull(vatReturns.reopenedAt), gte(vatReturns.periodStart, y.from), lte(vatReturns.periodStart, y.to)));
+  const closings = await tx
+    .select({ year: fiscalYearClosings.year, closedAt: fiscalYearClosings.closedAt })
+    .from(fiscalYearClosings)
+    .where(and(eq(fiscalYearClosings.administrationId, ctx.administrationId), eq(fiscalYearClosings.year, year), isNull(fiscalYearClosings.reopenedAt)));
+  const status = periodStatus(
+    year,
+    locks.map((l) => ({ ...l, kind: l.kind as 'vat' | 'full' })),
+    returns,
+    closings.map((c) => ({ year: c.year, closedAt: c.closedAt.toISOString() })),
+  );
+  return { ...status, reopenings: await loadReopenings(tx, ctx, year) };
+}
+
+/** Per quarter of a year: VAT lock, full lock and the VAT return; and whether the year is closed. */
+export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStatusInput>): Promise<PeriodStatusView> {
+  const { year } = parseInput(periodStatusInput, input);
+  return read(ctx, (tx) => loadPeriodStatus(tx, ctx, year));
+}
+
+// ===== Dashboard =====
+
+export const dashboardInput = z.object({ date: isoDate.optional().describe('Peildatum; standaard vandaag.') }).strict();
+
+const quarterVatSchema = z.object({
+  year: z.number().int(),
+  quarter: z.number().int(),
+  from: z.string(),
+  to: z.string(),
+  returnDueDate: z.string(),
+  vatLocked: z.boolean(),
+  due5aCents: z.number().int(),
+  input5bCents: z.number().int(),
+  totalCents: z.number().int().describe('Positief: te betalen. Negatief: terug te vragen.'),
+});
+
+export const dashboardSchema = z.object({
+  date: z.string(),
+  vat: quarterVatSchema.describe('Btw van dit kwartaal (exact, op btw-datum).'),
+  previousQuarterVat: quarterVatSchema.describe('Btw van het vorige kwartaal, met of het al is afgesloten.'),
+  bank: z.object({ unprocessedCount: z.number().int(), unprocessedOnArchivedAccounts: z.number().int() }),
+  purchases: z.object({
+    draftCount: z.number().int().describe('Conceptbonnen die nog geboekt moeten worden.'),
+    unpaidCount: z.number().int().describe('Geboekte bonnen die nog (deels) openstaan: zonder betaling.'),
+    unpaidCents: z.number().int(),
+  }),
+  sales: z.object({
+    openCount: z.number().int(),
+    openCents: z.number().int(),
+    overdueCount: z.number().int(),
+    overdueCents: z.number().int(),
+  }),
+});
+export type Dashboard = z.infer<typeof dashboardSchema>;
+
+/** Dashboard (SPEC.md 10): VAT this quarter, unprocessed transactions, unpaid purchase documents, open sales invoices. */
+export async function getDashboard(ctx: Ctx, input: z.input<typeof dashboardInput> = {}): Promise<Dashboard> {
+  const q = parseInput(dashboardInput, input);
+  const date = q.date ?? todayInNetherlands();
+  const current = quarterOf(date);
+  const previous = current.quarter === 1 ? { year: current.year - 1, quarter: 4 as const } : { year: current.year, quarter: (current.quarter - 1) as 1 | 2 | 3 };
+  return read(ctx, async (tx) => {
+    const books = await loadBooks(tx, ctx.administrationId);
+    const vatLines = await loadLines(tx, ctx.administrationId, { vatDateFrom: quarterPeriod(previous.year, previous.quarter).from, vatDateTo: quarterPeriod(current.year, current.quarter).to, withRubric: true });
+    const quarterVat = async (y: number, quarter: number) => {
+      const p = quarterPeriod(y, quarter);
+      const r = vatReport(vatLines, p);
+      const status = await loadPeriodStatus(tx, ctx, y);
+      return { year: y, quarter, from: p.from, to: p.to, returnDueDate: vatReturnDueDate(y, quarter), vatLocked: status.quarters[quarter - 1]!.vatLocked, due5aCents: r.due5aCents, input5bCents: r.input5bCents, totalCents: r.totalCents };
+    };
+    const [unprocessed] = await tx
+      .select({
+        all: sql<number>`count(*)::int`,
+        archived: sql<number>`count(*) filter (where ${bankAccounts.archivedAt} is not null)::int`,
+      })
+      .from(bankTransactions)
+      .innerJoin(bankAccounts, and(eq(bankAccounts.administrationId, bankTransactions.administrationId), eq(bankAccounts.id, bankTransactions.bankAccountId)))
+      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), isNull(bankTransactions.journalEntryId)));
+    const [drafts] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(purchaseDocuments)
+      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.status, 'draft')));
+    const { views } = await openItemViews(tx, ctx, books, undefined);
+    const unpaid = views.filter((v) => v.kind === 'purchase_document');
+    const open = views.filter((v) => v.kind === 'sales_invoice');
+    const overdue = open.filter((v) => v.openCents > 0 && v.dueDate !== null && v.dueDate < date);
+    const total = (vs: OpenItemView[]) => vs.reduce((a, v) => a + v.openCents, 0);
+    return {
+      date,
+      vat: await quarterVat(current.year, current.quarter),
+      previousQuarterVat: await quarterVat(previous.year, previous.quarter),
+      bank: { unprocessedCount: Number(unprocessed?.all ?? 0), unprocessedOnArchivedAccounts: Number(unprocessed?.archived ?? 0) },
+      purchases: { draftCount: Number(drafts?.n ?? 0), unpaidCount: unpaid.length, unpaidCents: total(unpaid) },
+      sales: { openCount: open.length, openCents: total(open), overdueCount: overdue.length, overdueCents: total(overdue) },
+    };
+  });
+}
+
+// ===== Year overview (for the PDF) =====
+
+export interface YearOverview {
+  year: number;
+  administrationName: string;
+  profitAndLoss: ProfitAndLoss;
+  balanceSheet: BalanceSheet;
+  vatQuarters: { quarter: number; period: Period; rubrics: VatReportView['rubrics']; due5aCents: number; input5bCents: number; totalCents: number }[];
+  periodStatus: PeriodStatus;
+}
+
+/** Profit and loss, balance sheet per 31-12 and the VAT return per quarter of a year. */
+export async function getYearOverview(ctx: Ctx, input: { year: number }): Promise<YearOverview> {
+  const { year } = parseInput(periodStatusInput, input);
+  const y = yearPeriod(year);
+  return read(ctx, async (tx) => {
+    const [adm] = await tx.select({ name: administrations.name }).from(administrations).where(eq(administrations.id, ctx.administrationId));
+    const books = await loadBooks(tx, ctx.administrationId);
+    const lines = await loadLines(tx, ctx.administrationId, { dateTo: y.to });
+    const vatLines = await loadLines(tx, ctx.administrationId, { vatDateFrom: y.from, vatDateTo: y.to, withRubric: true });
+    return {
+      year,
+      administrationName: adm?.name ?? '',
+      profitAndLoss: profitAndLoss(books.accounts, lines, y),
+      balanceSheet: balanceSheet(books.accounts, lines, y.to),
+      vatQuarters: [1, 2, 3, 4].map((quarter) => {
+        const r = vatReport(vatLines, quarterPeriod(year, quarter));
+        return { quarter, period: r.period, rubrics: r.rubrics, due5aCents: r.due5aCents, input5bCents: r.input5bCents, totalCents: r.totalCents };
+      }),
+      periodStatus: await loadPeriodStatus(tx, ctx, year),
+    };
+  });
+}

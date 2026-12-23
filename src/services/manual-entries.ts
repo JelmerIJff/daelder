@@ -1,0 +1,426 @@
+import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines } from '@/core/manual-entry';
+import { type VatCodeDef } from '@/core/vat';
+import { quarterOf } from '@/core/vat-closing';
+import { insertJournalEntry } from '@/db/journal-store';
+import { bankAccounts, journalEntries, ledgerAccounts, manualEntries, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
+import { type Tx } from '@/db/types';
+import { type Ctx, ServiceError, notFound } from './context';
+import { bookReversal } from './journal';
+import { mutate, parseInput, read } from './run';
+
+/**
+ * Memoriaal (manual entries, PLAN.md 5.4, B31): a draft that the user edits freely, then posts as a
+ * journal entry with source 'manual'. Used for corrections, also of a bank booking in a closed period
+ * (B28): a different account or VAT code, or a payment moved to another invoice or purchase document
+ * (a debtors or creditors line that refers to the document, so open items follow). Posting is not
+ * available via MCP (PLAN.md 8); creating a draft is.
+ */
+
+const idempotencyKey = z.string().min(1).max(200).optional();
+const uuid = z.uuid();
+const cents = z.number().int().refine((n) => Number.isSafeInteger(n) && Math.abs(n) <= 1e13, 'Bedrag in centen');
+
+export const manualEntryLineInput = z
+  .object({
+    ledgerAccountId: uuid,
+    /** Positive is debit, negative is credit. 0 is allowed in a draft, not when posting. */
+    amountCents: cents,
+    description: z.string().trim().max(500).nullable().optional(),
+    /** VAT code: required on Te betalen/Te vorderen btw; the rubric follows from code and account. */
+    vatCodeId: uuid.nullable().optional(),
+    /** Required on a Debiteuren line: the sales invoice the amount belongs to. */
+    salesInvoiceId: uuid.nullable().optional(),
+    /** Required on a Crediteuren line: the purchase document the amount belongs to. */
+    purchaseDocumentId: uuid.nullable().optional(),
+  })
+  .strict();
+export type ManualEntryLineInput = z.input<typeof manualEntryLineInput>;
+
+const lines = z.array(manualEntryLineInput).max(100);
+
+export const createManualEntryDraftInput = z
+  .object({
+    date: z.iso.date(),
+    description: z.string().trim().min(1).max(500),
+    lines: lines.default([]),
+    idempotencyKey,
+  })
+  .strict();
+
+export const updateManualEntryDraftInput = z
+  .object({
+    id: uuid,
+    date: z.iso.date().optional(),
+    description: z.string().trim().min(1).max(500).optional(),
+    lines: lines.optional(),
+    idempotencyKey,
+  })
+  .strict();
+
+export const manualEntryLineSchema = z.object({
+  ledgerAccountId: z.uuid(),
+  amountCents: z.number().int(),
+  description: z.string().nullable(),
+  vatCodeId: z.uuid().nullable(),
+  salesInvoiceId: z.uuid().nullable(),
+  purchaseDocumentId: z.uuid().nullable(),
+});
+export type ManualEntryLine = z.infer<typeof manualEntryLineSchema>;
+
+const warningSchema = z.object({ code: z.string(), message: z.string() });
+
+export const manualEntrySchema = z.object({
+  id: z.uuid(),
+  status: z.enum(['draft', 'posted']),
+  date: z.string(),
+  description: z.string(),
+  lines: z.array(manualEntryLineSchema),
+  /** Sum of the debit lines. */
+  debitCents: z.number().int(),
+  /** Debit minus credit; must be 0 to post. */
+  differenceCents: z.number().int(),
+  journalEntryId: z.uuid().nullable(),
+  entryNo: z.number().int().nullable(),
+  /** Set once the posted entry is reversed (reverseManualEntry): the reversal and its date. */
+  reversalEntryId: z.uuid().nullable(),
+  reversedOn: z.string().nullable(),
+  postedAt: z.string().nullable(),
+  createdVia: z.string(),
+  createdAt: z.string(),
+  warnings: z.array(warningSchema),
+});
+export type ManualEntry = z.infer<typeof manualEntrySchema>;
+
+type Row = typeof manualEntries.$inferSelect;
+
+function normalizeLines(input: readonly z.output<typeof manualEntryLineInput>[]): ManualEntryLine[] {
+  return input.map((l) => ({
+    ledgerAccountId: l.ledgerAccountId,
+    amountCents: l.amountCents === 0 ? 0 : l.amountCents,
+    description: l.description ? l.description : null,
+    vatCodeId: l.vatCodeId ?? null,
+    salesInvoiceId: l.salesInvoiceId ?? null,
+    purchaseDocumentId: l.purchaseDocumentId ?? null,
+  }));
+}
+
+async function view(tx: Tx, ctx: Ctx, row: Row, warnings: { code: string; message: string }[] = []): Promise<ManualEntry> {
+  const ls = z.array(manualEntryLineSchema).parse(row.lines);
+  const [entry] = await tx
+    .select({ id: journalEntries.id, entryNo: journalEntries.entryNo })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.manualEntryId, row.id), sql`${journalEntries.reversesEntryId} is null`));
+  const [reversal] = entry
+    ? await tx
+        .select({ id: journalEntries.id, date: journalEntries.date })
+        .from(journalEntries)
+        .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.reversesEntryId, entry.id)))
+    : [];
+  const debit = ls.reduce((a, l) => a + (l.amountCents > 0 ? BigInt(l.amountCents) : 0n), 0n);
+  const diff = ls.reduce((a, l) => a + BigInt(l.amountCents), 0n);
+  return {
+    id: row.id,
+    status: row.status as ManualEntry['status'],
+    date: row.date,
+    description: row.description,
+    lines: ls,
+    debitCents: Number(debit),
+    differenceCents: diff === 0n ? 0 : Number(diff),
+    journalEntryId: entry?.id ?? null,
+    entryNo: entry?.entryNo ?? null,
+    reversalEntryId: reversal?.id ?? null,
+    reversedOn: reversal?.date ?? null,
+    postedAt: row.postedAt?.toISOString() ?? null,
+    createdVia: row.createdVia,
+    createdAt: row.createdAt.toISOString(),
+    warnings,
+  };
+}
+
+async function load(tx: Tx, ctx: Ctx, id: string, forUpdate = false): Promise<Row> {
+  const q = tx.select().from(manualEntries).where(and(eq(manualEntries.administrationId, ctx.administrationId), eq(manualEntries.id, id)));
+  const [row] = forUpdate ? await q.for('update') : await q;
+  if (!row) throw notFound('Memoriaalboeking');
+  return row;
+}
+
+async function lockDraft(tx: Tx, ctx: Ctx, id: string): Promise<Row> {
+  const row = await load(tx, ctx, id, true);
+  if (row.status !== 'draft') throw new ServiceError('conflict', 'Deze memoriaalboeking is al definitief en kan niet meer worden gewijzigd.');
+  return row;
+}
+
+/** The accounts, codes and documents the lines refer to, all within the active administration. */
+async function loadRefs(tx: Tx, ctx: Ctx, ls: readonly ManualEntryLine[]) {
+  const ids = (pick: (l: ManualEntryLine) => string | null) => [...new Set(ls.flatMap((l) => (pick(l) ? [pick(l)!] : [])))];
+  const accountIds = ids((l) => l.ledgerAccountId);
+  const codeIds = ids((l) => l.vatCodeId);
+  const salesIds = ids((l) => l.salesInvoiceId);
+  const purchaseIds = ids((l) => l.purchaseDocumentId);
+  const adm = ctx.administrationId;
+  const accounts = accountIds.length ? await tx.select().from(ledgerAccounts).where(and(eq(ledgerAccounts.administrationId, adm), inArray(ledgerAccounts.id, accountIds))) : [];
+  const codes = codeIds.length ? await tx.select().from(vatCodes).where(and(eq(vatCodes.administrationId, adm), inArray(vatCodes.id, codeIds))) : [];
+  const sales = salesIds.length
+    ? await tx.select({ id: salesInvoices.id, status: salesInvoices.status, kind: salesInvoices.kind, number: salesInvoices.number, contactId: salesInvoices.contactId }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, adm), inArray(salesInvoices.id, salesIds)))
+    : [];
+  const purchases = purchaseIds.length
+    ? await tx.select({ id: purchaseDocuments.id, status: purchaseDocuments.status, invoiceNumber: purchaseDocuments.invoiceNumber, contactId: purchaseDocuments.contactId, totalCents: purchaseDocuments.totalCents }).from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, adm), inArray(purchaseDocuments.id, purchaseIds)))
+    : [];
+  const bankLedgers = new Set((await tx.select({ id: bankAccounts.ledgerAccountId }).from(bankAccounts).where(eq(bankAccounts.administrationId, adm))).map((r) => r.id));
+  for (const id of accountIds) if (!accounts.some((a) => a.id === id)) throw new ServiceError('validation', 'Een grootboekrekening van de memoriaalboeking bestaat niet in deze administratie.');
+  for (const id of codeIds) if (!codes.some((c) => c.id === id)) throw new ServiceError('validation', 'Een btw-code van de memoriaalboeking bestaat niet in deze administratie.');
+  for (const id of salesIds) if (!sales.some((s) => s.id === id)) throw new ServiceError('validation', 'Een verkoopfactuur van de memoriaalboeking bestaat niet in deze administratie.');
+  for (const id of purchaseIds) if (!purchases.some((p) => p.id === id)) throw new ServiceError('validation', 'Een inkoopstuk van de memoriaalboeking bestaat niet in deze administratie.');
+  for (const id of accountIds) if (bankLedgers.has(id)) throw new ServiceError('validation', 'De grootboekrekening van een bankrekening wordt alleen via de banktransacties geboekt, niet met een memoriaalboeking.');
+  return { accounts, codes, sales, purchases };
+}
+
+function toDef(c: typeof vatCodes.$inferSelect): VatCodeDef {
+  return {
+    code: c.code,
+    name: c.name,
+    direction: c.direction as VatCodeDef['direction'],
+    rateBps: c.rateBps,
+    mechanism: c.mechanism as VatCodeDef['mechanism'],
+    baseRubric: c.baseRubric as VatCodeDef['baseRubric'],
+    vatRubric: c.vatRubric as VatCodeDef['vatRubric'],
+    deductionRubric: c.deductionRubric as VatCodeDef['deductionRubric'],
+    periodBasis: c.periodBasis as VatCodeDef['periodBasis'],
+    requiresCustomerVatId: c.requiresCustomerVatId,
+    invoiceNote: c.invoiceNote,
+  };
+}
+
+/** B21: up to EUR 1.000 VAT difference a correction goes into the next return; above it, a suppletion. */
+const SUPPLETION_THRESHOLD_CENTS = 100000n;
+
+const ERROR_MESSAGES: Record<ManualEntryErrorCode, string> = {
+  invalid_entry: 'De memoriaalboeking moet minstens twee regels hebben, geen regel van 0 en in balans zijn (debet is credit).',
+  vat_account_needs_vat_code: 'Een regel op Te betalen of Te vorderen btw heeft een btw-code nodig; daaruit volgt de rubriek van de aangifte.',
+  vat_code_not_for_account: 'Deze btw-code past niet bij de rekening van de regel.',
+  sales_code_needs_revenue_account: 'Een verkoopcode hoort bij een omzetrekening.',
+  purchase_code_needs_cost_account: 'Een inkoopcode hoort bij een kosten- of activarekening.',
+  debtors_needs_sales_invoice: 'Een regel op Debiteuren verwijst naar een verkoopfactuur.',
+  creditors_needs_purchase_document: 'Een regel op Crediteuren verwijst naar een inkoopstuk.',
+  reference_on_wrong_account: 'Alleen een regel op Debiteuren verwijst naar een verkoopfactuur, en alleen een regel op Crediteuren naar een inkoopstuk.',
+};
+
+// ===== Read =====
+
+export async function getManualEntry(ctx: Ctx, id: string): Promise<ManualEntry> {
+  const mid = parseInput(uuid, id);
+  return read(ctx, async (tx) => view(tx, ctx, await load(tx, ctx, mid)));
+}
+
+export const listManualEntriesInput = z
+  .object({
+    status: z.enum(['draft', 'posted']).optional(),
+    limit: z.number().int().min(1).max(100).default(50),
+    /** The id of the last item of the previous page (ids are time-ordered). */
+    cursor: uuid.optional(),
+  })
+  .strict();
+
+/** Manual entries, newest first. */
+export async function listManualEntries(ctx: Ctx, input: z.input<typeof listManualEntriesInput> = {}): Promise<{ items: ManualEntry[]; nextCursor: string | null }> {
+  const q = parseInput(listManualEntriesInput, input);
+  return read(ctx, async (tx) => {
+    const rows = await tx
+      .select()
+      .from(manualEntries)
+      .where(and(eq(manualEntries.administrationId, ctx.administrationId), q.status ? eq(manualEntries.status, q.status) : undefined, q.cursor ? lt(manualEntries.id, q.cursor) : undefined))
+      .orderBy(desc(manualEntries.id))
+      .limit(q.limit + 1);
+    const page = rows.slice(0, q.limit);
+    const items: ManualEntry[] = [];
+    for (const r of page) items.push(await view(tx, ctx, r));
+    return { items, nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null };
+  });
+}
+
+// ===== Drafts =====
+
+export async function createManualEntryDraft(ctx: Ctx, input: z.input<typeof createManualEntryDraftInput>): Promise<ManualEntry> {
+  const { idempotencyKey: key, ...data } = parseInput(createManualEntryDraftInput, input);
+  const ls = normalizeLines(data.lines);
+  return mutate(ctx, { action: 'manual_entry.create_draft', entityType: 'manual_entry', input: { ...data, lines: ls }, idempotencyKey: key }, async (tx) => {
+    await loadRefs(tx, ctx, ls);
+    const [row] = await tx
+      .insert(manualEntries)
+      .values({ administrationId: ctx.administrationId, date: data.date, description: data.description, lines: ls, createdByUserId: ctx.userId, createdVia: ctx.source })
+      .returning();
+    if (!row) throw new Error('manual entry insert returned nothing');
+    return { result: await view(tx, ctx, row), entityId: row.id, summary: { lines: ls.length } };
+  });
+}
+
+export async function updateManualEntryDraft(ctx: Ctx, input: z.input<typeof updateManualEntryDraftInput>): Promise<ManualEntry> {
+  const { idempotencyKey: key, id, ...data } = parseInput(updateManualEntryDraftInput, input);
+  const ls = data.lines ? normalizeLines(data.lines) : undefined;
+  return mutate(ctx, { action: 'manual_entry.update_draft', entityType: 'manual_entry', input: { id, ...data, lines: ls }, idempotencyKey: key }, async (tx) => {
+    await lockDraft(tx, ctx, id);
+    if (ls) await loadRefs(tx, ctx, ls);
+    const [row] = await tx
+      .update(manualEntries)
+      .set({ ...(data.date ? { date: data.date } : {}), ...(data.description ? { description: data.description } : {}), ...(ls ? { lines: ls } : {}), updatedAt: new Date() })
+      .where(and(eq(manualEntries.administrationId, ctx.administrationId), eq(manualEntries.id, id)))
+      .returning();
+    if (!row) throw notFound('Memoriaalboeking');
+    return { result: await view(tx, ctx, row), entityId: id, summary: { lines: ls?.length ?? null } };
+  });
+}
+
+export async function deleteManualEntryDraft(ctx: Ctx, input: { id: string }): Promise<{ id: string }> {
+  const { id } = parseInput(z.object({ id: uuid }).strict(), input);
+  return mutate(ctx, { action: 'manual_entry.delete_draft', entityType: 'manual_entry', input: { id } }, async (tx) => {
+    await lockDraft(tx, ctx, id);
+    await tx.delete(manualEntries).where(and(eq(manualEntries.administrationId, ctx.administrationId), eq(manualEntries.id, id)));
+    return { result: { id }, entityId: id };
+  });
+}
+
+// ===== Post =====
+
+export const postManualEntryInput = z.object({ id: uuid, idempotencyKey }).strict();
+
+/**
+ * Posts a draft: validates the lines (B31) and books them as one journal entry on the memoriaal date
+ * (source 'manual'). The database refuses a date in a closed period, and VAT lines in a closed VAT
+ * period (B21: corrections go into an open period). Returns warnings when a document ends up
+ * overpaid.
+ */
+export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManualEntryInput>): Promise<ManualEntry> {
+  const { id, idempotencyKey: key } = parseInput(postManualEntryInput, input);
+  return mutate(ctx, { action: 'manual_entry.post', entityType: 'manual_entry', input: { id }, idempotencyKey: key }, async (tx) => {
+    // Period guard before any row lock, as everywhere else, so posting and closing cannot deadlock.
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
+    const row = await lockDraft(tx, ctx, id);
+    const ls = z.array(manualEntryLineSchema).parse(row.lines);
+    const refs = await loadRefs(tx, ctx, ls);
+    for (const s of refs.sales) if (s.status !== 'final') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een definitieve verkoopfactuur.');
+    for (const p of refs.purchases) if (p.status !== 'booked') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een geboekt inkoopstuk, niet naar een concept of een tegengeboekt stuk.');
+    let built: ReturnType<typeof buildManualEntryLines>;
+    try {
+      built = buildManualEntryLines(
+        ls.map((l) => {
+          const code = l.vatCodeId ? refs.codes.find((c) => c.id === l.vatCodeId) : undefined;
+          return {
+            account: refs.accounts.find((a) => a.id === l.ledgerAccountId)!,
+            amountCents: l.amountCents,
+            description: l.description,
+            vatCode: code ? toDef(code) : null,
+            salesInvoiceId: l.salesInvoiceId,
+            purchaseDocumentId: l.purchaseDocumentId,
+          };
+        }),
+      );
+    } catch (e) {
+      if (e instanceof ManualEntryError) {
+        const where = e.line === null ? '' : `Regel ${e.line + 1}: `;
+        throw new ServiceError('validation', `${where}${ERROR_MESSAGES[e.code]}`, { code: e.code, line: e.line });
+      }
+      throw e;
+    }
+    const entry = await insertJournalEntry(tx, ctx.administrationId, {
+      date: row.date,
+      vatDate: row.date,
+      description: row.description,
+      sourceType: 'manual',
+      manualEntryId: row.id,
+      createdByUserId: ctx.userId,
+      createdVia: ctx.source,
+      lines: built.map((l, i) => ({
+        ledgerAccountId: l.accountId,
+        amountCents: l.amountCents,
+        description: l.description ?? null,
+        vatCodeId: ls[i]!.vatCodeId,
+        vatRubric: l.vatRubric ?? null,
+        vatComponent: l.vatComponent ?? null,
+        contactId: l.salesInvoiceId ? refs.sales.find((s) => s.id === l.salesInvoiceId)!.contactId : l.purchaseDocumentId ? (refs.purchases.find((p) => p.id === l.purchaseDocumentId)!.contactId ?? null) : null,
+        salesInvoiceId: l.salesInvoiceId,
+        purchaseDocumentId: l.purchaseDocumentId,
+      })),
+    });
+    const [posted] = await tx
+      .update(manualEntries)
+      .set({ status: 'posted', postedAt: new Date(), postedByUserId: ctx.userId, updatedAt: new Date() })
+      .where(and(eq(manualEntries.administrationId, ctx.administrationId), eq(manualEntries.id, row.id)))
+      .returning();
+    const warnings = await overpaidWarnings(tx, ctx, refs);
+    // B21: corrections of earlier periods with a VAT difference above EUR 1.000 in total need a
+    // suppletion. The total is that of all posted memoriaal entries in the quarter of this one (B41).
+    const vatEffect = built.some((l) => l.vatComponent === 'vat') ? await quarterMemoriaalVatEffect(tx, ctx, row.date) : 0n;
+    if (vatEffect > SUPPLETION_THRESHOLD_CENTS || vatEffect < -SUPPLETION_THRESHOLD_CENTS) {
+      warnings.push({
+        code: 'suppletion',
+        message: 'De memoriaalboekingen van dit kwartaal veranderen de btw samen met meer dan EUR 1.000. Corrigeren ze een eerder tijdvak, dan moet dat met een suppletie bij de Belastingdienst (B21).',
+      });
+    }
+    return { result: await view(tx, ctx, posted!, warnings), entityId: row.id, summary: { entryNo: entry.entryNo, lines: built.length } };
+  });
+}
+
+/** The net VAT effect (due minus deductible) of all memoriaal entries with a VAT date in the quarter of `date`. */
+async function quarterMemoriaalVatEffect(tx: Tx, ctx: Ctx, date: string): Promise<bigint> {
+  const { start, end } = quarterOf(date);
+  const r = await tx.execute<{ s: string }>(sql`
+    select coalesce(-sum(l.amount_cents), 0)::text as s
+      from journal_entries e join journal_lines l on l.administration_id = e.administration_id and l.entry_id = e.id
+     where e.administration_id = ${ctx.administrationId} and e.manual_entry_id is not null and l.vat_component = 'vat'
+       and e.vat_date between ${start}::date and ${end}::date`);
+  return BigInt(r.rows[0]?.s ?? '0');
+}
+
+// ===== Reverse =====
+
+export const reverseManualEntryInput = z.object({ id: uuid, date: z.iso.date(), idempotencyKey }).strict();
+
+/**
+ * Reverses a posted memoriaal: a journal entry with the opposite lines on `date`, which must lie in an
+ * open period (the database refuses a closed one). The memoriaal stays posted and shows its reversal.
+ * Not via MCP, like posting.
+ */
+export async function reverseManualEntry(ctx: Ctx, input: z.input<typeof reverseManualEntryInput>): Promise<ManualEntry> {
+  const { idempotencyKey: key, ...data } = parseInput(reverseManualEntryInput, input);
+  return mutate(ctx, { action: 'manual_entry.reverse', entityType: 'manual_entry', input: data, idempotencyKey: key }, async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
+    const row = await load(tx, ctx, data.id, true);
+    if (row.status !== 'posted') throw new ServiceError('validation', 'Alleen een definitieve memoriaalboeking kan worden tegengeboekt.');
+    const [original] = await tx
+      .select()
+      .from(journalEntries)
+      .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.manualEntryId, row.id), sql`${journalEntries.reversesEntryId} is null`));
+    if (!original) throw new Error(`posted manual entry ${row.id} has no journal entry`);
+    const entry = await bookReversal(tx, ctx, original, data.date, `Tegenboeking memoriaal: ${row.description}`.slice(0, 500));
+    return { result: await view(tx, ctx, row), entityId: row.id, summary: { reverses: original.entryNo, entryNo: entry.entryNo } };
+  });
+}
+
+/** A document whose open amount now has the wrong sign (paid more than its total) gets a warning. */
+async function overpaidWarnings(tx: Tx, ctx: Ctx, refs: Awaited<ReturnType<typeof loadRefs>>): Promise<{ code: string; message: string }[]> {
+  const warnings: { code: string; message: string }[] = [];
+  const open = async (column: 'sales_invoice_id' | 'purchase_document_id', role: string, id: string) => {
+    const r = await tx.execute<{ open: string }>(sql`
+      select coalesce(sum(l.amount_cents), 0)::text as open
+        from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
+       where l.administration_id = ${ctx.administrationId} and ${sql.raw(`l.${column}`)} = ${id}::uuid and a.system_role = ${role}`);
+    return Number(r.rows[0]?.open ?? 0);
+  };
+  for (const s of refs.sales) {
+    const o = await open('sales_invoice_id', 'debtors', s.id);
+    if ((s.kind === 'credit_note' && o > 0) || (s.kind !== 'credit_note' && o < 0)) {
+      warnings.push({ code: 'document_overpaid', message: `Op factuur ${s.number ?? ''} is nu meer betaald of verrekend dan het totaal.` });
+    }
+  }
+  for (const p of refs.purchases) {
+    // Creditors are credited with the total: open is normally minus the total (a credit note: positive).
+    const o = await open('purchase_document_id', 'creditors', p.id);
+    if ((p.totalCents ?? 0) * o > 0) {
+      warnings.push({ code: 'document_overpaid', message: `Op inkoopstuk ${p.invoiceNumber ?? ''} is nu meer betaald dan het totaal.` });
+    }
+  }
+  return warnings;
+}
+

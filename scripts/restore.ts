@@ -1,0 +1,32 @@
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { restoreBackup } from '../src/db/backup';
+import { LocalStorage, getStorage } from '../src/lib/storage';
+import { roleUrls } from './env';
+
+// Restores a backup folder into an EMPTY database and puts the documents back into storage.
+// Usage: pnpm restore --from <backup folder> [--database <name>] [--storage-dir <folder>]
+// --database restores into another database of the same cluster (to check a backup without
+// touching the live one); --storage-dir writes the documents to that folder instead of the
+// configured storage.
+const { values } = parseArgs({ options: { from: { type: 'string' }, database: { type: 'string' }, 'storage-dir': { type: 'string' } } });
+if (!values.from) {
+  console.error('Usage: pnpm restore --from <backup folder> [--database <name>] [--storage-dir <folder>]');
+  process.exit(1);
+}
+
+const urls = roleUrls();
+if (values.database) {
+  const withDb = (u: string) => {
+    const url = new URL(u);
+    url.pathname = `/${values.database}`;
+    return url.toString();
+  };
+  urls.ownerUrl = withDb(urls.ownerUrl);
+  urls.appUrl = withDb(urls.appUrl);
+  urls.authUrl = withDb(urls.authUrl);
+  urls.backupUrl = withDb(urls.backupUrl);
+}
+const storage = values['storage-dir'] ? new LocalStorage(path.resolve(values['storage-dir'])) : getStorage();
+const manifest = await restoreBackup({ from: path.resolve(values.from), urls, storage });
+console.log(`Restored the backup of ${manifest.createdAt} with ${manifest.documents.length} documents.`);

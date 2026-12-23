@@ -1,0 +1,817 @@
+import { and, asc, desc, eq, getTableColumns, inArray, lt, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import {
+  type InvoiceLineInput,
+  addDays,
+  buildSalesInvoiceEntry,
+  formatInvoiceNumber,
+  invoiceSeriesKey,
+  invoiceTotals,
+  invoiceVatDate,
+  lineTotalCents,
+  validateFinalization,
+  validateNumberFormat,
+} from '@/core/sales-invoice';
+import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import { insertJournalEntry, nextNumber } from '@/db/journal-store';
+import {
+  administrations,
+  contacts,
+  documents,
+  journalEntries,
+  journalLines,
+  ledgerAccounts,
+  numberSequences,
+  products,
+  salesInvoiceLines,
+  salesInvoices,
+  vatCodes,
+} from '@/db/schema/public';
+import { type Tx } from '@/db/types';
+import { type BuyerSnapshot, type InvoiceView, type SellerSnapshot, type VatSnapshot, renderInvoiceHtml } from '@/lib/pdf/invoice-html';
+import { renderPdf } from '@/lib/pdf/render';
+import { getStorage } from '@/lib/storage';
+import { type Ctx, ServiceError, notFound } from './context';
+import { storeDocument } from './documents';
+import { mutate, parseInput, read } from './run';
+
+// ===== Schemas =====
+
+export const salesInvoiceLineSchema = z.object({
+  id: z.uuid(),
+  position: z.number().int(),
+  productId: z.uuid().nullable(),
+  description: z.string(),
+  quantityMilli: z.number().int(),
+  unitPriceCents: z.number().int(),
+  lineTotalCents: z.number().int(),
+  vatCodeId: z.uuid(),
+  vatCode: z.string(),
+  vatRateBps: z.number().int(),
+  revenueAccountId: z.uuid(),
+});
+
+export const salesInvoiceSummarySchema = z.object({
+  id: z.uuid(),
+  kind: z.enum(['invoice', 'credit_note']),
+  status: z.enum(['draft', 'final']),
+  number: z.string().nullable(),
+  contactId: z.uuid(),
+  contactName: z.string(),
+  creditedInvoiceId: z.uuid().nullable(),
+  invoiceDate: z.string(),
+  deliveryDate: z.string().nullable(),
+  dueDate: z.string().nullable(),
+  reference: z.string().nullable(),
+  /** Document amounts, always positive; a credit note subtracts them. */
+  subtotalCents: z.number().int(),
+  vatCents: z.number().int(),
+  totalCents: z.number().int(),
+  /** Final documents: the balance on Debtors for this document (signed; 0 is settled). */
+  openCents: z.number().int().nullable(),
+  paid: z.boolean(),
+  finalizedAt: z.string().nullable(),
+  /** Created by an XAF import (open item at the import's year end): no lines and no PDF. */
+  isImported: z.boolean(),
+});
+export type SalesInvoiceSummary = z.infer<typeof salesInvoiceSummarySchema>;
+
+export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
+  /** Changes with every write; send it back as expectedVersion to refuse a save based on an older version. */
+  version: z.string(),
+  notes: z.string().nullable(),
+  creditedInvoiceNumber: z.string().nullable(),
+  journalEntryId: z.uuid().nullable(),
+  pdfDocumentId: z.uuid().nullable(),
+  lines: z.array(salesInvoiceLineSchema),
+});
+export type SalesInvoice = z.infer<typeof salesInvoiceSchema>;
+
+const idempotencyKey = z.string().min(1).max(200).optional();
+const optionalText = (max: number) => z.string().trim().max(max).transform((s) => (s === '' ? null : s)).nullable().optional();
+
+export const invoiceLineInput = z
+  .object({
+    productId: z.uuid().nullable().optional(),
+    description: z.string().trim().max(2000).optional(),
+    quantityMilli: z.number().int().refine((n) => Number.isSafeInteger(n) && n !== 0 && Math.abs(n) <= 1e12, 'Aantal mag niet 0 zijn').default(1000),
+    unitPriceCents: z.number().int().refine((n) => Number.isSafeInteger(n) && Math.abs(n) <= 1e12).optional(),
+    vatCodeId: z.uuid().optional(),
+    revenueAccountId: z.uuid().optional(),
+  })
+  .strict();
+export type InvoiceLineDraftInput = z.input<typeof invoiceLineInput>;
+
+export const createSalesInvoiceDraftInput = z
+  .object({
+    contactId: z.uuid(),
+    invoiceDate: z.iso.date().optional(),
+    deliveryDate: z.iso.date().nullable().optional(),
+    reference: optionalText(200),
+    notes: optionalText(2000),
+    lines: z.array(invoiceLineInput).max(200).default([]),
+    idempotencyKey,
+  })
+  .strict();
+
+export const updateSalesInvoiceDraftInput = z
+  .object({
+    id: z.uuid(),
+    contactId: z.uuid().optional(),
+    invoiceDate: z.iso.date().optional(),
+    deliveryDate: z.iso.date().nullable().optional(),
+    reference: optionalText(200),
+    notes: optionalText(2000),
+    /** Replaces all lines when given. */
+    lines: z.array(invoiceLineInput).max(200).optional(),
+    expectedVersion: z.string().max(50).optional(),
+    idempotencyKey,
+  })
+  .strict();
+
+// ===== Helpers =====
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+type VatRow = typeof vatCodes.$inferSelect;
+
+function toDef(c: VatRow): VatCodeDef {
+  return {
+    code: c.code,
+    name: c.name,
+    direction: c.direction as VatCodeDef['direction'],
+    rateBps: c.rateBps,
+    mechanism: c.mechanism as VatCodeDef['mechanism'],
+    baseRubric: c.baseRubric as VatCodeDef['baseRubric'],
+    vatRubric: c.vatRubric as VatCodeDef['vatRubric'],
+    deductionRubric: c.deductionRubric as VatCodeDef['deductionRubric'],
+    periodBasis: c.periodBasis as VatCodeDef['periodBasis'],
+    requiresCustomerVatId: c.requiresCustomerVatId,
+    invoiceNote: c.invoiceNote,
+  };
+}
+
+async function loadVatCodes(tx: Tx, administrationId: string): Promise<VatRow[]> {
+  return tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId));
+}
+
+async function loadContact(tx: Tx, administrationId: string, id: string) {
+  const [c] = await tx.select().from(contacts).where(and(eq(contacts.administrationId, administrationId), eq(contacts.id, id)));
+  if (!c) throw new ServiceError('validation', 'Het contact bestaat niet in deze administratie.');
+  return c;
+}
+
+/** Fills in product, VAT code and revenue account defaults and computes the line totals. */
+async function resolveLines(tx: Tx, administrationId: string, contact: typeof contacts.$inferSelect, inputs: z.output<typeof invoiceLineInput>[]) {
+  if (inputs.length === 0) return [];
+  const codes = await loadVatCodes(tx, administrationId);
+  const accounts = await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.administrationId, administrationId)).orderBy(asc(ledgerAccounts.code));
+  const productIds = [...new Set(inputs.flatMap((l) => (l.productId ? [l.productId] : [])))];
+  const prods = productIds.length ? await tx.select().from(products).where(and(eq(products.administrationId, administrationId), inArray(products.id, productIds))) : [];
+  return inputs.map((l, i) => {
+    const product = l.productId ? prods.find((p) => p.id === l.productId) : undefined;
+    if (l.productId && !product) throw new ServiceError('validation', `Regel ${i + 1}: het product bestaat niet in deze administratie.`);
+    const explicitAccount = l.revenueAccountId ?? product?.revenueAccountId;
+    const vatCodeId =
+      l.vatCodeId ?? product?.vatCodeId ?? contact.defaultSalesVatCodeId ?? accounts.find((a) => a.id === explicitAccount)?.defaultVatCodeId ?? codes.find((c) => c.code === 'V21')?.id;
+    const code = codes.find((c) => c.id === vatCodeId);
+    if (!code) throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code.`);
+    if (code.direction !== 'sales') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor verkoop.`);
+    const revenue = accounts.filter((a) => a.type === 'revenue' && !a.archivedAt);
+    const revenueAccountId = explicitAccount ?? revenue.find((a) => a.defaultVatCodeId === code.id)?.id ?? revenue[0]?.id;
+    const account = accounts.find((a) => a.id === revenueAccountId);
+    if (!account) throw new ServiceError('validation', `Regel ${i + 1}: de omzetrekening bestaat niet in deze administratie.`);
+    if (account.type !== 'revenue') throw new ServiceError('validation', `Regel ${i + 1}: kies een omzetrekening.`);
+    const unitPriceCents = l.unitPriceCents ?? product?.unitPriceCents;
+    if (unitPriceCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul een prijs in.`);
+    return {
+      position: i + 1,
+      productId: product?.id ?? null,
+      description: l.description ?? product?.name ?? '',
+      quantityMilli: l.quantityMilli,
+      unitPriceCents,
+      lineTotalCents: lineTotalCents(l.quantityMilli, unitPriceCents),
+      vatCodeId: code.id,
+      vatRateBps: code.rateBps,
+      revenueAccountId: account.id,
+      vatCode: code,
+    };
+  });
+}
+
+function totalsOf(lines: { quantityMilli: number; unitPriceCents: number; vatCode: VatRow }[]) {
+  const defs = vatCodeMap(lines.map((l) => toDef(l.vatCode)));
+  return invoiceTotals(lines.map((l) => ({ quantityMilli: l.quantityMilli, unitPriceCents: l.unitPriceCents, vatCode: l.vatCode.code })), defs);
+}
+
+async function writeLines(tx: Tx, administrationId: string, invoiceId: string, lines: Awaited<ReturnType<typeof resolveLines>>) {
+  await tx.delete(salesInvoiceLines).where(and(eq(salesInvoiceLines.administrationId, administrationId), eq(salesInvoiceLines.invoiceId, invoiceId)));
+  if (lines.length) {
+    await tx.insert(salesInvoiceLines).values(lines.map(({ vatCode: _code, ...l }) => ({ ...l, administrationId, invoiceId })));
+  }
+  const t = lines.length ? totalsOf(lines) : { subtotalCents: 0, vatCents: 0, totalCents: 0 };
+  return { subtotalCents: t.subtotalCents, vatCents: t.vatCents, totalCents: t.totalCents };
+}
+
+/** Debtors balance per document. */
+async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
+  if (ids.length === 0) return new Map();
+  const rows = await tx
+    .select({ id: journalLines.salesInvoiceId, open: sql<number>`coalesce(sum(${journalLines.amountCents}), 0)::bigint` })
+    .from(journalLines)
+    .innerJoin(ledgerAccounts, and(eq(ledgerAccounts.administrationId, journalLines.administrationId), eq(ledgerAccounts.id, journalLines.ledgerAccountId)))
+    .where(and(eq(journalLines.administrationId, administrationId), inArray(journalLines.salesInvoiceId, ids), eq(ledgerAccounts.systemRole, 'debtors')))
+    .groupBy(journalLines.salesInvoiceId);
+  return new Map(rows.map((r) => [r.id ?? '', Number(r.open)]));
+}
+
+const summaryColumns = {
+  id: salesInvoices.id,
+  kind: salesInvoices.kind,
+  status: salesInvoices.status,
+  number: salesInvoices.number,
+  contactId: salesInvoices.contactId,
+  contactName: contacts.companyName,
+  creditedInvoiceId: salesInvoices.creditedInvoiceId,
+  invoiceDate: salesInvoices.invoiceDate,
+  deliveryDate: salesInvoices.deliveryDate,
+  dueDate: salesInvoices.dueDate,
+  reference: salesInvoices.reference,
+  subtotalCents: salesInvoices.subtotalCents,
+  vatCents: salesInvoices.vatCents,
+  totalCents: salesInvoices.totalCents,
+  finalizedAt: salesInvoices.finalizedAt,
+  buyerSnapshot: salesInvoices.buyerSnapshot,
+  isImported: salesInvoices.isImported,
+};
+
+type SummaryRow = {
+  [K in keyof typeof summaryColumns]: unknown;
+} & { id: string; status: string; kind: string; finalizedAt: Date | null; buyerSnapshot: unknown; contactName: string };
+
+function toSummary(r: SummaryRow, open: Map<string, number>): SalesInvoiceSummary {
+  const final = r.status === 'final';
+  const openCents = final ? (open.get(r.id) ?? 0) : null;
+  const { buyerSnapshot, finalizedAt, ...rest } = r;
+  return salesInvoiceSummarySchema.parse({
+    ...rest,
+    // A final document shows the customer name as it was on the invoice.
+    contactName: final ? ((buyerSnapshot as BuyerSnapshot | null)?.companyName ?? r.contactName) : r.contactName,
+    subtotalCents: rest.subtotalCents ?? 0,
+    vatCents: rest.vatCents ?? 0,
+    totalCents: rest.totalCents ?? 0,
+    openCents,
+    paid: final && r.kind === 'invoice' && openCents === 0,
+    finalizedAt: finalizedAt ? finalizedAt.toISOString() : null,
+  });
+}
+
+async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> {
+  const [row] = await tx
+    .select({ ...summaryColumns, notes: salesInvoices.notes, version: versionColumn })
+    .from(salesInvoices)
+    .innerJoin(contacts, and(eq(contacts.administrationId, salesInvoices.administrationId), eq(contacts.id, salesInvoices.contactId)))
+    .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));
+  if (!row) throw notFound('Factuur');
+  const lines = await tx
+    .select({
+      id: salesInvoiceLines.id,
+      position: salesInvoiceLines.position,
+      productId: salesInvoiceLines.productId,
+      description: salesInvoiceLines.description,
+      quantityMilli: salesInvoiceLines.quantityMilli,
+      unitPriceCents: salesInvoiceLines.unitPriceCents,
+      lineTotalCents: salesInvoiceLines.lineTotalCents,
+      vatCodeId: salesInvoiceLines.vatCodeId,
+      vatCode: vatCodes.code,
+      vatRateBps: salesInvoiceLines.vatRateBps,
+      revenueAccountId: salesInvoiceLines.revenueAccountId,
+    })
+    .from(salesInvoiceLines)
+    .innerJoin(vatCodes, and(eq(vatCodes.administrationId, salesInvoiceLines.administrationId), eq(vatCodes.id, salesInvoiceLines.vatCodeId)))
+    .where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.invoiceId, id)))
+    .orderBy(asc(salesInvoiceLines.position));
+  const [entry] = await tx
+    .select({ id: journalEntries.id })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.salesInvoiceId, id), sql`${journalEntries.reversesEntryId} is null`));
+  const [pdf] = await tx
+    .select({ id: documents.id })
+    .from(documents)
+    .where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.salesInvoiceId, id), eq(documents.kind, 'sales_pdf')));
+  let creditedInvoiceNumber: string | null = null;
+  if (row.creditedInvoiceId) {
+    const [orig] = await tx.select({ number: salesInvoices.number }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, row.creditedInvoiceId)));
+    creditedInvoiceNumber = orig?.number ?? null;
+  }
+  const open = await openAmounts(tx, ctx.administrationId, [id]);
+  const { notes, version, ...summary } = row;
+  return salesInvoiceSchema.parse({
+    ...toSummary(summary as SummaryRow, open),
+    notes,
+    version,
+    creditedInvoiceNumber,
+    journalEntryId: entry?.id ?? null,
+    pdfDocumentId: pdf?.id ?? null,
+    lines,
+  });
+}
+
+/** updated_at in full precision; the trigger on sales_invoices sets it on every write. */
+const versionColumn = sql<string>`extract(epoch from ${salesInvoices.updatedAt})::text`;
+
+/** Locks a draft for a change. With `expectedVersion` it refuses when the draft changed since that version was read. */
+async function lockDraft(tx: Tx, ctx: Ctx, id: string, expectedVersion?: string) {
+  const [row] = await tx
+    .select({ ...getTableColumns(salesInvoices), version: versionColumn })
+    .from(salesInvoices)
+    .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)))
+    .for('update');
+  if (!row) throw notFound('Factuur');
+  if (row.status !== 'draft') throw new ServiceError('validation', 'Een definitieve factuur kan niet meer worden gewijzigd. Maak een creditfactuur.');
+  if (expectedVersion !== undefined && row.version !== expectedVersion) {
+    throw new ServiceError('conflict', 'Dit concept is intussen ergens anders gewijzigd. Je wijzigingen zijn niet opgeslagen. Laad de nieuwste versie en voer ze opnieuw in.');
+  }
+  return row;
+}
+
+// ===== Read =====
+
+export const listSalesInvoicesInput = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: z.uuid().optional(),
+    status: z.enum(['draft', 'final']).optional(),
+    kind: z.enum(['invoice', 'credit_note']).optional(),
+    contactId: z.uuid().optional(),
+  })
+  .strict();
+
+/** Newest first; `cursor` is the id of the last item of the previous page. */
+export async function listSalesInvoices(ctx: Ctx, input: z.input<typeof listSalesInvoicesInput> = {}): Promise<{ items: SalesInvoiceSummary[]; nextCursor: string | null }> {
+  const q = parseInput(listSalesInvoicesInput, input);
+  return read(ctx, async (tx) => {
+    const rows = await tx
+      .select(summaryColumns)
+      .from(salesInvoices)
+      .innerJoin(contacts, and(eq(contacts.administrationId, salesInvoices.administrationId), eq(contacts.id, salesInvoices.contactId)))
+      .where(
+        and(
+          eq(salesInvoices.administrationId, ctx.administrationId),
+          q.cursor ? lt(salesInvoices.id, q.cursor) : undefined,
+          q.status ? eq(salesInvoices.status, q.status) : undefined,
+          q.kind ? eq(salesInvoices.kind, q.kind) : undefined,
+          q.contactId ? eq(salesInvoices.contactId, q.contactId) : undefined,
+        ),
+      )
+      .orderBy(desc(salesInvoices.id))
+      .limit(q.limit + 1);
+    const page = rows.slice(0, q.limit);
+    const open = await openAmounts(tx, ctx.administrationId, page.filter((r) => r.status === 'final').map((r) => r.id));
+    const items = page.map((r) => toSummary(r as SummaryRow, open));
+    return { items, nextCursor: rows.length > q.limit ? (items.at(-1)?.id ?? null) : null };
+  });
+}
+
+export async function getSalesInvoice(ctx: Ctx, id: string): Promise<SalesInvoice> {
+  const iid = parseInput(z.uuid(), id);
+  return read(ctx, (tx) => loadInvoice(tx, ctx, iid));
+}
+
+// ===== Drafts =====
+
+export async function createSalesInvoiceDraft(ctx: Ctx, input: z.input<typeof createSalesInvoiceDraftInput>): Promise<SalesInvoice> {
+  const { idempotencyKey: key, ...data } = parseInput(createSalesInvoiceDraftInput, input);
+  return mutate(ctx, { action: 'sales_invoice.create_draft', entityType: 'sales_invoice', input: data, idempotencyKey: key }, async (tx) => {
+    const contact = await loadContact(tx, ctx.administrationId, data.contactId);
+    if (contact.archivedAt) throw new ServiceError('validation', 'Dit contact is gearchiveerd.');
+    const lines = await resolveLines(tx, ctx.administrationId, contact, data.lines);
+    const [row] = await tx
+      .insert(salesInvoices)
+      .values({
+        administrationId: ctx.administrationId,
+        kind: 'invoice',
+        contactId: contact.id,
+        invoiceDate: data.invoiceDate ?? today(),
+        deliveryDate: data.deliveryDate ?? null,
+        reference: data.reference ?? null,
+        notes: data.notes ?? null,
+      })
+      .returning({ id: salesInvoices.id });
+    if (!row) throw new Error('insert returned nothing');
+    const totals = await writeLines(tx, ctx.administrationId, row.id, lines);
+    await tx.update(salesInvoices).set(totals).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, row.id)));
+    return { result: await loadInvoice(tx, ctx, row.id), entityId: row.id, summary: { lines: lines.length, totalCents: totals.totalCents } };
+  });
+}
+
+export async function updateSalesInvoiceDraft(ctx: Ctx, input: z.input<typeof updateSalesInvoiceDraftInput>): Promise<SalesInvoice> {
+  const { idempotencyKey: key, id, lines: lineInputs, expectedVersion, ...data } = parseInput(updateSalesInvoiceDraftInput, input);
+  return mutate(ctx, { action: 'sales_invoice.update_draft', entityType: 'sales_invoice', input: { id, lines: lineInputs, expectedVersion, ...data }, idempotencyKey: key }, async (tx) => {
+    const current = await lockDraft(tx, ctx, id, expectedVersion);
+    if (data.contactId && current.kind === 'credit_note' && data.contactId !== current.contactId) {
+      throw new ServiceError('validation', 'De klant van een creditfactuur is die van de oorspronkelijke factuur.');
+    }
+    const contact = await loadContact(tx, ctx.administrationId, data.contactId ?? current.contactId);
+    const set: Partial<typeof salesInvoices.$inferInsert> = {};
+    if (data.contactId !== undefined) set.contactId = data.contactId;
+    if (data.invoiceDate !== undefined) set.invoiceDate = data.invoiceDate;
+    if (data.deliveryDate !== undefined) set.deliveryDate = data.deliveryDate;
+    if (data.reference !== undefined) set.reference = data.reference;
+    if (data.notes !== undefined) set.notes = data.notes;
+    if (lineInputs) Object.assign(set, await writeLines(tx, ctx.administrationId, id, await resolveLines(tx, ctx.administrationId, contact, lineInputs)));
+    if (Object.keys(set).length) await tx.update(salesInvoices).set(set).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));
+    return { result: await loadInvoice(tx, ctx, id), entityId: id, summary: { fields: Object.keys(set) } };
+  });
+}
+
+/** Deletes a draft (UI only; never via MCP). */
+export async function deleteSalesInvoiceDraft(ctx: Ctx, input: { id: string }): Promise<{ id: string }> {
+  const { id } = parseInput(z.object({ id: z.uuid() }).strict(), input);
+  return mutate(ctx, { action: 'sales_invoice.delete_draft', entityType: 'sales_invoice', input: { id } }, async (tx) => {
+    await lockDraft(tx, ctx, id);
+    await tx.delete(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));
+    return { result: { id }, entityId: id };
+  });
+}
+
+export const createCreditNoteDraftInput = z
+  .object({
+    invoiceId: z.uuid(),
+    invoiceDate: z.iso.date().optional(),
+    idempotencyKey,
+  })
+  .strict();
+
+/** A draft credit note with the lines of a final invoice (B15). Edit the lines for a partial credit. */
+export async function createCreditNoteDraft(ctx: Ctx, input: z.input<typeof createCreditNoteDraftInput>): Promise<SalesInvoice> {
+  const { idempotencyKey: key, ...data } = parseInput(createCreditNoteDraftInput, input);
+  return mutate(ctx, { action: 'sales_invoice.create_credit_note_draft', entityType: 'sales_invoice', input: data, idempotencyKey: key }, async (tx) => {
+    const [orig] = await tx.select().from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, data.invoiceId)));
+    if (!orig) throw notFound('Factuur');
+    if (orig.status !== 'final' || orig.kind !== 'invoice') throw new ServiceError('validation', 'Alleen een definitieve factuur kan worden gecrediteerd.');
+    const origLines = await tx.select().from(salesInvoiceLines).where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.invoiceId, orig.id))).orderBy(asc(salesInvoiceLines.position));
+    const contact = await loadContact(tx, ctx.administrationId, orig.contactId);
+    const lines = await resolveLines(
+      tx,
+      ctx.administrationId,
+      contact,
+      origLines.map((l) => ({ productId: l.productId, description: l.description, quantityMilli: l.quantityMilli, unitPriceCents: l.unitPriceCents, vatCodeId: l.vatCodeId, revenueAccountId: l.revenueAccountId })),
+    );
+    const [row] = await tx
+      .insert(salesInvoices)
+      .values({
+        administrationId: ctx.administrationId,
+        kind: 'credit_note',
+        contactId: orig.contactId,
+        creditedInvoiceId: orig.id,
+        invoiceDate: data.invoiceDate ?? today(),
+        deliveryDate: orig.deliveryDate,
+        reference: orig.reference,
+      })
+      .returning({ id: salesInvoices.id });
+    if (!row) throw new Error('insert returned nothing');
+    const totals = await writeLines(tx, ctx.administrationId, row.id, lines);
+    await tx.update(salesInvoices).set(totals).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, row.id)));
+    return { result: await loadInvoice(tx, ctx, row.id), entityId: row.id, summary: { credits: orig.number, totalCents: totals.totalCents } };
+  });
+}
+
+// ===== Finalize (UI only, never via MCP) =====
+
+export class FinalizationRefused extends ServiceError {}
+
+/**
+ * Gives the draft its number, freezes the seller and buyer data and books the journal entry, all
+ * in one transaction. A failure (closed period, missing data) rolls back the number too: no gaps.
+ */
+export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expectedVersion?: string }): Promise<SalesInvoice> {
+  const { id, expectedVersion } = parseInput(z.object({ id: z.uuid(), expectedVersion: z.string().max(50).optional() }).strict(), input);
+  return mutate(ctx, { action: 'sales_invoice.finalize', entityType: 'sales_invoice', input: { id } }, async (tx) => {
+    // Same lock order as every booking: the shared period guard before any row lock.
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
+    const inv = await lockDraft(tx, ctx, id, expectedVersion);
+    const [adm] = await tx.select().from(administrations).where(eq(administrations.id, ctx.administrationId));
+    if (!adm) throw notFound('Administratie');
+    const contact = await loadContact(tx, ctx.administrationId, inv.contactId);
+    const lineRows = await tx.select().from(salesInvoiceLines).where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.invoiceId, id))).orderBy(asc(salesInvoiceLines.position));
+    const codeRows = await loadVatCodes(tx, ctx.administrationId);
+    const codeById = new Map(codeRows.map((c) => [c.id, c]));
+    const defs = vatCodeMap(codeRows.map(toDef));
+    const accounts = await tx.select({ id: ledgerAccounts.id, systemRole: ledgerAccounts.systemRole }).from(ledgerAccounts).where(eq(ledgerAccounts.administrationId, ctx.administrationId));
+    const debtors = accounts.find((a) => a.systemRole === 'debtors')?.id;
+    const vatPayable = accounts.find((a) => a.systemRole === 'vat_payable')?.id;
+    if (!debtors || !vatPayable) throw new ServiceError('validation', 'De rekeningen Debiteuren en Te betalen btw ontbreken.');
+
+    // Lines get the current rate of their code; the totals are recomputed.
+    const coreLines: InvoiceLineInput[] = lineRows.map((l) => ({
+      description: l.description,
+      quantityMilli: l.quantityMilli,
+      unitPriceCents: l.unitPriceCents,
+      vatCode: codeById.get(l.vatCodeId)?.code ?? '?',
+      revenueAccountId: l.revenueAccountId,
+    }));
+    for (const l of lineRows) {
+      const rate = codeById.get(l.vatCodeId)?.rateBps;
+      if (rate !== undefined && rate !== l.vatRateBps) await tx.update(salesInvoiceLines).set({ vatRateBps: rate }).where(eq(salesInvoiceLines.id, l.id));
+    }
+
+    let credited: Parameters<typeof validateFinalization>[0]['credited'] = null;
+    let originalOpenCents = 0;
+    let creditedRef: VatSnapshot['credited'] = null;
+    if (inv.kind === 'credit_note' && inv.creditedInvoiceId) {
+      const [orig] = await tx.select().from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, inv.creditedInvoiceId))).for('update');
+      if (!orig) throw notFound('Oorspronkelijke factuur');
+      const [prev] = await tx
+        .select({ sum: sql<number>`coalesce(sum(${salesInvoices.totalCents}), 0)::bigint` })
+        .from(salesInvoices)
+        .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.creditedInvoiceId, orig.id), eq(salesInvoices.status, 'final')));
+      credited = {
+        kind: orig.kind as 'invoice',
+        status: orig.status as 'final',
+        sameContact: orig.contactId === inv.contactId,
+        totalCents: orig.totalCents ?? 0,
+        alreadyCreditedCents: Number(prev?.sum ?? 0),
+      };
+      originalOpenCents = (await openAmounts(tx, ctx.administrationId, [orig.id])).get(orig.id) ?? 0;
+      if (orig.number) creditedRef = { number: orig.number, invoiceDate: orig.invoiceDate };
+    }
+
+    const seller: SellerSnapshot = {
+      name: adm.legalName ?? adm.name,
+      addressLine1: adm.addressLine1,
+      addressLine2: adm.addressLine2,
+      postalCode: adm.postalCode,
+      city: adm.city,
+      countryCode: adm.countryCode,
+      kvkNumber: adm.kvkNumber,
+      vatId: adm.vatId,
+      iban: adm.iban,
+      email: adm.email,
+      phone: adm.phone,
+      invoiceFooter: adm.invoiceFooter,
+      logoDocumentId: adm.logoDocumentId,
+    };
+    const buyer: BuyerSnapshot = {
+      companyName: contact.companyName,
+      attention: contact.attention,
+      addressLine1: contact.addressLine1,
+      addressLine2: contact.addressLine2,
+      postalCode: contact.postalCode,
+      city: contact.city,
+      countryCode: contact.countryCode,
+      vatId: contact.vatId,
+      kvkNumber: contact.kvkNumber,
+    };
+    const errors = validateFinalization({
+      kind: inv.kind as 'invoice' | 'credit_note',
+      invoiceDate: inv.invoiceDate,
+      deliveryDate: inv.deliveryDate,
+      seller,
+      buyer: { ...buyer, name: buyer.companyName },
+      lines: coreLines,
+      codes: defs,
+      credited,
+    });
+    if (errors.length > 0) throw new FinalizationRefused('validation', errors.map((e) => e.message).join(' '), errors);
+
+    const totals = invoiceTotals(coreLines, defs);
+    const vatSnapshot: VatSnapshot = {
+      perCode: totals.perCode.map((t) => {
+        const d = defs.get(t.vatCode)!;
+        return { code: d.code, name: d.name, rateBps: d.rateBps, mechanism: d.mechanism, baseCents: t.baseCents, vatCents: t.chargedVatCents, note: d.invoiceNote };
+      }),
+      credited: creditedRef,
+    };
+    const format = adm.invoiceNumberFormat;
+    const value = await nextNumber(tx, ctx.administrationId, 'sales_invoice', invoiceSeriesKey(format, inv.invoiceDate));
+    const number = formatInvoiceNumber(format, inv.invoiceDate, value);
+    const dueDate = inv.kind === 'credit_note' ? inv.invoiceDate : addDays(inv.invoiceDate, contact.paymentTermDays ?? adm.defaultPaymentTermDays);
+
+    await tx
+      .update(salesInvoices)
+      .set({
+        status: 'final',
+        number,
+        dueDate,
+        subtotalCents: totals.subtotalCents,
+        vatCents: totals.vatCents,
+        totalCents: totals.totalCents,
+        sellerSnapshot: seller,
+        buyerSnapshot: buyer,
+        vatSnapshot,
+        finalizedAt: new Date(),
+        finalizedByUserId: ctx.userId,
+      })
+      .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));
+
+    const entryLines = buildSalesInvoiceEntry({ kind: inv.kind as 'invoice' | 'credit_note', lines: coreLines, codes: defs, accounts: { debtors, vatPayable }, originalOpenCents });
+    const codeIdByCode = new Map(codeRows.map((c) => [c.code, c.id]));
+    const label = inv.kind === 'credit_note' ? 'Creditfactuur' : 'Factuur';
+    const entry = await insertJournalEntry(tx, ctx.administrationId, {
+      date: inv.invoiceDate,
+      vatDate: invoiceVatDate({ kind: inv.kind as 'invoice' | 'credit_note', invoiceDate: inv.invoiceDate, deliveryDate: inv.deliveryDate, lines: coreLines, codes: defs }),
+      description: `${label} ${number} ${contact.companyName}`.slice(0, 500),
+      sourceType: 'sales_invoice',
+      salesInvoiceId: id,
+      createdByUserId: ctx.userId,
+      createdVia: ctx.source,
+      lines: entryLines.map((l) => ({
+        ledgerAccountId: l.accountId,
+        amountCents: l.amountCents,
+        vatCodeId: l.vatCode ? (codeIdByCode.get(l.vatCode) ?? null) : null,
+        vatRubric: l.vatRubric ?? null,
+        vatComponent: l.vatComponent ?? null,
+        contactId: l.accountId === debtors ? contact.id : null,
+        salesInvoiceId: l.openItem === 'self' ? id : l.openItem === 'original' ? inv.creditedInvoiceId : null,
+      })),
+    });
+    return { result: await loadInvoice(tx, ctx, id), entityId: id, summary: { number, totalCents: totals.totalCents, entryNo: entry.entryNo } };
+  });
+}
+
+// ===== Numbering settings =====
+
+export const invoiceNumberingSchema = z.object({
+  format: z.string(),
+  seriesKey: z.string(),
+  nextValue: z.number().int(),
+  nextNumber: z.string(),
+  /** The next value can only be set while no invoice in this series has been finalized here. */
+  editable: z.boolean(),
+});
+
+async function numbering(tx: Tx, ctx: Ctx, invoiceDate: string) {
+  const [adm] = await tx.select({ format: administrations.invoiceNumberFormat }).from(administrations).where(eq(administrations.id, ctx.administrationId));
+  if (!adm) throw notFound('Administratie');
+  const seriesKey = invoiceSeriesKey(adm.format, invoiceDate);
+  const [seq] = await tx
+    .select({ nextValue: numberSequences.nextValue })
+    .from(numberSequences)
+    .where(and(eq(numberSequences.administrationId, ctx.administrationId), eq(numberSequences.kind, 'sales_invoice'), eq(numberSequences.seriesKey, seriesKey)));
+  const [used] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(salesInvoices)
+    .where(
+      and(
+        eq(salesInvoices.administrationId, ctx.administrationId),
+        eq(salesInvoices.status, 'final'),
+        eq(salesInvoices.isImported, false),
+        seriesKey === 'all' ? undefined : sql`extract(year from ${salesInvoices.invoiceDate}) = ${Number(seriesKey)}`,
+      ),
+    );
+  const nextValue = seq?.nextValue ?? 1;
+  return { format: adm.format, seriesKey, nextValue, nextNumber: formatInvoiceNumber(adm.format, invoiceDate, nextValue), editable: (used?.n ?? 0) === 0 };
+}
+
+export async function getInvoiceNumbering(ctx: Ctx, input: { invoiceDate?: string } = {}): Promise<z.infer<typeof invoiceNumberingSchema>> {
+  const q = parseInput(z.object({ invoiceDate: z.iso.date().optional() }).strict(), input);
+  return read(ctx, (tx) => numbering(tx, ctx, q.invoiceDate ?? today()));
+}
+
+/**
+ * Sets the number format and, for the series of `invoiceDate`, the next number (for continuing the
+ * numbering of a previous system). The next number can only be set before the first invoice of the
+ * series is finalized here, so numbers stay consecutive (B13).
+ */
+export async function setInvoiceNumbering(ctx: Ctx, input: { format?: string; nextValue?: number; invoiceDate?: string }): Promise<z.infer<typeof invoiceNumberingSchema>> {
+  const data = parseInput(z.object({ format: z.string().max(40).optional(), nextValue: z.number().int().min(1).max(99_999_999).optional(), invoiceDate: z.iso.date().optional() }).strict(), input);
+  if (data.format !== undefined) {
+    const err = validateNumberFormat(data.format);
+    if (err) throw new ServiceError('validation', err);
+  }
+  const date = data.invoiceDate ?? today();
+  return mutate(ctx, { action: 'administration.invoice_numbering', entityType: 'administration', input: data }, async (tx) => {
+    if (data.format !== undefined) await tx.update(administrations).set({ invoiceNumberFormat: data.format }).where(eq(administrations.id, ctx.administrationId));
+    if (data.nextValue !== undefined) {
+      const current = await numbering(tx, ctx, date);
+      if (!current.editable && data.nextValue !== current.nextValue) {
+        throw new ServiceError('validation', 'In deze reeks zijn al facturen definitief gemaakt; het volgende nummer ligt vast.');
+      }
+      await tx
+        .insert(numberSequences)
+        .values({ administrationId: ctx.administrationId, kind: 'sales_invoice', seriesKey: current.seriesKey, nextValue: data.nextValue })
+        .onConflictDoUpdate({ target: [numberSequences.administrationId, numberSequences.kind, numberSequences.seriesKey], set: { nextValue: data.nextValue } });
+    }
+    const result = await numbering(tx, ctx, date);
+    return { result, entityId: ctx.administrationId, summary: { format: result.format, seriesKey: result.seriesKey, nextValue: result.nextValue } };
+  });
+}
+
+// ===== PDF =====
+
+async function logoDataUri(ctx: Ctx, tx: Tx, logoDocumentId: string | null): Promise<string | null> {
+  if (!logoDocumentId) return null;
+  const [doc] = await tx.select({ key: documents.storageKey, mime: documents.mimeType }).from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.id, logoDocumentId)));
+  if (!doc) return null;
+  const bytes = await getStorage().get(doc.key);
+  return `data:${doc.mime};base64,${Buffer.from(bytes).toString('base64')}`;
+}
+
+/** The view of an invoice: from the snapshot when final, from the current data when draft. */
+async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
+  const [inv] = await tx.select().from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));
+  if (!inv) throw notFound('Factuur');
+  const lineRows = await tx
+    .select({ l: salesInvoiceLines, code: vatCodes, unit: products.unit })
+    .from(salesInvoiceLines)
+    .innerJoin(vatCodes, and(eq(vatCodes.administrationId, salesInvoiceLines.administrationId), eq(vatCodes.id, salesInvoiceLines.vatCodeId)))
+    .leftJoin(products, and(eq(products.administrationId, salesInvoiceLines.administrationId), eq(products.id, salesInvoiceLines.productId)))
+    .where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.invoiceId, id)))
+    .orderBy(asc(salesInvoiceLines.position));
+  const lines = lineRows.map(({ l, code, unit }) => ({
+    description: l.description,
+    quantityMilli: l.quantityMilli,
+    unit,
+    unitPriceCents: l.unitPriceCents,
+    lineTotalCents: l.lineTotalCents,
+    vatRateBps: l.vatRateBps,
+    vatCode: code.code,
+  }));
+  let seller: SellerSnapshot;
+  let buyer: BuyerSnapshot;
+  let vat: VatSnapshot;
+  if (inv.status === 'final') {
+    seller = inv.sellerSnapshot as SellerSnapshot;
+    buyer = inv.buyerSnapshot as BuyerSnapshot;
+    vat = inv.vatSnapshot as VatSnapshot;
+  } else {
+    const [adm] = await tx.select().from(administrations).where(eq(administrations.id, ctx.administrationId));
+    const contact = await loadContact(tx, ctx.administrationId, inv.contactId);
+    if (!adm) throw notFound('Administratie');
+    seller = { name: adm.legalName ?? adm.name, addressLine1: adm.addressLine1, addressLine2: adm.addressLine2, postalCode: adm.postalCode, city: adm.city, countryCode: adm.countryCode, kvkNumber: adm.kvkNumber, vatId: adm.vatId, iban: adm.iban, email: adm.email, phone: adm.phone, invoiceFooter: adm.invoiceFooter, logoDocumentId: adm.logoDocumentId };
+    buyer = { companyName: contact.companyName, attention: contact.attention, addressLine1: contact.addressLine1, addressLine2: contact.addressLine2, postalCode: contact.postalCode, city: contact.city, countryCode: contact.countryCode, vatId: contact.vatId, kvkNumber: contact.kvkNumber };
+    const codes = vatCodeMap(lineRows.map((r) => toDef(r.code)));
+    const totals = invoiceTotals(lines, codes);
+    let credited: VatSnapshot['credited'] = null;
+    if (inv.creditedInvoiceId) {
+      const [orig] = await tx.select({ number: salesInvoices.number, invoiceDate: salesInvoices.invoiceDate }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, inv.creditedInvoiceId)));
+      if (orig?.number) credited = { number: orig.number, invoiceDate: orig.invoiceDate };
+    }
+    vat = {
+      perCode: totals.perCode.map((t) => {
+        const d = codes.get(t.vatCode)!;
+        return { code: d.code, name: d.name, rateBps: d.rateBps, mechanism: d.mechanism, baseCents: t.baseCents, vatCents: t.chargedVatCents, note: d.invoiceNote };
+      }),
+      credited,
+    };
+  }
+  return {
+    kind: inv.kind as InvoiceView['kind'],
+    status: inv.status as InvoiceView['status'],
+    number: inv.number,
+    invoiceDate: inv.invoiceDate,
+    deliveryDate: inv.deliveryDate,
+    dueDate: inv.dueDate,
+    reference: inv.reference,
+    notes: inv.notes,
+    seller,
+    buyer,
+    lines,
+    vat,
+    subtotalCents: inv.subtotalCents ?? 0,
+    vatCents: inv.vatCents ?? 0,
+    totalCents: inv.totalCents ?? 0,
+    logoDataUri: await logoDataUri(ctx, tx, seller.logoDocumentId),
+  };
+}
+
+export function invoicePdfFilename(v: { kind: string; number: string | null }): string {
+  return `${v.kind === 'credit_note' ? 'creditfactuur' : 'factuur'}-${(v.number ?? 'concept').replace(/[^A-Za-z0-9._-]/g, '_')}.pdf`;
+}
+
+/**
+ * The PDF of an invoice. A final invoice is rendered once from its snapshot and stored as a document;
+ * later calls return the stored file. A draft is rendered as a preview and not stored.
+ */
+export async function getSalesInvoicePdf(ctx: Ctx, id: string): Promise<{ filename: string; bytes: Uint8Array; documentId: string | null }> {
+  const iid = parseInput(z.uuid(), id);
+  const found = await read(ctx, async (tx) => {
+    const [doc] = await tx
+      .select({ id: documents.id, key: documents.storageKey })
+      .from(documents)
+      .where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.salesInvoiceId, iid), eq(documents.kind, 'sales_pdf')));
+    const view = doc ? null : await invoiceView(tx, ctx, iid);
+    const [inv] = await tx.select({ kind: salesInvoices.kind, number: salesInvoices.number }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, iid)));
+    if (!inv) throw notFound('Factuur');
+    return { doc, view, inv };
+  });
+  const filename = invoicePdfFilename(found.inv);
+  if (found.doc) return { filename, bytes: await getStorage().get(found.doc.key), documentId: found.doc.id };
+  const view = found.view!;
+  const bytes = await renderPdf(renderInvoiceHtml(view));
+  if (view.status === 'draft') return { filename, bytes, documentId: null };
+  try {
+    const doc = await mutate(ctx, { action: 'sales_invoice.store_pdf', entityType: 'document', input: { id: iid } }, async (tx) => {
+      const d = await storeDocument(tx, ctx, { kind: 'sales_pdf', filename, mimeType: 'application/pdf', bytes, salesInvoiceId: iid });
+      return { result: d, entityId: d.id, summary: { salesInvoiceId: iid } };
+    });
+    return { filename, bytes, documentId: doc.id };
+  } catch (e) {
+    // A concurrent request stored it first: return that one.
+    if (e instanceof ServiceError && e.code === 'conflict') return getSalesInvoicePdf(ctx, iid);
+    throw e;
+  }
+}

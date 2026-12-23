@@ -1,0 +1,7 @@
+{
+  "_toelichting": "Met de hand, saldi per 31-03-2026 (debet positief). Debiteuren = 121000 + 21800 + 5000 + 30000 + 40000 + 6000 + 7000 - 12100 + 1513 + (750 + 158 + 1150 + 104 = 2162) = 222375. Crediteuren = 6050 + 2180 + 1500 + 10000 + 8000 + 4000 + 2500 - 1000 = 33230. Te betalen btw = 5a = 26160. Te vorderen btw = 5b = 6165. Activa 228540 = passiva 59390 + resultaat 169150.",
+  "balances": { "1100": 222375, "1400": 6165, "1500": -26160, "1600": -33230 },
+  "assetsCents": 228540,
+  "liabilitiesCents": 59390,
+  "resultCents": 169150
+}

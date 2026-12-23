@@ -1,0 +1,71 @@
+/**
+ * Every MCP tool with its phase and access (PLAN.md 8). The MCP tests compare tools/list with this
+ * manifest exactly and check it against the table in PLAN.md 8. A new tool gets its line here in the
+ * same change that registers it. Write tools need the `write` scope and an idempotency key.
+ */
+export type ToolAccess = 'read' | 'write';
+
+export const TOOL_MANIFEST = {
+  // Phase 2
+  get_administration: { phase: 2, access: 'read' },
+  list_ledger_accounts: { phase: 2, access: 'read' },
+  list_vat_codes: { phase: 2, access: 'read' },
+  // Phase 3
+  list_contacts: { phase: 3, access: 'read' },
+  get_contact: { phase: 3, access: 'read' },
+  list_products: { phase: 3, access: 'read' },
+  list_sales_invoices: { phase: 3, access: 'read' },
+  get_sales_invoice: { phase: 3, access: 'read' },
+  get_document: { phase: 3, access: 'read' },
+  create_contact: { phase: 3, access: 'write' },
+  update_contact: { phase: 3, access: 'write' },
+  create_product: { phase: 3, access: 'write' },
+  update_product: { phase: 3, access: 'write' },
+  create_sales_invoice_draft: { phase: 3, access: 'write' },
+  update_sales_invoice_draft: { phase: 3, access: 'write' },
+  create_credit_note_draft: { phase: 3, access: 'write' },
+  // Phase 4
+  list_purchase_documents: { phase: 4, access: 'read' },
+  get_purchase_document: { phase: 4, access: 'read' },
+  request_document_upload: { phase: 4, access: 'write' },
+  upload_purchase_document: { phase: 4, access: 'write' },
+  update_purchase_document_draft: { phase: 4, access: 'write' },
+  book_purchase_document: { phase: 4, access: 'write' },
+  register_private_payment: { phase: 4, access: 'write' },
+  reverse_purchase_document: { phase: 4, access: 'write' },
+  // Phase 5
+  list_bank_accounts: { phase: 5, access: 'read' },
+  list_bank_transactions: { phase: 5, access: 'read' },
+  get_bank_transaction: { phase: 5, access: 'read' },
+  list_booking_rules: { phase: 5, access: 'read' },
+  import_bank_file: { phase: 5, access: 'write' },
+  book_bank_transaction: { phase: 5, access: 'write' },
+  reverse_bank_booking: { phase: 5, access: 'write' },
+  create_booking_rule: { phase: 5, access: 'write' },
+  update_booking_rule: { phase: 5, access: 'write' },
+  confirm_booking_proposals: { phase: 5, access: 'write' },
+  // Phase 6
+  get_vat_report: { phase: 6, access: 'read' },
+  get_profit_and_loss: { phase: 6, access: 'read' },
+  get_balance_sheet: { phase: 6, access: 'read' },
+  list_open_items: { phase: 6, access: 'read' },
+  get_ledger_account_statement: { phase: 6, access: 'read' },
+  list_journal_entries: { phase: 6, access: 'read' },
+  get_dashboard: { phase: 6, access: 'read' },
+  get_period_status: { phase: 6, access: 'read' },
+  get_trial_balance: { phase: 6, access: 'read' },
+  list_manual_entries: { phase: 6, access: 'read' },
+  get_manual_entry: { phase: 6, access: 'read' },
+  get_vat_quarter: { phase: 6, access: 'read' },
+  create_manual_entry_draft: { phase: 6, access: 'write' },
+  update_manual_entry_draft: { phase: 6, access: 'write' },
+  request_export: { phase: 6, access: 'write' },
+} as const satisfies Record<string, { phase: number; access: ToolAccess }>;
+
+export type ToolName = keyof typeof TOOL_MANIFEST;
+
+export const WRITE_TOOLS: ReadonlySet<string> = new Set(
+  Object.entries(TOOL_MANIFEST)
+    .filter(([, t]) => t.access === 'write')
+    .map(([name]) => name),
+);

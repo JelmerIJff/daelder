@@ -1,0 +1,19 @@
+# Real bank data and receipts never enter the image.
+fixtures
+tests
+.git
+.claude
+node_modules
+.next
+.next-e2e
+dist
+storage
+test-storage
+backups
+coverage
+playwright-report
+test-results
+.env
+.env.*
+*.tsbuildinfo
+.DS_Store

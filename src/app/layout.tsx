@@ -1,0 +1,27 @@
+import type { Metadata } from 'next';
+import { Geist } from 'next/font/google';
+import { ThemeProvider } from '@/components/theme-provider';
+import { Toaster } from '@/components/ui/sonner';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
+import './globals.css';
+
+const geist = Geist({ subsets: ['latin'], variable: '--font-sans' });
+
+// Every page is per user and per administration: never prerender at build time (no database there).
+export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = { title: { default: 'Frugalbird', template: '%s | Frugalbird' }, description: 'Boekhouding voor de eenmanszaak' };
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="nl" suppressHydrationWarning className={cn('font-sans', geist.variable)}>
+      <body className="min-h-svh bg-background text-foreground antialiased">
+        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+          <TooltipProvider>{children}</TooltipProvider>
+          <Toaster />
+        </ThemeProvider>
+      </body>
+    </html>
+  );
+}

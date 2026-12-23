@@ -1,0 +1,39 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { PageHeader } from '@/components/form-bits';
+import { Button } from '@/components/ui/button';
+import { requireSessionCtx } from '@/lib/session';
+import { getAdministration } from '@/services/administration';
+import { getInvoiceNumbering } from '@/services/sales-invoices';
+import { getLogoDocumentId } from '@/services/settings';
+import { CompanyForm } from './company-form';
+import { LogoForm } from './logo-form';
+import { NumberingForm } from './numbering-form';
+
+export const metadata: Metadata = { title: 'Instellingen' };
+
+export default async function InstellingenPage() {
+  const ctx = await requireSessionCtx();
+  const [administration, numbering, logoId] = await Promise.all([getAdministration(ctx), getInvoiceNumbering(ctx), getLogoDocumentId(ctx)]);
+  return (
+    <div className="flex max-w-3xl flex-col gap-8">
+      <PageHeader
+        title="Instellingen"
+        description="Bedrijfsgegevens, logo en factuurnummers."
+        actions={
+          <>
+            <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/grootboekschema" />}>
+              Grootboekschema
+            </Button>
+            <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/import" />}>
+              Boekhouding importeren
+            </Button>
+          </>
+        }
+      />
+      <CompanyForm administration={administration} />
+      <LogoForm hasLogo={logoId !== null} />
+      <NumberingForm numbering={numbering} />
+    </div>
+  );
+}

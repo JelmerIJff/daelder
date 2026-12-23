@@ -1,0 +1,153 @@
+import { createHash } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
+import { auditLog, idempotencyKeys } from '@/db/schema/public';
+import { NoMembershipError, withAdministration } from '@/db/tenant';
+import { type Tx } from '@/db/types';
+import { type Ctx, type ResolvedCtx, ServiceError } from './context';
+
+const TRIGGER_MESSAGES: [RegExp, string][] = [
+  // Phase 6 XAF import (0007_ledger_import.sql) and review fixes (0008); before the generic patterns.
+  [/holds imported ledger history|Imported entries cannot be reversed/, 'Geïmporteerde historie is alleen-lezen; corrigeer met een memoriaalboeking in een open periode.'],
+  [/only created by (that|their ledger) import|Ledger import .* has .* entries|imported (sales invoice|purchase document) of ledger import/, 'Geïmporteerde boekingen en stukken worden alleen door de import zelf gemaakt.'],
+  [/Ledger import of .* refused/, 'Importeren kan alleen in een administratie zonder boekingen tot en met het einde van het geïmporteerde jaar.'],
+  [/A ledger import needs a document|created_xact of a ledger import/, 'De import van de auditfile is onvolledig.'],
+  [/filing date of a VAT return is already set/, 'De indieningsdatum van deze aangifte staat al vast.'],
+  [/A VAT return cannot be changed|DELETE on vat_returns/, 'Een btw-aangifte kan niet worden gewijzigd; alleen de indieningsdatum kan eenmalig worden ingevuld.'],
+  [/vat_returns_filed_on_check/, 'De aangifte kan pas na afloop van het kwartaal zijn ingediend.'],
+  // Phase 6 (0006_closing.sql); before the generic patterns below.
+  [/Posted manual entry .* cannot be (changed|deleted)/, 'Een definitieve memoriaalboeking kan niet meer worden gewijzigd of verwijderd.'],
+  [/A manual entry starts as draft|Identity of a manual entry/, 'Een memoriaalboeking begint als concept.'],
+  [/manual entry .*(journal entry|does not match)/, 'De journaalpost past niet bij de memoriaalboeking.'],
+  [/can only be reversed by reopening/, 'Een afsluitboeking kan niet worden tegengeboekt; de periode is afgesloten.'],
+  [/can only be made in the transaction of its/, 'Een afsluitboeking of -slot kan alleen bij het afsluiten zelf worden gemaakt.'],
+  [/VAT return .*|VAT accounts are not 0/, 'De btw-afsluiting is niet volledig of past niet bij de aangifte.'],
+  [/year closing|Fiscal year closing/, 'De jaarafsluiting is niet volledig of brengt niet alle resultaat- en privérekeningen naar 0.'],
+  [/VAT period of .* is closed/, 'De btw-periode van deze boeking is afgesloten.'],
+  [/Period of .* is closed/, 'De periode van deze boeking is afgesloten.'],
+  [/not balanced|at least two lines/, 'De journaalpost is niet in balans.'],
+  [/does not belong to the VAT code/, 'De rubriek hoort niet bij de btw-code van de regel.'],
+  [/is in use: a new rate/, 'Deze btw-code is al gebruikt; maak voor een ander tarief of andere rubrieken een nieuwe code.'],
+  [/cannot change/, 'Type en systeemrol van deze rekening kunnen niet meer veranderen.'],
+  [/system role and cannot be deleted/, 'Een rekening met een systeemrol kan niet worden verwijderd.'],
+  [/period_locks_no_overlap/, 'Deze periode overlapt met een al afgesloten periode.'],
+  [/Final sales invoice .* cannot be (changed|deleted)|Lines of a final sales invoice/, 'Een definitieve factuur kan niet meer worden gewijzigd of verwijderd.'],
+  [/sales_invoices_administration_id_number_key/, 'Dit factuurnummer bestaat al.'],
+  [/only booked through its bank transactions|can only use the ledger account of its own bank account/, 'De grootboekrekening van een bankrekening wordt alleen via de banktransacties geboekt.'],
+  [/booked more than once|does not point to its current booking|does not match its amount on the bank account/, 'De boeking past niet bij de banktransactie.'],
+  [/An imported bank transaction cannot be changed/, 'Een geïmporteerde banktransactie kan niet worden gewijzigd.'],
+  [/ledger account of a bank account must be|IBAN and ledger account of a bank account/, 'De grootboekrekening of het IBAN van deze bankrekening kan zo niet worden ingesteld.'],
+];
+
+/** Maps Postgres constraint errors to service errors with a Dutch message; other errors pass through. */
+export function mapDbError(e: unknown): unknown {
+  const err = (e as { cause?: unknown })?.cause ?? e;
+  const code = (err as { code?: string })?.code;
+  const detail = (err as { message?: string })?.message ?? 'Databasefout';
+  if (code === '23503') {
+    const inUse = /still referenced|update or delete/.test(detail);
+    return new ServiceError('validation', inUse ? 'Dit item is nog in gebruik en kan niet worden verwijderd.' : 'Een verwijzing bestaat niet in deze administratie.', detail);
+  }
+  if (code === '40P01' || code === '40001') return new ServiceError('conflict', 'Er liep tegelijk een andere wijziging. Probeer het opnieuw.', detail);
+  if (code === '23505') return new ServiceError('conflict', 'Bestaat al.', detail);
+  if (code === '23514' || code === '23P01' || code === '23001' || code === '23502') {
+    const known = TRIGGER_MESSAGES.find(([re]) => re.test(detail));
+    return new ServiceError('validation', known?.[1] ?? 'Ongeldige waarde.', detail);
+  }
+  return e;
+}
+
+async function inTenant<T>(ctx: Ctx, fn: (tx: Tx, rctx: ResolvedCtx) => Promise<T>): Promise<T> {
+  try {
+    return await withAdministration(ctx, (tx, m) => fn(tx, { ...ctx, role: m.role }));
+  } catch (e) {
+    if (e instanceof NoMembershipError) throw new ServiceError('forbidden', e.message);
+    throw mapDbError(e);
+  }
+}
+
+/** A read-only use-case inside the tenant transaction. */
+export function read<T>(ctx: Ctx, fn: (tx: Tx, rctx: ResolvedCtx) => Promise<T>): Promise<T> {
+  return inTenant(ctx, fn);
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
+}
+
+export interface MutationResult<T> {
+  result: T;
+  entityId?: string | null;
+  summary?: Record<string, unknown>;
+}
+
+/**
+ * A mutating use-case: owner role required, idempotency key honoured, and an audit row written in
+ * the same transaction.
+ */
+export function mutate<T>(
+  ctx: Ctx,
+  opts: {
+    action: string;
+    entityType: string;
+    input: unknown;
+    idempotencyKey?: string;
+    /** Whether the stored result of an earlier call with this key still holds; false refuses the key. */
+    stillHolds?: (tx: Tx, result: T) => Promise<boolean>;
+  },
+  fn: (tx: Tx, rctx: ResolvedCtx) => Promise<MutationResult<T>>,
+): Promise<T> {
+  return inTenant(ctx, async (tx, rctx) => {
+    if (rctx.role !== 'owner') throw new ServiceError('forbidden', 'Alleen een eigenaar mag wijzigen.');
+    const requestHash = createHash('sha256').update(stableStringify(opts.input)).digest('hex');
+    if (opts.idempotencyKey) {
+      const [prev] = await tx
+        .select()
+        .from(idempotencyKeys)
+        .where(and(eq(idempotencyKeys.administrationId, ctx.administrationId), eq(idempotencyKeys.action, opts.action), eq(idempotencyKeys.key, opts.idempotencyKey)));
+      if (prev) {
+        if (prev.requestHash !== requestHash) {
+          throw new ServiceError('conflict', 'Deze idempotency key is al gebruikt met andere invoer.');
+        }
+        if (opts.stillHolds && !(await opts.stillHolds(tx, prev.response as T))) {
+          throw new ServiceError('conflict', 'Het resultaat van deze idempotency key geldt niet meer. Gebruik een nieuwe sleutel.');
+        }
+        return prev.response as T;
+      }
+    }
+    const out = await fn(tx, rctx);
+    await tx.insert(auditLog).values({
+      administrationId: ctx.administrationId,
+      actorUserId: ctx.userId,
+      source: ctx.source,
+      oauthClientId: ctx.clientId ?? null,
+      action: opts.action,
+      entityType: opts.entityType,
+      entityId: out.entityId ?? null,
+      idempotencyKey: opts.idempotencyKey ?? null,
+      summary: out.summary ?? {},
+      requestId: ctx.requestId,
+    });
+    if (opts.idempotencyKey) {
+      await tx.insert(idempotencyKeys).values({
+        administrationId: ctx.administrationId,
+        action: opts.action,
+        key: opts.idempotencyKey,
+        requestHash,
+        response: (out.result ?? null) as object,
+      });
+    }
+    return out.result;
+  });
+}
+
+/** Parses input with a Zod-like schema and turns failures into a validation error. */
+export function parseInput<T>(schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false; error: { issues: unknown } } }, input: unknown): T {
+  const r = schema.safeParse(input);
+  if (!r.success) throw new ServiceError('validation', 'Ongeldige invoer.', r.error.issues);
+  return r.data;
+}

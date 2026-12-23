@@ -1,0 +1,47 @@
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { type Page, expect } from '@playwright/test';
+import { config } from 'dotenv';
+import pg from 'pg';
+
+config({ quiet: true });
+
+/** Runs a query on the development database as the owner role (test setup only). */
+export async function ownerQuery<T extends pg.QueryResultRow>(text: string, values: unknown[] = []): Promise<T[]> {
+  const c = new pg.Client({ connectionString: process.env.DATABASE_OWNER_URL });
+  await c.connect();
+  try {
+    return (await c.query<T>(text, values)).rows;
+  } finally {
+    await c.end();
+  }
+}
+
+/** Creates a throwaway user with its own administration and returns the one-time registration path. */
+export function createUserWithAdministration(): { administration: string; email: string; registrationPath: string } {
+  const suffix = randomUUID().slice(0, 8);
+  const administration = `E2E ${suffix}`;
+  const email = `e2e-${suffix}@example.test`;
+  const out = execFileSync('pnpm', ['--silent', 'create-user', '--email', email, '--name', 'E2E', '--administration', administration], { encoding: 'utf8' });
+  const link = out.match(/https?:\/\/\S+\/registreren\?token=\S+/)?.[0];
+  if (!link) throw new Error(`no registration link in: ${out}`);
+  const url = new URL(link);
+  return { administration, email, registrationPath: url.pathname + url.search };
+}
+
+/** Adds Chromium's virtual WebAuthn authenticator to the page. */
+export async function addVirtualAuthenticator(page: Page): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+}
+
+export async function registerAndSignIn(page: Page, registrationPath: string, administration: string): Promise<void> {
+  await page.goto(registrationPath);
+  await page.getByRole('button', { name: /passkey/i }).click();
+  await expect(page).toHaveURL(/\/login/);
+  await page.getByRole('button', { name: /passkey|inloggen/i }).click();
+  await expect(page.getByTestId('administration-name')).toHaveText(administration, { timeout: 20_000 });
+}

@@ -1,0 +1,202 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { PageHeader } from '@/components/form-bits';
+import { Badge } from '@/components/ui/badge';
+import { requireSessionCtx } from '@/lib/session';
+import { type ClosingBlockers, getVatQuarter, listFiscalYearClosings } from '@/services/closing';
+import { type Reopening, getPeriodStatus } from '@/services/reports';
+import { FilterForm, Money, YearSelect, formatDateNl, parseYear, qs } from '../shared';
+import { CloseQuarterButton, CloseYearButton, SetFiledOnButton } from './close-buttons';
+import { ReportsNav } from '../reports-nav';
+
+export const metadata: Metadata = { title: 'Periodes' };
+
+function Blockers({ b, year, quarter }: { b: ClosingBlockers; year: number; quarter: number }) {
+  const items: React.ReactNode[] = [];
+  if (b.beforeBookkeepingStart) items.push(<li key="start">Dit kwartaal ligt voor de startdatum van de boekhouding.</li>);
+  if (b.notEnded) items.push(<li key="ended">Het kwartaal is nog niet voorbij.</li>);
+  if (b.previousQuarterOpen) {
+    items.push(
+      <li key="prev">
+        Sluit eerst kwartaal {b.previousQuarterOpen.quarter} {b.previousQuarterOpen.year} af.{' '}
+        <Link className="underline underline-offset-4" href={`/rapporten/periodes${qs({ jaar: b.previousQuarterOpen.year })}`}>
+          Naar dat kwartaal
+        </Link>
+      </li>,
+    );
+  }
+  if (b.unprocessedBankTransactions > 0) {
+    items.push(
+      <li key="bank">
+        {b.unprocessedBankTransactions} onverwerkte banktransactie{b.unprocessedBankTransactions === 1 ? '' : 's'} in dit kwartaal (ook van gearchiveerde rekeningen).{' '}
+        <Link className="underline underline-offset-4" href="/bank/verwerken">
+          Transacties verwerken
+        </Link>
+      </li>,
+    );
+  }
+  if (b.draftPurchaseDocuments > 0) {
+    items.push(
+      <li key="drafts">
+        {b.draftPurchaseDocuments} conceptbon{b.draftPurchaseDocuments === 1 ? '' : 'nen'} in dit kwartaal of zonder datum.{' '}
+        <Link className="underline underline-offset-4" href="/inkoop">
+          Naar inkoop
+        </Link>
+      </li>,
+    );
+  }
+  if (b.vatAccountsMismatch) {
+    items.push(
+      <li key="mismatch">
+        Op Te betalen of Te vorderen btw staan boekingen zonder btw-rubriek, waardoor de aangifte niet met het grootboek klopt. Corrigeer die eerst via een{' '}
+        <Link className="underline underline-offset-4" href={`/memoriaal`}>
+          memoriaalboeking
+        </Link>
+        {' '}(kwartaal {quarter} {year}).
+      </li>,
+    );
+  }
+  const notes: React.ReactNode[] = [];
+  if (b.draftSalesInvoices > 0) {
+    notes.push(
+      <li key="ds">
+        {b.draftSalesInvoices} concept-verkoopfactu{b.draftSalesInvoices === 1 ? 'ur' : 'ren'} met een datum in dit kwartaal. Die houden het afsluiten niet tegen; geef ze een datum in een open periode voor je ze definitief maakt.
+      </li>,
+    );
+  }
+  if (b.draftManualEntries > 0) {
+    notes.push(
+      <li key="dm">
+        {b.draftManualEntries} memoriaalconcept{b.draftManualEntries === 1 ? '' : 'en'} met een datum in dit kwartaal. Ook die houden het afsluiten niet tegen.
+      </li>,
+    );
+  }
+  if (items.length === 0 && notes.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2 text-sm" data-testid={`blockers-${quarter}`}>
+      {items.length > 0 && (
+        <div data-testid={`blocking-${quarter}`}>
+          <p className="font-medium">Nog niet af te sluiten:</p>
+          <ul className="mt-1 list-disc pl-5 text-muted-foreground">{items}</ul>
+        </div>
+      )}
+      {notes.length > 0 && (
+        <div data-testid={`notes-${quarter}`}>
+          <p className="font-medium">Ter info:</p>
+          <ul className="mt-1 list-disc pl-5 text-muted-foreground">{notes}</ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Earlier closings that were reopened; they stay visible after closing again. */
+function Reopenings({ items }: { items: Reopening[] }) {
+  if (items.length === 0) return null;
+  return (
+    <ul className="flex flex-col gap-1 text-sm text-muted-foreground" data-testid="reopenings">
+      {items.map((r) => (
+        <li key={r.reopenedAt}>
+          Heropend op {formatDateNl(r.reopenedAt.slice(0, 10))}
+          {r.reopenedBy ? ` door ${r.reopenedBy}` : ''} (was afgesloten op {formatDateNl(r.closedAt.slice(0, 10))}). Reden: {r.reason}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export default async function PeriodesPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const sp = await searchParams;
+  const ctx = await requireSessionCtx();
+  const year = parseYear(sp);
+  const status = await getPeriodStatus(ctx, { year });
+  const details = await Promise.all(status.quarters.map((q) => getVatQuarter(ctx, { year, quarter: q.quarter })));
+  const { items: closings } = await listFiscalYearClosings(ctx);
+  const yearClosing = closings.find((c) => c.year === year) ?? null;
+  const allVatLocked = status.quarters.every((q) => q.vatLocked);
+
+  return (
+    <div>
+      <ReportsNav />
+      <PageHeader title="Periodes" description="Een kwartaal sluit je af na de btw-aangifte, het jaar daarna. Afsluiten kan in de app niet ongedaan worden gemaakt; correcties gaan in de eerstvolgende open periode." />
+      <FilterForm>
+        <YearSelect year={year} />
+      </FilterForm>
+      <div className="grid gap-4 md:grid-cols-2" data-testid="period-quarters">
+        {status.quarters.map((q) => {
+          const d = details[q.quarter - 1]!;
+          const label = q.fullLocked ? 'Jaar afgesloten' : q.vatLocked ? 'Btw afgesloten' : 'Open';
+          return (
+            <section key={q.quarter} className="flex flex-col gap-3 rounded-xl p-4 ring-1 ring-foreground/10" data-testid={`quarter-${q.quarter}`} aria-label={`Kwartaal ${q.quarter}`}>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-medium">
+                  Kwartaal {q.quarter} <span className="font-normal text-muted-foreground">({formatDateNl(q.from)} - {formatDateNl(q.to)})</span>
+                </h2>
+                <Badge variant={q.vatLocked || q.fullLocked ? 'secondary' : 'outline'} data-testid={`quarter-status-${q.quarter}`}>
+                  {label}
+                </Badge>
+              </div>
+              {d.vatReturn && (
+                <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm">
+                  <dt>Verschuldigd (5a)</dt>
+                  <dd className="text-right"><Money cents={d.vatReturn.due5a.roundedCents} /></dd>
+                  <dt>Voorbelasting (5b)</dt>
+                  <dd className="text-right"><Money cents={d.vatReturn.input5b.roundedCents} /></dd>
+                  <dt className="font-medium">{(d.payableCents ?? 0) < 0 ? 'Terug te vragen' : 'Te betalen'} (afgerond)</dt>
+                  <dd className="text-right font-medium" data-testid={`quarter-payable-${q.quarter}`}><Money cents={Math.abs(d.payableCents ?? 0)} /></dd>
+                  {d.roundingCents !== null && d.roundingCents !== 0 && (
+                    <>
+                      <dt className="text-muted-foreground">Afrondingsverschil</dt>
+                      <dd className="text-right"><Money cents={d.roundingCents} /></dd>
+                    </>
+                  )}
+                </dl>
+              )}
+              {d.closed && d.closedAt && (
+                <p className="text-sm text-muted-foreground">
+                  Afgesloten op {formatDateNl(d.closedAt.slice(0, 10))}
+                  {d.filedOn ? `; aangifte gedaan op ${formatDateNl(d.filedOn)}` : ''}.
+                </p>
+              )}
+              {d.closed && !d.filedOn && d.vatReturnId && <SetFiledOnButton vatReturnId={d.vatReturnId} quarter={q.quarter} />}
+              {!d.closed && !q.vatLocked && (
+                <>
+                  <p className="text-sm text-muted-foreground">Uiterste aangiftedatum: {formatDateNl(q.returnDueDate)}.</p>
+                  {d.blockers && <Blockers b={d.blockers} year={year} quarter={q.quarter} />}
+                  <CloseQuarterButton
+                    year={year}
+                    quarter={q.quarter}
+                    canClose={d.canClose}
+                    payableLabel={`${(d.payableCents ?? 0) < 0 ? 'terug te vragen' : 'te betalen'}: ${new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' }).format(Math.abs(d.payableCents ?? 0) / 100)}`}
+                  />
+                </>
+              )}
+              <Reopenings items={status.reopenings.filter((r) => r.quarter === q.quarter)} />
+              <Link className="text-sm underline underline-offset-4" href={`/rapporten/btw${qs({ jaar: year, kwartaal: q.quarter })}`}>
+                Btw-overzicht bekijken
+              </Link>
+            </section>
+          );
+        })}
+      </div>
+      <section className="mt-6 flex max-w-xl flex-col gap-3 rounded-xl p-4 ring-1 ring-foreground/10" data-testid="year-status">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-medium">Boekjaar {year}</h2>
+          <Badge variant={status.yearClosed ? 'secondary' : 'outline'}>{status.yearClosed ? 'Jaar afgesloten' : 'Open'}</Badge>
+        </div>
+        {yearClosing && (
+          <p className="text-sm text-muted-foreground">
+            Afgesloten op {formatDateNl(yearClosing.closedAt.slice(0, 10))}. Resultaat: <Money cents={yearClosing.resultCents} />; privé: <Money cents={yearClosing.privateCents} />.
+          </p>
+        )}
+        {!status.yearClosed && (
+          <>
+            {!allVatLocked && <p className="text-sm text-muted-foreground">Het jaar sluit pas als alle kwartalen vanaf de start van de boekhouding zijn afgesloten.</p>}
+            <CloseYearButton year={year} disabled={false} />
+          </>
+        )}
+        <Reopenings items={status.reopenings.filter((r) => r.kind === 'year')} />
+      </section>
+    </div>
+  );
+}

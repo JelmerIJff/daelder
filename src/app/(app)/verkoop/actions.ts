@@ -1,0 +1,131 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { parseEuro } from '@/core/money';
+import { parseQuantityMilli } from '@/core/sales-invoice';
+import { type ActionResult, runAction } from '@/lib/action';
+import { requireSessionCtx } from '@/lib/session';
+import { ServiceError } from '@/services/context';
+import { createCreditNoteDraft, createSalesInvoiceDraft, deleteSalesInvoiceDraft, finalizeSalesInvoice, updateSalesInvoiceDraft } from '@/services/sales-invoices';
+
+export interface LineValues {
+  productId: string;
+  description: string;
+  quantity: string;
+  price: string;
+  vatCodeId: string;
+  revenueAccountId: string;
+}
+
+export interface DraftValues {
+  invoiceDate: string;
+  deliveryDate: string;
+  reference: string;
+  notes: string;
+  lines: LineValues[];
+}
+
+function toLines(lines: LineValues[]) {
+  return lines.map((l, i) => {
+    const n = i + 1;
+    let quantityMilli: number;
+    let unitPriceCents: number;
+    try {
+      quantityMilli = parseQuantityMilli(l.quantity);
+    } catch {
+      throw new ServiceError('validation', `Regel ${n}: geen geldig aantal.`);
+    }
+    try {
+      unitPriceCents = parseEuro(l.price);
+    } catch {
+      throw new ServiceError('validation', `Regel ${n}: geen geldige prijs, bijvoorbeeld 100,00.`);
+    }
+    if (!l.vatCodeId) throw new ServiceError('validation', `Regel ${n}: kies een btw-code.`);
+    if (!l.revenueAccountId) throw new ServiceError('validation', `Regel ${n}: kies een omzetrekening.`);
+    return {
+      productId: l.productId || null,
+      description: l.description,
+      quantityMilli,
+      unitPriceCents,
+      vatCodeId: l.vatCodeId,
+      revenueAccountId: l.revenueAccountId,
+    };
+  });
+}
+
+export async function createDraft(values: { contactId: string; invoiceDate: string }): Promise<ActionResult<{ id: string }>> {
+  const ctx = await requireSessionCtx();
+  const result = await runAction(async () => {
+    if (!values.contactId) throw new ServiceError('validation', 'Kies een klant.');
+    const inv = await createSalesInvoiceDraft(ctx, { contactId: values.contactId, ...(values.invoiceDate ? { invoiceDate: values.invoiceDate } : {}) });
+    return { id: inv.id };
+  });
+  if (result.ok) {
+    revalidatePath('/verkoop');
+    redirect(`/verkoop/${result.data.id}`);
+  }
+  return result;
+}
+
+/** `version` is the version of the draft the form was filled from; the result carries the new one. */
+export async function saveDraft(id: string, v: DraftValues, version: string): Promise<ActionResult<{ version: string }>> {
+  const ctx = await requireSessionCtx();
+  const result = await runAction(async () => {
+    if (!v.invoiceDate) throw new ServiceError('validation', 'Vul de factuurdatum in.');
+    const inv = await updateSalesInvoiceDraft(ctx, {
+      id,
+      expectedVersion: version,
+      invoiceDate: v.invoiceDate,
+      deliveryDate: v.deliveryDate === '' ? null : v.deliveryDate,
+      reference: v.reference,
+      notes: v.notes,
+      lines: toLines(v.lines),
+    });
+    return { version: inv.version };
+  });
+  if (result.ok) revalidatePath(`/verkoop/${id}`);
+  return result;
+}
+
+export async function deleteDraft(id: string): Promise<ActionResult> {
+  const ctx = await requireSessionCtx();
+  const result = await runAction(async () => {
+    await deleteSalesInvoiceDraft(ctx, { id });
+    return undefined;
+  });
+  if (result.ok) {
+    revalidatePath('/verkoop');
+    redirect('/verkoop');
+  }
+  return result;
+}
+
+/** Saves the draft first, then finalizes it. A refusal leaves the saved draft in place. */
+export async function saveAndFinalize(id: string, v: DraftValues, version: string): Promise<ActionResult & { savedVersion?: string }> {
+  const saved = await saveDraft(id, v, version);
+  if (!saved.ok) return saved;
+  const ctx = await requireSessionCtx();
+  const result = await runAction(async () => {
+    await finalizeSalesInvoice(ctx, { id, expectedVersion: saved.data.version });
+    return undefined;
+  });
+  if (result.ok) {
+    revalidatePath('/verkoop');
+    revalidatePath(`/verkoop/${id}`);
+  }
+  return { ...result, savedVersion: saved.data.version };
+}
+
+export async function createCreditNote(invoiceId: string): Promise<ActionResult<{ id: string }>> {
+  const ctx = await requireSessionCtx();
+  const result = await runAction(async () => {
+    const c = await createCreditNoteDraft(ctx, { invoiceId });
+    return { id: c.id };
+  });
+  if (result.ok) {
+    revalidatePath('/verkoop');
+    redirect(`/verkoop/${result.data.id}`);
+  }
+  return result;
+}

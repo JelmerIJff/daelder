@@ -1,0 +1,105 @@
+import { sql } from 'drizzle-orm';
+import { type Rubric, type VatComponent } from '@/core/vat';
+import { journalEntries, journalLines } from './schema/public';
+import { type Tx } from './types';
+
+export type JournalSourceType =
+  | 'sales_invoice'
+  | 'purchase_document'
+  | 'bank_transaction'
+  | 'private_payment'
+  | 'manual'
+  | 'vat_return'
+  | 'year_close'
+  | 'opening_balance'
+  | 'ledger_import';
+
+export interface StoredLineInput {
+  ledgerAccountId: string;
+  amountCents: number;
+  description?: string | null;
+  vatCodeId?: string | null;
+  vatRubric?: Rubric | null;
+  vatComponent?: VatComponent | null;
+  contactId?: string | null;
+  salesInvoiceId?: string | null;
+  purchaseDocumentId?: string | null;
+}
+
+/** Next number of a gapless sequence, row-locked in the caller's transaction. */
+export async function nextNumber(tx: Tx, administrationId: string, kind: 'sales_invoice' | 'journal_entry', seriesKey: string): Promise<number> {
+  const r = await tx.execute<{ value: number }>(sql`
+    insert into number_sequences (administration_id, kind, series_key, next_value)
+    values (${administrationId}, ${kind}, ${seriesKey}, 2)
+    on conflict (administration_id, kind, series_key) do update set next_value = number_sequences.next_value + 1
+    returning next_value - 1 as value`);
+  const value = r.rows[0]?.value;
+  if (value === undefined) throw new Error('number sequence returned nothing');
+  return Number(value);
+}
+
+/** Inserts an entry and its lines. Balance and locks are enforced by the database at commit. */
+export async function insertJournalEntry(
+  tx: Tx,
+  administrationId: string,
+  input: {
+    date: string;
+    vatDate?: string;
+    description: string;
+    sourceType: JournalSourceType;
+    reversesEntryId?: string | null;
+    salesInvoiceId?: string | null;
+    purchaseDocumentId?: string | null;
+    bankTransactionId?: string | null;
+    manualEntryId?: string | null;
+    vatReturnId?: string | null;
+    fiscalYearClosingId?: string | null;
+    ledgerImportId?: string | null;
+    createdByUserId?: string | null;
+    createdVia: 'ui' | 'mcp' | 'system';
+    lines: readonly StoredLineInput[];
+  },
+): Promise<{ id: string; entryNo: number }> {
+  // Period guard first (shared), before any row lock, so booking and closing cannot deadlock.
+  await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${administrationId}::uuid))`);
+  const entryNo = await nextNumber(tx, administrationId, 'journal_entry', 'all');
+  const [entry] = await tx
+    .insert(journalEntries)
+    .values({
+      administrationId,
+      entryNo,
+      date: input.date,
+      vatDate: input.vatDate ?? input.date,
+      description: input.description,
+      sourceType: input.sourceType,
+      reversesEntryId: input.reversesEntryId ?? null,
+      salesInvoiceId: input.salesInvoiceId ?? null,
+      purchaseDocumentId: input.purchaseDocumentId ?? null,
+      bankTransactionId: input.bankTransactionId ?? null,
+      manualEntryId: input.manualEntryId ?? null,
+      vatReturnId: input.vatReturnId ?? null,
+      fiscalYearClosingId: input.fiscalYearClosingId ?? null,
+      ledgerImportId: input.ledgerImportId ?? null,
+      createdByUserId: input.createdByUserId ?? null,
+      createdVia: input.createdVia,
+    })
+    .returning({ id: journalEntries.id, entryNo: journalEntries.entryNo });
+  if (!entry) throw new Error('journal entry insert returned nothing');
+  await tx.insert(journalLines).values(
+    input.lines.map((l, i) => ({
+      administrationId,
+      entryId: entry.id,
+      lineNo: i + 1,
+      ledgerAccountId: l.ledgerAccountId,
+      amountCents: l.amountCents,
+      description: l.description ?? null,
+      vatCodeId: l.vatCodeId ?? null,
+      vatRubric: l.vatRubric ?? null,
+      vatComponent: l.vatComponent ?? null,
+      contactId: l.contactId ?? null,
+      salesInvoiceId: l.salesInvoiceId ?? null,
+      purchaseDocumentId: l.purchaseDocumentId ?? null,
+    })),
+  );
+  return entry;
+}

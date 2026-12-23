@@ -1,0 +1,20 @@
+{
+  "_toelichting": "Met de hand uitgerekend uit TEST_ADMINISTRATION_DOCUMENTS (src/core/seed-data.ts), Q1 2026, exact in centen. 1a: 100000 - 10000 + 1250 + 750 = 92000; btw 21000 - 2100 + 263 (1250 x 21% = 262,5 -> 263) + 158 (V-10: 750 x 21% = 157,5 -> 158, per factuur, niet 3 x 53) = 19321. 1b: 20000 + 1150 = 21150; btw 1800 + 104 (1150 x 9% = 103,5 -> 104) = 1904. 1e: 5000 + 30000. 4b: 8000 + 4000 - 1000 (creditnota I-08) = 11000; btw 1680 + 840 - 210 = 2310. 5a = 19321 + 1904 + 2100 + 525 + 2310 = 26160. 5b = 1050 + 180 + 2100 + 1680 + 840 + 525 - 210 = 6165. Totaal = 26160 - 6165 = 19995.",
+  "rubrics": {
+    "1a": { "baseCents": 92000, "vatCents": 19321 },
+    "1b": { "baseCents": 21150, "vatCents": 1904 },
+    "1c": { "baseCents": 0, "vatCents": 0 },
+    "1d": { "baseCents": 0, "vatCents": 0 },
+    "1e": { "baseCents": 35000, "vatCents": 0 },
+    "2a": { "baseCents": 10000, "vatCents": 2100 },
+    "3a": { "baseCents": 0, "vatCents": 0 },
+    "3b": { "baseCents": 40000, "vatCents": 0 },
+    "3c": { "baseCents": 0, "vatCents": 0 },
+    "4a": { "baseCents": 2500, "vatCents": 525 },
+    "4b": { "baseCents": 11000, "vatCents": 2310 },
+    "5b": { "baseCents": 0, "vatCents": 6165 }
+  },
+  "due5aCents": 26160,
+  "input5bCents": 6165,
+  "totalCents": 19995
+}

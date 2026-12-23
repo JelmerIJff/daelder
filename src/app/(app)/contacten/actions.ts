@@ -1,0 +1,71 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { type ActionResult, runAction } from '@/lib/action';
+import { requireSessionCtx } from '@/lib/session';
+import { createContact, updateContact } from '@/services/contacts';
+
+export interface ContactValues {
+  companyName: string;
+  isCustomer: boolean;
+  isSupplier: boolean;
+  attention: string;
+  addressLine1: string;
+  addressLine2: string;
+  postalCode: string;
+  city: string;
+  countryCode: string;
+  email: string;
+  phone: string;
+  kvkNumber: string;
+  vatId: string;
+  paymentTermDays: string;
+  defaultSalesVatCodeId: string;
+  externalRef: string;
+}
+
+function toInput(v: ContactValues) {
+  const days = v.paymentTermDays.trim();
+  return {
+    companyName: v.companyName,
+    isCustomer: v.isCustomer,
+    isSupplier: v.isSupplier,
+    attention: v.attention,
+    addressLine1: v.addressLine1,
+    addressLine2: v.addressLine2,
+    postalCode: v.postalCode,
+    city: v.city,
+    countryCode: v.countryCode.trim().toUpperCase(),
+    email: v.email.trim(),
+    phone: v.phone,
+    kvkNumber: v.kvkNumber.trim(),
+    vatId: v.vatId,
+    paymentTermDays: days === '' ? null : Number(days),
+    defaultSalesVatCodeId: v.defaultSalesVatCodeId === '' ? null : v.defaultSalesVatCodeId,
+    externalRef: v.externalRef,
+  };
+}
+
+export async function saveContact(id: string | null, values: ContactValues, archived?: boolean): Promise<ActionResult<{ id: string }>> {
+  const ctx = await requireSessionCtx();
+  const result = await runAction(async () => {
+    const c = id ? await updateContact(ctx, { id, ...toInput(values), ...(archived === undefined ? {} : { archived }) }) : await createContact(ctx, toInput(values));
+    return { id: c.id };
+  });
+  if (result.ok) {
+    revalidatePath('/contacten');
+    if (!id) redirect('/contacten');
+  }
+  return result;
+}
+
+export async function setContactArchived(id: string, archived: boolean): Promise<ActionResult> {
+  const ctx = await requireSessionCtx();
+  const result = await runAction(async () => {
+    await updateContact(ctx, { id, archived });
+    return undefined;
+  });
+  if (result.ok) revalidatePath('/contacten');
+  return result;
+}

@@ -1,0 +1,124 @@
+import { and, asc, eq, gt, isNull } from 'drizzle-orm';
+import { z } from 'zod';
+import { RUBRICS } from '@/core/vat';
+import { validateVatCodeDef } from '@/core/vat-validation';
+import { vatCodes } from '@/db/schema/public';
+import { type Ctx, ServiceError, notFound } from './context';
+import { type ListInput, type Page, listInput } from './pagination';
+import { mutate, parseInput, read } from './run';
+
+const rubric = z.enum(RUBRICS);
+
+export const vatCodeSchema = z.object({
+  id: z.uuid(),
+  code: z.string(),
+  name: z.string(),
+  direction: z.enum(['sales', 'purchase']),
+  rateBps: z.number().int(),
+  mechanism: z.enum(['charged', 'reverse_charge', 'none']),
+  baseRubric: rubric.nullable(),
+  vatRubric: rubric.nullable(),
+  deductionRubric: rubric.nullable(),
+  periodBasis: z.enum(['invoice_date', 'delivery_date']),
+  requiresCustomerVatId: z.boolean(),
+  invoiceNote: z.string().nullable(),
+  archived: z.boolean(),
+});
+export type VatCode = z.infer<typeof vatCodeSchema>;
+
+const columns = {
+  id: vatCodes.id,
+  code: vatCodes.code,
+  name: vatCodes.name,
+  direction: vatCodes.direction,
+  rateBps: vatCodes.rateBps,
+  mechanism: vatCodes.mechanism,
+  baseRubric: vatCodes.baseRubric,
+  vatRubric: vatCodes.vatRubric,
+  deductionRubric: vatCodes.deductionRubric,
+  periodBasis: vatCodes.periodBasis,
+  requiresCustomerVatId: vatCodes.requiresCustomerVatId,
+  invoiceNote: vatCodes.invoiceNote,
+  archivedAt: vatCodes.archivedAt,
+};
+
+type Row = { [K in keyof typeof columns]: (typeof columns)[K]['_']['data'] | ((typeof columns)[K]['_']['notNull'] extends true ? never : null) };
+
+function toDto(r: Row): VatCode {
+  const { archivedAt, ...rest } = r;
+  return vatCodeSchema.parse({ ...rest, archived: archivedAt !== null });
+}
+
+/** VAT codes ordered by code; `cursor` is the last code of the previous page. */
+export async function listVatCodes(ctx: Ctx, input: ListInput = {}): Promise<Page<VatCode>> {
+  const q = parseInput(listInput, input);
+  return read(ctx, async (tx) => {
+    const rows = await tx
+      .select(columns)
+      .from(vatCodes)
+      .where(and(eq(vatCodes.administrationId, ctx.administrationId), q.includeArchived ? undefined : isNull(vatCodes.archivedAt), q.cursor ? gt(vatCodes.code, q.cursor) : undefined))
+      .orderBy(asc(vatCodes.code))
+      .limit(q.limit + 1);
+    const items = rows.slice(0, q.limit).map(toDto);
+    return { items, nextCursor: rows.length > q.limit ? (items.at(-1)?.code ?? null) : null };
+  });
+}
+
+export const createVatCodeInput = z
+  .object({
+    code: z.string().regex(/^[A-Z0-9_-]{1,12}$/),
+    name: z.string().trim().min(1).max(200),
+    direction: z.enum(['sales', 'purchase']),
+    rateBps: z.number().int().min(0).max(10000),
+    mechanism: z.enum(['charged', 'reverse_charge', 'none']),
+    baseRubric: rubric.nullable().default(null),
+    vatRubric: rubric.nullable().default(null),
+    deductionRubric: rubric.nullable().default(null),
+    periodBasis: z.enum(['invoice_date', 'delivery_date']).default('invoice_date'),
+    requiresCustomerVatId: z.boolean().default(false),
+    invoiceNote: z.string().max(200).nullable().default(null),
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export async function createVatCode(ctx: Ctx, input: z.input<typeof createVatCodeInput>): Promise<VatCode> {
+  const { idempotencyKey, ...data } = parseInput(createVatCodeInput, input);
+  const errors = validateVatCodeDef(data);
+  if (errors.length > 0) throw new ServiceError('validation', 'De rubrieken passen niet bij richting en mechanisme van de btw-code.', errors);
+  return mutate(ctx, { action: 'vat_code.create', entityType: 'vat_code', input: data, idempotencyKey }, async (tx) => {
+    const [row] = await tx.insert(vatCodes).values({ administrationId: ctx.administrationId, ...data }).returning(columns);
+    if (!row) throw new Error('insert returned nothing');
+    return { result: toDto(row), entityId: row.id, summary: { code: row.code } };
+  });
+}
+
+export const updateVatCodeInput = z
+  .object({
+    id: z.uuid(),
+    name: z.string().trim().min(1).max(200).optional(),
+    invoiceNote: z.string().max(200).nullable().optional(),
+    rateBps: z.number().int().min(0).max(10000).optional(),
+    archived: z.boolean().optional(),
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+/** Rate and mapping can only change while the code is unused (database trigger). */
+export async function updateVatCode(ctx: Ctx, input: z.input<typeof updateVatCodeInput>): Promise<VatCode> {
+  const { idempotencyKey, id, archived, ...data } = parseInput(updateVatCodeInput, input);
+  return mutate(ctx, { action: 'vat_code.update', entityType: 'vat_code', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
+    if (data.rateBps !== undefined) {
+      const [current] = await tx.select().from(vatCodes).where(and(eq(vatCodes.administrationId, ctx.administrationId), eq(vatCodes.id, id)));
+      if (!current) throw notFound('Btw-code');
+      const errors = validateVatCodeDef({ ...(current as unknown as Parameters<typeof validateVatCodeDef>[0]), rateBps: data.rateBps });
+      if (errors.length > 0) throw new ServiceError('validation', 'Dit tarief past niet bij het mechanisme van de btw-code.', errors);
+    }
+    const [row] = await tx
+      .update(vatCodes)
+      .set({ ...data, ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }) })
+      .where(and(eq(vatCodes.administrationId, ctx.administrationId), eq(vatCodes.id, id)))
+      .returning(columns);
+    if (!row) throw notFound('Btw-code');
+    return { result: toDto(row), entityId: row.id, summary: { fields: Object.keys(data), archived } };
+  });
+}

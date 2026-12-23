@@ -1,0 +1,870 @@
+import { createHash } from 'node:crypto';
+import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
+import { UnbalancedEntryError } from '@/core/journal';
+import { StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
+import {
+  type ParsedExtraction,
+  type PurchaseLineDraft,
+  type PurchaseWarning,
+  matchSupplier,
+  parseExtraction,
+  proposePurchase,
+  purchaseTotals,
+  purchaseVatDate,
+  purchaseWarnings,
+  rememberedDefaults,
+  toEuroCents,
+} from '@/core/purchase';
+import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import { insertJournalEntry } from '@/db/journal-store';
+import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
+import { type Tx } from '@/db/types';
+import { getExtractor } from '@/lib/extraction';
+import { heicToJpeg, prepareForExtraction } from '@/lib/images';
+import { signUploadUrl } from '@/lib/upload-url';
+import { type Ctx, ServiceError, notFound } from './context';
+import { readDocument, storeDocument } from './documents';
+import { mutate, parseInput, read } from './run';
+
+// ===== Schemas =====
+
+export const purchaseWarningSchema = z.object({ code: z.string(), message: z.string() });
+
+export const purchaseLineSchema = z.object({
+  id: z.uuid(),
+  position: z.number().int(),
+  description: z.string(),
+  ledgerAccountId: z.uuid(),
+  vatCodeId: z.uuid(),
+  vatCode: z.string(),
+  /** Excl. VAT in euro; null in a foreign currency draft without a rate. */
+  amountCents: z.number().int().nullable(),
+  /** VAT as stated on the document (euro); null means computed. */
+  vatCents: z.number().int().nullable(),
+  foreignAmountCents: z.number().int().nullable(),
+});
+
+export const extractedSupplierSchema = z.object({
+  name: z.string().nullable(),
+  vatId: z.string().nullable(),
+  kvkNumber: z.string().nullable(),
+  countryCode: z.string().nullable(),
+  iban: z.string().nullable(),
+});
+
+export const extractionSummarySchema = z.object({
+  id: z.uuid(),
+  status: z.enum(['pending', 'succeeded', 'failed']),
+  model: z.string(),
+  error: z.string().nullable(),
+  /** The supplier as read from the document, to create or check the contact. */
+  supplier: extractedSupplierSchema.nullable(),
+  documentType: z.string().nullable(),
+  totalCents: z.number().int().nullable(),
+  currency: z.string().nullable(),
+});
+
+export const purchaseDocumentSummarySchema = z.object({
+  id: z.uuid(),
+  status: z.enum(['draft', 'booked', 'reversed']),
+  contactId: z.uuid().nullable(),
+  contactName: z.string().nullable(),
+  invoiceNumber: z.string().nullable(),
+  invoiceDate: z.string().nullable(),
+  description: z.string().nullable(),
+  currency: z.string(),
+  /** Total payable in euro (null while incomplete). */
+  totalCents: z.number().int().nullable(),
+  /** Booked documents: still owed to the supplier (positive) or to receive (negative); 0 is settled. */
+  openCents: z.number().int().nullable(),
+  paid: z.boolean(),
+  documentId: z.uuid().nullable(),
+  extractionStatus: z.enum(['pending', 'succeeded', 'failed']).nullable(),
+  createdAt: z.string(),
+  /** Created by an XAF import (open item at the import's year end): no lines and no file. */
+  isImported: z.boolean(),
+});
+export type PurchaseDocumentSummary = z.infer<typeof purchaseDocumentSummarySchema>;
+
+export const purchaseDocumentSchema = purchaseDocumentSummarySchema.extend({
+  deliveryDate: z.string().nullable(),
+  dueDate: z.string().nullable(),
+  totalForeignCents: z.number().int().nullable(),
+  /** Foreign units per euro times 10^6 (ECB quote). */
+  fxRateE6: z.number().int().nullable(),
+  subtotalCents: z.number().int().nullable(),
+  vatCents: z.number().int().nullable(),
+  customerDetailsOnDocument: z.boolean().nullable(),
+  /** The JPEG made from a HEIC photo, for display. */
+  previewDocumentId: z.uuid().nullable(),
+  replacesId: z.uuid().nullable(),
+  replacedById: z.uuid().nullable(),
+  bookedAt: z.string().nullable(),
+  journalEntryId: z.uuid().nullable(),
+  privatePaymentEntryIds: z.array(z.uuid()),
+  lines: z.array(purchaseLineSchema),
+  extraction: extractionSummarySchema.nullable(),
+  warnings: z.array(purchaseWarningSchema),
+});
+export type PurchaseDocument = z.infer<typeof purchaseDocumentSchema>;
+
+const idempotencyKey = z.string().min(1).max(200).optional();
+const cents = z.number().int().refine((n) => Number.isSafeInteger(n) && Math.abs(n) <= 1e13, 'Bedrag in centen');
+const optionalText = (max: number) => z.string().trim().max(max).transform((s) => (s === '' ? null : s)).nullable().optional();
+
+export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+// ===== Helpers =====
+
+type VatRow = typeof vatCodes.$inferSelect;
+type AccountRow = typeof ledgerAccounts.$inferSelect;
+type DocRow = typeof purchaseDocuments.$inferSelect;
+
+function toDef(c: VatRow): VatCodeDef {
+  return {
+    code: c.code,
+    name: c.name,
+    direction: c.direction as VatCodeDef['direction'],
+    rateBps: c.rateBps,
+    mechanism: c.mechanism as VatCodeDef['mechanism'],
+    baseRubric: c.baseRubric as VatCodeDef['baseRubric'],
+    vatRubric: c.vatRubric as VatCodeDef['vatRubric'],
+    deductionRubric: c.deductionRubric as VatCodeDef['deductionRubric'],
+    periodBasis: c.periodBasis as VatCodeDef['periodBasis'],
+    requiresCustomerVatId: c.requiresCustomerVatId,
+    invoiceNote: c.invoiceNote,
+  };
+}
+
+async function loadBooks(tx: Tx, administrationId: string) {
+  const codeRows = await tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId));
+  const accountRows = await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.administrationId, administrationId)).orderBy(asc(ledgerAccounts.code));
+  const role = (r: string) => accountRows.find((a) => a.systemRole === r)?.id;
+  const fallbackExpense = accountRows.find((a) => a.code === '4900' && a.type === 'expense')?.id ?? accountRows.find((a) => a.type === 'expense' && !a.archivedAt)?.id;
+  const prepayment = accountRows.find((a) => a.code === '1190' && a.type === 'asset')?.id ?? role('suspense');
+  return {
+    codeRows,
+    codeById: new Map(codeRows.map((c) => [c.id, c])),
+    codeIdByCode: new Map(codeRows.map((c) => [c.code, c.id])),
+    defs: vatCodeMap(codeRows.map(toDef)),
+    accountRows,
+    accountById: new Map(accountRows.map((a) => [a.id, a])),
+    roles: { creditors: role('creditors'), vatPayable: role('vat_payable'), vatReceivable: role('vat_receivable'), privateDeposits: role('private_deposits') },
+    fallbackExpense,
+    prepayment,
+  };
+}
+type Books = Awaited<ReturnType<typeof loadBooks>>;
+
+/** A line that counts as the supplier's category: an expense account or a fixed asset (class 0). */
+const isCategoryAccount = (a: AccountRow | undefined) => !!a && !a.systemRole && (a.type === 'expense' || (a.type === 'asset' && a.code.startsWith('0')));
+
+interface LineRow {
+  description: string;
+  ledgerAccountId: string;
+  vatCodeId: string;
+  amountCents: number | null;
+  vatCents: number | null;
+  foreignAmountCents: number | null;
+}
+
+function coreLines(rows: readonly LineRow[], books: Books): PurchaseLineDraft[] {
+  return rows.map((l) => ({
+    accountId: l.ledgerAccountId,
+    amountCents: l.amountCents ?? 0,
+    vatCode: books.codeById.get(l.vatCodeId)?.code ?? '?',
+    description: l.description || null,
+    ...(l.vatCents !== null ? { vatCents: l.vatCents } : {}),
+  }));
+}
+
+function totalsOf(rows: readonly LineRow[], books: Books): { subtotalCents: number | null; vatCents: number | null; totalCents: number | null; totalForeignCents: number | null } {
+  const foreign = rows.every((l) => l.foreignAmountCents !== null) && rows.length > 0 ? rows.reduce((a, l) => a + (l.foreignAmountCents ?? 0), 0) : null;
+  if (rows.length === 0 || rows.some((l) => l.amountCents === null)) return { subtotalCents: null, vatCents: null, totalCents: null, totalForeignCents: foreign };
+  try {
+    return { ...purchaseTotals(coreLines(rows, books), books.defs), totalForeignCents: foreign };
+  } catch (e) {
+    if (e instanceof StatedVatError) return { subtotalCents: null, vatCents: null, totalCents: null, totalForeignCents: foreign };
+    throw e;
+  }
+}
+
+async function writeLines(tx: Tx, ctx: Ctx, docId: string, rows: readonly LineRow[], books: Books) {
+  await tx.delete(purchaseDocumentLines).where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, docId)));
+  if (rows.length) {
+    await tx.insert(purchaseDocumentLines).values(rows.map((l, i) => ({ ...l, administrationId: ctx.administrationId, purchaseDocumentId: docId, position: i + 1 })));
+  }
+  const t = totalsOf(rows, books);
+  await tx
+    .update(purchaseDocuments)
+    .set({ subtotalCents: t.subtotalCents, vatCents: t.vatCents, totalCents: t.totalCents, totalForeignCents: t.totalForeignCents })
+    .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, docId)));
+}
+
+/** Proposal lines as stored rows; amounts in a foreign currency are converted when a rate is known. */
+function proposalRows(lines: readonly PurchaseLineDraft[], currency: string, fxRateE6: number | null, books: Books): LineRow[] {
+  return lines.map((l) => {
+    const vatCodeId = books.codeIdByCode.get(l.vatCode);
+    if (!vatCodeId) throw new Error(`VAT code ${l.vatCode} is missing`);
+    if (currency === 'EUR') return { description: l.description ?? '', ledgerAccountId: l.accountId, vatCodeId, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
+    return {
+      description: l.description ?? '',
+      ledgerAccountId: l.accountId,
+      vatCodeId,
+      foreignAmountCents: l.amountCents,
+      amountCents: fxRateE6 ? toEuroCents(l.amountCents, fxRateE6) : null,
+      vatCents: l.vatCents !== undefined && fxRateE6 ? toEuroCents(l.vatCents, fxRateE6) : null,
+    };
+  });
+}
+
+function rememberedFor(contact: typeof contacts.$inferSelect | undefined, books: Books) {
+  if (!contact?.defaultExpenseAccountId) return null;
+  const codeOf = (id: string | null | undefined) => (id ? (books.codeById.get(id)?.code ?? null) : null);
+  return {
+    accountId: contact.defaultExpenseAccountId,
+    vatCode: codeOf(contact.defaultPurchaseVatCodeId),
+    accountVatCode: codeOf(books.accountById.get(contact.defaultExpenseAccountId)?.defaultVatCodeId),
+  };
+}
+
+function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books) {
+  if (!books.fallbackExpense || !books.prepayment) throw new ServiceError('validation', 'Er is geen kostenrekening of rekening voor vooruitbetalingen in het grootboekschema.');
+  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment } });
+}
+
+/** Creditors balance per document, as owed to the supplier (positive). */
+async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
+  if (ids.length === 0) return new Map();
+  const rows = await tx
+    .select({ id: journalLines.purchaseDocumentId, open: sql<number>`coalesce(-sum(${journalLines.amountCents}), 0)::bigint` })
+    .from(journalLines)
+    .innerJoin(ledgerAccounts, and(eq(ledgerAccounts.administrationId, journalLines.administrationId), eq(ledgerAccounts.id, journalLines.ledgerAccountId)))
+    .where(and(eq(journalLines.administrationId, administrationId), inArray(journalLines.purchaseDocumentId, ids), eq(ledgerAccounts.systemRole, 'creditors')))
+    .groupBy(journalLines.purchaseDocumentId);
+  return new Map(rows.map((r) => [r.id ?? '', Number(r.open)]));
+}
+
+function parsedResult(result: unknown): ParsedExtraction | null {
+  if (result === null || result === undefined) return null;
+  const r = parseExtraction(result);
+  return r.ok ? r.value : null;
+}
+
+function summaryOf(d: DocRow, contactName: string | null, open: Map<string, number>, extractionStatus: string | null): PurchaseDocumentSummary {
+  const openCents = d.status === 'draft' ? null : (open.get(d.id) ?? 0);
+  return {
+    id: d.id,
+    status: d.status as PurchaseDocumentSummary['status'],
+    contactId: d.contactId,
+    contactName,
+    invoiceNumber: d.invoiceNumber,
+    invoiceDate: d.invoiceDate,
+    description: d.description,
+    currency: d.currency,
+    totalCents: d.totalCents,
+    openCents,
+    paid: d.status === 'booked' && openCents === 0 && (d.totalCents ?? 0) !== 0,
+    documentId: d.documentId,
+    extractionStatus: extractionStatus as PurchaseDocumentSummary['extractionStatus'],
+    createdAt: d.createdAt.toISOString(),
+    isImported: d.isImported,
+  };
+}
+
+async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument> {
+  const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
+  if (!d) throw notFound('Inkoopstuk');
+  const books = await loadBooks(tx, ctx.administrationId);
+  const contact = d.contactId ? (await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, d.contactId))))[0] : undefined;
+  const lineRows = await tx
+    .select()
+    .from(purchaseDocumentLines)
+    .where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, id)))
+    .orderBy(asc(purchaseDocumentLines.position));
+  const ext = d.extractionId ? (await tx.select().from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId))))[0] : undefined;
+  const entries = await tx
+    .select({ id: journalEntries.id, sourceType: journalEntries.sourceType, reversesEntryId: journalEntries.reversesEntryId })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.purchaseDocumentId, id)))
+    .orderBy(asc(journalEntries.entryNo));
+  const [replacement] = await tx.select({ id: purchaseDocuments.id }).from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.replacesId, id)));
+  const [preview] = d.documentId
+    ? await tx.select({ id: documents.id }).from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.derivedFromDocumentId, d.documentId)))
+    : [];
+  const open = await openAmounts(tx, ctx.administrationId, [id]);
+  const parsed = ext?.status === 'succeeded' ? parsedResult(ext.result) : null;
+
+  const warnings: PurchaseWarning[] = [];
+  if (parsed) {
+    const fromProposal = propose(parsed, contact, books).warnings.filter((w) => ['prepayment_settled', 'foreign_vat', 'unknown_rate', 'vat_not_found', 'import_of_goods'].includes(w.code));
+    warnings.push(...fromProposal);
+  }
+  const lines = lineRows.map((l) => ({
+    id: l.id,
+    position: l.position,
+    description: l.description,
+    ledgerAccountId: l.ledgerAccountId,
+    vatCodeId: l.vatCodeId,
+    vatCode: books.codeById.get(l.vatCodeId)?.code ?? '?',
+    amountCents: l.amountCents,
+    vatCents: l.vatCents,
+    foreignAmountCents: l.foreignAmountCents,
+  }));
+  if (d.status === 'draft' && lineRows.length > 0 && d.totalCents === null && lineRows.every((l) => l.amountCents !== null)) {
+    try {
+      purchaseTotals(coreLines(lineRows, books), books.defs);
+    } catch (e) {
+      if (e instanceof StatedVatError) warnings.push({ code: 'totals_mismatch', message: 'Het btw-bedrag op een regel wijkt meer af dan een afrondingsverschil van de berekende btw. Controleer de btw.' });
+    }
+  }
+  if (parsed && d.currency === 'EUR' && parsed.currency === 'EUR' && d.totalCents !== null) {
+    const expected = parsed.documentType === 'credit_note' ? -Math.abs(parsed.amountDueCents ?? parsed.totalCents) : (parsed.amountDueCents ?? parsed.totalCents);
+    if (expected !== 0 && expected !== d.totalCents) {
+      warnings.push({ code: 'totals_mismatch', message: 'Het totaal van de regels wijkt af van het totaal op het stuk. Controleer de bedragen.' });
+    }
+  }
+  if (d.currency !== 'EUR' && !d.fxRateE6) {
+    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de btw-datum (B24).` });
+  }
+  warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+
+  const booking = entries.find((e) => e.sourceType === 'purchase_document' && !e.reversesEntryId);
+  const reversedPayments = new Set(entries.filter((e) => e.reversesEntryId).map((e) => e.reversesEntryId));
+  return purchaseDocumentSchema.parse({
+    ...summaryOf(d, contact?.companyName ?? null, open, ext?.status ?? null),
+    deliveryDate: d.deliveryDate,
+    dueDate: d.dueDate,
+    totalForeignCents: d.totalForeignCents,
+    fxRateE6: d.fxRateE6,
+    subtotalCents: d.subtotalCents,
+    vatCents: d.vatCents,
+    customerDetailsOnDocument: d.customerDetailsOnDocument,
+    previewDocumentId: preview?.id ?? null,
+    replacesId: d.replacesId,
+    replacedById: replacement?.id ?? null,
+    bookedAt: d.bookedAt?.toISOString() ?? null,
+    journalEntryId: booking?.id ?? null,
+    privatePaymentEntryIds: entries.filter((e) => e.sourceType === 'private_payment' && !e.reversesEntryId && !reversedPayments.has(e.id)).map((e) => e.id),
+    lines,
+    extraction: ext
+      ? {
+          id: ext.id,
+          status: ext.status,
+          model: ext.model,
+          error: ext.error,
+          supplier: parsed?.supplier ?? null,
+          documentType: parsed?.documentType ?? null,
+          totalCents: parsed ? (parsed.amountDueCents ?? parsed.totalCents) : null,
+          currency: parsed?.currency ?? null,
+        }
+      : null,
+    warnings,
+  });
+}
+
+async function lockDraft(tx: Tx, ctx: Ctx, id: string): Promise<DocRow> {
+  const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id))).for('update');
+  if (!d) throw notFound('Inkoopstuk');
+  if (d.status !== 'draft') throw new ServiceError('validation', 'Een geboekt inkoopstuk kan niet meer worden gewijzigd; tegenboeken maakt een nieuw concept.');
+  return d;
+}
+
+function mapCoreError(e: unknown): never {
+  if (e instanceof StatedVatError) throw new ServiceError('validation', 'Het btw-bedrag wijkt meer af dan een afrondingsverschil van de berekende btw. Controleer de btw per regel.', e.message);
+  if (e instanceof UnbalancedEntryError) throw new ServiceError('validation', 'Het inkoopstuk heeft geen bedragen om te boeken.', e.errors);
+  throw e;
+}
+
+// ===== Read =====
+
+export const listPurchaseDocumentsInput = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(100),
+    cursor: z.uuid().optional(),
+    status: z.enum(['draft', 'booked', 'reversed']).optional(),
+  })
+  .strict();
+
+/** Newest first; `cursor` is the id of the last item of the previous page. */
+export async function listPurchaseDocuments(ctx: Ctx, input: z.input<typeof listPurchaseDocumentsInput> = {}): Promise<{ items: PurchaseDocumentSummary[]; nextCursor: string | null }> {
+  const q = parseInput(listPurchaseDocumentsInput, input);
+  return read(ctx, async (tx) => {
+    const rows = await tx
+      .select({ d: purchaseDocuments, contactName: contacts.companyName, extractionStatus: extractions.status })
+      .from(purchaseDocuments)
+      .leftJoin(contacts, and(eq(contacts.administrationId, purchaseDocuments.administrationId), eq(contacts.id, purchaseDocuments.contactId)))
+      .leftJoin(extractions, and(eq(extractions.administrationId, purchaseDocuments.administrationId), eq(extractions.id, purchaseDocuments.extractionId)))
+      .where(
+        and(
+          eq(purchaseDocuments.administrationId, ctx.administrationId),
+          q.status ? eq(purchaseDocuments.status, q.status) : undefined,
+          q.cursor ? lt(purchaseDocuments.id, q.cursor) : undefined,
+        ),
+      )
+      .orderBy(desc(purchaseDocuments.id))
+      .limit(q.limit + 1);
+    const page = rows.slice(0, q.limit);
+    const open = await openAmounts(tx, ctx.administrationId, page.filter((r) => r.d.status !== 'draft').map((r) => r.d.id));
+    return {
+      items: page.map((r) => summaryOf(r.d, r.contactName, open, r.extractionStatus)),
+      nextCursor: rows.length > q.limit ? (page.at(-1)?.d.id ?? null) : null,
+    };
+  });
+}
+
+export async function getPurchaseDocument(ctx: Ctx, id: string): Promise<PurchaseDocument> {
+  const pid = parseInput(z.uuid(), id);
+  return read(ctx, (tx) => loadView(tx, ctx, pid));
+}
+
+// ===== Upload and extraction =====
+
+export const uploadPurchaseDocumentInput = z
+  .object({
+    filename: z.string().trim().min(1).max(255),
+    bytes: z.instanceof(Uint8Array),
+    /** Run the extraction right after the upload (default). */
+    extract: z.boolean().default(true),
+    idempotencyKey,
+  })
+  .strict();
+
+/**
+ * Stores a receipt or purchase invoice (pdf or photo) and creates a draft. The same bytes give the
+ * same document and the same draft. A HEIC photo is kept and converted to JPEG. Then the extraction
+ * fills the draft with a proposal; nothing is booked.
+ */
+export async function uploadPurchaseDocument(ctx: Ctx, input: z.input<typeof uploadPurchaseDocumentInput>): Promise<PurchaseDocument & { duplicate: boolean }> {
+  const { idempotencyKey: key, extract, ...data } = parseInput(uploadPurchaseDocumentInput, input);
+  if (data.bytes.byteLength > MAX_UPLOAD_BYTES) throw new ServiceError('validation', 'Het bestand is groter dan 20 MB.');
+  const type = detectUploadType(data.bytes);
+  if (!type) throw new ServiceError('validation', 'Upload een pdf of een foto (jpeg, png, webp of heic).');
+  const jpeg = type === 'image/heic' ? await heicToJpeg(data.bytes) : null;
+  const sha256 = createHash('sha256').update(data.bytes).digest('hex');
+  const extractor = getExtractor();
+  const out = await mutate(ctx, { action: 'purchase_document.upload', entityType: 'purchase_document', input: { sha256, filename: data.filename }, idempotencyKey: key }, async (tx) => {
+    const base = data.filename.replace(/\.[^.]*$/, '') || 'bon';
+    const original = await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.${UPLOAD_EXTENSIONS[type]}`, mimeType: type, bytes: data.bytes });
+    let extractDocId = original.id;
+    if (jpeg) extractDocId = (await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.jpg`, mimeType: 'image/jpeg', bytes: jpeg, derivedFromDocumentId: original.id })).id;
+    const [existing] = await tx
+      .select({ id: purchaseDocuments.id })
+      .from(purchaseDocuments)
+      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.documentId, original.id), ne(purchaseDocuments.status, 'reversed')));
+    if (existing) return { result: { id: existing.id, duplicate: true }, entityId: existing.id, summary: { duplicate: true, documentId: original.id } };
+    const [ext] = await tx
+      .insert(extractions)
+      .values({ administrationId: ctx.administrationId, documentId: extractDocId, model: extractor.model, promptVersion: extractor.promptVersion })
+      .returning({ id: extractions.id });
+    const [doc] = await tx
+      .insert(purchaseDocuments)
+      .values({ administrationId: ctx.administrationId, documentId: original.id, extractionId: ext!.id })
+      .returning({ id: purchaseDocuments.id });
+    return { result: { id: doc!.id, duplicate: false }, entityId: doc!.id, summary: { documentId: original.id, filename: data.filename } };
+  });
+  if (extract && !out.duplicate) await extractPurchaseDocument(ctx, { id: out.id });
+  return { ...(await getPurchaseDocument(ctx, out.id)), duplicate: out.duplicate };
+}
+
+/**
+ * Runs the pending extraction of a draft and fills the draft with the proposal (supplier match,
+ * fields, lines with the remembered category). A refused answer becomes a failed extraction and
+ * leaves the draft empty. Only the extraction and the draft change; no journal entry.
+ */
+export async function extractPurchaseDocument(ctx: Ctx, input: { id: string }): Promise<PurchaseDocument> {
+  const { id } = parseInput(z.object({ id: z.uuid() }).strict(), input);
+  const pending = await read(ctx, async (tx) => {
+    const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
+    if (!d) throw notFound('Inkoopstuk');
+    if (!d.extractionId) return null;
+    const [e] = await tx.select().from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId)));
+    return e?.status === 'pending' ? e : null;
+  });
+  if (!pending) return getPurchaseDocument(ctx, id);
+
+  const extractor = getExtractor();
+  let outcome: { ok: true; raw: unknown; parsed: ParsedExtraction } | { ok: false; error: string };
+  let tokens: { input: number | null; output: number | null } = { input: null, output: null };
+  try {
+    const file = await readDocument(ctx, pending.documentId);
+    const prepared = await prepareForExtraction(file.bytes, file.meta.mimeType);
+    const res = await extractor.extract(prepared);
+    tokens = { input: res.inputTokens, output: res.outputTokens };
+    const parsed = parseExtraction(res.raw);
+    outcome = parsed.ok ? { ok: true, raw: res.raw, parsed: parsed.value } : { ok: false, error: `Antwoord voldoet niet aan het schema: ${parsed.error}` };
+  } catch (e) {
+    outcome = { ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 1000) };
+  }
+
+  await mutate(ctx, { action: 'purchase_document.extract', entityType: 'purchase_document', input: { id, extractionId: pending.id } }, async (tx) => {
+    const done = await tx
+      .update(extractions)
+      .set({
+        status: outcome.ok ? 'succeeded' : 'failed',
+        result: outcome.ok ? (outcome.raw as object) : null,
+        error: outcome.ok ? null : outcome.error,
+        inputTokens: tokens.input,
+        outputTokens: tokens.output,
+        completedAt: new Date(),
+      })
+      .where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, pending.id), eq(extractions.status, 'pending')))
+      .returning({ id: extractions.id });
+    if (done.length === 0 || !outcome.ok) return { result: null, entityId: id, summary: { status: outcome.ok ? 'succeeded' : 'failed' } };
+
+    const [d] = await tx
+      .select()
+      .from(purchaseDocuments)
+      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id), eq(purchaseDocuments.extractionId, pending.id)))
+      .for('update');
+    const [hasLines] = await tx.select({ id: purchaseDocumentLines.id }).from(purchaseDocumentLines).where(eq(purchaseDocumentLines.purchaseDocumentId, id)).limit(1);
+    // A draft the user already filled in keeps their input.
+    if (!d || d.status !== 'draft' || hasLines) return { result: null, entityId: id, summary: { status: 'succeeded', applied: false } };
+
+    const books = await loadBooks(tx, ctx.administrationId);
+    const e = outcome.parsed;
+    const candidates = await tx
+      .select({ id: contacts.id, companyName: contacts.companyName, vatId: contacts.vatId, kvkNumber: contacts.kvkNumber })
+      .from(contacts)
+      .where(and(eq(contacts.administrationId, ctx.administrationId), isNull(contacts.archivedAt)));
+    const match = matchSupplier(e.supplier, candidates);
+    const contact = match ? (await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, match.contactId))))[0] : undefined;
+    const proposal = propose(e, contact, books);
+    await tx
+      .update(purchaseDocuments)
+      .set({
+        contactId: contact?.id ?? null,
+        invoiceNumber: e.invoiceNumber?.slice(0, 100) ?? null,
+        invoiceDate: e.invoiceDate,
+        deliveryDate: e.deliveryDate,
+        dueDate: e.dueDate,
+        description: e.description || null,
+        currency: e.currency,
+        customerDetailsOnDocument: e.customerDetailsOnDocument,
+      })
+      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
+    await writeLines(tx, ctx, id, proposalRows(proposal.lines, e.currency, null, books), books);
+    return { result: null, entityId: id, summary: { status: 'succeeded', applied: true, matchedOn: match?.matchedOn ?? null } };
+  });
+  return getPurchaseDocument(ctx, id);
+}
+
+/**
+ * A one-time URL to upload a purchase document (MCP, PLAN.md 8), valid for 15 minutes. The same
+ * idempotency key gives the same URL; the request is in the audit log.
+ */
+export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: string } = {}): Promise<{ uploadUrl: string; method: 'POST'; expiresAt: string; instructions: string }> {
+  const { idempotencyKey: key } = parseInput(z.object({ idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: {}, idempotencyKey: key }, async () => {
+    const signed = signUploadUrl({ administrationId: ctx.administrationId, userId: ctx.userId, clientId: ctx.clientId });
+    return {
+      result: {
+        uploadUrl: signed.url,
+        method: 'POST' as const,
+        expiresAt: signed.expiresAt,
+        instructions: 'POST de bytes van de pdf of foto als body naar deze URL, met de bestandsnaam in de query-parameter filename. Het antwoord bevat het inkoopstuk. De URL werkt voor één bestand.',
+      },
+      summary: { expiresAt: signed.expiresAt },
+    };
+  });
+}
+
+// ===== Draft =====
+
+const lineInput = z
+  .object({
+    description: z.string().trim().max(2000).default(''),
+    ledgerAccountId: z.uuid(),
+    vatCodeId: z.uuid(),
+    /** Excl. VAT in euro. Required for a euro document; computed from the rate otherwise. */
+    amountCents: cents.optional(),
+    /** Excl. VAT in the document currency (foreign currency only). */
+    foreignAmountCents: cents.optional(),
+    /** VAT as stated on the document, in euro; leave out to compute. Only for codes with charged VAT. */
+    vatCents: cents.nullable().optional(),
+  })
+  .strict();
+
+export const updatePurchaseDocumentDraftInput = z
+  .object({
+    id: z.uuid(),
+    contactId: z.uuid().nullable().optional(),
+    /** Creates the supplier as a contact and links it (instead of contactId). */
+    newSupplier: z
+      .object({
+        companyName: z.string().trim().min(1).max(200),
+        vatId: optionalText(20),
+        kvkNumber: optionalText(8),
+        countryCode: z.string().regex(/^[A-Z]{2}$/).default('NL'),
+      })
+      .strict()
+      .optional(),
+    invoiceNumber: optionalText(100),
+    invoiceDate: z.iso.date().nullable().optional(),
+    deliveryDate: z.iso.date().nullable().optional(),
+    dueDate: z.iso.date().nullable().optional(),
+    description: optionalText(500),
+    currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+    fxRateE6: z.number().int().positive().nullable().optional(),
+    /** Replaces all lines when given. */
+    lines: z.array(lineInput).max(100).optional(),
+    idempotencyKey,
+  })
+  .strict();
+
+export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeof updatePurchaseDocumentDraftInput>): Promise<PurchaseDocument> {
+  const { idempotencyKey: key, ...data } = parseInput(updatePurchaseDocumentDraftInput, input);
+  if (data.newSupplier && data.contactId) throw new ServiceError('validation', 'Kies een bestaand contact of maak een nieuwe leverancier, niet beide.');
+  return mutate(ctx, { action: 'purchase_document.update', entityType: 'purchase_document', input: data, idempotencyKey: key }, async (tx) => {
+    const d = await lockDraft(tx, ctx, data.id);
+    const books = await loadBooks(tx, ctx.administrationId);
+    let contactId = data.contactId === undefined ? d.contactId : data.contactId;
+    if (data.newSupplier) {
+      const [c] = await tx
+        .insert(contacts)
+        .values({ administrationId: ctx.administrationId, isSupplier: true, isCustomer: false, ...data.newSupplier })
+        .returning({ id: contacts.id });
+      contactId = c!.id;
+    } else if (data.contactId) {
+      const [c] = await tx.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, data.contactId)));
+      if (!c) throw new ServiceError('validation', 'Het contact bestaat niet in deze administratie.');
+    }
+    const currency = data.currency ?? d.currency;
+    const fxRateE6 = currency === 'EUR' ? null : data.fxRateE6 === undefined ? d.fxRateE6 : data.fxRateE6;
+    await tx
+      .update(purchaseDocuments)
+      .set({
+        contactId,
+        ...(data.invoiceNumber !== undefined ? { invoiceNumber: data.invoiceNumber } : {}),
+        ...(data.invoiceDate !== undefined ? { invoiceDate: data.invoiceDate } : {}),
+        ...(data.deliveryDate !== undefined ? { deliveryDate: data.deliveryDate } : {}),
+        ...(data.dueDate !== undefined ? { dueDate: data.dueDate } : {}),
+        ...(data.description !== undefined ? { description: data.description } : {}),
+        currency,
+        fxRateE6,
+      })
+      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, d.id)));
+
+    let rows: LineRow[] | null = null;
+    if (data.lines) {
+      rows = data.lines.map((l, i) => {
+        const account = books.accountById.get(l.ledgerAccountId);
+        if (!account) throw new ServiceError('validation', `Regel ${i + 1}: de rekening bestaat niet in deze administratie.`);
+        if (account.systemRole && account.systemRole !== 'suspense') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen systeemrekening.`);
+        if (account.type === 'revenue') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen omzetrekening.`);
+        const code = books.codeById.get(l.vatCodeId);
+        if (!code) throw new ServiceError('validation', `Regel ${i + 1}: de btw-code bestaat niet in deze administratie.`);
+        if (code.direction !== 'purchase') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor inkoop.`);
+        if (l.vatCents != null && code.mechanism !== 'charged') throw new ServiceError('validation', `Regel ${i + 1}: bij ${code.code} staat geen btw-bedrag op het stuk.`);
+        if (currency === 'EUR') {
+          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag exclusief btw in.`);
+          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: l.vatCodeId, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
+        }
+        if (l.foreignAmountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag in ${currency} in.`);
+        return {
+          description: l.description,
+          ledgerAccountId: l.ledgerAccountId,
+          vatCodeId: l.vatCodeId,
+          foreignAmountCents: l.foreignAmountCents,
+          amountCents: fxRateE6 ? toEuroCents(l.foreignAmountCents, fxRateE6) : (l.amountCents ?? null),
+          vatCents: l.vatCents ?? null,
+        };
+      });
+    } else {
+      const current = await tx
+        .select()
+        .from(purchaseDocumentLines)
+        .where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, d.id)))
+        .orderBy(asc(purchaseDocumentLines.position));
+      const contactChanged = contactId !== d.contactId && contactId !== null;
+      const ext = d.extractionId ? (await tx.select().from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId))))[0] : undefined;
+      const parsed = ext?.status === 'succeeded' ? parsedResult(ext.result) : null;
+      if (contactChanged && parsed) {
+        // A newly chosen supplier brings its remembered category: propose the lines again.
+        const [contact] = await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, contactId!)));
+        const remembered = rememberedFor(contact, books);
+        if (remembered) rows = proposalRows(propose({ ...parsed, currency }, contact, books).lines, currency, fxRateE6, books);
+      }
+      if (!rows && (data.currency !== undefined || data.fxRateE6 !== undefined)) {
+        rows = current.map((l) => ({
+          description: l.description,
+          ledgerAccountId: l.ledgerAccountId,
+          vatCodeId: l.vatCodeId,
+          foreignAmountCents: currency === 'EUR' ? null : (l.foreignAmountCents ?? l.amountCents),
+          amountCents: currency === 'EUR' ? (l.amountCents ?? l.foreignAmountCents) : fxRateE6 ? toEuroCents(l.foreignAmountCents ?? l.amountCents ?? 0, fxRateE6) : null,
+          vatCents: l.vatCents,
+        }));
+      }
+    }
+    if (rows) await writeLines(tx, ctx, d.id, rows, books);
+    return { result: await loadView(tx, ctx, d.id), entityId: d.id, summary: { lines: rows?.length ?? null } };
+  });
+}
+
+export async function deletePurchaseDocumentDraft(ctx: Ctx, input: { id: string }): Promise<{ id: string }> {
+  const { id } = parseInput(z.object({ id: z.uuid() }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.delete', entityType: 'purchase_document', input: { id } }, async (tx) => {
+    await lockDraft(tx, ctx, id);
+    await tx.delete(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
+    return { result: { id }, entityId: id };
+  });
+}
+
+// ===== Booking =====
+
+/**
+ * Books a confirmed draft: the journal entry of paragraph 7 in the same transaction, and the
+ * supplier remembers the category and VAT code of the largest line.
+ */
+export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const { id, idempotencyKey: key } = parseInput(z.object({ id: z.uuid(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.book', entityType: 'purchase_document', input: { id }, idempotencyKey: key }, async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
+    const d = await lockDraft(tx, ctx, id);
+    const books = await loadBooks(tx, ctx.administrationId);
+    const { creditors, vatPayable, vatReceivable } = books.roles;
+    if (!creditors || !vatPayable || !vatReceivable) throw new ServiceError('validation', 'De rekeningen Crediteuren, Te betalen btw en Te vorderen btw ontbreken.');
+    if (!d.contactId) throw new ServiceError('validation', 'Kies of maak eerst de leverancier.');
+    if (!d.invoiceDate) throw new ServiceError('validation', 'Vul de datum van het stuk in.');
+    if (d.currency !== 'EUR' && !d.fxRateE6) throw new ServiceError('validation', `Vul de koers van ${d.currency} in.`);
+    const [contact] = await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, d.contactId)));
+    if (!contact) throw notFound('Leverancier');
+    const rows = await tx
+      .select()
+      .from(purchaseDocumentLines)
+      .where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, id)))
+      .orderBy(asc(purchaseDocumentLines.position));
+    if (rows.length === 0 || rows.some((l) => l.amountCents === null)) throw new ServiceError('validation', 'Vul de bedragen van alle regels in.');
+    const lines = coreLines(rows, books);
+    let totals: ReturnType<typeof purchaseTotals>;
+    let entryLines: ReturnType<typeof buildPurchaseEntry>;
+    let vatDate: string;
+    try {
+      totals = purchaseTotals(lines, books.defs);
+      entryLines = buildPurchaseEntry({ kind: 'invoice', lines, codes: books.defs, accounts: { creditors, vatPayable, vatReceivable } });
+      vatDate = purchaseVatDate({ invoiceDate: d.invoiceDate, deliveryDate: d.deliveryDate, vatCodes: lines.map((l) => l.vatCode), codes: books.defs });
+    } catch (e) {
+      if (e instanceof Error && /afwijkende leverdatum/.test(e.message)) throw new ServiceError('validation', e.message);
+      mapCoreError(e);
+    }
+
+    await tx
+      .update(purchaseDocuments)
+      .set({ status: 'booked', subtotalCents: totals.subtotalCents, vatCents: totals.vatCents, totalCents: totals.totalCents, bookedAt: new Date(), bookedByUserId: ctx.userId })
+      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
+    const entry = await insertJournalEntry(tx, ctx.administrationId, {
+      date: d.invoiceDate,
+      vatDate,
+      description: ['Inkoop', contact.companyName, d.invoiceNumber].filter(Boolean).join(' ').slice(0, 500),
+      sourceType: 'purchase_document',
+      purchaseDocumentId: id,
+      createdByUserId: ctx.userId,
+      createdVia: ctx.source,
+      lines: entryLines.map((l) => ({
+        ledgerAccountId: l.accountId,
+        amountCents: l.amountCents,
+        description: l.description ?? null,
+        vatCodeId: l.vatCode ? (books.codeIdByCode.get(l.vatCode) ?? null) : null,
+        vatRubric: l.vatRubric ?? null,
+        vatComponent: l.vatComponent ?? null,
+        contactId: l.accountId === creditors ? contact.id : null,
+        purchaseDocumentId: l.accountId === creditors ? id : null,
+      })),
+    });
+
+    const remember = rememberedDefaults(rows.map((r) => ({ accountId: r.ledgerAccountId, vatCode: r.vatCodeId, amountCents: r.amountCents ?? 0, isCategory: isCategoryAccount(books.accountById.get(r.ledgerAccountId)) })));
+    await tx
+      .update(contacts)
+      .set({ isSupplier: true, ...(remember ? { defaultExpenseAccountId: remember.accountId, defaultPurchaseVatCodeId: remember.vatCode } : {}) })
+      .where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, contact.id)));
+    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo } };
+  });
+}
+
+/** A booked document paid with private money: D Creditors; C Private deposits, for what is still open. */
+export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date?: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date().optional(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+    const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
+    if (!d) throw notFound('Inkoopstuk');
+    if (d.status !== 'booked') throw new ServiceError('validation', 'Alleen een geboekt inkoopstuk kan privé betaald zijn.');
+    const books = await loadBooks(tx, ctx.administrationId);
+    const { creditors, privateDeposits } = books.roles;
+    if (!creditors || !privateDeposits) throw new ServiceError('validation', 'De rekeningen Crediteuren en Privéstortingen ontbreken.');
+    const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
+    if (open <= 0) throw new ServiceError('validation', 'Er staat niets meer open op dit inkoopstuk.');
+    const date = data.date ?? d.invoiceDate!;
+    const lines = buildPrivatePaymentEntry({ amountCents: open, accounts: { creditors, privateDeposits } });
+    const entry = await insertJournalEntry(tx, ctx.administrationId, {
+      date,
+      description: `Privé betaald: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
+      sourceType: 'private_payment',
+      purchaseDocumentId: d.id,
+      createdByUserId: ctx.userId,
+      createdVia: ctx.source,
+      lines: lines.map((l) => ({
+        ledgerAccountId: l.accountId,
+        amountCents: l.amountCents,
+        contactId: l.accountId === creditors ? d.contactId : null,
+        purchaseDocumentId: l.accountId === creditors ? d.id : null,
+      })),
+    });
+    return { result: await loadView(tx, ctx, d.id), entityId: d.id, summary: { amountCents: open, entryNo: entry.entryNo } };
+  });
+}
+
+/**
+ * Reverses a booked document: a reversal entry dated in an open period, the document becomes
+ * "reversed" and a new draft with the same file and lines replaces it. A paid document is refused;
+ * reverse the payment first.
+ */
+export async function reversePurchaseDocument(ctx: Ctx, input: { id: string; date: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.reverse', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
+    const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
+    if (!d) throw notFound('Inkoopstuk');
+    if (d.status !== 'booked') throw new ServiceError('validation', 'Alleen een geboekt inkoopstuk kan worden tegengeboekt.');
+    const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
+    if (open !== d.totalCents) throw new ServiceError('validation', 'Dit inkoopstuk is (deels) betaald. Draai eerst de betaling terug.');
+    const [original] = await tx
+      .select()
+      .from(journalEntries)
+      .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.purchaseDocumentId, d.id), eq(journalEntries.sourceType, 'purchase_document'), isNull(journalEntries.reversesEntryId)));
+    if (!original) throw notFound('Journaalpost');
+    if (data.date < original.date) throw new ServiceError('validation', 'Een tegenboeking kan niet eerder gedateerd zijn dan de oorspronkelijke boeking.');
+    const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, original.id))).orderBy(asc(journalLines.lineNo));
+
+    await tx.update(purchaseDocuments).set({ status: 'reversed' }).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, d.id)));
+    const reversal = await insertJournalEntry(tx, ctx.administrationId, {
+      date: data.date,
+      vatDate: data.date,
+      description: `Tegenboeking van boeking ${original.entryNo}`,
+      sourceType: 'purchase_document',
+      purchaseDocumentId: d.id,
+      reversesEntryId: original.id,
+      createdByUserId: ctx.userId,
+      createdVia: ctx.source,
+      lines: lines.map((l) => ({
+        ledgerAccountId: l.ledgerAccountId,
+        amountCents: -l.amountCents,
+        description: l.description,
+        vatCodeId: l.vatCodeId,
+        vatRubric: l.vatRubric as never,
+        vatComponent: l.vatComponent as never,
+        contactId: l.contactId,
+        purchaseDocumentId: l.purchaseDocumentId,
+      })),
+    });
+
+    const { id: _id, status: _s, bookedAt: _b, bookedByUserId: _u, createdAt: _c, updatedAt: _up, replacesId: _r, ...copy } = d;
+    const [draft] = await tx.insert(purchaseDocuments).values({ ...copy, status: 'draft', replacesId: d.id }).returning({ id: purchaseDocuments.id });
+    const rows = await tx.select().from(purchaseDocumentLines).where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, d.id))).orderBy(asc(purchaseDocumentLines.position));
+    if (rows.length) {
+      await tx.insert(purchaseDocumentLines).values(rows.map(({ id: _lid, purchaseDocumentId: _p, ...l }) => ({ ...l, purchaseDocumentId: draft!.id })));
+    }
+    return { result: await loadView(tx, ctx, draft!.id), entityId: draft!.id, summary: { reversed: d.id, entryNo: reversal.entryNo } };
+  });
+}

@@ -1,0 +1,29 @@
+# Echte bankgegevens en bonnen: nooit committen
+fixtures/*
+!fixtures/LEESMIJ.md
+
+node_modules/
+.next/
+.next-e2e/
+dist/
+coverage/
+playwright-report/
+test-results/
+.env
+.env.*
+!.env.example
+.DS_Store
+storage/
+.pnpm-store/
+tsconfig.tsbuildinfo
+next-env.d.ts
+
+# Local document storage
+/storage
+/test-storage
+
+# Agent worktrees (may hold copies of fixtures/)
+.claude/worktrees/
+
+# Backups of the local installation (docker-compose.prod.yml)
+/backups

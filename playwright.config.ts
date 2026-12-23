@@ -1,0 +1,24 @@
+import { defineConfig, devices } from '@playwright/test';
+
+// e2e runs on its own dev server (port 3200, build folder .next-e2e) with a mocked extraction, so it
+// never calls the Claude API and can run next to `pnpm dev` (3000) and the local production app (3100).
+// It never reuses a running server: that could be the production app with real bookkeeping data.
+const port = Number(process.env.E2E_PORT ?? 3200);
+const baseURL = `http://localhost:${port}`;
+
+export default defineConfig({
+  testDir: 'tests/e2e',
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 2 : 0,
+  reporter: process.env.CI ? 'github' : 'list',
+  use: { baseURL, trace: 'on-first-retry' },
+  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  webServer: {
+    command: `pnpm exec next dev -p ${port}`,
+    url: `${baseURL}/login`,
+    env: { NEXT_DIST_DIR: '.next-e2e', EXTRACTION_MOCK: '1', APP_URL: baseURL },
+    reuseExistingServer: false,
+    timeout: 120_000,
+  },
+});

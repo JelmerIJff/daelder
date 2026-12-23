@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1.7
+# Frugalbird as one image: the Next.js standalone server, Chromium for the pdfs, the Postgres 18
+# client for backups, and the bundled scripts (migrations, create-user, backup, restore).
+
+FROM node:24-bookworm-slim AS base
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN corepack enable
+WORKDIR /app
+
+FROM base AS deps
+COPY package.json pnpm-lock.yaml .pnpmfile.cjs ./
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+
+FROM base AS build
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+RUN SKIP_BUILD_TYPECHECK=1 pnpm build && pnpm build:ops
+# Next's file tracing copies only part of playwright and playwright-core (they load files by path at
+# runtime): put the complete packages into the standalone tree, at the same pnpm paths.
+RUN set -eu; pw=$(readlink -f node_modules/playwright); core=$(readlink -f "$(dirname "$pw")/playwright-core"); \
+    for dir in "$pw" "$core"; do \
+      target=".next/standalone/${dir#/app/}"; rm -rf "$target"; mkdir -p "$(dirname "$target")"; cp -R "$dir" "$target"; \
+    done
+
+FROM node:24-bookworm-slim AS runtime
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0 \
+    INTERNAL_APP_URL=http://127.0.0.1:3000 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    STORAGE_DRIVER=local \
+    STORAGE_DIR=/data/storage \
+    BACKUP_DIR=/backups
+# Postgres 18 client from the PGDG repository (Debian ships an older one), then Chromium for the
+# pdf rendering, with its system libraries. Playwright's version matches package.json.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && install -d /usr/share/postgresql-common/pgdg \
+ && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+ && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends postgresql-client-18 \
+ && npx -y playwright@1.65.0 install --with-deps --only-shell chromium \
+ && apt-get purge -y gnupg && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/* /root/.npm
+WORKDIR /app
+COPY --from=build --chown=node:node /app/.next/standalone ./
+COPY --from=build --chown=node:node /app/.next/static ./.next/static
+COPY --from=build /app/dist/ops ./ops
+COPY --from=build /app/src/db/migrations ./ops/migrations
+COPY docker/frugalbird.sh /usr/local/bin/frugalbird
+RUN mkdir -p /data/storage /backups && chown node:node /data/storage /backups
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+ENTRYPOINT ["frugalbird"]
+CMD ["serve"]

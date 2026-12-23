@@ -1,0 +1,23 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { allLedgerAccounts, allVatCodes } from '@/lib/lookups';
+import { requireSessionCtx } from '@/lib/session';
+import { ServiceError } from '@/services/context';
+import { listProducts } from '@/services/products';
+import { getSalesInvoice } from '@/services/sales-invoices';
+import { DraftEditor } from './draft-editor';
+import { FinalView } from './final-view';
+
+export const metadata: Metadata = { title: 'Factuur' };
+
+export default async function FactuurPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const ctx = await requireSessionCtx();
+  const invoice = await getSalesInvoice(ctx, id).catch((e: unknown) => {
+    if (e instanceof ServiceError && (e.code === 'not_found' || e.code === 'validation')) notFound();
+    throw e;
+  });
+  if (invoice.status === 'final') return <FinalView ctx={ctx} invoice={invoice} />;
+  const [vatCodes, accounts, products] = await Promise.all([allVatCodes(ctx), allLedgerAccounts(ctx), listProducts(ctx)]);
+  return <DraftEditor key={invoice.id} invoice={invoice} vatCodes={vatCodes} accounts={accounts.filter((a) => a.type === 'revenue')} products={products.items} />;
+}

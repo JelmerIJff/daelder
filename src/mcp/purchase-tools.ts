@@ -1,0 +1,230 @@
+import { type McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { type Ctx, ServiceError } from '@/services/context';
+import {
+  bookPurchaseDocument,
+  getPurchaseDocument,
+  listPurchaseDocuments,
+  purchaseDocumentSchema,
+  purchaseDocumentSummarySchema,
+  registerPrivatePayment,
+  requestDocumentUpload,
+  reversePurchaseDocument,
+  updatePurchaseDocumentDraft,
+  uploadPurchaseDocument,
+} from '@/services/purchases';
+import { page, readOnly, run } from './server';
+
+/**
+ * Phase 4 tools (PLAN.md 8): receipts and purchase invoices. An upload is read by the extraction
+ * and becomes a draft with a proposal; only book_purchase_document books it. Deleting a draft is
+ * not available via MCP.
+ */
+
+const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+const idempotencyKey = z.string().min(1).max(200).describe('Unieke sleutel per bedoelde wijziging; dezelfde sleutel met dezelfde invoer geeft hetzelfde antwoord.');
+const uuid = z.uuid();
+
+/** 5 MB of bytes is at most this much base64. */
+const MAX_INLINE_BASE64 = Math.ceil((5 * 1024 * 1024) / 3) * 4;
+
+function requireWrite(ctx: Ctx) {
+  if (!ctx.scopes?.includes('write')) throw new ServiceError('forbidden', 'insufficient_scope: deze tool vereist de scope write.');
+}
+
+const uploadResult = purchaseDocumentSchema.extend({ duplicate: z.boolean() });
+
+const lineInput = z
+  .object({
+    description: z.string().max(2000).optional(),
+    ledger_account_id: uuid.describe('Kosten- of activarekening (list_ledger_accounts).'),
+    vat_code_id: uuid.describe('Btw-code voor inkoop (list_vat_codes, direction purchase).'),
+    amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in eurocent. Verplicht bij valuta EUR.'),
+    foreign_amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in centen van de valuta van het stuk (alleen bij vreemde valuta).'),
+    vat_cents: z.number().int().nullable().optional().describe('Btw zoals op het stuk in eurocent; weglaten om te berekenen. Alleen bij berekende btw.'),
+  })
+  .strict();
+
+export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
+  // ===== Read =====
+  server.registerTool(
+    'list_purchase_documents',
+    {
+      title: 'Inkoopstukken',
+      description: 'Bonnen en inkoopfacturen, nieuwste eerst, met status (draft, booked, reversed), totaal en openstaand bedrag.',
+      inputSchema: z
+        .object({
+          limit: z.number().int().min(1).max(100).default(100).describe('Maximaal aantal resultaten (1-100).'),
+          cursor: z.string().max(200).optional().describe('nextCursor van de vorige pagina.'),
+          status: z.enum(['draft', 'booked', 'reversed']).optional(),
+        })
+        .strict(),
+      outputSchema: page(purchaseDocumentSummarySchema),
+      annotations: readOnly,
+    },
+    (a) => run(() => listPurchaseDocuments(ctx, { limit: a.limit, cursor: a.cursor, status: a.status })),
+  );
+
+  server.registerTool(
+    'get_purchase_document',
+    {
+      title: 'Inkoopstuk',
+      description: 'Een inkoopstuk met regels, het voorstel van de extractie (leverancier zoals gelezen), waarschuwingen en de journaalpost.',
+      inputSchema: z.object({ id: uuid }).strict(),
+      outputSchema: purchaseDocumentSchema,
+      annotations: readOnly,
+    },
+    (a) => run(() => getPurchaseDocument(ctx, a.id)),
+  );
+
+  // ===== Write =====
+  server.registerTool(
+    'request_document_upload',
+    {
+      title: 'Upload-URL aanvragen',
+      description: 'Geeft een eenmalige upload-URL (15 minuten geldig) voor een bon of inkoopfactuur groter dan 5 MB. Het resultaat van de upload is een concept, zoals bij upload_purchase_document.',
+      inputSchema: z.object({ idempotency_key: idempotencyKey }).strict(),
+      outputSchema: z.object({ uploadUrl: z.url(), method: z.literal('POST'), expiresAt: z.string(), instructions: z.string() }),
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return requestDocumentUpload(ctx, { idempotencyKey: a.idempotency_key });
+      }),
+  );
+
+  server.registerTool(
+    'upload_purchase_document',
+    {
+      title: 'Bon of inkoopfactuur uploaden',
+      description:
+        'Uploadt een pdf of foto (jpeg, png, webp, heic; base64, tot 5 MB). De app leest het stuk uit en maakt een concept met een voorstel: leverancier, datum, regels met kostenrekening en btw-code. Er wordt niets geboekt; controleer het voorstel en boek met book_purchase_document. Hetzelfde bestand opnieuw geeft hetzelfde concept (duplicate: true).',
+      inputSchema: z
+        .object({
+          filename: z.string().min(1).max(255),
+          content_base64: z.string().min(16).max(MAX_INLINE_BASE64).describe('De bytes van het bestand als base64.'),
+          idempotency_key: idempotencyKey,
+        })
+        .strict(),
+      outputSchema: uploadResult,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(a.content_base64)) throw new ServiceError('validation', 'content_base64 is geen geldige base64.');
+        return uploadPurchaseDocument(ctx, { filename: a.filename, bytes: new Uint8Array(Buffer.from(a.content_base64, 'base64')), idempotencyKey: a.idempotency_key });
+      }),
+  );
+
+  server.registerTool(
+    'update_purchase_document_draft',
+    {
+      title: 'Inkoopconcept wijzigen',
+      description:
+        'Wijzigt een concept: leverancier (contact_id, of new_supplier om hem aan te maken), gegevens van het stuk, valuta en koers, en regels (lines vervangt alle regels). Een nieuw gekozen leverancier brengt zijn onthouden kostenrekening en btw-code mee.',
+      inputSchema: z
+        .object({
+          id: uuid,
+          contact_id: uuid.nullable().optional(),
+          new_supplier: z
+            .object({
+              company_name: z.string().min(1).max(200),
+              vat_id: z.string().max(20).nullable().optional(),
+              kvk_number: z.string().max(8).nullable().optional(),
+              country_code: z.string().regex(/^[A-Z]{2}$/).optional(),
+            })
+            .strict()
+            .optional(),
+          invoice_number: z.string().max(100).nullable().optional(),
+          invoice_date: z.iso.date().nullable().optional(),
+          delivery_date: z.iso.date().nullable().optional(),
+          due_date: z.iso.date().nullable().optional(),
+          description: z.string().max(500).nullable().optional(),
+          currency: z.string().regex(/^[A-Z]{3}$/).optional().describe('ISO 4217, standaard EUR.'),
+          fx_rate_e6: z.number().int().positive().nullable().optional().describe('Eenheden vreemde valuta per euro maal 10^6 (ECB-notering): USD 1,0850 = 1085000.'),
+          lines: z.array(lineInput).max(100).optional(),
+          idempotency_key: idempotencyKey,
+        })
+        .strict(),
+      outputSchema: purchaseDocumentSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return updatePurchaseDocumentDraft(ctx, {
+          id: a.id,
+          contactId: a.contact_id,
+          newSupplier: a.new_supplier
+            ? { companyName: a.new_supplier.company_name, vatId: a.new_supplier.vat_id, kvkNumber: a.new_supplier.kvk_number, countryCode: a.new_supplier.country_code }
+            : undefined,
+          invoiceNumber: a.invoice_number,
+          invoiceDate: a.invoice_date,
+          deliveryDate: a.delivery_date,
+          dueDate: a.due_date,
+          description: a.description,
+          currency: a.currency,
+          fxRateE6: a.fx_rate_e6,
+          lines: a.lines?.map((l) => ({
+            description: l.description,
+            ledgerAccountId: l.ledger_account_id,
+            vatCodeId: l.vat_code_id,
+            amountCents: l.amount_cents,
+            foreignAmountCents: l.foreign_amount_cents,
+            vatCents: l.vat_cents,
+          })),
+          idempotencyKey: a.idempotency_key,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'book_purchase_document',
+    {
+      title: 'Inkoopstuk boeken',
+      description: 'Boekt een gecontroleerd concept: journaalpost op kosten, btw en crediteuren. De leverancier onthoudt de kostenrekening en btw-code. Corrigeren kan daarna alleen met reverse_purchase_document.',
+      inputSchema: z.object({ id: uuid, idempotency_key: idempotencyKey }).strict(),
+      outputSchema: purchaseDocumentSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return bookPurchaseDocument(ctx, { id: a.id, idempotencyKey: a.idempotency_key });
+      }),
+  );
+
+  server.registerTool(
+    'register_private_payment',
+    {
+      title: 'Privé betaald',
+      description: 'Legt vast dat een geboekt inkoopstuk met privégeld is betaald: het openstaande bedrag gaat van crediteuren naar privéstortingen.',
+      inputSchema: z.object({ id: uuid, date: z.iso.date().optional().describe('Betaaldatum, standaard de datum van het stuk.'), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: purchaseDocumentSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return registerPrivatePayment(ctx, { id: a.id, date: a.date, idempotencyKey: a.idempotency_key });
+      }),
+  );
+
+  server.registerTool(
+    'reverse_purchase_document',
+    {
+      title: 'Inkoopstuk tegenboeken',
+      description: 'Boekt een geboekt inkoopstuk tegen op de opgegeven datum (in een open periode) en geeft het nieuwe concept terug dat het vervangt. Een (deels) betaald stuk wordt geweigerd.',
+      inputSchema: z.object({ id: uuid, date: z.iso.date(), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: purchaseDocumentSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return reversePurchaseDocument(ctx, { id: a.id, date: a.date, idempotencyKey: a.idempotency_key });
+      }),
+  );
+}

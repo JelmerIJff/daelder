@@ -1,0 +1,809 @@
+import { sql } from 'drizzle-orm';
+import {
+  bigint,
+  boolean,
+  check,
+  date,
+  foreignKey,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
+import { users } from './auth';
+
+// Conventions (PLAN.md 5): uuidv7 ids, administration_id on every table, money as bigint cents,
+// UNIQUE (administration_id, id) and composite foreign keys so references stay inside a tenant.
+// RLS, grants and triggers live in hand-written SQL migrations.
+
+const id = () => uuid('id').primaryKey().default(sql`uuidv7()`);
+const administrationId = () =>
+  uuid('administration_id')
+    .notNull()
+    .references(() => administrations.id);
+const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
+const money = (name: string) => bigint(name, { mode: 'number' });
+
+export const administrations = pgTable(
+  'administrations',
+  {
+    id: id(),
+    name: text('name').notNull(),
+    legalName: text('legal_name'),
+    addressLine1: text('address_line1'),
+    addressLine2: text('address_line2'),
+    postalCode: text('postal_code'),
+    city: text('city'),
+    countryCode: text('country_code').notNull().default('NL'),
+    kvkNumber: text('kvk_number'),
+    vatId: text('vat_id'),
+    iban: text('iban'),
+    email: text('email'),
+    phone: text('phone'),
+    logoDocumentId: uuid('logo_document_id'),
+    invoiceNumberFormat: text('invoice_number_format').notNull().default('{jjjj}-{nnnn}'),
+    defaultPaymentTermDays: integer('default_payment_term_days').notNull().default(14),
+    invoiceFooter: text('invoice_footer'),
+    vatPeriod: text('vat_period').notNull().default('quarter'),
+    korEnabled: boolean('kor_enabled').notNull().default(false),
+    bookkeepingStartDate: date('bookkeeping_start_date'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check('administrations_vat_period_check', sql`${t.vatPeriod} = 'quarter'`),
+    // B22: KOR is not supported in v1.
+    check('administrations_kor_check', sql`${t.korEnabled} = false`),
+    check('administrations_payment_term_check', sql`${t.defaultPaymentTermDays} between 0 and 365`),
+    check('administrations_country_check', sql`${t.countryCode} ~ '^[A-Z]{2}$'`),
+  ],
+);
+
+export const memberships = pgTable(
+  'memberships',
+  {
+    administrationId: administrationId(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.administrationId, t.userId] }),
+    check('memberships_role_check', sql`${t.role} in ('owner', 'viewer')`),
+  ],
+);
+
+export const vatCodes = pgTable(
+  'vat_codes',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    direction: text('direction').notNull(),
+    rateBps: integer('rate_bps').notNull(),
+    mechanism: text('mechanism').notNull(),
+    baseRubric: text('base_rubric'),
+    vatRubric: text('vat_rubric'),
+    deductionRubric: text('deduction_rubric'),
+    periodBasis: text('period_basis').notNull().default('invoice_date'),
+    requiresCustomerVatId: boolean('requires_customer_vat_id').notNull().default(false),
+    invoiceNote: text('invoice_note'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('vat_codes_administration_id_id_key').on(t.administrationId, t.id),
+    unique('vat_codes_administration_id_code_key').on(t.administrationId, t.code),
+    check('vat_codes_direction_check', sql`${t.direction} in ('sales', 'purchase')`),
+    check('vat_codes_mechanism_check', sql`${t.mechanism} in ('charged', 'reverse_charge', 'none')`),
+    check('vat_codes_rate_check', sql`${t.rateBps} between 0 and 10000`),
+    check(
+      'vat_codes_rubric_check',
+      sql`coalesce(${t.baseRubric}, '1a') in ('1a','1b','1c','1d','1e','2a','3a','3b','3c','4a','4b')
+        and coalesce(${t.vatRubric}, '1a') in ('1a','1b','1c','1d','2a','4a','4b')
+        and coalesce(${t.deductionRubric}, '5b') = '5b'`,
+    ),
+    check('vat_codes_period_basis_check', sql`${t.periodBasis} in ('invoice_date', 'delivery_date')`),
+    // Same rules as validateVatCodeDef in src/core/vat-validation.ts.
+    check(
+      'vat_codes_mapping_check',
+      // coalesce: a NULL comparison must not let a row pass the check.
+      sql`coalesce((${t.direction} = 'sales' and ${t.deductionRubric} is null and ${t.mechanism} <> 'reverse_charge'
+          and (${t.baseRubric} is null or ${t.baseRubric} in ('1a','1b','1c','1d','1e','3a','3b','3c'))
+          and ((${t.mechanism} = 'charged' and ${t.rateBps} > 0 and ${t.vatRubric} in ('1a','1b','1c','1d') and ${t.baseRubric} = ${t.vatRubric})
+               or (${t.mechanism} = 'none' and ${t.vatRubric} is null)))
+        or (${t.direction} = 'purchase' and (
+             (${t.mechanism} = 'charged' and ${t.rateBps} > 0 and ${t.baseRubric} is null and ${t.vatRubric} is null and ${t.deductionRubric} = '5b')
+          or (${t.mechanism} = 'reverse_charge' and ${t.baseRubric} in ('2a','4a','4b') and ${t.vatRubric} = ${t.baseRubric} and ${t.deductionRubric} = '5b')
+          or (${t.mechanism} = 'none' and ${t.baseRubric} is null and ${t.vatRubric} is null and ${t.deductionRubric} is null))), false)`,
+    ),
+  ],
+);
+
+export const ledgerAccounts = pgTable(
+  'ledger_accounts',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    type: text('type').notNull(),
+    systemRole: text('system_role'),
+    defaultVatCodeId: uuid('default_vat_code_id'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('ledger_accounts_administration_id_id_key').on(t.administrationId, t.id),
+    unique('ledger_accounts_administration_id_code_key').on(t.administrationId, t.code),
+    unique('ledger_accounts_administration_id_system_role_key').on(t.administrationId, t.systemRole),
+    foreignKey({
+      name: 'ledger_accounts_default_vat_code_fk',
+      columns: [t.administrationId, t.defaultVatCodeId],
+      foreignColumns: [vatCodes.administrationId, vatCodes.id],
+    }),
+    check('ledger_accounts_type_check', sql`${t.type} in ('asset', 'liability', 'equity', 'revenue', 'expense')`),
+    check(
+      'ledger_accounts_system_role_check',
+      sql`${t.systemRole} is null or ${t.systemRole} in ('debtors','creditors','vat_receivable','vat_payable','vat_settlement','equity','private_deposits','private_withdrawals','transfers','suspense','payment_differences','fx_differences','vat_rounding')`,
+    ),
+    check('ledger_accounts_code_check', sql`${t.code} ~ '^[0-9A-Za-z.-]{1,10}$'`),
+    check('ledger_accounts_system_role_not_archived', sql`${t.systemRole} is null or ${t.archivedAt} is null`),
+  ],
+);
+
+export const numberSequences = pgTable(
+  'number_sequences',
+  {
+    administrationId: administrationId(),
+    kind: text('kind').notNull(),
+    seriesKey: text('series_key').notNull(),
+    nextValue: bigint('next_value', { mode: 'number' }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.administrationId, t.kind, t.seriesKey] }),
+    check('number_sequences_kind_check', sql`${t.kind} in ('sales_invoice', 'journal_entry')`),
+    check('number_sequences_next_value_check', sql`${t.nextValue} >= 1`),
+  ],
+);
+
+export const journalEntries = pgTable(
+  'journal_entries',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    entryNo: bigint('entry_no', { mode: 'number' }).notNull(),
+    date: date('date').notNull(),
+    vatDate: date('vat_date').notNull(),
+    description: text('description').notNull(),
+    sourceType: text('source_type').notNull(),
+    reversesEntryId: uuid('reverses_entry_id'),
+    salesInvoiceId: uuid('sales_invoice_id'),
+    purchaseDocumentId: uuid('purchase_document_id'),
+    bankTransactionId: uuid('bank_transaction_id'),
+    manualEntryId: uuid('manual_entry_id'),
+    vatReturnId: uuid('vat_return_id'),
+    fiscalYearClosingId: uuid('fiscal_year_closing_id'),
+    ledgerImportId: uuid('ledger_import_id'),
+    createdByUserId: text('created_by_user_id'),
+    createdVia: text('created_via').notNull(),
+    // Transaction that created the entry: lines can only be added in that same transaction.
+    createdXact: bigint('created_xact', { mode: 'number' })
+      .notNull()
+      .default(sql`(pg_current_xact_id()::text)::bigint`),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('journal_entries_administration_id_id_key').on(t.administrationId, t.id),
+    unique('journal_entries_administration_id_entry_no_key').on(t.administrationId, t.entryNo),
+    unique('journal_entries_reverses_entry_id_key').on(t.administrationId, t.reversesEntryId),
+    foreignKey({
+      name: 'journal_entries_reverses_fk',
+      columns: [t.administrationId, t.reversesEntryId],
+      foreignColumns: [t.administrationId, t.id],
+    }),
+    check(
+      'journal_entries_source_type_check',
+      sql`${t.sourceType} in ('sales_invoice','purchase_document','bank_transaction','private_payment','manual','vat_return','year_close','opening_balance','ledger_import')`,
+    ),
+    check('journal_entries_created_via_check', sql`${t.createdVia} in ('ui', 'mcp', 'system')`),
+    check('journal_entries_description_check', sql`length(${t.description}) between 1 and 500`),
+  ],
+);
+
+export const journalLines = pgTable(
+  'journal_lines',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    entryId: uuid('entry_id').notNull(),
+    lineNo: integer('line_no').notNull(),
+    ledgerAccountId: uuid('ledger_account_id').notNull(),
+    amountCents: money('amount_cents').notNull(),
+    description: text('description'),
+    vatCodeId: uuid('vat_code_id'),
+    vatRubric: text('vat_rubric'),
+    vatComponent: text('vat_component'),
+    contactId: uuid('contact_id'),
+    salesInvoiceId: uuid('sales_invoice_id'),
+    purchaseDocumentId: uuid('purchase_document_id'),
+  },
+  (t) => [
+    unique('journal_lines_administration_id_id_key').on(t.administrationId, t.id),
+    unique('journal_lines_entry_id_line_no_key').on(t.entryId, t.lineNo),
+    foreignKey({
+      name: 'journal_lines_entry_fk',
+      columns: [t.administrationId, t.entryId],
+      foreignColumns: [journalEntries.administrationId, journalEntries.id],
+    }),
+    foreignKey({
+      name: 'journal_lines_ledger_account_fk',
+      columns: [t.administrationId, t.ledgerAccountId],
+      foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id],
+    }),
+    foreignKey({
+      name: 'journal_lines_vat_code_fk',
+      columns: [t.administrationId, t.vatCodeId],
+      foreignColumns: [vatCodes.administrationId, vatCodes.id],
+    }),
+    check('journal_lines_amount_check', sql`${t.amountCents} <> 0`),
+    check('journal_lines_rubric_values_check', sql`${t.vatRubric} is null or ${t.vatRubric} in ('1a','1b','1c','1d','1e','2a','3a','3b','3c','4a','4b','5b')`),
+    check('journal_lines_component_values_check', sql`${t.vatComponent} is null or ${t.vatComponent} in ('base', 'vat')`),
+    check(
+      'journal_lines_component_rubric_check',
+      sql`coalesce(${t.vatComponent} is null
+        or (${t.vatComponent} = 'base' and ${t.vatRubric} <> '5b')
+        or (${t.vatComponent} = 'vat' and ${t.vatRubric} in ('1a','1b','1c','1d','2a','4a','4b','5b')), false)`,
+    ),
+    check(
+      'journal_lines_rubric_requires_component_and_code',
+      sql`(${t.vatRubric} is null and ${t.vatComponent} is null) or (${t.vatRubric} is not null and ${t.vatComponent} is not null and ${t.vatCodeId} is not null)`,
+    ),
+  ],
+);
+
+export const periodLocks = pgTable(
+  'period_locks',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    kind: text('kind').notNull(),
+    startDate: date('start_date').notNull(),
+    endDate: date('end_date').notNull(),
+    vatReturnId: uuid('vat_return_id'),
+    closedByUserId: text('closed_by_user_id'),
+    closedAt: timestamp('closed_at', { withTimezone: true }).notNull().defaultNow(),
+    // Set once by the reopen script (0012): a released lock no longer counts anywhere.
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+    releasedByUserId: text('released_by_user_id'),
+  },
+  (t) => [
+    unique('period_locks_administration_id_id_key').on(t.administrationId, t.id),
+    check('period_locks_kind_check', sql`${t.kind} in ('vat', 'full')`),
+    check('period_locks_range_check', sql`${t.startDate} <= ${t.endDate}`),
+  ],
+);
+
+export const auditLog = pgTable(
+  'audit_log',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
+    actorUserId: text('actor_user_id'),
+    source: text('source').notNull(),
+    oauthClientId: text('oauth_client_id'),
+    action: text('action').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id'),
+    idempotencyKey: text('idempotency_key'),
+    summary: jsonb('summary').notNull().default({}),
+    requestId: text('request_id'),
+  },
+  (t) => [
+    unique('audit_log_administration_id_id_key').on(t.administrationId, t.id),
+    check('audit_log_source_check', sql`${t.source} in ('ui', 'mcp', 'system')`),
+  ],
+);
+
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    administrationId: administrationId(),
+    action: text('action').notNull(),
+    key: text('key').notNull(),
+    requestHash: text('request_hash').notNull(),
+    response: jsonb('response').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.administrationId, t.action, t.key] }),
+    check('idempotency_keys_key_check', sql`length(${t.key}) between 1 and 200`),
+  ],
+);
+
+// ===== Phase 3: documents, contacts, products, sales invoices (PLAN.md 5.4) =====
+// Foreign keys from the journal to these tables, the immutability triggers and RLS live in
+// migration 0002_sales.sql.
+
+export const documents = pgTable(
+  'documents',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    storageKey: text('storage_key').notNull(),
+    originalFilename: text('original_filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    sha256: text('sha256').notNull(),
+    kind: text('kind').notNull(),
+    derivedFromDocumentId: uuid('derived_from_document_id'),
+    salesInvoiceId: uuid('sales_invoice_id'),
+    uploadedByUserId: text('uploaded_by_user_id'),
+    uploadedVia: text('uploaded_via').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('documents_administration_id_id_key').on(t.administrationId, t.id),
+    unique('documents_administration_id_sha256_key').on(t.administrationId, t.sha256),
+    unique('documents_storage_key_key').on(t.storageKey),
+    foreignKey({ name: 'documents_derived_from_fk', columns: [t.administrationId, t.derivedFromDocumentId], foreignColumns: [t.administrationId, t.id] }),
+    check('documents_kind_check', sql`${t.kind} in ('purchase', 'sales_pdf', 'bank_file', 'ledger_file', 'logo', 'export')`),
+    check('documents_uploaded_via_check', sql`${t.uploadedVia} in ('ui', 'mcp', 'system')`),
+    check('documents_size_check', sql`${t.sizeBytes} >= 0`),
+    check('documents_sha256_check', sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
+    check('documents_storage_key_prefix_check', sql`starts_with(${t.storageKey}, 'adm/' || ${t.administrationId}::text || '/')`),
+    check('documents_sales_pdf_check', sql`(${t.kind} = 'sales_pdf') = (${t.salesInvoiceId} is not null)`),
+  ],
+);
+
+export const contacts = pgTable(
+  'contacts',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    isCustomer: boolean('is_customer').notNull().default(true),
+    isSupplier: boolean('is_supplier').notNull().default(false),
+    companyName: text('company_name').notNull(),
+    attention: text('attention'),
+    addressLine1: text('address_line1'),
+    addressLine2: text('address_line2'),
+    postalCode: text('postal_code'),
+    city: text('city'),
+    countryCode: text('country_code').notNull().default('NL'),
+    email: text('email'),
+    phone: text('phone'),
+    kvkNumber: text('kvk_number'),
+    vatId: text('vat_id'),
+    paymentTermDays: integer('payment_term_days'),
+    defaultExpenseAccountId: uuid('default_expense_account_id'),
+    defaultPurchaseVatCodeId: uuid('default_purchase_vat_code_id'),
+    defaultSalesVatCodeId: uuid('default_sales_vat_code_id'),
+    externalRef: text('external_ref'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('contacts_administration_id_id_key').on(t.administrationId, t.id),
+    foreignKey({ name: 'contacts_default_expense_account_fk', columns: [t.administrationId, t.defaultExpenseAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
+    foreignKey({ name: 'contacts_default_purchase_vat_code_fk', columns: [t.administrationId, t.defaultPurchaseVatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+    foreignKey({ name: 'contacts_default_sales_vat_code_fk', columns: [t.administrationId, t.defaultSalesVatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+    check('contacts_country_check', sql`${t.countryCode} ~ '^[A-Z]{2}$'`),
+    check('contacts_payment_term_check', sql`${t.paymentTermDays} is null or ${t.paymentTermDays} between 0 and 365`),
+    check('contacts_name_check', sql`length(${t.companyName}) between 1 and 200`),
+  ],
+);
+
+export const products = pgTable(
+  'products',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    name: text('name').notNull(),
+    description: text('description'),
+    unit: text('unit'),
+    unitPriceCents: money('unit_price_cents').notNull(),
+    vatCodeId: uuid('vat_code_id').notNull(),
+    revenueAccountId: uuid('revenue_account_id').notNull(),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('products_administration_id_id_key').on(t.administrationId, t.id),
+    foreignKey({ name: 'products_vat_code_fk', columns: [t.administrationId, t.vatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+    foreignKey({ name: 'products_revenue_account_fk', columns: [t.administrationId, t.revenueAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
+    check('products_name_check', sql`length(${t.name}) between 1 and 200`),
+  ],
+);
+
+export const salesInvoices = pgTable(
+  'sales_invoices',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    kind: text('kind').notNull().default('invoice'),
+    status: text('status').notNull().default('draft'),
+    number: text('number'),
+    contactId: uuid('contact_id').notNull(),
+    creditedInvoiceId: uuid('credited_invoice_id'),
+    invoiceDate: date('invoice_date').notNull(),
+    deliveryDate: date('delivery_date'),
+    dueDate: date('due_date'),
+    reference: text('reference'),
+    notes: text('notes'),
+    subtotalCents: money('subtotal_cents'),
+    vatCents: money('vat_cents'),
+    totalCents: money('total_cents'),
+    sellerSnapshot: jsonb('seller_snapshot'),
+    buyerSnapshot: jsonb('buyer_snapshot'),
+    vatSnapshot: jsonb('vat_snapshot'),
+    isImported: boolean('is_imported').notNull().default(false),
+    /** The XAF import that created this open item (0007_ledger_import.sql); set exactly when is_imported. */
+    ledgerImportId: uuid('ledger_import_id'),
+    finalizedAt: timestamp('finalized_at', { withTimezone: true }),
+    finalizedByUserId: text('finalized_by_user_id'),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('sales_invoices_administration_id_id_key').on(t.administrationId, t.id),
+    unique('sales_invoices_administration_id_number_key').on(t.administrationId, t.number),
+    foreignKey({ name: 'sales_invoices_contact_fk', columns: [t.administrationId, t.contactId], foreignColumns: [contacts.administrationId, contacts.id] }),
+    foreignKey({ name: 'sales_invoices_credited_fk', columns: [t.administrationId, t.creditedInvoiceId], foreignColumns: [t.administrationId, t.id] }),
+    check('sales_invoices_kind_check', sql`${t.kind} in ('invoice', 'credit_note')`),
+    check('sales_invoices_status_check', sql`${t.status} in ('draft', 'final')`),
+    check(
+      'sales_invoices_status_fields_check',
+      sql`(${t.status} = 'draft' and ${t.number} is null and ${t.finalizedAt} is null)
+        or (${t.status} = 'final' and ${t.number} is not null and ${t.sellerSnapshot} is not null and ${t.buyerSnapshot} is not null
+            and ${t.vatSnapshot} is not null and ${t.subtotalCents} is not null and ${t.vatCents} is not null and ${t.totalCents} is not null
+            and ${t.dueDate} is not null and ${t.finalizedAt} is not null and ${t.totalCents} = ${t.subtotalCents} + ${t.vatCents})`,
+    ),
+    check('sales_invoices_credit_check', sql`(${t.kind} = 'credit_note') = (${t.creditedInvoiceId} is not null)`),
+    check('sales_invoices_not_self_check', sql`${t.creditedInvoiceId} is null or ${t.creditedInvoiceId} <> ${t.id}`),
+  ],
+);
+
+export const salesInvoiceLines = pgTable(
+  'sales_invoice_lines',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    invoiceId: uuid('invoice_id').notNull(),
+    position: integer('position').notNull(),
+    productId: uuid('product_id'),
+    description: text('description').notNull(),
+    quantityMilli: bigint('quantity_milli', { mode: 'number' }).notNull(),
+    unitPriceCents: money('unit_price_cents').notNull(),
+    lineTotalCents: money('line_total_cents').notNull(),
+    vatCodeId: uuid('vat_code_id').notNull(),
+    vatRateBps: integer('vat_rate_bps').notNull(),
+    revenueAccountId: uuid('revenue_account_id').notNull(),
+  },
+  (t) => [
+    unique('sales_invoice_lines_administration_id_id_key').on(t.administrationId, t.id),
+    unique('sales_invoice_lines_invoice_position_key').on(t.invoiceId, t.position),
+    foreignKey({ name: 'sales_invoice_lines_invoice_fk', columns: [t.administrationId, t.invoiceId], foreignColumns: [salesInvoices.administrationId, salesInvoices.id] }).onDelete('cascade'),
+    foreignKey({ name: 'sales_invoice_lines_product_fk', columns: [t.administrationId, t.productId], foreignColumns: [products.administrationId, products.id] }),
+    foreignKey({ name: 'sales_invoice_lines_vat_code_fk', columns: [t.administrationId, t.vatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+    foreignKey({ name: 'sales_invoice_lines_revenue_account_fk', columns: [t.administrationId, t.revenueAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
+    check('sales_invoice_lines_position_check', sql`${t.position} >= 1`),
+    check('sales_invoice_lines_description_check', sql`length(${t.description}) between 0 and 2000`),
+  ],
+);
+
+// ===== Phase 4: extractions and purchase documents (PLAN.md 5.4) =====
+// Checks, triggers, RLS and the journal links live in migration 0003_purchases.sql.
+
+export const extractions = pgTable(
+  'extractions',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    documentId: uuid('document_id').notNull(),
+    status: text('status').notNull().default('pending'),
+    model: text('model').notNull(),
+    promptVersion: text('prompt_version').notNull(),
+    result: jsonb('result'),
+    error: text('error'),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    createdAt: createdAt(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('extractions_administration_id_id_key').on(t.administrationId, t.id),
+    foreignKey({ name: 'extractions_document_fk', columns: [t.administrationId, t.documentId], foreignColumns: [documents.administrationId, documents.id] }),
+  ],
+);
+
+export const purchaseDocuments = pgTable(
+  'purchase_documents',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    status: text('status').notNull().default('draft'),
+    documentId: uuid('document_id'),
+    contactId: uuid('contact_id'),
+    invoiceNumber: text('invoice_number'),
+    invoiceDate: date('invoice_date'),
+    deliveryDate: date('delivery_date'),
+    dueDate: date('due_date'),
+    description: text('description'),
+    currency: text('currency').notNull().default('EUR'),
+    totalForeignCents: money('total_foreign_cents'),
+    fxRateE6: bigint('fx_rate_e6', { mode: 'number' }),
+    subtotalCents: money('subtotal_cents'),
+    vatCents: money('vat_cents'),
+    totalCents: money('total_cents'),
+    customerDetailsOnDocument: boolean('customer_details_on_document'),
+    extractionId: uuid('extraction_id'),
+    replacesId: uuid('replaces_id'),
+    isImported: boolean('is_imported').notNull().default(false),
+    /** The XAF import that created this open item (0007_ledger_import.sql); set exactly when is_imported. */
+    ledgerImportId: uuid('ledger_import_id'),
+    bookedAt: timestamp('booked_at', { withTimezone: true }),
+    bookedByUserId: text('booked_by_user_id'),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('purchase_documents_administration_id_id_key').on(t.administrationId, t.id),
+    unique('purchase_documents_replaces_key').on(t.administrationId, t.replacesId),
+    foreignKey({ name: 'purchase_documents_document_fk', columns: [t.administrationId, t.documentId], foreignColumns: [documents.administrationId, documents.id] }),
+    foreignKey({ name: 'purchase_documents_contact_fk', columns: [t.administrationId, t.contactId], foreignColumns: [contacts.administrationId, contacts.id] }),
+    foreignKey({ name: 'purchase_documents_extraction_fk', columns: [t.administrationId, t.extractionId], foreignColumns: [extractions.administrationId, extractions.id] }),
+    foreignKey({ name: 'purchase_documents_replaces_fk', columns: [t.administrationId, t.replacesId], foreignColumns: [t.administrationId, t.id] }),
+    check('purchase_documents_status_check', sql`${t.status} in ('draft', 'booked', 'reversed')`),
+  ],
+);
+
+export const purchaseDocumentLines = pgTable(
+  'purchase_document_lines',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    purchaseDocumentId: uuid('purchase_document_id').notNull(),
+    position: integer('position').notNull(),
+    description: text('description').notNull().default(''),
+    ledgerAccountId: uuid('ledger_account_id').notNull(),
+    vatCodeId: uuid('vat_code_id').notNull(),
+    amountCents: money('amount_cents'),
+    vatCents: money('vat_cents'),
+    foreignAmountCents: money('foreign_amount_cents'),
+  },
+  (t) => [
+    unique('purchase_document_lines_administration_id_id_key').on(t.administrationId, t.id),
+    unique('purchase_document_lines_position_key').on(t.purchaseDocumentId, t.position),
+    foreignKey({ name: 'purchase_document_lines_document_fk', columns: [t.administrationId, t.purchaseDocumentId], foreignColumns: [purchaseDocuments.administrationId, purchaseDocuments.id] }).onDelete('cascade'),
+    foreignKey({ name: 'purchase_document_lines_account_fk', columns: [t.administrationId, t.ledgerAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
+    foreignKey({ name: 'purchase_document_lines_vat_code_fk', columns: [t.administrationId, t.vatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+  ],
+);
+
+// ===== Phase 5: bank (PLAN.md 5.5) =====
+// RLS, grants, the deferred booking checks and the link from the journal live in 0004_bank.sql.
+
+export const bankAccounts = pgTable(
+  'bank_accounts',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    iban: text('iban').notNull(),
+    name: text('name').notNull(),
+    ledgerAccountId: uuid('ledger_account_id').notNull(),
+    importStartDate: date('import_start_date'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('bank_accounts_administration_id_id_key').on(t.administrationId, t.id),
+    unique('bank_accounts_iban_key').on(t.administrationId, t.iban),
+    unique('bank_accounts_ledger_account_key').on(t.administrationId, t.ledgerAccountId),
+    foreignKey({ name: 'bank_accounts_ledger_account_fk', columns: [t.administrationId, t.ledgerAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
+  ],
+);
+
+export const bankImports = pgTable(
+  'bank_imports',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    bankAccountId: uuid('bank_account_id').notNull(),
+    documentId: uuid('document_id'),
+    format: text('format').notNull(),
+    periodStart: date('period_start').notNull(),
+    periodEnd: date('period_end').notNull(),
+    openingBalanceCents: money('opening_balance_cents'),
+    closingBalanceCents: money('closing_balance_cents'),
+    parsedCount: integer('parsed_count').notNull(),
+    insertedCount: integer('inserted_count').notNull(),
+    duplicateCount: integer('duplicate_count').notNull(),
+    skippedCount: integer('skipped_count').notNull(),
+    warnings: jsonb('warnings').notNull().default([]),
+    createdByUserId: text('created_by_user_id'),
+    createdVia: text('created_via').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('bank_imports_administration_id_id_key').on(t.administrationId, t.id),
+    foreignKey({ name: 'bank_imports_bank_account_fk', columns: [t.administrationId, t.bankAccountId], foreignColumns: [bankAccounts.administrationId, bankAccounts.id] }),
+    foreignKey({ name: 'bank_imports_document_fk', columns: [t.administrationId, t.documentId], foreignColumns: [documents.administrationId, documents.id] }),
+  ],
+);
+
+export const bankTransactions = pgTable(
+  'bank_transactions',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    bankAccountId: uuid('bank_account_id').notNull(),
+    importId: uuid('import_id').notNull(),
+    bookingDate: date('booking_date').notNull(),
+    valueDate: date('value_date').notNull(),
+    amountCents: money('amount_cents').notNull(),
+    counterpartyName: text('counterparty_name'),
+    counterpartyIban: text('counterparty_iban'),
+    description: text('description'),
+    paymentReference: text('payment_reference'),
+    endToEndId: text('end_to_end_id'),
+    mandateId: text('mandate_id'),
+    bankReference: text('bank_reference'),
+    transactionCode: text('transaction_code'),
+    balanceAfterCents: money('balance_after_cents'),
+    dedupeKey: text('dedupe_key').notNull(),
+    dedupeSeq: integer('dedupe_seq').notNull(),
+    journalEntryId: uuid('journal_entry_id'),
+    raw: jsonb('raw').notNull().default({}),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('bank_transactions_administration_id_id_key').on(t.administrationId, t.id),
+    unique('bank_transactions_dedupe_key').on(t.administrationId, t.bankAccountId, t.dedupeKey, t.dedupeSeq),
+    foreignKey({ name: 'bank_transactions_bank_account_fk', columns: [t.administrationId, t.bankAccountId], foreignColumns: [bankAccounts.administrationId, bankAccounts.id] }),
+  ],
+);
+
+export const bookingRules = pgTable(
+  'booking_rules',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    name: text('name').notNull(),
+    priority: integer('priority').notNull().default(100),
+    matchField: text('match_field').notNull(),
+    matchOperator: text('match_operator').notNull(),
+    matchValue: text('match_value').notNull(),
+    direction: text('direction').notNull().default('any'),
+    action: text('action').notNull(),
+    ledgerAccountId: uuid('ledger_account_id'),
+    vatCodeId: uuid('vat_code_id'),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('booking_rules_administration_id_id_key').on(t.administrationId, t.id),
+    foreignKey({ name: 'booking_rules_ledger_account_fk', columns: [t.administrationId, t.ledgerAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
+    foreignKey({ name: 'booking_rules_vat_code_fk', columns: [t.administrationId, t.vatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+  ],
+);
+
+export const contactIbans = pgTable(
+  'contact_ibans',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    contactId: uuid('contact_id').notNull(),
+    iban: text('iban').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('contact_ibans_administration_id_id_key').on(t.administrationId, t.id),
+    unique('contact_ibans_iban_key').on(t.administrationId, t.iban),
+    foreignKey({ name: 'contact_ibans_contact_fk', columns: [t.administrationId, t.contactId], foreignColumns: [contacts.administrationId, contacts.id] }),
+  ],
+);
+
+// ===== Phase 6: closing, memoriaal, ledger import (PLAN.md 5.2, 5.6) =====
+
+export const vatReturns = pgTable(
+  'vat_returns',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    periodStart: date('period_start').notNull(),
+    periodEnd: date('period_end').notNull(),
+    rubrics: jsonb('rubrics').notNull(),
+    payableCents: money('payable_cents').notNull(),
+    filedOn: date('filed_on'),
+    closedByUserId: text('closed_by_user_id'),
+    createdVia: text('created_via').notNull(),
+    createdAt: createdAt(),
+    // Set by a trigger (0006): closing entries and locks only in the transaction that closes.
+    createdXact: bigint('created_xact', { mode: 'number' }).notNull().default(sql`(pg_current_xact_id()::text)::bigint`),
+    // Set once by the reopen script (0012), with the release of the lock; the row then no longer counts.
+    reopenedAt: timestamp('reopened_at', { withTimezone: true }),
+    reopenedByUserId: text('reopened_by_user_id'),
+    reopenReason: text('reopen_reason'),
+  },
+  (t) => [
+    unique('vat_returns_administration_id_id_key').on(t.administrationId, t.id),
+    uniqueIndex('vat_returns_period_key').on(t.administrationId, t.periodStart).where(sql`${t.reopenedAt} is null`),
+  ],
+);
+
+export const fiscalYearClosings = pgTable(
+  'fiscal_year_closings',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    year: integer('year').notNull(),
+    closedByUserId: text('closed_by_user_id'),
+    createdVia: text('created_via').notNull(),
+    closedAt: timestamp('closed_at', { withTimezone: true }).notNull().defaultNow(),
+    createdXact: bigint('created_xact', { mode: 'number' }).notNull().default(sql`(pg_current_xact_id()::text)::bigint`),
+    // Set once by the reopen script (0012), with the release of the lock; the row then no longer counts.
+    reopenedAt: timestamp('reopened_at', { withTimezone: true }),
+    reopenedByUserId: text('reopened_by_user_id'),
+    reopenReason: text('reopen_reason'),
+  },
+  (t) => [
+    unique('fiscal_year_closings_administration_id_id_key').on(t.administrationId, t.id),
+    uniqueIndex('fiscal_year_closings_year_key').on(t.administrationId, t.year).where(sql`${t.reopenedAt} is null`),
+  ],
+);
+
+export const manualEntries = pgTable(
+  'manual_entries',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    status: text('status').notNull().default('draft'),
+    date: date('date').notNull(),
+    description: text('description').notNull(),
+    lines: jsonb('lines').notNull(),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    postedByUserId: text('posted_by_user_id'),
+    createdByUserId: text('created_by_user_id'),
+    createdVia: text('created_via').notNull(),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique('manual_entries_administration_id_id_key').on(t.administrationId, t.id)],
+);
+
+export const ledgerImports = pgTable(
+  'ledger_imports',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    documentId: uuid('document_id').notNull(),
+    format: text('format').notNull(),
+    fiscalYear: integer('fiscal_year').notNull(),
+    periodStart: date('period_start').notNull(),
+    periodEnd: date('period_end').notNull(),
+    accountMapping: jsonb('account_mapping').notNull(),
+    vatCodeMapping: jsonb('vat_code_mapping').notNull(),
+    entryCount: integer('entry_count').notNull(),
+    createdByUserId: text('created_by_user_id'),
+    createdVia: text('created_via').notNull(),
+    createdAt: createdAt(),
+    // Transaction that created the import: its entries and documents can only be added in it (0007).
+    createdXact: bigint('created_xact', { mode: 'number' })
+      .notNull()
+      .default(sql`(pg_current_xact_id()::text)::bigint`),
+  },
+  (t) => [
+    unique('ledger_imports_administration_id_id_key').on(t.administrationId, t.id),
+    unique('ledger_imports_fiscal_year_key').on(t.administrationId, t.fiscalYear),
+    foreignKey({ name: 'ledger_imports_document_fk', columns: [t.administrationId, t.documentId], foreignColumns: [documents.administrationId, documents.id] }),
+  ],
+);

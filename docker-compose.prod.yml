@@ -1,0 +1,55 @@
+# Your own administration on your own computer, separate from development:
+# its own project, database volume and document volume. See docs/deploy.md.
+#   scripts/init-prod-env.sh      (once: writes .env.prod with secrets)
+#   pnpm prod up -d --build       (= docker compose -f docker-compose.prod.yml --env-file .env.prod ...)
+name: frugalbird-prod
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-prod-env.sh first}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    image: frugalbird:latest
+    restart: unless-stopped
+    env_file: ${FRUGALBIRD_ENV_FILE:-.env.prod}
+    ports:
+      # Only on this computer, not on the network.
+      - "127.0.0.1:${FRUGALBIRD_PORT:-3100}:3000"
+    volumes:
+      - storage:/data/storage
+      - ${FRUGALBIRD_BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # A backup at start and then every BACKUP_EVERY_HOURS hours; keeps the newest BACKUP_KEEP.
+  backup:
+    image: frugalbird:latest
+    restart: unless-stopped
+    env_file: ${FRUGALBIRD_ENV_FILE:-.env.prod}
+    command: ["backup", "--every", "${BACKUP_EVERY_HOURS:-24}"]
+    healthcheck:
+      disable: true
+    volumes:
+      - storage:/data/storage
+      - ${FRUGALBIRD_BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  storage:
