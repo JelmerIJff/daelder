@@ -1,0 +1,34 @@
+#!/bin/sh
+# Prints an environment file with fresh random passwords and secrets.
+# Usage: init-env.sh [url]   (default http://localhost:3100; elsewhere than localhost it must be https)
+set -eu
+url="${1:-http://localhost:3100}"
+url="${url%/}"
+port=3100
+case "$url" in
+  http://localhost:*) port="${url#http://localhost:}" ;;
+  https://*) ;;
+  *) echo "The address must be http://localhost:<port> or https://<name>: passkeys do not work on other addresses." >&2; exit 64 ;;
+esac
+secret() { openssl rand -hex 24; }
+pg=$(secret); owner=$(secret); app=$(secret); auth=$(secret); backup=$(secret); session=$(openssl rand -hex 32)
+cat <<ENV
+# Generated for Frugalbird. Never commit or share this file.
+# The address you open in the browser. Passkeys belong to it: change it and you register them again.
+APP_URL=$url
+FRUGALBIRD_PORT=$port
+# The database is created with these passwords: do not change them afterwards.
+POSTGRES_PASSWORD=$pg
+DATABASE_SUPERUSER_URL=postgres://postgres:$pg@db:5432/postgres
+DATABASE_OWNER_URL=postgres://frugalbird_owner:$owner@db:5432/frugalbird
+DATABASE_APP_URL=postgres://frugalbird_app:$app@db:5432/frugalbird
+DATABASE_AUTH_URL=postgres://frugalbird_auth:$auth@db:5432/frugalbird
+DATABASE_BACKUP_URL=postgres://frugalbird_backup:$backup@db:5432/frugalbird
+BETTER_AUTH_SECRET=$session
+BACKUP_KEEP=30
+BACKUP_EVERY_HOURS=24
+# Reading receipts (optional): each uploaded purchase document is then sent to this provider.
+# Without a key you fill in the fields yourself.
+ANTHROPIC_API_KEY=
+OPENAI_API_KEY=
+ENV

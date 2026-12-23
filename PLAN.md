@@ -1092,6 +1092,10 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
   - Bank verwerken is een tabel met de details onder de gekozen regel. Op de telefoon staat elke transactie op een eigen scherm.
     De toetsen zijn gelijk gebleven, maar boeken alleen nog een transactie die in beeld is.
   - Tabellen tonen bedragen zonder "EUR" als de kop of omschrijving dat al zegt; schermlezers krijgen het wel.
+- Zelf hosten zonder broncode: [deploy/docker-compose.yml](deploy/docker-compose.yml) met een image van `ghcr.io`, dat
+  `.github/workflows/release.yml` bij een tag `v*` bouwt. `frugalbird init` maakt de `.env`. De eigen installatie
+  (`docker-compose.prod.yml`, `pnpm prod`) is niet veranderd. De backupservice stopt nu met een melding als de backupmap
+  niet schrijfbaar is, in plaats van zonder backups door te draaien.
 
 ## 10. Risico's
 

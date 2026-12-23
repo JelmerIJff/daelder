@@ -1,3 +1,4 @@
+import { accessSync, constants, existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createBackup, pruneBackups } from '../src/db/backup';
 import { getStorage } from '../src/lib/storage';
@@ -11,6 +12,17 @@ const dir = values.dir ?? required('BACKUP_DIR');
 const keep = values.keep ?? process.env.BACKUP_KEEP;
 const everyHours = values.every ? Number(values.every) : undefined;
 if (everyHours !== undefined && !(everyHours > 0)) throw new Error('--every needs a positive number of hours');
+
+// A folder that is not writable does not fix itself: stop, so the container shows as restarting
+// instead of running without ever making a backup.
+if (existsSync(dir)) {
+  try {
+    accessSync(dir, constants.W_OK);
+  } catch {
+    console.error(`Backup failed: ${dir} is not writable for user id ${process.getuid?.() ?? '?'}. On Linux: sudo chown ${process.getuid?.() ?? 1000} <your backup folder>`);
+    process.exit(1);
+  }
+}
 
 async function once(): Promise<void> {
   const { path, manifest } = await createBackup({ backupUrl: required('DATABASE_BACKUP_URL'), storage: getStorage(), dir });

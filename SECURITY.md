@@ -17,8 +17,9 @@ fixes.
 
 ## What to know when you run it
 
-- The supplied production setup listens on `127.0.0.1` only. Putting it on a network or the internet is not a tested
-  setup and is your own responsibility.
+- The supplied setups listen on `127.0.0.1` only. A reverse proxy with HTTPS in front works, but the app has not been
+  hardened or audited for the open internet: keep it inside your own network or VPN. Doing otherwise is your own
+  responsibility.
 - The passwords in `docker-compose.yml` and `.env.example` are public and for development only.
-  `scripts/init-prod-env.sh` generates random ones for real use.
+  `frugalbird init` and `scripts/init-prod-env.sh` generate random ones for real use.
 - Backups and stored documents are not encrypted by Frugalbird. Protect the disk they are on.

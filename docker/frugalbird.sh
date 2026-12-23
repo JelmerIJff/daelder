@@ -11,12 +11,13 @@ case "$cmd" in
     exec node /app/server.js
     ;;
   migrate) exec node /app/ops/docker-start.mjs ;;
+  init) exec sh /app/ops/init-env.sh "$@" ;;
   create-user) exec node /app/ops/create-user.mjs "$@" ;;
   backup) exec node /app/ops/backup.mjs "$@" ;;
   restore) exec node /app/ops/restore.mjs "$@" ;;
   reopen) exec node /app/ops/reopen.mjs "$@" ;;
   *)
-    echo "Unknown command: $cmd (serve, migrate, create-user, backup, restore, reopen)" >&2
+    echo "Unknown command: $cmd (init, serve, migrate, create-user, backup, restore, reopen)" >&2
     exit 64
     ;;
 esac

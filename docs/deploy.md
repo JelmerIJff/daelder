@@ -1,7 +1,59 @@
-# Frugalbird lokaal draaien
+# Frugalbird zelf draaien
 
-Frugalbird draait op je eigen computer in Docker (Docker Desktop, OrbStack of Docker Engine), apart van de
-ontwikkelomgeving. Er is geen server op internet: de app luistert alleen op `127.0.0.1`.
+Frugalbird draait op je eigen computer of server in Docker (Docker Desktop, OrbStack of Docker Engine). De app luistert
+alleen op `127.0.0.1`. Er zijn twee manieren:
+
+| | Kant-en-klaar image | Zelf bouwen |
+|---|---|---|
+| Voor wie | Je wilt Frugalbird gebruiken | Je werkt aan de code, of vertrouwt alleen je eigen build |
+| Nodig | Docker | Docker, de broncode en `pnpm` |
+| Bestand | [deploy/docker-compose.yml](../deploy/docker-compose.yml) met `.env` | [docker-compose.prod.yml](../docker-compose.prod.yml) met `.env.prod` |
+| Commando's | `docker compose <args>` | `pnpm prod <args>` |
+
+## Kant-en-klaar image
+
+```bash
+mkdir -p frugalbird/backups && cd frugalbird
+curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/docker-compose.yml
+[ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
+docker compose up -d
+docker compose exec app frugalbird create-user --email jij@example.nl --name "Jouw Naam" --administration "Bedrijfsnaam"
+```
+
+`init` maakt willekeurige wachtwoorden en schrijft ze naar `.env`. De database wordt met die wachtwoorden aangemaakt:
+bewaar het bestand, ook bij je backups, en maak het niet opnieuw. Open de link van de laatste opdracht en registreer een
+passkey. De app staat op http://localhost:3100. Een andere poort: `init http://localhost:3200`.
+
+- **Bijwerken:** `docker compose pull && docker compose up -d`. Met `FRUGALBIRD_VERSION=0.1.0` in `.env` blijf je op één versie.
+- **Op Linux** moet de map `backups` schrijfbaar zijn voor gebruiker 1000. Maakte Docker de map aan, dan is hij van root en
+  meldt `docker compose logs backup` dat; los het op met `sudo chown 1000 backups`.
+- **De rest van deze pagina** geldt ook voor deze manier: lees `docker compose` waar `pnpm prod` staat, `.env` in plaats van
+  `.env.prod`, en `frugalbird-selfhost_pgdata` in plaats van `frugalbird-prod_pgdata`.
+
+### Vanaf andere apparaten
+
+Passkeys werken alleen op `localhost` of via HTTPS, dus niet op `http://192.168.x.x`. Zet een reverse proxy met HTTPS op
+dezelfde computer die doorstuurt naar `127.0.0.1:3100`, en maak `.env` met het adres dat je in de browser opent:
+
+```bash
+[ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init https://boeken.example.nl > .env
+```
+
+De proxy moet de oorspronkelijke `Host` doorgeven. Caddy doet dat vanzelf:
+
+```
+boeken.example.nl {
+  reverse_proxy 127.0.0.1:3100
+}
+```
+
+Verander je het adres later (`APP_URL`), dan werken je passkeys niet meer. Draai dan `create-user` opnieuw met hetzelfde
+e-mailadres en zonder `--administration`; je krijgt een nieuwe registratielink voor dezelfde gebruiker.
+
+Houd de app bij voorkeur binnen je eigen netwerk of VPN. Inloggen, opslaan en de MCP-metadata zijn achter Caddy
+geprobeerd, maar de app is niet beoordeeld op gebruik op het open internet.
+
+## Zelf bouwen
 
 | Wat | Waar |
 |---|---|
@@ -17,7 +69,7 @@ hier los van: andere volumes, andere wachtwoorden en een andere poort.
 `pnpm prod <args>` is een afkorting voor
 `docker compose -f docker-compose.prod.yml --env-file .env.prod <args>`.
 
-## Eerste keer
+### Eerste keer
 
 ```bash
 scripts/init-prod-env.sh
@@ -35,7 +87,7 @@ Bij elke start maakt de app eerst de rollen en de database aan (als die er nog n
 draait dan de migraties onder de owner-rol. Daarna start de server. `pnpm prod ps` toont
 `healthy` zodra `/api/health` antwoordt.
 
-### Eerste gebruiker en administratie
+#### Eerste gebruiker en administratie
 
 ```bash
 pnpm prod exec app frugalbird create-user --email jij@example.nl --name "Jouw Naam" --administration "Bedrijfsnaam"
@@ -44,7 +96,7 @@ pnpm prod exec app frugalbird create-user --email jij@example.nl --name "Jouw Na
 Open de link die het script geeft (24 uur geldig, eenmalig) en registreer een passkey. De
 passkey hoort bij `localhost`, dus inloggen gaat in een browser op dezelfde computer.
 
-## Bijwerken
+### Bijwerken
 
 ```bash
 git pull
@@ -188,12 +240,17 @@ claude mcp add --transport http frugalbird http://localhost:3100/mcp
 ```
 
 Connectors in claude.ai en de Claude-apps worden vanaf de servers van Anthropic aangeroepen en
-kunnen `localhost` niet bereiken. Daarvoor is een publiek HTTPS-adres nodig, en dat valt buiten
-deze lokale opzet.
+kunnen `localhost` niet bereiken. Daarvoor is een publiek HTTPS-adres nodig, en daarop is de app niet beoordeeld.
 
 ## Image
 
 [Dockerfile](../Dockerfile): Next.js `output: 'standalone'`, Chromium (headless shell) voor de
 pdf's, de Postgres 18-client voor `pg_dump` en `pg_restore`, en de gebundelde scripts in
-`/app/ops`. Commando's in de container: `frugalbird serve | migrate | create-user | backup | restore | reopen`.
+`/app/ops`. Commando's in de container: `frugalbird init | serve | migrate | create-user | backup | restore | reopen`.
 `fixtures/`, `tests/` en `.env*` gaan niet mee in de build-context (`.dockerignore`).
+
+### Een versie uitbrengen
+
+Een tag `v1.2.3` start [release.yml](../.github/workflows/release.yml). Die bouwt het image voor amd64 en arm64 en zet het
+op `ghcr.io/jelmerijff/frugalbird` als `1.2.3`, `1.2` en `latest`. Na de allereerste keer moet het package op GitHub
+eenmalig op openbaar worden gezet.

@@ -36,7 +36,7 @@ ENV NODE_ENV=production \
 # Postgres 18 client from the PGDG repository (Debian ships an older one), then Chromium for the
 # pdf rendering, with its system libraries. Playwright's version matches package.json.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg openssl \
  && install -d /usr/share/postgresql-common/pgdg \
  && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
  && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
@@ -50,6 +50,7 @@ COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build /app/dist/ops ./ops
 COPY --from=build /app/src/db/migrations ./ops/migrations
+COPY docker/init-env.sh ./ops/init-env.sh
 COPY docker/frugalbird.sh /usr/local/bin/frugalbird
 RUN mkdir -p /data/storage /backups && chown node:node /data/storage /backups
 USER node
