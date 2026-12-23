@@ -1101,6 +1101,7 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
   eenmanszaak is te kiezen (B70). Bestaande administraties slaan het over, een `viewer` ziet het niet. Het is een instelling
   en dus geen MCP-tool; `get_administration` geeft de rechtsvorm wel terug.
   De startdatum is daarna bij Instellingen te wijzigen.
+  `create-user` vraagt geen bedrijfsnaam meer: een nieuwe gebruiker krijgt een administratie zonder naam en vult die hier in.
 
 ## 10. Risico's
 

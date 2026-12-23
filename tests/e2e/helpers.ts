@@ -17,12 +17,12 @@ export async function ownerQuery<T extends pg.QueryResultRow>(text: string, valu
   }
 }
 
-/** Creates a throwaway user with its own administration and returns the one-time registration path. */
-export function createUserWithAdministration(): { administration: string; email: string; registrationPath: string } {
+/** Creates a throwaway user with its own administration (unnamed, as in the README, on request) and returns the one-time registration path. */
+export function createUserWithAdministration({ named = true } = {}): { administration: string; email: string; registrationPath: string } {
   const suffix = randomUUID().slice(0, 8);
   const administration = `E2E ${suffix}`;
   const email = `e2e-${suffix}@example.test`;
-  const out = execFileSync('pnpm', ['--silent', 'create-user', '--email', email, '--name', 'E2E', '--administration', administration], { encoding: 'utf8' });
+  const out = execFileSync('pnpm', ['--silent', 'create-user', '--email', email, '--name', 'E2E', ...(named ? ['--administration', administration] : [])], { encoding: 'utf8' });
   const link = out.match(/https?:\/\/\S+\/registreren\?token=\S+/)?.[0];
   if (!link) throw new Error(`no registration link in: ${out}`);
   const url = new URL(link);

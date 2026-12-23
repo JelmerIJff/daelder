@@ -76,8 +76,8 @@ test('a new owner goes through the first setup once', async ({ page }) => {
   await expect(page).toHaveURL(/\/$/);
 });
 
-test('the setup can continue to the import of an old bookkeeping', async ({ page }) => {
-  const { administration, registrationPath } = createUserWithAdministration();
+test('the setup asks for a missing company name and can continue to the import of an old bookkeeping', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration({ named: false });
   await addVirtualAuthenticator(page);
   await page.goto(registrationPath);
   await page.getByRole('button', { name: /passkey/i }).click();
@@ -85,6 +85,11 @@ test('the setup can continue to the import of an old bookkeeping', async ({ page
   await page.getByRole('button', { name: /passkey|inloggen/i }).click();
   await expect(page).toHaveURL(/\/start$/, { timeout: 20_000 });
   await page.getByRole('button', { name: 'Verder' }).click();
+  // Without a name from the script the owner has to enter one here.
+  await expect(page.getByLabel('Naam', { exact: true })).toHaveValue('');
+  await page.getByRole('button', { name: 'Verder' }).click();
+  await expect(page.getByTestId('form-error')).toContainText('Vul een naam in.');
+  await page.getByLabel('Naam', { exact: true }).fill(administration);
   await page.getByRole('button', { name: 'Verder' }).click();
   await page.getByRole('button', { name: 'Opslaan en oude boekhouding importeren' }).click();
   await expect(page).toHaveURL(/\/instellingen\/import$/, { timeout: 20_000 });

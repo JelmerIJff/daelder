@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { AuthShell } from '@/components/auth-shell';
+import { UNNAMED_ADMINISTRATION } from '@/core/seed-data';
 import { requireSessionCtx } from '@/lib/session';
 import { getAdministration, needsOnboarding } from '@/services/administration';
 import { Setup } from './setup';
@@ -17,7 +18,7 @@ export default async function StartPage() {
       <Setup
         initial={{
           legalForm: a.legalForm,
-          name: a.name,
+          name: a.name === UNNAMED_ADMINISTRATION ? '' : a.name,
           kvkNumber: a.kvkNumber ?? '',
           vatId: a.vatId ?? '',
           addressLine1: a.addressLine1 ?? '',

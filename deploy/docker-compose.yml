@@ -4,7 +4,7 @@
 #   curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/docker-compose.yml
 #   [ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
 #   docker compose up -d
-#   docker compose exec app frugalbird create-user --email you@example.com --name "Your Name" --administration "Company"
+#   docker compose exec app frugalbird create-user --email you@example.com --name "Your Name"
 #
 # .env holds the database passwords: keep it, and keep a copy with your backups.
 # Never run `docker compose down -v`: -v deletes your books.

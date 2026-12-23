@@ -2,7 +2,7 @@
   "name": "frugalbird",
   "version": "0.1.0",
   "private": true,
-  "description": "Self-hosted double-entry bookkeeping for Dutch sole traders, with an MCP server",
+  "description": "Self-hosted double-entry bookkeeping for Dutch businesses, with an MCP server",
   "license": "AGPL-3.0-only",
   "type": "module",
   "engines": {

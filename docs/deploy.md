@@ -17,7 +17,7 @@ mkdir -p frugalbird/backups && cd frugalbird
 curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/docker-compose.yml
 [ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
 docker compose up -d
-docker compose exec app frugalbird create-user --email jij@example.nl --name "Jouw Naam" --administration "Bedrijfsnaam"
+docker compose exec app frugalbird create-user --email jij@example.nl --name "Jouw Naam"
 ```
 
 `init` maakt willekeurige wachtwoorden en schrijft ze naar `.env`. De database wordt met die wachtwoorden aangemaakt:
@@ -90,7 +90,7 @@ draait dan de migraties onder de owner-rol. Daarna start de server. `pnpm prod p
 #### Eerste gebruiker en administratie
 
 ```bash
-pnpm prod exec app frugalbird create-user --email jij@example.nl --name "Jouw Naam" --administration "Bedrijfsnaam"
+pnpm prod exec app frugalbird create-user --email jij@example.nl --name "Jouw Naam"
 ```
 
 Open de link die het script geeft (24 uur geldig, eenmalig) en registreer een passkey. De

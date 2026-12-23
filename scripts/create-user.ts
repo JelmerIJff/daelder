@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { ownerDb } from '../src/db/admin';
+import { UNNAMED_ADMINISTRATION } from '../src/core/seed-data';
 import { createAdministration } from '../src/db/seed';
 import { createRegistrationToken } from '../src/lib/registration-tokens';
 import { required } from './env';
 
-// Creates a user (owner role), optionally a new administration with the standard schema and an
-// owner membership, and prints a one-time link to register the first passkey.
+// Creates a user (owner role) with an administration of their own, and prints a one-time link to register
+// the first passkey. The company name is asked in the app after the first sign-in. --administration adds
+// another administration with that name; for a user who has one already, leaving it out only makes a new link.
 // Usage: pnpm create-user --email jij@example.nl --name "Jouw Naam" [--administration "Bedrijfsnaam"]
 const { values } = parseArgs({
   options: { email: { type: 'string' }, name: { type: 'string' }, administration: { type: 'string' } },
@@ -29,11 +31,13 @@ try {
       [userId, values.name, values.email],
     );
   }
-  if (values.administration) {
+  const member = await client.query('select 1 from memberships where user_id = $1 limit 1', [userId]);
+  const administration = values.administration ?? (member.rows[0] ? undefined : UNNAMED_ADMINISTRATION);
+  if (administration) {
     const { db, close } = ownerDb(ownerUrl);
     try {
-      const id = await db.transaction((tx) => createAdministration(tx, { name: values.administration!, ownerUserId: userId }));
-      console.log(`Administration "${values.administration}" created: ${id}`);
+      const id = await db.transaction((tx) => createAdministration(tx, { name: administration, ownerUserId: userId }));
+      console.log(`Administration "${administration}" created: ${id}`);
     } finally {
       await close();
     }

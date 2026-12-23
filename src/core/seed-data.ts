@@ -1,5 +1,8 @@
 import { type VatCodeDef } from './vat';
 
+/** Name of an administration until its owner enters one in the first setup. */
+export const UNNAMED_ADMINISTRATION = 'Mijn bedrijf';
+
 export type AccountType = 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
 export type SystemRole =
   | 'debtors'

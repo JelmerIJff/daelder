@@ -12,7 +12,7 @@ const archivo = Archivo({ subsets: ['latin'], axes: ['wdth'], variable: '--font-
 // Every page is per user and per administration: never prerender at build time (no database there).
 export const dynamic = 'force-dynamic';
 
-export const metadata: Metadata = { title: { default: 'Frugalbird', template: '%s | Frugalbird' }, description: 'Boekhouding voor de eenmanszaak' };
+export const metadata: Metadata = { title: { default: 'Frugalbird', template: '%s | Frugalbird' }, description: 'Boekhouding op je eigen computer' };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

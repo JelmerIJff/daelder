@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
-  <img alt="Frugalbird: bookkeeping for Dutch sole traders. Self-hosted, with an MCP server." src="docs/images/banner-light.png">
+  <img alt="Frugalbird: bookkeeping for Dutch businesses. Self-hosted, with an MCP server." src="docs/images/banner-light.png">
 </picture>
 
 # Frugalbird
@@ -8,15 +8,16 @@
 [![CI](https://github.com/JelmerIJff/frugalbird/actions/workflows/ci.yml/badge.svg)](https://github.com/JelmerIJff/frugalbird/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-1b2833)](LICENSE)
 
-Self-hosted double-entry bookkeeping for Dutch sole traders (*eenmanszaak*), with an MCP server so an AI
-assistant can work in the same books.
+Self-hosted double-entry bookkeeping for Dutch businesses, with an MCP server so an AI assistant can work in the
+same books. It works for the *eenmanszaak* today; the vof, bv and other legal forms will follow soon.
 
 [Install](#install) · [What it does](#what-it-does) · [Your data](#your-data) · [Develop](#develop)
 
-> **Nederlands:** Frugalbird is een boekhoudapp voor een Nederlandse eenmanszaak met kwartaalaangifte btw. Je draait
-> hem zelf, op je eigen computer. De app en de boekhoudkundige documentatie zijn in het Nederlands; deze README en de
-> regels voor bijdragen zijn in het Engels. Beginnen: [docs/deploy.md](docs/deploy.md). Waarom iets zo geboekt wordt,
-> met bron: [docs/beslissingen.md](docs/beslissingen.md).
+> **Nederlands:** Frugalbird is een boekhoudapp voor Nederlandse bedrijven met btw-aangifte per kwartaal, nu voor de
+> eenmanszaak; de vof, bv en andere rechtsvormen volgen snel. Je draait hem zelf, op je eigen computer. De app en de
+> boekhoudkundige documentatie zijn in het Nederlands; deze README en de regels voor bijdragen zijn in het Engels.
+> Beginnen: [docs/deploy.md](docs/deploy.md). Waarom iets zo geboekt wordt, met bron:
+> [docs/beslissingen.md](docs/beslissingen.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
@@ -57,7 +58,7 @@ assistant can work in the same books.
 The names and amounts in the pictures are invented.
 
 Not supported: filing the VAT return, bank connections (PSD2), the small businesses scheme (KOR), quotes, recurring
-invoices and payroll. Other legal forms than the *eenmanszaak* (vof, bv, foundation) are planned but do not work yet. [SPEC.md](SPEC.md) has the full scope (Dutch).
+invoices and payroll. [SPEC.md](SPEC.md) has the full scope (Dutch).
 
 ## Status and disclaimer
 
@@ -85,10 +86,10 @@ curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/
 docker compose up -d
 ```
 
-**3. Create your user and administration.**
+**3. Create your user.** The app never sends mail: the address only identifies your account.
 
 ```bash
-docker compose exec app frugalbird create-user --email you@example.com --name "Your Name" --administration "Company"
+docker compose exec app frugalbird create-user --email you@example.com --name "Your Name"
 ```
 
 Open the link that this prints and register a passkey. The app runs on http://localhost:3100 and asks for your company
@@ -121,7 +122,7 @@ cp .env.example .env
 pnpm install
 docker compose up -d
 pnpm db:bootstrap && pnpm db:migrate && pnpm db:seed
-pnpm create-user --email you@example.test --name "Dev" --administration "Dev"
+pnpm create-user --email you@example.test --name "Dev"
 pnpm dev
 ```
 
