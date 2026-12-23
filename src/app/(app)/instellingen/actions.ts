@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { type ActionResult, runAction } from '@/lib/action';
+import { blank, parseCompanyIdentifiers } from '@/lib/company-input';
 import { requireSessionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
 import { updateAdministration } from '@/services/administration';
@@ -23,28 +24,14 @@ export interface CompanyValues {
   phone: string;
   defaultPaymentTermDays: string;
   invoiceFooter: string;
+  bookkeepingStartDate: string;
 }
-
-const blank = (s: string): string | null => {
-  const t = s.trim();
-  return t === '' ? null : t;
-};
-const compact = (s: string): string | null => {
-  const t = s.replace(/[\s.]/g, '').toUpperCase();
-  return t === '' ? null : t;
-};
 
 export async function saveCompany(values: CompanyValues): Promise<ActionResult> {
   const ctx = await requireSessionCtx();
   const result = await runAction(async () => {
-    const kvk = blank(values.kvkNumber);
-    if (kvk !== null && !/^\d{8}$/.test(kvk)) throw new ServiceError('validation', 'Een KVK-nummer bestaat uit 8 cijfers.');
-    const vatId = compact(values.vatId);
-    if (vatId !== null && !/^[A-Z]{2}[0-9A-Z+*]{2,13}$/.test(vatId)) throw new ServiceError('validation', 'Ongeldig btw-id, bijvoorbeeld NL123456789B01.');
-    const iban = compact(values.iban);
-    if (iban !== null && !/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) throw new ServiceError('validation', 'Ongeldig IBAN.');
-    const email = blank(values.email);
-    if (email !== null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new ServiceError('validation', 'Ongeldig e-mailadres.');
+    const parsed = parseCompanyIdentifiers(values);
+    if (!parsed.ok) throw new ServiceError('validation', parsed.error);
     const term = Number(values.defaultPaymentTermDays);
     if (!Number.isInteger(term) || term < 0 || term > 365) throw new ServiceError('validation', 'De betaaltermijn is een aantal dagen tussen 0 en 365.');
     const country = values.countryCode.trim().toUpperCase();
@@ -57,13 +44,11 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
       postalCode: blank(values.postalCode),
       city: blank(values.city),
       countryCode: country,
-      kvkNumber: kvk,
-      vatId,
-      iban,
-      email,
+      ...parsed.data,
       phone: blank(values.phone),
       defaultPaymentTermDays: term,
       invoiceFooter: blank(values.invoiceFooter),
+      bookkeepingStartDate: blank(values.bookkeepingStartDate),
     });
     return undefined;
   });

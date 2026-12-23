@@ -92,6 +92,13 @@
       "when": 1794430486000,
       "tag": "0012_reopen_periods",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1794430487000,
+      "tag": "0013_onboarding",
+      "breakpoints": true
     }
   ]
 }

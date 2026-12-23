@@ -44,5 +44,18 @@ export async function registerAndSignIn(page: Page, registrationPath: string, ad
   // The dev server may still have to compile the page, which takes a while on a CI runner.
   await expect(page).toHaveURL(/\/login/, { timeout: 20_000 });
   await page.getByRole('button', { name: /passkey|inloggen/i }).click();
+  await finishOnboarding(page);
   await expect(page.getByTestId('administration-name')).toHaveText(administration, { timeout: 20_000 });
+}
+
+/**
+ * Goes through the first setup of a new administration with what is prefilled, but without a start
+ * date: the specs book in earlier years, which a start date of 1 January would skip.
+ */
+export async function finishOnboarding(page: Page): Promise<void> {
+  await expect(page).toHaveURL(/\/start$/, { timeout: 20_000 });
+  await page.getByRole('button', { name: 'Verder' }).click();
+  await page.getByRole('button', { name: 'Verder' }).click();
+  await page.getByLabel('Startdatum').fill('');
+  await page.getByRole('button', { name: 'Naar mijn boekhouding' }).click();
 }

@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { LegalForm } from '../../core/legal-forms';
 import { users } from './auth';
 
 // Conventions (PLAN.md 5): uuidv7 ids, administration_id on every table, money as bigint cents,
@@ -52,12 +53,17 @@ export const administrations = pgTable(
     vatPeriod: text('vat_period').notNull().default('quarter'),
     korEnabled: boolean('kor_enabled').notNull().default(false),
     bookkeepingStartDate: date('bookkeeping_start_date'),
+    legalForm: text('legal_form').$type<LegalForm>().notNull().default('sole_proprietorship'),
+    /** When the owner finished the first setup; null shows the onboarding. */
+    onboardedAt: timestamp('onboarded_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
     check('administrations_vat_period_check', sql`${t.vatPeriod} = 'quarter'`),
     // B22: KOR is not supported in v1.
     check('administrations_kor_check', sql`${t.korEnabled} = false`),
+    // Another legal form needs its own ledger schema and year closing first (B70).
+    check('administrations_legal_form_check', sql`${t.legalForm} = 'sole_proprietorship'`),
     check('administrations_payment_term_check', sql`${t.defaultPaymentTermDays} between 0 and 365`),
     check('administrations_country_check', sql`${t.countryCode} ~ '^[A-Z]{2}$'`),
   ],

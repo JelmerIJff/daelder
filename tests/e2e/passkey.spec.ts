@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { addVirtualAuthenticator, createUserWithAdministration, registerAndSignIn } from './helpers';
+import { addVirtualAuthenticator, createUserWithAdministration, finishOnboarding, registerAndSignIn } from './helpers';
 
 // Full passkey flow with Chromium's virtual WebAuthn authenticator: one-time registration link
 // from scripts/create-user, register the passkey, sign in, land in the shell of the only
@@ -19,6 +19,7 @@ test('register a passkey with the one-time link, sign in and see the administrat
   await reuse.close();
 
   await page.getByRole('button', { name: /passkey|inloggen/i }).click();
+  await finishOnboarding(page);
   await expect(page.getByTestId('administration-name')).toHaveText(administration, { timeout: 20_000 });
 });
 

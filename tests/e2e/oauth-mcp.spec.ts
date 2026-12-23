@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { type APIRequestContext, type Page, expect, test } from '@playwright/test';
 import { decodeJwt } from 'jose';
-import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
+import { addVirtualAuthenticator, createUserWithAdministration, finishOnboarding, ownerQuery, registerAndSignIn } from './helpers';
 
 // The real OAuth 2.1 flow of the MCP connector: passkey login, administration bound at consent,
 // token from /oauth2/token, MCP call with that token, and no new token once the membership is gone.
@@ -64,6 +64,7 @@ test('with two administrations the token is bound to the chosen one, not the fir
   await page.getByRole('button', { name: /passkey|inloggen/i }).click();
   await expect(page).toHaveURL(/\/administratie-kiezen/, { timeout: 20_000 });
   await page.getByRole('button', { name: new RegExp(second) }).click();
+  await finishOnboarding(page);
   await expect(page.getByTestId('administration-name')).toHaveText(second, { timeout: 20_000 });
 
   const claims = await authorizeAndExchange(page, request, baseURL!, clientId, second);

@@ -76,7 +76,7 @@ describe('MCP endpoint with the real client', () => {
     const client = await connect(await signAccessToken({ userId: A.userId, administrationId: A.administrationId }));
     const res = await client.callTool({ name: 'get_administration', arguments: {} });
     expect(res.isError).toBeFalsy();
-    expect(res.structuredContent).toMatchObject({ id: A.administrationId, name: 'MCP A BV' });
+    expect(res.structuredContent).toMatchObject({ id: A.administrationId, name: 'MCP A BV', legalForm: 'sole_proprietorship' });
     await client.close();
   });
 

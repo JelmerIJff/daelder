@@ -1,12 +1,15 @@
 import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
 import { AppSidebar, MobileHeader } from '@/components/app-sidebar';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { getSession, requireSessionCtx } from '@/lib/session';
-import { getAdministration } from '@/services/administration';
+import { getAdministration, needsOnboarding } from '@/services/administration';
 import { getWorkCounts } from '@/services/reports';
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const ctx = await requireSessionCtx();
+  // A new owner goes through the first setup before seeing the app.
+  if (await needsOnboarding(ctx)) redirect('/start');
   const [administration, session, counts, cookieStore] = await Promise.all([getAdministration(ctx), getSession(), getWorkCounts(ctx), cookies()]);
   return (
     // The menu remembers whether it was collapsed (cookie set by SidebarProvider).

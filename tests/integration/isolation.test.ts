@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { getAdministration, listMyAdministrations, updateAdministration } from '../../src/services/administration';
+import { completeOnboarding, getAdministration, listMyAdministrations, needsOnboarding, updateAdministration } from '../../src/services/administration';
 import { type Ctx, ServiceError } from '../../src/services/context';
 import { getJournalEntry, listJournalEntries, postJournalEntry, reverseJournalEntry } from '../../src/services/journal';
 import { createLedgerAccount, deleteLedgerAccount, getLedgerAccount, listLedgerAccounts, updateLedgerAccount } from '../../src/services/ledger-accounts';
@@ -76,6 +76,8 @@ describe('A cannot change B', () => {
     const before = await snapshotB();
     const attempts: [string, () => Promise<unknown>, string][] = [
       ['updateAdministration with B claimed', () => updateAdministration(aClaimingB(), { city: 'Hacked' }), 'forbidden'],
+      ['needsOnboarding with B claimed', () => needsOnboarding(aClaimingB()), 'forbidden'],
+      ['completeOnboarding with B claimed', () => completeOnboarding(aClaimingB(), { legalForm: 'sole_proprietorship', city: 'Hacked' }), 'forbidden'],
       ['updateLedgerAccount of B', () => updateLedgerAccount(A.ctx, { id: bAccount, name: 'Hacked' }), 'not_found'],
       ['deleteLedgerAccount of B', () => deleteLedgerAccount(A.ctx, { id: bAccount }), 'not_found'],
       ['createLedgerAccount with B claimed', () => createLedgerAccount(aClaimingB(), { code: '4999', name: 'Hacked', type: 'expense' }), 'forbidden'],

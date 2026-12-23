@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { getAdministration, listMyAdministrations, updateAdministration } from '../../src/services/administration';
+import { completeOnboarding, getAdministration, listMyAdministrations, needsOnboarding, updateAdministration } from '../../src/services/administration';
 import { ServiceError } from '../../src/services/context';
 import { getJournalEntry, listJournalEntries, postJournalEntry, reverseJournalEntry } from '../../src/services/journal';
 import { createLedgerAccount, deleteLedgerAccount, listLedgerAccounts, updateLedgerAccount } from '../../src/services/ledger-accounts';
@@ -13,6 +13,33 @@ beforeAll(async () => {
 });
 
 const code = (e: unknown) => (e instanceof ServiceError ? e.code : String(e));
+
+describe('onboarding', () => {
+  it('is shown to the owner until it is completed, and only once', async () => {
+    const O = await createTenant('Onboarding');
+    expect(await needsOnboarding(O.ctx)).toBe(true);
+    const done = await completeOnboarding(O.ctx, { legalForm: 'sole_proprietorship', name: 'Atelier', kvkNumber: '12345678', bookkeepingStartDate: '2026-01-01' });
+    expect(done).toMatchObject({ legalForm: 'sole_proprietorship', name: 'Atelier', kvkNumber: '12345678', bookkeepingStartDate: '2026-01-01' });
+    expect(await needsOnboarding(O.ctx)).toBe(false);
+    await expect(completeOnboarding(O.ctx, { legalForm: 'sole_proprietorship', name: 'Anders' })).rejects.toSatisfy((e) => code(e) === 'conflict');
+    expect((await getAdministration(O.ctx)).name).toBe('Atelier');
+    const audit = await asOwner<{ action: string }>('select action from audit_log where administration_id = $1', [O.administrationId]);
+    expect(audit.rows).toEqual([{ action: 'administration.onboard' }]);
+  });
+
+  it('refuses a legal form that is not supported yet, in the service and in the database', async () => {
+    const O = await createTenant('Onboarding bv');
+    await expect(completeOnboarding(O.ctx, { legalForm: 'private_limited' } as never)).rejects.toSatisfy((e) => code(e) === 'validation');
+    await expect(asOwner(`update administrations set legal_form = 'private_limited' where id = $1`, [O.administrationId])).rejects.toThrow(/administrations_legal_form_check/);
+    expect(await needsOnboarding(O.ctx)).toBe(true);
+  });
+
+  it('is not shown to a viewer, who cannot save it either', async () => {
+    const V = await createTenant('Onboarding kijker', 'viewer');
+    expect(await needsOnboarding(V.ctx)).toBe(false);
+    await expect(completeOnboarding(V.ctx, { legalForm: 'sole_proprietorship' })).rejects.toSatisfy((e) => code(e) === 'forbidden');
+  });
+});
 
 describe('administration', () => {
   it('reads and updates the active administration, with an audit row', async () => {

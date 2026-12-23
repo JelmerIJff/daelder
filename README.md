@@ -57,7 +57,7 @@ assistant can work in the same books.
 The names and amounts in the pictures are invented.
 
 Not supported: filing the VAT return, bank connections (PSD2), the small businesses scheme (KOR), quotes, recurring
-invoices, payroll and other legal forms than the *eenmanszaak*. [SPEC.md](SPEC.md) has the full scope (Dutch).
+invoices and payroll. Other legal forms than the *eenmanszaak* (vof, bv, foundation) are planned but do not work yet. [SPEC.md](SPEC.md) has the full scope (Dutch).
 
 ## Status and disclaimer
 
@@ -91,7 +91,8 @@ docker compose up -d
 docker compose exec app frugalbird create-user --email you@example.com --name "Your Name" --administration "Company"
 ```
 
-Open the link that this prints and register a passkey. The app runs on http://localhost:3100.
+Open the link that this prints and register a passkey. The app runs on http://localhost:3100 and asks for your company
+details and the start date of your books the first time.
 
 | To | Run |
 |---|---|

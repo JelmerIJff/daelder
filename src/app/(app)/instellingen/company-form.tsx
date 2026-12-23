@@ -26,6 +26,7 @@ export function CompanyForm({ administration: a }: { administration: Administrat
     phone: a.phone ?? '',
     defaultPaymentTermDays: String(a.defaultPaymentTermDays),
     invoiceFooter: a.invoiceFooter ?? '',
+    bookkeepingStartDate: a.bookkeepingStartDate ?? '',
   });
   const [error, setError] = useState<string | null>(null);
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
@@ -63,6 +64,7 @@ export function CompanyForm({ administration: a }: { administration: Administrat
           <Field label="E-mailadres" htmlFor="email"><Input id="email" type="email" value={v.email} onChange={set('email')} /></Field>
           <Field label="Telefoon" htmlFor="phone"><Input id="phone" value={v.phone} onChange={set('phone')} /></Field>
           <Field label="Betaaltermijn (dagen)" htmlFor="defaultPaymentTermDays"><Input id="defaultPaymentTermDays" value={v.defaultPaymentTermDays} onChange={set('defaultPaymentTermDays')} inputMode="numeric" /></Field>
+          <Field label="Start van de boekhouding" htmlFor="bookkeepingStartDate" hint="Geldt voor nieuwe bankrekeningen: eerdere transacties worden bij het importeren overgeslagen."><Input id="bookkeepingStartDate" type="date" value={v.bookkeepingStartDate} onChange={set('bookkeepingStartDate')} className="dark:[color-scheme:dark]" /></Field>
           <Field label="Factuurvoettekst" htmlFor="invoiceFooter" className="@lg:col-span-2"><Textarea id="invoiceFooter" value={v.invoiceFooter} onChange={set('invoiceFooter')} /></Field>
           <div className="flex flex-col gap-3 @lg:col-span-2">
             <FormError error={error} details={details} />

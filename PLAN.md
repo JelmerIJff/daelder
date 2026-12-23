@@ -206,7 +206,8 @@ Teken in het journaal: positief is debet, negatief is credit.
 `postal_code`, `city`, `country_code`, `kvk_number`, `vat_id`, `iban`, `email`,
 `phone`, `logo_document_id`, `invoice_number_format` (standaard `{jjjj}-{nnnn}`),
 `default_payment_term_days` (14), `invoice_footer`, `vat_period` (check: `quarter`),
-`kor_enabled` (check: `false`), `bookkeeping_start_date`.
+`kor_enabled` (check: `false`), `bookkeeping_start_date`, `legal_form` (check: `sole_proprietorship`, B70),
+`onboarded_at` (leeg: de eigenaar ziet eerst de onboarding).
 
 **memberships**: PK `(administration_id, user_id)`, `role` (`owner`, `viewer`).
 `viewer` mag alleen lezen; v1 gebruikt alleen `owner`.
@@ -1096,6 +1097,10 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
   `.github/workflows/release.yml` bij een tag `v*` bouwt. `frugalbird init` maakt de `.env`. De eigen installatie
   (`docker-compose.prod.yml`, `pnpm prod`) is niet veranderd. De backupservice stopt nu met een melding als de backupmap
   niet schrijfbaar is, in plaats van zonder backups door te draaien.
+- Onboarding na de eerste keer inloggen (`/start`, migratie 0013): rechtsvorm, bedrijfsgegevens en startdatum. Alleen de
+  eenmanszaak is te kiezen (B70). Bestaande administraties slaan het over, een `viewer` ziet het niet. Het is een instelling
+  en dus geen MCP-tool; `get_administration` geeft de rechtsvorm wel terug.
+  De startdatum is daarna bij Instellingen te wijzigen.
 
 ## 10. Risico's
 

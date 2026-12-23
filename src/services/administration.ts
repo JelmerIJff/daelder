@@ -1,13 +1,15 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { SUPPORTED_LEGAL_FORMS } from '@/core/legal-forms';
 import { administrations } from '@/db/schema/public';
 import { withUser } from '@/db/tenant';
-import { type Ctx, notFound } from './context';
+import { type Ctx, notFound, ServiceError } from './context';
 import { mutate, parseInput, read } from './run';
 
 export const administrationSchema = z.object({
   id: z.uuid(),
   name: z.string(),
+  legalForm: z.enum(SUPPORTED_LEGAL_FORMS),
   legalName: z.string().nullable(),
   addressLine1: z.string().nullable(),
   addressLine2: z.string().nullable(),
@@ -31,6 +33,7 @@ export type Administration = z.infer<typeof administrationSchema>;
 const columns = {
   id: administrations.id,
   name: administrations.name,
+  legalForm: administrations.legalForm,
   legalName: administrations.legalName,
   addressLine1: administrations.addressLine1,
   addressLine2: administrations.addressLine2,
@@ -86,6 +89,31 @@ export async function updateAdministration(ctx: Ctx, input: z.input<typeof updat
   return mutate(ctx, { action: 'administration.update', entityType: 'administration', input: data }, async (tx) => {
     const [row] = await tx.update(administrations).set(data).where(eq(administrations.id, ctx.administrationId)).returning(columns);
     if (!row) throw notFound('Administratie');
+    return { result: row, entityId: row.id, summary: { fields: Object.keys(data) } };
+  });
+}
+
+/** Whether to show the first setup: only to an owner, since a viewer cannot save it. */
+export async function needsOnboarding(ctx: Ctx): Promise<boolean> {
+  return read(ctx, async (tx, rctx) => {
+    if (rctx.role !== 'owner') return false;
+    const [row] = await tx.select({ onboardedAt: administrations.onboardedAt }).from(administrations).where(eq(administrations.id, ctx.administrationId));
+    return row?.onboardedAt === null;
+  });
+}
+
+export const completeOnboardingInput = updateAdministrationInput.extend({ legalForm: z.enum(SUPPORTED_LEGAL_FORMS) }).strict();
+
+/** Saves the first setup, once per administration. Later changes go through updateAdministration. */
+export async function completeOnboarding(ctx: Ctx, input: z.input<typeof completeOnboardingInput>): Promise<Administration> {
+  const data = parseInput(completeOnboardingInput, input);
+  return mutate(ctx, { action: 'administration.onboard', entityType: 'administration', input: data }, async (tx) => {
+    const [row] = await tx
+      .update(administrations)
+      .set({ ...data, onboardedAt: new Date() })
+      .where(and(eq(administrations.id, ctx.administrationId), isNull(administrations.onboardedAt)))
+      .returning(columns);
+    if (!row) throw new ServiceError('conflict', 'Deze administratie is al ingericht. Wijzig de gegevens bij Instellingen.');
     return { result: row, entityId: row.id, summary: { fields: Object.keys(data) } };
   });
 }
