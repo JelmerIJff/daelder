@@ -41,7 +41,8 @@ export async function addVirtualAuthenticator(page: Page): Promise<void> {
 export async function registerAndSignIn(page: Page, registrationPath: string, administration: string): Promise<void> {
   await page.goto(registrationPath);
   await page.getByRole('button', { name: /passkey/i }).click();
-  await expect(page).toHaveURL(/\/login/);
+  // The dev server may still have to compile the page, which takes a while on a CI runner.
+  await expect(page).toHaveURL(/\/login/, { timeout: 20_000 });
   await page.getByRole('button', { name: /passkey|inloggen/i }).click();
   await expect(page.getByTestId('administration-name')).toHaveText(administration, { timeout: 20_000 });
 }
