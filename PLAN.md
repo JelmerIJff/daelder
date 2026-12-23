@@ -1094,7 +1094,7 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
     De toetsen zijn gelijk gebleven, maar boeken alleen nog een transactie die in beeld is.
   - Tabellen tonen bedragen zonder "EUR" als de kop of omschrijving dat al zegt; schermlezers krijgen het wel.
 - Zelf hosten zonder broncode: [deploy/docker-compose.yml](deploy/docker-compose.yml) met een image van `ghcr.io`, dat
-  `.github/workflows/release.yml` bij een tag `v*` bouwt. `frugalbird init` maakt de `.env`. De eigen installatie
+  `.github/workflows/release.yml` bij een tag `v*` bouwt. [install.sh](install.sh) installeert dat met één commando. `frugalbird init` maakt de `.env`. De eigen installatie
   (`docker-compose.prod.yml`, `pnpm prod`) is niet veranderd. De backupservice stopt nu met een melding als de backupmap
   niet schrijfbaar is, in plaats van zonder backups door te draaien.
 - Onboarding na de eerste keer inloggen (`/start`, migratie 0013): rechtsvorm, bedrijfsgegevens en startdatum. Alleen de

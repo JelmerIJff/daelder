@@ -1,8 +1,9 @@
 # Frugalbird for your own books, from the published image. You do not need the source code.
+# install.sh in this repository does all of this for you. By hand:
 #
 #   mkdir -p frugalbird/backups && cd frugalbird
 #   curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/docker-compose.yml
-#   [ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
+#   [ -s .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
 #   docker compose up -d
 #   docker compose exec app frugalbird create-user --email you@example.com --name "Your Name"
 #

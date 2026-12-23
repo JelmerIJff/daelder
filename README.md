@@ -72,6 +72,21 @@ Frugalbird is not affiliated with or endorsed by Moneybird, ING or the Belasting
 
 You need Docker with Compose, on Linux, macOS or Windows (WSL 2). There are images for amd64 and arm64.
 
+```bash
+curl -fsSL https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/install.sh | sh
+```
+
+This makes a folder `frugalbird`, asks for your e-mail address and name, generates the passwords and starts the app. The
+app never sends mail: the address only identifies your account. You can [read the script](install.sh) first; it also lists
+the settings, such as another port. Running it again overwrites nothing.
+
+Open the link that it prints and register a passkey. The app runs on http://localhost:3100 and asks for your company
+details and the start date of your books the first time.
+
+<details>
+<summary><b>Install by hand</b></summary>
+<br>
+
 **1. Make a folder and get the Compose file.**
 
 ```bash
@@ -82,18 +97,19 @@ curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/
 **2. Generate the passwords and start.** The first command never overwrites an existing `.env`.
 
 ```bash
-[ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
+[ -s .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
 docker compose up -d
 ```
 
-**3. Create your user.** The app never sends mail: the address only identifies your account.
+**3. Create your user** and open the link that this prints.
 
 ```bash
 docker compose exec app frugalbird create-user --email you@example.com --name "Your Name"
 ```
 
-Open the link that this prints and register a passkey. The app runs on http://localhost:3100 and asks for your company
-details and the start date of your books the first time.
+</details>
+
+Run these in the folder `frugalbird`:
 
 | To | Run |
 |---|---|
@@ -107,8 +123,8 @@ A backup is written to `backups/` at every start and once a day. Copy that folde
 `docker compose down -v`: `-v` deletes your books.
 
 **Other devices.** The app listens on `127.0.0.1` only, and passkeys work on `localhost` or over HTTPS, not on
-`http://192.168.x.x`. To reach it from other devices, put a reverse proxy with HTTPS in front and generate `.env` with
-`init https://books.example.com`. Preferably keep it inside your own network or VPN: the app has not been hardened or
+`http://192.168.x.x`. To reach it from other devices, put a reverse proxy with HTTPS in front and install with
+`curl ... | FRUGALBIRD_URL=https://books.example.com sh`. Preferably keep it inside your own network or VPN: the app has not been hardened or
 audited for the open internet.
 
 [docs/deploy.md](docs/deploy.md) (Dutch) covers restoring, reopening a period, building the image yourself and all settings.

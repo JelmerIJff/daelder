@@ -12,17 +12,28 @@ alleen op `127.0.0.1`. Er zijn twee manieren:
 
 ## Kant-en-klaar image
 
+Met één commando:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/install.sh | sh
+```
+
+[install.sh](../install.sh) maakt de map `frugalbird`, vraagt je e-mailadres en naam, maakt de wachtwoorden, start de app en
+toont de link voor je passkey. Het overschrijft niets; bovenin het script staan de instellingen, zoals een andere poort.
+Met de hand komt het op hetzelfde neer:
+
 ```bash
 mkdir -p frugalbird/backups && cd frugalbird
 curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/docker-compose.yml
-[ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
+[ -s .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
 docker compose up -d
 docker compose exec app frugalbird create-user --email jij@example.nl --name "Jouw Naam"
 ```
 
 `init` maakt willekeurige wachtwoorden en schrijft ze naar `.env`. De database wordt met die wachtwoorden aangemaakt:
 bewaar het bestand, ook bij je backups, en maak het niet opnieuw. Open de link van de laatste opdracht en registreer een
-passkey. De app staat op http://localhost:3100. Een andere poort: `init http://localhost:3200`.
+passkey. De app staat op http://localhost:3100. Een andere poort: `init http://localhost:3200`, of
+`FRUGALBIRD_URL=http://localhost:3200` bij het script.
 
 - **Bijwerken:** `docker compose pull && docker compose up -d`. Met `FRUGALBIRD_VERSION=0.1.0` in `.env` blijf je op één versie.
 - **Op Linux** moet de map `backups` schrijfbaar zijn voor gebruiker 1000. Maakte Docker de map aan, dan is hij van root en
@@ -36,7 +47,7 @@ Passkeys werken alleen op `localhost` of via HTTPS, dus niet op `http://192.168.
 dezelfde computer die doorstuurt naar `127.0.0.1:3100`, en maak `.env` met het adres dat je in de browser opent:
 
 ```bash
-[ -e .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init https://boeken.example.nl > .env
+[ -s .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init https://boeken.example.nl > .env
 ```
 
 De proxy moet de oorspronkelijke `Host` doorgeven. Caddy doet dat vanzelf:
