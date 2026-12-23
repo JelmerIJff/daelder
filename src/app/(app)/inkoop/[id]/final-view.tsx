@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { PageHeader } from '@/components/form-bits';
+import { Money } from '@/components/money';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro } from '@/core/money';
@@ -10,6 +10,8 @@ import { getJournalEntry } from '@/services/journal';
 import type { PurchaseDocument } from '@/services/purchases';
 import { ImportedBadge } from '@/components/imported-badge';
 import { isImportedPurchase } from '@/lib/imported';
+import { TitleRow } from '../../verkoop/title-row';
+import { TotalRow, Totals } from '../../verkoop/totals';
 import { PurchaseStatusBadge } from '../status-badge';
 import { BookedActions } from './booked-actions';
 import { formatFxRateE6 } from '@/lib/fx-rate';
@@ -21,12 +23,10 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
   const today = new Date().toISOString().slice(0, 10);
 
   return (
-    <div className="flex max-w-7xl flex-col gap-4">
-      <PageHeader
-        title={`Inkoop ${doc.invoiceNumber ?? ''}`.trim()}
-        description={`Leverancier: ${doc.contactName ?? '-'}`}
-        actions={<span className="flex gap-1" data-testid="purchase-status"><PurchaseStatusBadge status={doc.status === 'reversed' ? 'reversed' : 'booked'} paid={doc.paid} />{isImportedPurchase(doc) && <ImportedBadge />}</span>}
-      />
+    <div className="flex max-w-7xl flex-col gap-5">
+      <TitleRow title={`Inkoop ${doc.invoiceNumber ?? ''}`.trim()} description={`Leverancier: ${doc.contactName ?? '-'}`}>
+        <span className="flex gap-1" data-testid="purchase-status"><PurchaseStatusBadge status={doc.status === 'reversed' ? 'reversed' : 'booked'} paid={doc.paid} />{isImportedPurchase(doc) && <ImportedBadge />}</span>
+      </TitleRow>
       {doc.status === 'reversed' && (
         <Alert data-testid="reversed-notice">
           <AlertDescription>
@@ -40,27 +40,27 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
           <AlertDescription>Dit stuk vervangt een tegengeboekt stuk: <Link className="underline" href={`/inkoop/${doc.replacesId}`}>bekijk het origineel</Link>.</AlertDescription>
         </Alert>
       )}
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid gap-8 @4xl/main:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div>{preview}</div>
-        <div className="flex flex-col gap-6">
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-3">
+        <div className="flex min-w-0 flex-col gap-6">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-rule pt-4 @2xl/main:grid-cols-3">
             <div><dt className="text-muted-foreground">Factuurnummer</dt><dd>{doc.invoiceNumber ?? '-'}</dd></div>
             <div><dt className="text-muted-foreground">Datum</dt><dd>{doc.invoiceDate ? formatDateNl(doc.invoiceDate) : '-'}</dd></div>
             <div><dt className="text-muted-foreground">Leverdatum</dt><dd>{doc.deliveryDate ? formatDateNl(doc.deliveryDate) : '-'}</dd></div>
             <div><dt className="text-muted-foreground">Vervaldatum</dt><dd>{doc.dueDate ? formatDateNl(doc.dueDate) : '-'}</dd></div>
             {foreign && <div><dt className="text-muted-foreground">Valuta en koers</dt><dd>{doc.currency} {doc.fxRateE6 ? formatFxRateE6(doc.fxRateE6) : ''}</dd></div>}
-            <div className="col-span-2 sm:col-span-3"><dt className="text-muted-foreground">Omschrijving</dt><dd>{doc.description ?? '-'}</dd></div>
+            <div className="col-span-2 @2xl/main:col-span-3"><dt className="text-muted-foreground">Omschrijving</dt><dd>{doc.description ?? '-'}</dd></div>
           </dl>
 
           <Table data-testid="purchase-lines">
             <TableHeader>
               <TableRow>
                 <TableHead>Omschrijving</TableHead>
-                <TableHead>Rekening</TableHead>
-                <TableHead>Btw</TableHead>
+                <TableHead className="max-md:hidden">Rekening</TableHead>
+                <TableHead className="max-md:hidden">Btw</TableHead>
                 {foreign && <TableHead className="text-right">{doc.currency}</TableHead>}
-                <TableHead className="text-right">Bedrag</TableHead>
-                <TableHead className="text-right">Btw-bedrag</TableHead>
+                <TableHead className="text-right">Bedrag (EUR)</TableHead>
+                <TableHead className="text-right">Btw (EUR)</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -68,25 +68,24 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
                 const a = accountById.get(l.ledgerAccountId);
                 return (
                   <TableRow key={l.id} data-testid="purchase-line">
-                    <TableCell>{l.description}</TableCell>
-                    <TableCell>{a ? `${a.code} ${a.name}` : ''}</TableCell>
-                    <TableCell>{l.vatCode}</TableCell>
+                    <TableCell className="whitespace-normal">{l.description}</TableCell>
+                    <TableCell className="whitespace-normal max-md:hidden">{a ? `${a.code} ${a.name}` : ''}</TableCell>
+                    <TableCell className="max-md:hidden">{l.vatCode}</TableCell>
                     {foreign && <TableCell className="text-right tabular-nums">{l.foreignAmountCents === null ? '' : formatEuro(l.foreignAmountCents).replace('EUR', doc.currency)}</TableCell>}
-                    <TableCell className="text-right tabular-nums">{l.amountCents === null ? '' : formatEuro(l.amountCents)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{l.vatCents === null ? '' : formatEuro(l.vatCents)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{l.amountCents === null ? '' : <Money cents={l.amountCents} bare />}</TableCell>
+                    <TableCell className="text-right tabular-nums">{l.vatCents === null ? '' : <Money cents={l.vatCents} bare />}</TableCell>
                   </TableRow>
                 );
               })}
             </TableBody>
           </Table>
 
-          <dl className="ml-auto grid w-full max-w-xs grid-cols-2 gap-y-1 text-sm" data-testid="purchase-totals">
-            <dt>Subtotaal</dt><dd className="text-right tabular-nums">{doc.subtotalCents === null ? '' : formatEuro(doc.subtotalCents)}</dd>
-            <dt>Btw</dt><dd className="text-right tabular-nums">{doc.vatCents === null ? '' : formatEuro(doc.vatCents)}</dd>
-            <dt className="font-semibold">Totaal</dt><dd className="text-right font-semibold tabular-nums">{doc.totalCents === null ? '' : formatEuro(doc.totalCents)}</dd>
-            <dt>Openstaand</dt>
-            <dd className="text-right tabular-nums" data-testid="open-amount">{doc.paid ? 'Betaald' : formatEuro(doc.openCents ?? 0)}</dd>
-          </dl>
+          <Totals data-testid="purchase-totals">
+            <TotalRow label="Subtotaal">{doc.subtotalCents === null ? '' : <Money cents={doc.subtotalCents} bare />}</TotalRow>
+            <TotalRow label="Btw">{doc.vatCents === null ? '' : <Money cents={doc.vatCents} bare />}</TotalRow>
+            <TotalRow label="Totaal" total>{doc.totalCents === null ? '' : <Money cents={doc.totalCents} bare />}</TotalRow>
+            <TotalRow label="Openstaand" testId="open-amount">{doc.paid ? 'Betaald' : <Money cents={doc.openCents ?? 0} bare />}</TotalRow>
+          </Totals>
 
           {doc.warnings.length > 0 && (
             <ul className="flex flex-col gap-2" data-testid="warnings">
@@ -97,21 +96,21 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
           )}
 
           <BookedActions id={doc.id} canPay={doc.status === 'booked' && (doc.openCents ?? 0) > 0} canReverse={doc.status === 'booked'} defaultDate={today} />
-          <div><Link className="text-sm underline-offset-4 hover:underline" href="/inkoop">Terug naar inkoop</Link></div>
+          <div><Link className="inline-flex min-h-10 items-center underline underline-offset-4" href="/inkoop">Terug naar inkoop</Link></div>
         </div>
       </div>
 
       {entry && (
-        <section className="flex flex-col gap-2">
+        <section className="mt-4 flex flex-col gap-2">
           <h2 className="text-lg font-semibold">Journaalpost</h2>
           <p className="text-sm text-muted-foreground">Boeking {entry.entryNo} van {formatDateNl(entry.date)}: {entry.description}</p>
           <Table data-testid="journal-entry">
             <TableHeader>
               <TableRow>
                 <TableHead>Rekening</TableHead>
-                <TableHead className="text-right">Debet</TableHead>
-                <TableHead className="text-right">Credit</TableHead>
-                <TableHead>Rubriek</TableHead>
+                <TableHead className="text-right">Debet (EUR)</TableHead>
+                <TableHead className="text-right">Credit (EUR)</TableHead>
+                <TableHead className="max-md:hidden">Rubriek</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -119,10 +118,10 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
                 const a = accountById.get(l.ledgerAccountId);
                 return (
                   <TableRow key={l.lineNo} data-testid="journal-line">
-                    <TableCell>{a ? `${a.code} ${a.name}` : l.ledgerAccountId}</TableCell>
-                    <TableCell className="text-right tabular-nums">{l.amountCents > 0 ? formatEuro(l.amountCents) : ''}</TableCell>
-                    <TableCell className="text-right tabular-nums">{l.amountCents < 0 ? formatEuro(-l.amountCents) : ''}</TableCell>
-                    <TableCell>{l.vatRubric ?? ''}</TableCell>
+                    <TableCell className="whitespace-normal">{a ? `${a.code} ${a.name}` : l.ledgerAccountId}</TableCell>
+                    <TableCell className="text-right tabular-nums">{l.amountCents > 0 ? <Money cents={l.amountCents} bare /> : ''}</TableCell>
+                    <TableCell className="text-right tabular-nums">{l.amountCents < 0 ? <Money cents={-l.amountCents} bare /> : ''}</TableCell>
+                    <TableCell className="max-md:hidden">{l.vatRubric ?? ''}</TableCell>
                   </TableRow>
                 );
               })}

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { AuthShell } from '@/components/auth-shell';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { resolveRegistrationToken } from '@/lib/registration-tokens';
+import { AUTH_TITLE, AuthColumn } from '../login/auth-column';
 import { RegisterForm } from './register-form';
 
 export const metadata: Metadata = { title: 'Passkey aanmaken' };
@@ -15,10 +15,12 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
       {user ? (
         <RegisterForm token={value} name={user.name} />
       ) : (
-        <Alert variant="destructive" role="alert">
-          <AlertTitle>Registratielink ongeldig</AlertTitle>
-          <AlertDescription>Deze link is ongeldig, verlopen of al gebruikt. Vraag de beheerder om een nieuwe registratielink.</AlertDescription>
-        </Alert>
+        <AuthColumn>
+          <div role="alert">
+            <h1 className={AUTH_TITLE}>Registratielink ongeldig</h1>
+            <p>Deze link is ongeldig, verlopen of al gebruikt. Vraag de beheerder om een nieuwe registratielink.</p>
+          </div>
+        </AuthColumn>
       )}
     </AuthShell>
   );

@@ -13,11 +13,11 @@ export default async function RegelsPage() {
   const ctx = await requireSessionCtx();
   const [rules, ledger, vatCodes] = await Promise.all([listBookingRules(ctx), allLedgerAccounts(ctx), allVatCodes(ctx)]);
   return (
-    <div className="flex max-w-5xl flex-col gap-6">
+    <div className="flex max-w-5xl flex-col">
       <PageHeader
         title="Boekingsregels"
         description="Een regel vult een voorstel in voor een transactie; de eerste passende regel (laagste volgnummer) wint. Je bevestigt het voorstel zelf, of alles in één keer op de bankpagina."
-        actions={<Button variant="outline" nativeButton={false} render={<Link href="/bank" />}>Terug naar bank</Button>}
+        actions={<Button variant="link" className="px-0" nativeButton={false} render={<Link href="/bank" />}>Terug naar bank</Button>}
       />
       <RulesManager
         rules={rules.items}

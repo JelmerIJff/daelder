@@ -16,7 +16,7 @@ export default async function ImportPage() {
   const ctx = await requireSessionCtx();
   const [accounts, vatCodes, imports] = await Promise.all([listLedgerAccounts(ctx, { includeArchived: true }), listVatCodes(ctx, {}), listLedgerImports(ctx)]);
   return (
-    <div className="flex max-w-6xl flex-col gap-8">
+    <div className="flex max-w-5xl flex-col gap-8">
       <PageHeader
         title="Boekhouding importeren (XAF)"
         description="Neem de boekhouding van een vorig pakket over uit een auditfile (XAF 3.2 of 4.0): beginbalans, boekingen en openstaande posten."
@@ -26,16 +26,16 @@ export default async function ImportPage() {
         accounts={accounts.items.map((a) => ({ id: a.id, label: `${a.code} - ${a.name}` }))}
         vatCodes={vatCodes.items.map((c) => ({ id: c.id, label: `${c.code} - ${c.name}` }))}
       />
-      <section className="flex flex-col gap-3" aria-labelledby="prev-imports">
-        <h2 id="prev-imports" className="text-lg font-medium">Eerdere imports</h2>
+      <section className="flex flex-col gap-3 border-t border-rule pt-5" aria-labelledby="prev-imports">
+        <h2 id="prev-imports" className="text-lg">Eerdere imports</h2>
         <Table data-testid="previous-imports">
           <TableHeader>
             <TableRow>
               <TableHead>Boekjaar</TableHead>
               <TableHead>Periode</TableHead>
-              <TableHead>Formaat</TableHead>
-              <TableHead className="text-right">Boekingen</TableHead>
-              <TableHead>Geïmporteerd op</TableHead>
+              <TableHead className="@max-xl/main:hidden">Formaat</TableHead>
+              <TableHead>Boekingen</TableHead>
+              <TableHead className="@max-xl/main:hidden">Geïmporteerd op</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -47,10 +47,10 @@ export default async function ImportPage() {
             {imports.items.map((i) => (
               <TableRow key={i.id}>
                 <TableCell>{i.fiscalYear}</TableCell>
-                <TableCell>{formatDateNl(i.periodStart)} - {formatDateNl(i.periodEnd)}</TableCell>
-                <TableCell>{i.format === 'xaf_4_0' ? 'XAF 4.0' : 'XAF 3.2'}</TableCell>
-                <TableCell className="text-right tabular-nums">{i.entryCount}</TableCell>
-                <TableCell>{formatDateNl(i.createdAt.slice(0, 10))}</TableCell>
+                <TableCell className="whitespace-normal">{formatDateNl(i.periodStart)} - {formatDateNl(i.periodEnd)}</TableCell>
+                <TableCell className="@max-xl/main:hidden">{i.format === 'xaf_4_0' ? 'XAF 4.0' : 'XAF 3.2'}</TableCell>
+                <TableCell className="tabular-nums">{i.entryCount}</TableCell>
+                <TableCell className="@max-xl/main:hidden">{formatDateNl(i.createdAt.slice(0, 10))}</TableCell>
               </TableRow>
             ))}
           </TableBody>

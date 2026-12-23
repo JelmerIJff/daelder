@@ -1,8 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { cn } from 'cn';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { FormError } from '@/components/form-bits';
+import { FormError, PageHeader } from '@/components/form-bits';
+import { ChevronRightIcon, CloseIcon } from '@/components/icons';
+import { Money } from '@/components/money';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -58,13 +61,31 @@ function isEditable(el: EventTarget | null): boolean {
   return el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
 }
 
-function Kbd({ children }: { children: React.ReactNode }) {
-  return <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-xs">{children}</kbd>;
+/** A key hint: a small plain letter behind the label. Hidden on a phone. */
+function Key({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <kbd className={cn('font-sans text-xs font-semibold text-muted-foreground max-md:hidden', className)}>{children}</kbd>;
 }
 
-function Amount({ cents }: { cents: number }) {
-  return <span className={`tabular-nums ${cents < 0 ? 'text-destructive' : ''}`}>{formatEuro(cents)}</span>;
+const counterpartyOf = (t: BankTransactionSummary) => t.counterpartyName ?? t.counterpartyIban ?? 'Onbekend';
+
+const isPhone = () => window.matchMedia('(max-width: 767px)').matches;
+
+// On a phone the book button is at the bottom, so messages go to the top.
+const toastPlace = () => (isPhone() ? { position: 'top-center' as const } : undefined);
+
+/** The label of the solid button once a suggestion is chosen. */
+function bookLabel(s: Suggestion | undefined): string {
+  if (!s) return 'Boeken';
+  if (s.items.length > 1) return `Boek op ${s.items.length} stukken`;
+  return s.items[0]?.number ? `Boek op ${s.items[0].number}` : 'Boeken';
 }
+
+// Column that gives way when the content area is narrow (display: none would break the colSpan of the details row).
+const DESCRIPTION_CELL = '@max-3xl/main:w-0 @max-3xl/main:overflow-hidden @max-3xl/main:px-0';
+const CELL = 'px-3 py-2.5 align-top max-md:hidden first:pl-3';
+const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
+const UNDERLINE = 'underline-offset-4 group-hover/button:decoration-2 md:underline';
+const ACTION = 'max-md:h-12 max-md:border-input max-md:px-2 max-md:whitespace-normal no-underline md:px-0';
 
 export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
   const [tab, setTab] = useState<Tab>('unprocessed');
@@ -78,6 +99,9 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
   const [loadingList, setLoadingList] = useState(false);
   const [search, setSearch] = useState('');
   const root = useRef<HTMLDivElement>(null);
+  // Phone only: the list, or one transaction on its own.
+  const [opened, setOpened] = useState(false);
+  const userMoved = useRef(false);
 
   const list = lists[tab];
   const selectedId = selected[tab];
@@ -111,12 +135,24 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
 
-  useEffect(() => {
-    if (!selectedId) return;
-    document.querySelector(`[data-tx-id="${selectedId}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [selectedId]);
+  const phoneOpen = opened && selectedId !== null;
 
-  const select = useCallback((id: string | null) => setSelected((s) => ({ ...s, [tab]: id })), [tab]);
+  // Keep the selected row and its details in view, without moving the page when they already are.
+  useEffect(() => {
+    if (!selectedId || !userMoved.current) return;
+    if (phoneOpen && isPhone()) {
+      window.scrollTo(0, 0);
+      return;
+    }
+    const row = document.querySelector(`[data-tx-id="${selectedId}"]`);
+    if (!isPhone()) row?.nextElementSibling?.scrollIntoView({ block: 'nearest' });
+    row?.scrollIntoView({ block: 'nearest' });
+  }, [selectedId, detail?.id, phoneOpen]);
+
+  const select = useCallback((id: string | null) => {
+    userMoved.current = true;
+    setSelected((s) => ({ ...s, [tab]: id }));
+  }, [tab]);
 
   const move = useCallback(
     (delta: number) => {
@@ -131,6 +167,8 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
 
   async function switchTab(next: Tab, searchTerm = search) {
     if (busy) return;
+    userMoved.current = false;
+    setOpened(false);
     setTab(next);
     setLoadingList(true);
     const r = await listTransactions(next, undefined, next === 'processed' ? searchTerm : undefined);
@@ -167,12 +205,12 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
     setBusy(false);
     if (!r.ok) {
       setError(r.error);
-      toast.error(r.error);
+      toast.error(r.error, toastPlace());
       focusRoot();
       return;
     }
-    toast.success(`${label}: boeking ${r.data.booking?.entryNo ?? ''} aangemaakt.`);
-    for (const w of r.data.warnings) toast.warning(w.message);
+    toast.success(`${label}: boeking ${r.data.booking?.entryNo ?? ''} aangemaakt.`, toastPlace());
+    for (const w of r.data.warnings) toast.warning(w.message, toastPlace());
     await afterRemoval(detail.id);
   }
 
@@ -186,14 +224,20 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
       setError(r.error);
       return;
     }
-    toast.success('Boeking tegengeboekt; de transactie staat weer bij onverwerkt.');
+    toast.success('Boeking tegengeboekt; de transactie staat weer bij onverwerkt.', toastPlace());
     await afterRemoval(detail.id);
+    // Keep the count in the title right.
+    const open = await listTransactions('unprocessed');
+    if (open.ok) setLists((l) => ({ ...l, unprocessed: open.data }));
   }
 
   const suggestions = detail?.suggestions.slice(0, 5) ?? [];
   const chosenSuggestion = chosen !== null ? suggestions[chosen] : undefined;
   const needsDifference = !!detail && !!chosenSuggestion && Math.abs(chosenSuggestion.totalCents) !== Math.abs(detail.amountCents);
   const proposal = detail?.ruleProposal ?? null;
+
+  /** An open amount as seen from this transaction: positive when it goes the same way. */
+  const signed = (cents: number) => (detail && detail.amountCents < 0 ? -cents : cents);
 
   function bookChosen() {
     if (!chosenSuggestion) return;
@@ -254,6 +298,8 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
       if (key === 'ArrowDown' || key === 'j') return handled(), move(1);
       if (key === 'ArrowUp' || key === 'k') return handled(), move(-1);
       if (tab !== 'unprocessed' || !detail) return;
+      // On a narrow screen the list hides the details; never book what is not on screen.
+      if (!root.current?.querySelector('[data-testid="tx-detail"]')?.checkVisibility()) return;
       if (/^[1-5]$/.test(key)) {
         const i = Number(key) - 1;
         if (suggestions[i]) {
@@ -284,231 +330,356 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
   });
 
   const unprocessedCount = lists.unprocessed.items.length;
+  const title = unprocessedCount === 0 && !lists.unprocessed.nextCursor
+    ? 'Bank, alles is verwerkt'
+    : `Bank, nog ${unprocessedCount}${lists.unprocessed.nextCursor ? '+' : ''} te verwerken`;
+  const columns = tab === 'unprocessed' ? 6 : 5;
+  const position = list.items.findIndex((t) => t.id === selectedId) + 1;
+
+  const tabButton = (value: Tab, label: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={tab === value}
+      className={cn('min-h-11 cursor-pointer outline-none focus-visible:ring-3 focus-visible:ring-ring/50', tab === value ? 'font-bold' : 'text-muted-foreground hover:text-foreground')}
+      onClick={() => void switchTab(value)}
+    >
+      {label}
+    </button>
+  );
+
+  const details = (
+    <section
+      aria-label="Details"
+      data-testid="tx-detail"
+      className={cn('flex flex-col gap-4 max-md:min-h-[calc(100dvh-10rem)] md:border-2 md:border-t-0 md:border-mark md:px-3 md:pt-3 md:pb-5 @3xl/main:pl-32', !detail && 'min-h-48')}
+    >
+      {!detail && !error && <p className="text-sm text-muted-foreground">Laden...</p>}
+      {detail && (
+        <>
+          <header className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 text-xs text-muted-foreground max-md:flex-col max-md:items-start max-md:text-sm">
+            <p className="md:hidden">{formatDateNl(detail.bookingDate)}, {detail.bankAccountName}</p>
+            <h2 className="font-semibold text-foreground max-md:text-[1.625rem] max-md:leading-8 md:[font-stretch:normal]" data-testid="tx-counterparty">
+              {detail.counterpartyName ?? detail.counterpartyIban ?? 'Onbekende tegenpartij'}
+            </h2>
+            <span className="whitespace-nowrap tabular-nums max-md:text-6xl max-md:leading-16 max-md:font-semibold max-md:tracking-tight max-md:text-foreground max-md:condensed" data-testid="tx-amount">
+              <span className="max-md:sr-only">EUR </span>
+              {formatEuro(detail.amountCents).slice(4)}
+            </span>
+            {detail.description && <p className="text-base text-foreground md:hidden">{detail.description}</p>}
+            <span className="max-md:hidden">{detail.bankAccountName}</span>
+            {detail.counterpartyIban && <span>{detail.counterpartyIban}</span>}
+            {detail.paymentReference && <span className="break-all">Kenmerk: {detail.paymentReference}</span>}
+          </header>
+
+          {detail.booking ? (
+            <section className="flex flex-col gap-3">
+              <p className="text-sm text-muted-foreground">Boeking {detail.booking.entryNo} van {formatDateNl(detail.booking.date)}: {detail.booking.description}</p>
+              <Table data-testid="journal-entry" className="max-w-2xl">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Rekening</TableHead>
+                    <TableHead className="text-right">Debet (EUR)</TableHead>
+                    <TableHead className="text-right">Credit (EUR)</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {detail.booking.lines.map((l, i) => (
+                    <TableRow key={`${l.ledgerAccountId}-${i}`} data-testid="journal-line">
+                      <TableCell className="whitespace-normal">{l.ledgerAccountCode} {l.ledgerAccountName}</TableCell>
+                      <TableCell className="text-right">{l.amountCents > 0 ? <Money bare cents={l.amountCents} /> : ''}</TableCell>
+                      <TableCell className="text-right">{l.amountCents < 0 ? <Money bare cents={-l.amountCents} /> : ''}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              {!reversing ? (
+                <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => setReversing(true)}>Tegenboeken</Button></div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="reverse-form">
+                  <p className="w-full text-sm">De tegenboeking krijgt de datum van de transactie ({formatDateNl(detail.bookingDate)}); die periode moet open zijn.</p>
+                  <Button type="button" variant="destructive" disabled={busy} onClick={() => void reverse()}>Tegenboeking bevestigen</Button>
+                  <Button type="button" variant="link" className="px-0" onClick={() => setReversing(false)}>Annuleren</Button>
+                </div>
+              )}
+            </section>
+          ) : (
+            <>
+              <section aria-label="Suggesties" className="flex flex-col">
+                <h2 className="border-rule text-sm font-bold [font-stretch:normal] max-md:border-b max-md:pb-2 md:mb-1">Hoort bij</h2>
+                {suggestions.length === 0 && <p className="text-sm text-muted-foreground max-md:pt-2" data-testid="no-suggestions">Geen openstaande facturen of bonnen die passen.</p>}
+                <ol>
+                  {suggestions.map((s, i) => (
+                    <li
+                      key={s.items.map((x) => x.id).join('+')}
+                      data-testid="suggestion"
+                      aria-current={chosen === i}
+                      className={cn('flex min-h-11 cursor-pointer items-baseline gap-4 border-b py-2.5 text-sm max-md:gap-3 max-md:px-3', chosen === i && 'max-md:bg-mark max-md:text-mark-foreground')}
+                      onClick={() => {
+                        setChosen(i);
+                        setDifference('leave_open');
+                      }}
+                    >
+                      <Key className={cn('w-6.5 shrink-0 text-center text-sm leading-6.5 font-bold text-foreground', chosen === i && 'bg-mark text-mark-foreground')}>{i + 1}</Key>
+                      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 gap-y-0.5">
+                        <div className="w-44 max-md:w-full">
+                          {s.items.map((it) => (
+                            <div key={it.id} className="font-semibold">{it.kind === 'sales_invoice' ? 'Verkoopfactuur' : 'Inkoopstuk'} {it.number ?? 'zonder nummer'}</div>
+                          ))}
+                        </div>
+                        <div className={cn('min-w-56 flex-1 text-muted-foreground', chosen === i && 'max-md:text-mark-foreground')}>
+                          {s.items.map((it) => (
+                            <div key={it.id}>
+                              {it.contactName ? `${it.contactName} · ` : ''}{formatDateNl(it.date)}
+                              {it.dueDate ? ` · vervalt ${formatDateNl(it.dueDate)}` : ''}
+                              {s.items.length > 1 && <> · openstaand <Money bare cents={signed(it.openCents)} className={chosen === i ? 'max-md:text-mark-foreground' : undefined} /></>}
+                            </div>
+                          ))}
+                          <div>Waarom: {s.reasons.map((r) => REASONS[r]).join(', ')}.</div>
+                        </div>
+                      </div>
+                      <span className="font-semibold">
+                        <span className="sr-only">{s.items.length > 1 ? 'Totaal ' : 'openstaand '}</span>
+                        <Money bare cents={signed(s.totalCents)} className={chosen === i ? 'max-md:text-mark-foreground' : undefined} />
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+
+              {needsDifference && chosenSuggestion && (
+                <fieldset className="flex flex-col text-sm" data-testid="difference">
+                  <legend className="mb-1 font-bold [font-stretch:normal]">
+                    Het bedrag ({formatEuro(Math.abs(detail.amountCents))}) wijkt af van het openstaande bedrag ({formatEuro(Math.abs(chosenSuggestion.totalCents))})
+                  </legend>
+                  {(Object.keys(DIFFERENCE_LABELS) as Difference[]).map((d) => (
+                    <label key={d} className="flex min-h-8 items-center gap-2 max-md:min-h-10">
+                      <input type="radio" name="difference" className="size-4 accent-primary" checked={difference === d} onChange={() => setDifference(d)} />
+                      {DIFFERENCE_LABELS[d]} <Key>{d === 'leave_open' ? 'R' : d === 'payment_difference' ? 'V' : 'F'}</Key>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+
+              {proposal && (
+                <section className="flex flex-wrap items-center gap-2 text-sm" data-testid="rule-proposal">
+                  <Badge variant="outline">Regelvoorstel</Badge>
+                  <span>
+                    Regel &quot;{proposal.ruleName}&quot;:{' '}
+                    {proposal.action === 'private' ? 'privé' : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
+                    {suggestions.length === 0 && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
+                  </span>
+                </section>
+              )}
+
+              {directOpen && (
+                <form
+                  className="grid max-w-3xl gap-3 border-t border-rule pt-3 @2xl/main:grid-cols-2"
+                  data-testid="direct-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    submitDirect(directAccount, directVat);
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-3 @2xl/main:col-span-2">
+                    <h2 className="text-sm font-bold [font-stretch:normal]">
+                      Direct boeken<span className="font-normal text-muted-foreground max-md:hidden">: typ om te filteren, Enter bevestigt, Esc sluit</span>
+                    </h2>
+                    {/* Above the fields: the open option list covers what is below them. */}
+                    <Button type="button" variant="link" className="px-0 md:hidden" onClick={() => setDirectOpen(false)}>Annuleren</Button>
+                  </div>
+                  <Combobox
+                    id="direct-account"
+                    label="Grootboekrekening"
+                    options={accountOptions}
+                    value={directAccount}
+                    autoFocus
+                    onChange={(v) => {
+                      setDirectAccount(v);
+                      const def = ledgerAccounts.find((a) => a.id === v)?.defaultVatCodeId;
+                      setDirectVat(def && vatOptions.some((o) => o.value === def) ? def : '');
+                    }}
+                    onCommit={() => setTimeout(() => document.getElementById('direct-vat')?.focus(), 0)}
+                  />
+                  <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat} onChange={setDirectVat} onCommit={(v) => submitDirect(directAccount, v)} />
+                </form>
+              )}
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 max-md:mt-auto max-md:grid max-md:grid-cols-2 max-md:gap-2">
+                <Button
+                  type="button"
+                  className="max-md:order-last max-md:col-span-2 max-md:h-14 max-md:text-base"
+                  disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && proposal))}
+                  onClick={() => (chosenSuggestion ? bookChosen() : bookProposal())}
+                >
+                  {bookLabel(chosenSuggestion)} <Key className="text-sm font-normal text-primary-foreground">Enter</Key>
+                </Button>
+                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'private' }, 'Privé')}><span className={UNDERLINE}>Privé</span> <Key>P</Key></Button>
+                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}><span className={UNDERLINE}>Tussen eigen rekeningen</span> <Key>T</Key></Button>
+                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}><span className={UNDERLINE}>Btw-betaling</span> <Key>B</Key></Button>
+                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={openDirect}><span className={UNDERLINE}>Direct boeken</span> <Key>D</Key></Button>
+              </div>
+            </>
+          )}
+
+          {detail.warnings.length > 0 && (
+            <ul className="list-disc pl-5 text-sm text-warning" data-testid="tx-warnings">
+              {detail.warnings.map((w, i) => (
+                <li key={`${w.code}-${i}`}>{w.message}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      <FormError error={error} />
+    </section>
+  );
 
   return (
-    <div ref={root} tabIndex={-1} className="flex flex-col gap-4 outline-none" data-testid="process-flow">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex gap-1" role="tablist" aria-label="Status">
-          <Button type="button" role="tab" aria-selected={tab === 'unprocessed'} variant={tab === 'unprocessed' ? 'default' : 'outline'} onClick={() => void switchTab('unprocessed')}>
-            Onverwerkt{tab === 'unprocessed' ? ` (${unprocessedCount}${lists.unprocessed.nextCursor ? '+' : ''})` : ''}
-          </Button>
-          <Button type="button" role="tab" aria-selected={tab === 'processed'} variant={tab === 'processed' ? 'default' : 'outline'} onClick={() => void switchTab('processed')}>
-            Verwerkt
-          </Button>
-        </div>
+    <div ref={root} tabIndex={-1} className="flex flex-col outline-none" data-testid="process-flow">
+      <div className={cn(phoneOpen && 'max-md:hidden')}>
+        <PageHeader
+          title={title}
+          actions={
+            <div className="flex gap-6" role="tablist" aria-label="Status">
+              {tabButton('unprocessed', 'Onverwerkt')}
+              {tabButton('processed', 'Verwerkt')}
+            </div>
+          }
+        />
         {tab === 'processed' && (
           <form
-            className="flex gap-2"
+            className="mb-4 flex items-center gap-4"
             onSubmit={(e) => {
               e.preventDefault();
               void switchTab('processed', search);
             }}
           >
-            <Input aria-label="Zoeken in verwerkte transacties" placeholder="Zoek op naam, IBAN of omschrijving" value={search} onChange={(e) => setSearch(e.target.value)} className="w-72" />
+            <Input aria-label="Zoeken in verwerkte transacties" placeholder="Zoek op naam, IBAN of omschrijving" value={search} onChange={(e) => setSearch(e.target.value)} className="max-w-80 max-md:h-10" />
             <Button type="submit" variant="outline">Zoeken</Button>
           </form>
         )}
       </div>
 
-      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground" data-testid="key-legend">
-        <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> of <Kbd>j</Kbd> <Kbd>k</Kbd> vorige/volgende</span>
-        <span><Kbd>1</Kbd>-<Kbd>5</Kbd> kies suggestie</span>
-        <span><Kbd>Enter</Kbd> boek</span>
-        <span><Kbd>p</Kbd> privé</span>
-        <span><Kbd>t</Kbd> tussen eigen rekeningen</span>
-        <span><Kbd>b</Kbd> btw-betaling</span>
-        <span><Kbd>d</Kbd> direct boeken</span>
-        <span><Kbd>r</Kbd> <Kbd>v</Kbd> <Kbd>f</Kbd> bij een verschil: restant open, betalingsverschil, koersverschil</span>
-        <span><Kbd>Esc</Kbd> sluit formulier</span>
-      </p>
+      {phoneOpen && (
+        <div className="-mt-3 mb-2 flex items-center justify-between md:hidden">
+          <span className="text-sm text-muted-foreground">{position} van {list.items.length}{list.nextCursor ? '+' : ''}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-lg"
+            className="-mr-2"
+            aria-label="Terug naar de lijst"
+            onClick={() => {
+              userMoved.current = true;
+              setOpened(false);
+            }}
+          >
+            <CloseIcon />
+          </Button>
+        </div>
+      )}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <ul role="listbox" aria-label="Transacties" className="max-h-[70vh] divide-y overflow-auto rounded-xl border" data-testid="tx-list">
-          {loadingList && <li className="p-4 text-sm text-muted-foreground">Laden...</li>}
+      <table
+        role="grid"
+        aria-label="Transacties"
+        data-testid="tx-list"
+        className="w-full table-fixed text-sm max-md:block [&_:is(td,th).text-right]:border-l"
+      >
+        <TableHeader className="max-md:hidden">
+          <TableRow>
+            <TableHead className={cn(HEAD, 'w-29')}>Datum</TableHead>
+            <TableHead className={cn(HEAD, 'w-[24%] @max-3xl/main:w-auto')}>Tegenpartij</TableHead>
+            <TableHead className={cn(HEAD, DESCRIPTION_CELL)}><span className="@max-3xl/main:sr-only">Omschrijving</span></TableHead>
+            {tab === 'unprocessed' && <TableHead className={cn(HEAD, 'w-[14%] @max-3xl/main:w-28')}>Voorstel</TableHead>}
+            <TableHead className={cn(HEAD, 'w-28 text-right')}>Af</TableHead>
+            <TableHead className={cn(HEAD, 'w-28 text-right')}>Bij</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody className={cn('max-md:block', !phoneOpen && 'max-md:border-t max-md:border-rule')}>
+          {loadingList && (
+            <TableRow className="max-md:block">
+              <TableCell colSpan={columns} className="text-muted-foreground max-md:block">Laden...</TableCell>
+            </TableRow>
+          )}
           {!loadingList && list.items.length === 0 && (
-            <li className="p-4 text-sm text-muted-foreground" data-testid="tx-empty">
-              {tab === 'unprocessed' ? 'Alles is verwerkt.' : 'Geen verwerkte transacties gevonden.'}
-            </li>
+            <TableRow className="max-md:block">
+              <TableCell colSpan={columns} className="py-4 text-muted-foreground first:pl-3 max-md:block max-md:first:pl-0" data-testid="tx-empty">
+                {tab === 'unprocessed' ? 'Alles is verwerkt.' : 'Geen verwerkte transacties gevonden.'}
+              </TableCell>
+            </TableRow>
           )}
-          {list.items.map((t) => (
-            <li
-              key={t.id}
-              role="option"
-              aria-selected={t.id === selectedId}
-              data-testid="tx-row"
-              data-tx-id={t.id}
-              className={`flex cursor-pointer flex-col gap-0.5 px-3 py-2 text-sm ${t.id === selectedId ? 'bg-muted' : 'hover:bg-muted/50'}`}
-              onClick={() => select(t.id)}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">{formatDateNl(t.bookingDate)}</span>
-                <Amount cents={t.amountCents} />
-              </div>
-              <div className="truncate font-medium">{t.counterpartyName ?? t.counterpartyIban ?? 'Onbekend'}</div>
-              <div className="truncate text-xs text-muted-foreground">{t.description ?? ''}</div>
-              {t.ruleProposal && tab === 'unprocessed' && <Badge variant="secondary" className="w-fit">Voorstel: {t.ruleProposal.ruleName}</Badge>}
-            </li>
-          ))}
-        </ul>
-
-        <section aria-label="Details" data-testid="tx-detail" className="rounded-xl border p-4">
-          {!selectedId && <p className="text-sm text-muted-foreground">{tab === 'unprocessed' ? 'Geen transacties meer om te verwerken.' : 'Kies een transactie.'}</p>}
-          {selectedId && !detail && !error && <p className="text-sm text-muted-foreground">Laden...</p>}
-          {detail && (
-            <div className="flex flex-col gap-4">
-              <header className="flex flex-col gap-1">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="text-lg font-semibold" data-testid="tx-counterparty">{detail.counterpartyName ?? detail.counterpartyIban ?? 'Onbekende tegenpartij'}</h2>
-                  <span className="text-lg" data-testid="tx-amount"><Amount cents={detail.amountCents} /></span>
-                </div>
-                <p className="text-sm text-muted-foreground">
-                  {formatDateNl(detail.bookingDate)} · {detail.bankAccountName}
-                  {detail.counterpartyIban ? ` · ${detail.counterpartyIban}` : ''}
-                </p>
-                {detail.description && <p className="text-sm">{detail.description}</p>}
-                {detail.paymentReference && <p className="text-xs text-muted-foreground">Kenmerk: {detail.paymentReference}</p>}
-              </header>
-
-              {detail.booking ? (
-                <section className="flex flex-col gap-3">
-                  <p className="text-sm text-muted-foreground">Boeking {detail.booking.entryNo} van {formatDateNl(detail.booking.date)}: {detail.booking.description}</p>
-                  <Table data-testid="journal-entry">
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Rekening</TableHead>
-                        <TableHead className="text-right">Debet</TableHead>
-                        <TableHead className="text-right">Credit</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {detail.booking.lines.map((l, i) => (
-                        <TableRow key={`${l.ledgerAccountId}-${i}`} data-testid="journal-line">
-                          <TableCell>{l.ledgerAccountCode} {l.ledgerAccountName}</TableCell>
-                          <TableCell className="text-right tabular-nums">{l.amountCents > 0 ? formatEuro(l.amountCents) : ''}</TableCell>
-                          <TableCell className="text-right tabular-nums">{l.amountCents < 0 ? formatEuro(-l.amountCents) : ''}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                  {!reversing ? (
-                    <div><Button type="button" variant="outline" disabled={busy} onClick={() => setReversing(true)}>Tegenboeken</Button></div>
-                  ) : (
-                    <div className="flex flex-wrap items-end gap-2" data-testid="reverse-form">
-                      <p className="text-sm text-muted-foreground">De tegenboeking krijgt de datum van de transactie ({formatDateNl(detail.bookingDate)}); die periode moet open zijn.</p>
-                      <Button type="button" variant="destructive" disabled={busy} onClick={() => void reverse()}>Tegenboeking bevestigen</Button>
-                      <Button type="button" variant="ghost" onClick={() => setReversing(false)}>Annuleren</Button>
-                    </div>
+          {!loadingList && list.items.map((t) => {
+            const isSelected = t.id === selectedId;
+            const description = t.description ?? '';
+            // The selected row shows the whole description; the others stay on one line.
+            const clamp = isSelected ? 'break-words' : 'truncate';
+            return (
+              <Fragment key={t.id}>
+                <TableRow
+                  aria-selected={isSelected}
+                  data-testid="tx-row"
+                  data-tx-id={t.id}
+                  className={cn(
+                    'scroll-mt-16 cursor-pointer max-md:block md:scroll-mt-2',
+                    isSelected && 'md:border-mark md:bg-mark md:text-mark-foreground md:hover:bg-mark md:[&>td]:border-mark-foreground',
+                    phoneOpen && 'max-md:hidden',
                   )}
-                </section>
-              ) : (
-                <>
-                  <section aria-label="Suggesties" className="flex flex-col gap-2">
-                    <h3 className="text-sm font-medium">Suggesties</h3>
-                    {suggestions.length === 0 && <p className="text-sm text-muted-foreground" data-testid="no-suggestions">Geen openstaande facturen of bonnen die passen.</p>}
-                    <ol className="flex flex-col gap-2">
-                      {suggestions.map((s, i) => (
-                        <li
-                          key={s.items.map((x) => x.id).join('+')}
-                          data-testid="suggestion"
-                          aria-current={chosen === i}
-                          className={`flex cursor-pointer gap-3 rounded-lg border p-3 text-sm ${chosen === i ? 'border-primary bg-muted' : ''}`}
-                          onClick={() => {
-                            setChosen(i);
-                            setDifference('leave_open');
-                          }}
-                        >
-                          <Kbd>{i + 1}</Kbd>
-                          <div className="flex flex-1 flex-col gap-0.5">
-                            {s.items.map((it) => (
-                              <div key={it.id}>
-                                <span className="font-medium">{it.kind === 'sales_invoice' ? 'Verkoopfactuur' : 'Inkoopstuk'} {it.number ?? 'zonder nummer'}</span>
-                                {it.contactName ? ` · ${it.contactName}` : ''} · {formatDateNl(it.date)}
-                                {it.dueDate ? ` · vervalt ${formatDateNl(it.dueDate)}` : ''} · openstaand <Amount cents={it.openCents} />
-                              </div>
-                            ))}
-                            {s.items.length > 1 && <div>Totaal <Amount cents={s.totalCents} /></div>}
-                            <div className="text-xs text-muted-foreground">Waarom: {s.reasons.map((r) => REASONS[r]).join(', ')}.</div>
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
-                  </section>
-
-                  {needsDifference && chosenSuggestion && (
-                    <fieldset className="flex flex-col gap-1 rounded-lg border p-3 text-sm" data-testid="difference">
-                      <legend className="px-1 font-medium">
-                        Het bedrag ({formatEuro(Math.abs(detail.amountCents))}) wijkt af van het openstaande bedrag ({formatEuro(Math.abs(chosenSuggestion.totalCents))})
-                      </legend>
-                      {(Object.keys(DIFFERENCE_LABELS) as Difference[]).map((d) => (
-                        <label key={d} className="flex items-center gap-2">
-                          <input type="radio" name="difference" checked={difference === d} onChange={() => setDifference(d)} />
-                          {DIFFERENCE_LABELS[d]} <Kbd>{d === 'leave_open' ? 'r' : d === 'payment_difference' ? 'v' : 'f'}</Kbd>
-                        </label>
-                      ))}
-                    </fieldset>
-                  )}
-
-                  {proposal && (
-                    <section className="flex items-center gap-2 rounded-lg border border-dashed p-3 text-sm" data-testid="rule-proposal">
-                      <Badge variant="secondary">Regelvoorstel</Badge>
-                      <span>
-                        Regel &quot;{proposal.ruleName}&quot;:{' '}
-                        {proposal.action === 'private' ? 'privé' : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
-                        {suggestions.length === 0 ? ' (Enter boekt dit voorstel)' : ''}
+                  onClick={() => {
+                    select(t.id);
+                    setOpened(true);
+                  }}
+                >
+                  <TableCell className="block p-0 first:pl-0 md:hidden">
+                    <button type="button" className="flex w-full items-center gap-3 py-3 text-left text-base outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-semibold">{counterpartyOf(t)}</span>
+                        <span className="block truncate text-sm text-muted-foreground">
+                          {formatDateNl(t.bookingDate)}
+                          {t.ruleProposal && tab === 'unprocessed' ? ` · voorstel ${t.ruleProposal.ruleName}` : ''}
+                        </span>
                       </span>
-                    </section>
+                      <Money bare cents={t.amountCents} className="font-semibold text-foreground" />
+                      <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
+                    </button>
+                  </TableCell>
+                  <TableCell className={CELL}>{formatDateNl(t.bookingDate)}</TableCell>
+                  <TableCell className={CELL}>
+                    <div className={cn('font-semibold', clamp)}>{counterpartyOf(t)}</div>
+                    <div className={cn('@3xl/main:hidden', clamp, !isSelected && 'text-muted-foreground')}>{description}</div>
+                  </TableCell>
+                  <TableCell className={cn(CELL, DESCRIPTION_CELL)}>
+                    <div className={cn('@max-3xl/main:hidden', clamp)}>{description}</div>
+                  </TableCell>
+                  {tab === 'unprocessed' && (
+                    <TableCell className={CELL}>
+                      <div className={clamp}>{t.ruleProposal?.ruleName}</div>
+                    </TableCell>
                   )}
+                  <TableCell className={cn(CELL, 'text-right')}>{t.amountCents < 0 && <Money bare cents={-t.amountCents} />}</TableCell>
+                  <TableCell className={cn(CELL, 'text-right')}>{t.amountCents >= 0 && <Money bare cents={t.amountCents} />}</TableCell>
+                </TableRow>
+                {isSelected && (
+                  <TableRow className={cn('border-0 hover:bg-transparent has-aria-expanded:bg-transparent max-md:block', !phoneOpen && 'max-md:hidden')}>
+                    <TableCell colSpan={columns} className="p-0 whitespace-normal first:pl-0 max-md:block">{details}</TableCell>
+                  </TableRow>
+                )}
+              </Fragment>
+            );
+          })}
+        </TableBody>
+      </table>
+      {!selectedId && <FormError error={error} />}
 
-                  {directOpen && (
-                    <form
-                      className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2"
-                      data-testid="direct-form"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        submitDirect(directAccount, directVat);
-                      }}
-                    >
-                      <h3 className="text-sm font-medium sm:col-span-2">Direct boeken: typ om te filteren, Enter bevestigt, Esc sluit</h3>
-                      <Combobox
-                        id="direct-account"
-                        label="Grootboekrekening"
-                        options={accountOptions}
-                        value={directAccount}
-                        autoFocus
-                        onChange={(v) => {
-                          setDirectAccount(v);
-                          const def = ledgerAccounts.find((a) => a.id === v)?.defaultVatCodeId;
-                          setDirectVat(def && vatOptions.some((o) => o.value === def) ? def : '');
-                        }}
-                        onCommit={() => setTimeout(() => document.getElementById('direct-vat')?.focus(), 0)}
-                      />
-                      <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat} onChange={setDirectVat} onCommit={(v) => submitDirect(directAccount, v)} />
-                    </form>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button type="button" disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && proposal))} onClick={() => (chosenSuggestion ? bookChosen() : bookProposal())}>
-                      Boeken <Kbd>Enter</Kbd>
-                    </Button>
-                    <Button type="button" variant="outline" disabled={busy} onClick={() => void book({ type: 'private' }, 'Privé')}>Privé <Kbd>p</Kbd></Button>
-                    <Button type="button" variant="outline" disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}>Tussen eigen rekeningen <Kbd>t</Kbd></Button>
-                    <Button type="button" variant="outline" disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}>Btw-betaling <Kbd>b</Kbd></Button>
-                    <Button type="button" variant="outline" disabled={busy} onClick={openDirect}>Direct boeken <Kbd>d</Kbd></Button>
-                  </div>
-                </>
-              )}
-
-              {detail.warnings.length > 0 && (
-                <ul className="list-disc pl-5 text-sm text-amber-700 dark:text-amber-400" data-testid="tx-warnings">
-                  {detail.warnings.map((w, i) => (
-                    <li key={`${w.code}-${i}`}>{w.message}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-          <div className="mt-3"><FormError error={error} /></div>
-        </section>
+      <div className={cn('mt-3 flex flex-col gap-1 text-xs text-muted-foreground', phoneOpen && 'max-md:hidden')}>
+        <p>Bedragen in EUR.{tab === 'unprocessed' ? ' De oudste transactie staat bovenaan.' : ''}</p>
+        <p className="flex flex-wrap gap-x-4 max-md:hidden" data-testid="key-legend">
+          <span>↑ ↓ of J K bladeren</span>
+          <span>1 t/m 5 kies suggestie</span>
+          <span>Enter boek</span>
+          <span>R V F bij een verschil</span>
+          <span>Esc sluit formulier</span>
+        </p>
       </div>
     </div>
   );

@@ -32,30 +32,30 @@ export function ExportPanel({ years, defaultYear }: { years: number[]; defaultYe
   }
 
   return (
-    <div className="flex max-w-2xl flex-col gap-6">
-      <section className="flex flex-col gap-2 rounded-xl p-4 ring-1 ring-foreground/10">
-        <h2 className="font-medium">Alle tabellen als CSV</h2>
+    <div className="flex max-w-3xl flex-col">
+      <section className="flex flex-col gap-3 border-t border-rule pt-4 pb-8">
+        <h2 className="text-lg">Alle tabellen als CSV</h2>
         <p className="text-sm text-muted-foreground">Elke tabel van deze administratie als csv-bestand, samen in een zip.</p>
         <div>
-          <Button type="button" disabled={busy !== null} onClick={() => go('tables_csv')}>
+          <Button type="button" variant="outline" disabled={busy !== null} onClick={() => go('tables_csv')}>
             {busy === 'tables_csv' ? 'Bezig...' : 'Alle tabellen als CSV (zip)'}
           </Button>
         </div>
       </section>
-      <section className="flex flex-col gap-2 rounded-xl p-4 ring-1 ring-foreground/10">
-        <h2 className="font-medium">Alle documenten</h2>
+      <section className="flex flex-col gap-3 border-t border-rule pt-4 pb-8">
+        <h2 className="text-lg">Alle documenten</h2>
         <p className="text-sm text-muted-foreground">Facturen, bonnen en bankbestanden zoals ze zijn bewaard, met een overzichtslijst.</p>
         <div>
-          <Button type="button" disabled={busy !== null} onClick={() => go('documents_zip')}>
+          <Button type="button" variant="outline" disabled={busy !== null} onClick={() => go('documents_zip')}>
             {busy === 'documents_zip' ? 'Bezig...' : 'Alle documenten als zip'}
           </Button>
         </div>
       </section>
-      <section className="flex flex-col gap-2 rounded-xl p-4 ring-1 ring-foreground/10">
-        <h2 className="font-medium">Jaaroverzicht</h2>
+      <section className="flex flex-col gap-3 border-t border-rule pt-4 pb-8">
+        <h2 className="text-lg">Jaaroverzicht</h2>
         <p className="text-sm text-muted-foreground">Winst en verlies, balans per 31 december en de btw per kwartaal.</p>
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex items-center gap-2">
             <Label htmlFor="export-year">Jaar</Label>
             <NativeSelect id="export-year" value={year} onChange={(e) => setYear(Number(e.target.value))} className="w-28">
               {years.map((y) => (
@@ -65,7 +65,7 @@ export function ExportPanel({ years, defaultYear }: { years: number[]; defaultYe
               ))}
             </NativeSelect>
           </div>
-          <Button type="button" disabled={busy !== null} onClick={() => go('year_overview_pdf')}>
+          <Button type="button" variant="outline" disabled={busy !== null} onClick={() => go('year_overview_pdf')}>
             {busy === 'year_overview_pdf' ? 'Bezig...' : 'Jaaroverzicht als pdf'}
           </Button>
         </div>

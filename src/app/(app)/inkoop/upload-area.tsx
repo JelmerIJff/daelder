@@ -46,11 +46,11 @@ export function UploadArea() {
           setDragging(false);
           upload(e.dataTransfer.files[0]);
         }}
-        className={`flex flex-col items-center gap-3 rounded-xl border-2 border-dashed p-8 text-center transition-colors ${dragging ? 'border-primary bg-muted' : 'border-border'}`}
+        className={`flex flex-wrap items-center gap-x-4 gap-y-3 border border-dashed px-4 py-3 transition-colors ${dragging ? 'border-rule bg-muted' : 'border-input'}`}
       >
-        <UploadIcon className="size-6 text-muted-foreground" aria-hidden />
-        <p className="text-sm">{pending ? 'Bezig met uploaden en uitlezen...' : 'Sleep een bon of factuur hierheen (pdf of foto, maximaal 20 MB).'}</p>
-        <div className="flex flex-wrap justify-center gap-2">
+        <UploadIcon className="size-5 text-muted-foreground max-md:hidden" aria-hidden />
+        <p className="min-w-0 flex-[1_1_16rem] text-sm text-muted-foreground">{pending ? 'Bezig met uploaden en uitlezen...' : 'Sleep een bon of factuur hierheen (pdf of foto, maximaal 20 MB).'}</p>
+        <div className="flex flex-wrap gap-2">
           <Button type="button" disabled={pending} onClick={() => fileInput.current?.click()}>Bestand kiezen</Button>
           <Button type="button" variant="outline" className="md:hidden" disabled={pending} onClick={() => cameraInput.current?.click()}><CameraIcon /> Foto maken</Button>
         </div>

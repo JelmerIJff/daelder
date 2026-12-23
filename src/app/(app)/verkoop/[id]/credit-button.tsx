@@ -12,7 +12,8 @@ export function CreditButton({ invoiceId }: { invoiceId: string }) {
     <>
       <Button
         type="button"
-        variant="outline"
+        variant="link"
+        className="px-0"
         disabled={pending}
         onClick={() => {
           setError(null);

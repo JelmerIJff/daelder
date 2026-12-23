@@ -1,13 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { PageHeader } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
 import { requireSessionCtx } from '@/lib/session';
 import { type ClosingBlockers, getVatQuarter, listFiscalYearClosings } from '@/services/closing';
 import { type Reopening, getPeriodStatus } from '@/services/reports';
-import { FilterForm, Money, YearSelect, formatDateNl, parseYear, qs } from '../shared';
+import { FilterForm, Money, ReportHeader, YearSelect, formatDateNl, parseYear, qs } from '../shared';
 import { CloseQuarterButton, CloseYearButton, SetFiledOnButton } from './close-buttons';
-import { ReportsNav } from '../reports-nav';
 
 export const metadata: Metadata = { title: 'Periodes' };
 
@@ -116,21 +114,21 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const allVatLocked = status.quarters.every((q) => q.vatLocked);
 
   return (
-    <div>
-      <ReportsNav />
-      <PageHeader title="Periodes" description="Een kwartaal sluit je af na de btw-aangifte, het jaar daarna. Afsluiten kan in de app niet ongedaan worden gemaakt; correcties gaan in de eerstvolgende open periode." />
-      <FilterForm>
-        <YearSelect year={year} />
-      </FilterForm>
-      <div className="grid gap-4 md:grid-cols-2" data-testid="period-quarters">
+    <div className="max-w-5xl">
+      <ReportHeader title={`Periodes, ${year}`} description="Een kwartaal sluit je af na de btw-aangifte, het jaar daarna. Afsluiten kan in de app niet ongedaan worden gemaakt; correcties gaan in de eerstvolgende open periode.">
+        <FilterForm>
+          <YearSelect year={year} />
+        </FilterForm>
+      </ReportHeader>
+      <div className="grid gap-x-10 @3xl/main:grid-cols-2" data-testid="period-quarters">
         {status.quarters.map((q) => {
           const d = details[q.quarter - 1]!;
           const label = q.fullLocked ? 'Jaar afgesloten' : q.vatLocked ? 'Btw afgesloten' : 'Open';
           return (
-            <section key={q.quarter} className="flex flex-col gap-3 rounded-xl p-4 ring-1 ring-foreground/10" data-testid={`quarter-${q.quarter}`} aria-label={`Kwartaal ${q.quarter}`}>
+            <section key={q.quarter} className="flex flex-col gap-3 border-t border-rule pt-4 pb-8" data-testid={`quarter-${q.quarter}`} aria-label={`Kwartaal ${q.quarter}`}>
               <div className="flex items-center justify-between gap-2">
-                <h2 className="font-medium">
-                  Kwartaal {q.quarter} <span className="font-normal text-muted-foreground">({formatDateNl(q.from)} - {formatDateNl(q.to)})</span>
+                <h2 className="text-lg">
+                  Kwartaal {q.quarter} <span className="text-sm font-normal text-muted-foreground">({formatDateNl(q.from)} - {formatDateNl(q.to)})</span>
                 </h2>
                 <Badge variant={q.vatLocked || q.fullLocked ? 'secondary' : 'outline'} data-testid={`quarter-status-${q.quarter}`}>
                   {label}
@@ -172,16 +170,16 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                 </>
               )}
               <Reopenings items={status.reopenings.filter((r) => r.quarter === q.quarter)} />
-              <Link className="text-sm underline underline-offset-4" href={`/rapporten/btw${qs({ jaar: year, kwartaal: q.quarter })}`}>
+              <Link className="inline-flex min-h-10 items-center self-start text-sm underline underline-offset-4" href={`/rapporten/btw${qs({ jaar: year, kwartaal: q.quarter })}`}>
                 Btw-overzicht bekijken
               </Link>
             </section>
           );
         })}
       </div>
-      <section className="mt-6 flex max-w-xl flex-col gap-3 rounded-xl p-4 ring-1 ring-foreground/10" data-testid="year-status">
+      <section className="flex max-w-2xl flex-col gap-3 border-t border-rule pt-4" data-testid="year-status">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="font-medium">Boekjaar {year}</h2>
+          <h2 className="text-lg">Boekjaar {year}</h2>
           <Badge variant={status.yearClosed ? 'secondary' : 'outline'}>{status.yearClosed ? 'Jaar afgesloten' : 'Open'}</Badge>
         </div>
         {yearClosing && (

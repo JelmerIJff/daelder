@@ -1,6 +1,6 @@
 export function Preview({ src, mimeType, filename }: { src: string; mimeType: string; filename: string }) {
   return (
-    <div className="flex h-[70vh] min-h-96 flex-col overflow-hidden rounded-lg border bg-muted lg:sticky lg:top-4 lg:h-[calc(100vh-6rem)]" data-testid="document-preview">
+    <div className="flex h-[50vh] min-h-72 flex-col overflow-hidden border bg-muted @4xl/main:sticky @4xl/main:top-4 @4xl/main:h-[calc(100vh-6rem)]" data-testid="document-preview">
       {mimeType === 'application/pdf' ? (
         <iframe src={src} title={`Voorbeeld van ${filename}`} className="size-full" />
       ) : (

@@ -1,24 +1,20 @@
-import { AppSidebar } from '@/components/app-sidebar';
-import { ThemeToggle } from '@/components/theme-toggle';
-import { Separator } from '@/components/ui/separator';
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { cookies } from 'next/headers';
+import { AppSidebar, MobileHeader } from '@/components/app-sidebar';
+import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { getSession, requireSessionCtx } from '@/lib/session';
 import { getAdministration } from '@/services/administration';
+import { getWorkCounts } from '@/services/reports';
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const ctx = await requireSessionCtx();
-  const [administration, session] = await Promise.all([getAdministration(ctx), getSession()]);
+  const [administration, session, counts, cookieStore] = await Promise.all([getAdministration(ctx), getSession(), getWorkCounts(ctx), cookies()]);
   return (
-    <SidebarProvider>
-      <AppSidebar userName={session?.user.name ?? ''} />
+    // The menu remembers whether it was collapsed (cookie set by SidebarProvider).
+    <SidebarProvider defaultOpen={cookieStore.get('sidebar_state')?.value !== 'false'}>
+      <AppSidebar administrationName={administration.name} userName={session?.user.name ?? ''} counts={{ bank: counts.unprocessedCount, purchases: counts.purchaseDraftCount }} />
       <SidebarInset>
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
-          <SidebarTrigger aria-label="Zijbalk in- of uitklappen" />
-          <Separator orientation="vertical" className="h-4" />
-          <span className="truncate text-sm font-medium" data-testid="administration-name">{administration.name}</span>
-          <div className="ml-auto"><ThemeToggle /></div>
-        </header>
-        <main className="flex-1 p-6">{children}</main>
+        <MobileHeader />
+        <div className="@container/main flex-1 px-4 pt-5 pb-10 md:px-8">{children}</div>
       </SidebarInset>
     </SidebarProvider>
   );

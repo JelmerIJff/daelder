@@ -54,28 +54,35 @@ export function ProductForm({ product, vatCodes, accounts }: { product?: Product
   }
 
   return (
-    <form onSubmit={submit} className="grid max-w-3xl gap-4 sm:grid-cols-2">
-      <Field label="Naam" htmlFor="name"><Input id="name" value={v.name} onChange={set('name')} required /></Field>
-      <Field label="Eenheid" htmlFor="unit" hint="Bijvoorbeeld uur of stuk."><Input id="unit" value={v.unit} onChange={set('unit')} /></Field>
-      <Field label="Omschrijving" htmlFor="description" className="sm:col-span-2"><Textarea id="description" value={v.description} onChange={set('description')} /></Field>
-      <Field label="Prijs (EUR)" htmlFor="price"><Input id="price" value={v.price} onChange={set('price')} inputMode="decimal" placeholder="0,00" required /></Field>
-      <Field label="Btw-code" htmlFor="vatCodeId">
-        <NativeSelect id="vatCodeId" value={v.vatCodeId} onChange={set('vatCodeId')}>
-          {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
-        </NativeSelect>
-      </Field>
-      <Field label="Omzetrekening" htmlFor="revenueAccountId">
-        <NativeSelect id="revenueAccountId" value={v.revenueAccountId} onChange={set('revenueAccountId')}>
-          {revenue.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
-        </NativeSelect>
-      </Field>
-      <div className="flex flex-col gap-3 sm:col-span-2">
+    <form onSubmit={submit} className="flex max-w-3xl flex-col gap-8">
+      <div className="flex flex-wrap items-start gap-x-5 gap-y-4 border-t border-rule pt-5">
+        <Field label="Naam" htmlFor="name" className="flex-[1_1_16rem] max-w-md"><Input id="name" value={v.name} onChange={set('name')} required /></Field>
+        <Field label="Eenheid" htmlFor="unit" hint="Bijvoorbeeld uur of stuk." className="w-44"><Input id="unit" value={v.unit} onChange={set('unit')} /></Field>
+        <Field label="Omschrijving" htmlFor="description" className="w-full max-w-[39rem]"><Textarea id="description" value={v.description} onChange={set('description')} /></Field>
+      </div>
+      <div className="flex flex-col gap-4 border-t border-rule pt-4">
+        <h2 className="text-lg font-semibold">Prijs en boeking</h2>
+        <div className="flex flex-wrap items-start gap-x-5 gap-y-4">
+          <Field label="Prijs (EUR)" htmlFor="price" className="w-36"><Input id="price" className="text-right" value={v.price} onChange={set('price')} inputMode="decimal" placeholder="0,00" required /></Field>
+          <Field label="Btw-code" htmlFor="vatCodeId" className="w-64 max-w-full">
+            <NativeSelect id="vatCodeId" value={v.vatCodeId} onChange={set('vatCodeId')}>
+              {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+            </NativeSelect>
+          </Field>
+          <Field label="Omzetrekening" htmlFor="revenueAccountId" className="w-64 max-w-full">
+            <NativeSelect id="revenueAccountId" value={v.revenueAccountId} onChange={set('revenueAccountId')}>
+              {revenue.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
+            </NativeSelect>
+          </Field>
+        </div>
+      </div>
+      <div className="flex flex-col gap-3 border-t border-rule pt-5">
         <FormError error={error} />
         <FormSuccess message={saved} />
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <Button type="submit" disabled={pending}>{product ? 'Product opslaan' : 'Product aanmaken'}</Button>
-          {product && <Button type="button" variant="outline" disabled={pending} onClick={toggleArchive}>{archived ? 'Herstellen' : 'Archiveren'}</Button>}
-          <Button variant="ghost" nativeButton={false} render={<Link href="/producten" />}>Terug naar producten</Button>
+          {product && <Button type="button" variant="link" className="px-0" disabled={pending} onClick={toggleArchive}>{archived ? 'Herstellen' : 'Archiveren'}</Button>}
+          <Button variant="link" className="px-0" nativeButton={false} render={<Link href="/producten" />}>Terug naar producten</Button>
         </div>
         {archived && <p className="text-sm text-muted-foreground">Dit product is gearchiveerd.</p>}
       </div>

@@ -1083,6 +1083,15 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
 - CI op GitHub Actions: typecheck, lint, core- en integratietests en e2e.
 - De ontwikkeldatabase en -app luisteren alleen nog op `127.0.0.1`. `shadcn` is een devDependency: alleen de css is nodig bij de build.
 - De bouwprompts per fase staan ter documentatie in [docs/historie/bouwprompts.md](docs/historie/bouwprompts.md).
+- Nieuwe vormgeving "Reiger": lettertype Archivo, lijnen in plaats van kaders, een okeren markering voor wat gekozen is of nog
+  werk vraagt, eigen iconen (`src/components/icons.tsx`) en een reiger als beeldmerk. Wijkt af van de eerdere schermen:
+  - De bovenbalk is vervallen. Thema, administratie wisselen en uitloggen staan onderaan het menu, dat ingeklapt kan worden.
+    Op de telefoon opent het over het hele scherm.
+  - De rapporten staan in het menu onder Rapporten. Bank en Inkoop tonen daar hoeveel er te verwerken is (`getWorkCounts`,
+    dezelfde aantallen als `get_dashboard` via MCP, dus geen nieuwe tool).
+  - Bank verwerken is een tabel met de details onder de gekozen regel. Op de telefoon staat elke transactie op een eigen scherm.
+    De toetsen zijn gelijk gebleven, maar boeken alleen nog een transactie die in beeld is.
+  - Tabellen tonen bedragen zonder "EUR" als de kop of omschrijving dat al zegt; schermlezers krijgen het wel.
 
 ## 10. Risico's
 

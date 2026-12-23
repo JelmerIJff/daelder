@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { PageHeader } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
-import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { requireSessionCtx } from '@/lib/session';
 import { listOpenItems } from '@/services/reports';
-import { DateInput, FilterForm, Money, NextPageLink, formatDateNl, param, qs } from '../shared';
-import { ReportsNav } from '../reports-nav';
+import { DateInput, FilterField, FilterForm, Money, NextPageLink, ReportHeader, formatDateNl, param, qs } from '../shared';
 
 export const metadata: Metadata = { title: 'Openstaande posten' };
 
@@ -24,25 +21,29 @@ export default async function OpenItemsPage({ searchParams }: { searchParams: Pr
     ...(datum && /^\d{4}-\d{2}-\d{2}$/.test(datum) ? { date: datum } : {}),
     ...(cursor && /^\d+$/.test(cursor) ? { cursor } : {}),
   });
+  const documentLink = (i: (typeof r.items)[number]) => (
+    <Link className="underline-offset-4 hover:underline" href={i.kind === 'sales_invoice' ? `/verkoop/${i.documentId}` : `/inkoop/${i.documentId}`}>
+      {i.number ?? 'Zonder nummer'}
+    </Link>
+  );
   return (
-    <div>
-      <ReportsNav />
-      <PageHeader title="Openstaande posten" description={r.asOf ? `Per ${formatDateNl(r.asOf)}.` : 'Alles wat nu openstaat.'} />
-      <FilterForm>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="soort">Soort</Label>
-          <NativeSelect id="soort" name="soort" defaultValue={soort ?? 'alle'} className="w-44">
-            <option value="alle">Debiteuren en crediteuren</option>
-            <option value="debiteuren">Debiteuren</option>
-            <option value="crediteuren">Crediteuren</option>
-          </NativeSelect>
-        </div>
-        <DateInput label="Peildatum" name="datum" value={r.asOf ?? ''} />
-      </FilterForm>
-      <div className="mb-6 grid gap-4 sm:grid-cols-2" data-testid="open-totals">
-        <div className="rounded-xl p-4 ring-1 ring-foreground/10">
+    <div className="max-w-6xl">
+      <ReportHeader title={r.asOf ? `Openstaande posten per ${formatDateNl(r.asOf)}` : 'Openstaande posten'} description={r.asOf ? 'Bedragen in EUR.' : 'Alles wat nu openstaat. Bedragen in EUR.'}>
+        <FilterForm>
+          <FilterField label="Soort" htmlFor="soort">
+            <NativeSelect id="soort" name="soort" defaultValue={soort ?? 'alle'} className="w-56">
+              <option value="alle">Debiteuren en crediteuren</option>
+              <option value="debiteuren">Debiteuren</option>
+              <option value="crediteuren">Crediteuren</option>
+            </NativeSelect>
+          </FilterField>
+          <DateInput label="Peildatum" name="datum" value={r.asOf ?? ''} />
+        </FilterForm>
+      </ReportHeader>
+      <div className="mb-8 grid gap-x-10 gap-y-4 @xl/main:grid-cols-2" data-testid="open-totals">
+        <div className="border-t border-rule pt-3">
           <p className="text-sm text-muted-foreground">Debiteuren ({r.receivables.count})</p>
-          <p className="text-xl font-semibold" data-testid="open-receivables">
+          <p className="condensed text-2xl font-semibold" data-testid="open-receivables">
             <Money cents={r.receivables.totalCents} />
           </p>
           {r.receivables.unallocatedCents !== 0 && (
@@ -51,9 +52,9 @@ export default async function OpenItemsPage({ searchParams }: { searchParams: Pr
             </p>
           )}
         </div>
-        <div className="rounded-xl p-4 ring-1 ring-foreground/10">
+        <div className="border-t border-rule pt-3">
           <p className="text-sm text-muted-foreground">Crediteuren ({r.payables.count})</p>
-          <p className="text-xl font-semibold" data-testid="open-payables">
+          <p className="condensed text-2xl font-semibold" data-testid="open-payables">
             <Money cents={r.payables.totalCents} />
           </p>
           {r.payables.unallocatedCents !== 0 && (
@@ -66,12 +67,12 @@ export default async function OpenItemsPage({ searchParams }: { searchParams: Pr
       <Table data-testid="open-items">
         <TableHeader>
           <TableRow>
-            <TableHead>Soort</TableHead>
-            <TableHead>Nummer</TableHead>
+            <TableHead className="@max-3xl/main:hidden">Soort</TableHead>
+            <TableHead className="@max-xl/main:hidden">Nummer</TableHead>
             <TableHead>Contact</TableHead>
-            <TableHead>Datum</TableHead>
-            <TableHead>Vervaldatum</TableHead>
-            <TableHead className="text-right">Dagen te laat</TableHead>
+            <TableHead className="@max-3xl/main:hidden">Datum</TableHead>
+            <TableHead className="@max-xl/main:hidden">Vervaldatum</TableHead>
+            <TableHead className="@max-xl/main:hidden">Dagen te laat</TableHead>
             <TableHead className="text-right">Openstaand</TableHead>
           </TableRow>
         </TableHeader>
@@ -85,18 +86,21 @@ export default async function OpenItemsPage({ searchParams }: { searchParams: Pr
           )}
           {r.items.map((i) => (
             <TableRow key={`${i.kind}-${i.documentId}`}>
-              <TableCell>{i.kind === 'sales_invoice' ? 'Debiteur' : 'Crediteur'}</TableCell>
-              <TableCell>
-                <Link className="underline-offset-4 hover:underline" href={i.kind === 'sales_invoice' ? `/verkoop/${i.documentId}` : `/inkoop/${i.documentId}`}>
-                  {i.number ?? 'Zonder nummer'}
-                </Link>
+              <TableCell className="@max-3xl/main:hidden">{i.kind === 'sales_invoice' ? 'Debiteur' : 'Crediteur'}</TableCell>
+              <TableCell className="@max-xl/main:hidden">{documentLink(i)}</TableCell>
+              <TableCell className="whitespace-normal">
+                {i.contactName ?? '-'}
+                {/* On a narrow screen number and days overdue move under the contact. */}
+                <span className="block text-xs text-muted-foreground @xl/main:hidden">
+                  {documentLink(i)}
+                  {i.daysOverdue > 0 && <span className="text-destructive">, {i.daysOverdue} dagen te laat</span>}
+                </span>
               </TableCell>
-              <TableCell>{i.contactName ?? '-'}</TableCell>
-              <TableCell>{i.documentDate ? formatDateNl(i.documentDate) : '-'}</TableCell>
-              <TableCell>{i.dueDate ? formatDateNl(i.dueDate) : '-'}</TableCell>
-              <TableCell className="text-right tabular-nums">{i.daysOverdue > 0 ? <Badge variant="destructive">{i.daysOverdue}</Badge> : '0'}</TableCell>
+              <TableCell className="@max-3xl/main:hidden">{i.documentDate ? formatDateNl(i.documentDate) : '-'}</TableCell>
+              <TableCell className="@max-xl/main:hidden">{i.dueDate ? formatDateNl(i.dueDate) : '-'}</TableCell>
+              <TableCell className="tabular-nums @max-xl/main:hidden">{i.daysOverdue > 0 ? <Badge variant="destructive">{i.daysOverdue}</Badge> : '0'}</TableCell>
               <TableCell className="text-right">
-                <Money cents={i.openCents} />
+                <Money cents={i.openCents} bare />
               </TableCell>
             </TableRow>
           ))}

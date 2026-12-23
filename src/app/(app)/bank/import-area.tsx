@@ -1,6 +1,5 @@
 'use client';
 
-import { UploadIcon } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, useTransition } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -51,11 +50,10 @@ export function ImportArea() {
           setDragging(false);
           upload(e.dataTransfer.files);
         }}
-        className={`flex flex-col items-center gap-3 rounded-xl border-2 border-dashed p-8 text-center transition-colors ${dragging ? 'border-primary bg-muted' : 'border-border'}`}
+        className={`flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border border-dashed p-4 transition-colors ${dragging ? 'border-rule bg-muted' : 'border-input'}`}
       >
-        <UploadIcon className="size-6 text-muted-foreground" aria-hidden />
-        <p className="text-sm">{pending ? 'Bezig met importeren...' : 'Sleep een bankbestand hierheen (CAMT.053 xml of ING-csv, maximaal 10 MB).'}</p>
-        <Button type="button" disabled={pending} onClick={() => input.current?.click()}>Bestand kiezen</Button>
+        <p className="text-sm text-muted-foreground">{pending ? 'Bezig met importeren...' : 'Sleep een bankbestand hierheen (CAMT.053 xml of ING-csv, maximaal 10 MB).'}</p>
+        <Button type="button" variant="outline" disabled={pending} onClick={() => input.current?.click()}>Bestand kiezen</Button>
         <input
           ref={input}
           data-testid="import-input"
@@ -92,7 +90,7 @@ export function ImportArea() {
                   {o.result.warnings.length > 0 && (
                     <ul className="mt-1 list-disc pl-5" data-testid="import-warnings">
                       {o.result.warnings.map((w, j) => (
-                        <li key={`${w.code}-${j}`} data-code={w.code} className={w.code === 'locked_period' || w.code === 'vat_period_closed' ? 'text-amber-700 dark:text-amber-400' : undefined}>
+                        <li key={`${w.code}-${j}`} data-code={w.code} className={w.code === 'locked_period' || w.code === 'vat_period_closed' ? 'text-warning' : undefined}>
                           {w.code === 'locked_period' && <strong>Afgesloten periode: </strong>}
                           {w.code === 'vat_period_closed' && <strong>Btw afgesloten: </strong>}
                           {w.message}

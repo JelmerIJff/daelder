@@ -4,7 +4,7 @@ import { PageHeader } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { formatEuro } from '@/core/money';
+import { Money } from '@/components/money';
 import { requireSessionCtx } from '@/lib/session';
 import { listProducts } from '@/services/products';
 
@@ -21,16 +21,16 @@ export default async function ProductenPage() {
           <TableRow>
             <TableHead>Naam</TableHead>
             <TableHead>Eenheid</TableHead>
-            <TableHead className="text-right">Prijs</TableHead>
+            <TableHead className="text-right">Prijs (EUR)</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {items.length === 0 && <TableRow><TableCell colSpan={3} className="text-muted-foreground">Nog geen producten.</TableCell></TableRow>}
           {items.map((p) => (
-            <TableRow key={p.id}>
-              <TableCell><Link className="font-medium underline-offset-4 hover:underline" href={`/producten/${p.id}`}>{p.name}</Link> {p.archived && <Badge variant="secondary">Gearchiveerd</Badge>}</TableCell>
+            <TableRow key={p.id} className="relative h-12 [transform:translate(0)]">
+              <TableCell className="whitespace-normal"><Link className="font-medium underline-offset-4 after:absolute after:inset-0 hover:underline" href={`/producten/${p.id}`}>{p.name}</Link> {p.archived && <Badge variant="outline">Gearchiveerd</Badge>}</TableCell>
               <TableCell>{p.unit ?? ''}</TableCell>
-              <TableCell className="text-right tabular-nums">{formatEuro(p.unitPriceCents)}</TableCell>
+              <TableCell className="text-right"><Money cents={p.unitPriceCents} bare /></TableCell>
             </TableRow>
           ))}
         </TableBody>

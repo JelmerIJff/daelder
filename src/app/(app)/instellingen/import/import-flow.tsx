@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useRef, useState, useTransition } from 'react';
 import { FormError } from '@/components/form-bits';
+import { Money } from '@/components/money';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,6 +13,7 @@ import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import type { ErrorDetail } from '@/lib/action';
 import type { AccountTarget, LedgerImportPreview, LedgerImportResult } from '@/services/ledger-import';
+import { SettingsSection } from '../section';
 import { confirmAuditfile, uploadAuditfile } from './actions';
 
 type Option = { id: string; label: string };
@@ -102,15 +104,11 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
   return (
     <div className="flex flex-col gap-6">
       {!preview && !result && (
-        <section className="flex flex-col gap-3 rounded-xl p-4 ring-1 ring-foreground/10">
-          <h2 className="font-medium">Auditfile kiezen</h2>
-          <p className="text-sm text-muted-foreground">Kies het .xaf-bestand uit je vorige boekhoudpakket. Je ziet eerst een voorbeeld; er wordt pas iets geboekt na je bevestiging.</p>
-          <div>
-            <label htmlFor="xaf-file" className="sr-only">Auditfile (.xaf)</label>
-            <Input id="xaf-file" ref={fileInput} type="file" accept=".xaf,.xml,application/xml,text/xml" disabled={pending} onChange={(e) => onFile(e.target.files?.[0])} className="max-w-md" />
-          </div>
-          {pending && <p className="text-sm text-muted-foreground" role="status">Bestand wordt gelezen...</p>}
-        </section>
+        <SettingsSection title="Auditfile kiezen" description="Kies het .xaf-bestand uit je vorige boekhoudpakket. Je ziet eerst een voorbeeld; er wordt pas iets geboekt na je bevestiging.">
+          <label htmlFor="xaf-file" className="sr-only">Auditfile (.xaf)</label>
+          <Input id="xaf-file" ref={fileInput} type="file" accept=".xaf,.xml,application/xml,text/xml" disabled={pending} onChange={(e) => onFile(e.target.files?.[0])} className="max-w-md" />
+          {pending && <p className="mt-2 text-sm text-muted-foreground" role="status">Bestand wordt gelezen...</p>}
+        </SettingsSection>
       )}
       <FormError error={error} details={details} />
 
@@ -138,14 +136,14 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
 
       {preview && (
         <div className="flex flex-col gap-6" data-testid="import-preview">
-          <section className="flex flex-col gap-3">
+          <section className="flex flex-col gap-3 border-t border-rule pt-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-medium">Voorbeeld: {preview.filename}</h2>
-              <Button type="button" variant="ghost" onClick={() => { setPreview(null); if (fileInput.current) fileInput.current.value = ''; }}>
+              <h2 className="text-lg">Voorbeeld: {preview.filename}</h2>
+              <Button type="button" variant="link" className="px-0" onClick={() => { setPreview(null); if (fileInput.current) fileInput.current.value = ''; }}>
                 Ander bestand kiezen
               </Button>
             </div>
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm @2xl/main:grid-cols-4">
               <div><dt className="text-muted-foreground">Formaat</dt><dd data-testid="preview-format">{preview.format === 'xaf_4_0' ? 'XAF 4.0' : 'XAF 3.2'}</dd></div>
               <div><dt className="text-muted-foreground">Boekjaar</dt><dd data-testid="preview-year">{preview.fiscalYear}</dd></div>
               <div><dt className="text-muted-foreground">Periode</dt><dd>{formatDateNl(preview.periodStart)} - {formatDateNl(preview.periodEnd)}</dd></div>
@@ -176,31 +174,34 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
             </Alert>
           )}
 
-          <section className="flex flex-col gap-3" aria-labelledby="map-accounts">
-            <h2 id="map-accounts" className="text-lg font-medium">Rekeningen koppelen</h2>
+          <section className="flex flex-col gap-3 border-t border-rule pt-5" aria-labelledby="map-accounts">
+            <h2 id="map-accounts" className="text-lg">Rekeningen koppelen</h2>
             <p className="text-sm text-muted-foreground">Alleen rekeningen met saldo of boekingen hoeven gekoppeld te worden. Kies een bestaande rekening of maak een nieuwe aan.</p>
-            <Table data-testid="account-mapping">
-              <TableHeader>
+            <Table data-testid="account-mapping" className="@max-2xl/main:block">
+              <TableHeader className="@max-2xl/main:hidden">
                 <TableRow>
                   <TableHead>XAF-rekening</TableHead>
-                  <TableHead className="text-right">Beginsaldo</TableHead>
-                  <TableHead className="text-right">Eindsaldo</TableHead>
-                  <TableHead className="min-w-64">Koppelen aan</TableHead>
+                  <TableHead className="text-right @max-2xl/main:hidden">Beginsaldo (EUR)</TableHead>
+                  <TableHead className="text-right">Eindsaldo (EUR)</TableHead>
+                  <TableHead className="w-2/5 @max-2xl/main:hidden">Koppelen aan</TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>
+              <TableBody className="@max-2xl/main:block">
                 {usedAccounts.map((a) => {
                   const c = choices[a.xafId]!;
                   const set = (p: Partial<AccountChoice>) => setChoices((cs) => ({ ...cs, [a.xafId]: { ...cs[a.xafId]!, ...p } }));
                   return (
-                    <TableRow key={a.xafId} data-testid="account-row">
-                      <TableCell>
+                    <TableRow key={a.xafId} data-testid="account-row" className="@max-2xl/main:grid @max-2xl/main:grid-cols-[1fr_auto]">
+                      <TableCell className="whitespace-normal">
                         <div className="font-medium">{a.xafId}</div>
                         <div className="text-xs text-muted-foreground">{a.description}</div>
                       </TableCell>
-                      <TableCell className="text-right tabular-nums">{formatEuro(a.openingCents)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{formatEuro(a.closingCents)}</TableCell>
-                      <TableCell>
+                      <TableCell className="text-right @max-2xl/main:hidden"><Money cents={a.openingCents} bare /></TableCell>
+                      <TableCell className="text-right">
+                        <span aria-hidden className="block text-xs text-muted-foreground @2xl/main:hidden">Eindsaldo (EUR)</span>
+                        <Money cents={a.closingCents} bare />
+                      </TableCell>
+                      <TableCell className="@max-2xl/main:col-span-2 @max-2xl/main:px-0">
                         <NativeSelect aria-label={`Koppeling rekening ${a.xafId}`} value={c.target} onChange={(e) => set({ target: e.target.value })}>
                           <option value="">Kies een rekening</option>
                           <option value="new">Nieuwe rekening aanmaken</option>
@@ -209,10 +210,10 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
                           ))}
                         </NativeSelect>
                         {c.target === 'new' && (
-                          <div className="mt-2 grid grid-cols-[5rem_1fr_9rem] gap-2">
+                          <div className="mt-2 grid grid-cols-[5rem_1fr] gap-2 @4xl/main:grid-cols-[5rem_1fr_9rem]">
                             <Input aria-label={`Code nieuwe rekening ${a.xafId}`} placeholder="Code" value={c.code} onChange={(e) => set({ code: e.target.value })} />
                             <Input aria-label={`Naam nieuwe rekening ${a.xafId}`} placeholder="Naam" value={c.name} onChange={(e) => set({ name: e.target.value })} />
-                            <NativeSelect aria-label={`Soort nieuwe rekening ${a.xafId}`} value={c.type} onChange={(e) => set({ type: e.target.value as AccountType })}>
+                            <NativeSelect className="@max-4xl/main:col-span-2" aria-label={`Soort nieuwe rekening ${a.xafId}`} value={c.type} onChange={(e) => set({ type: e.target.value as AccountType })}>
                               {(Object.keys(TYPE_LABELS) as AccountType[]).map((t) => (
                                 <option key={t} value={t}>{TYPE_LABELS[t]}</option>
                               ))}
@@ -227,15 +228,15 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
             </Table>
           </section>
 
-          <section className="flex flex-col gap-3" aria-labelledby="map-vat">
-            <h2 id="map-vat" className="text-lg font-medium">Btw-codes koppelen</h2>
+          <section className="flex flex-col gap-3 border-t border-rule pt-5" aria-labelledby="map-vat">
+            <h2 id="map-vat" className="text-lg">Btw-codes koppelen</h2>
             <Table data-testid="vat-mapping">
               <TableHeader>
                 <TableRow>
                   <TableHead>XAF-btw-code</TableHead>
-                  <TableHead>Rubrieken</TableHead>
-                  <TableHead className="text-right">Regels</TableHead>
-                  <TableHead className="min-w-64">Koppelen aan</TableHead>
+                  <TableHead className="@max-2xl/main:hidden">Rubrieken</TableHead>
+                  <TableHead className="@max-2xl/main:hidden">Regels</TableHead>
+                  <TableHead className="w-2/5">Koppelen aan</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -244,12 +245,12 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
                 )}
                 {usedVat.map((v) => (
                   <TableRow key={v.xafId} data-testid="vat-row">
-                    <TableCell>
+                    <TableCell className="whitespace-normal">
                       <div className="font-medium">{v.xafId}</div>
                       <div className="text-xs text-muted-foreground">{v.description}</div>
                     </TableCell>
-                    <TableCell>{v.rubrics.join(', ') || '-'}</TableCell>
-                    <TableCell className="text-right tabular-nums">{v.lineCount}</TableCell>
+                    <TableCell className="@max-2xl/main:hidden">{v.rubrics.join(', ') || '-'}</TableCell>
+                    <TableCell className="tabular-nums @max-2xl/main:hidden">{v.lineCount}</TableCell>
                     <TableCell>
                       <NativeSelect aria-label={`Koppeling btw-code ${v.xafId}`} value={vatChoices[v.xafId] ?? ''} onChange={(e) => setVatChoices((vs) => ({ ...vs, [v.xafId]: e.target.value }))}>
                         <option value="">Kies een btw-code</option>
@@ -264,17 +265,17 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
             </Table>
           </section>
 
-          <section className="flex flex-col gap-3" aria-labelledby="open-items">
-            <h2 id="open-items" className="text-lg font-medium">Openstaande posten die worden aangemaakt</h2>
+          <section className="flex flex-col gap-3 border-t border-rule pt-5" aria-labelledby="open-items">
+            <h2 id="open-items" className="text-lg">Openstaande posten die worden aangemaakt</h2>
             <p className="text-sm text-muted-foreground">Openstaande debiteuren en crediteuren per einde boekjaar, zodat latere betalingen te koppelen zijn.</p>
             <Table data-testid="open-items-preview">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Soort</TableHead>
+                  <TableHead className="@max-xl/main:hidden">Soort</TableHead>
                   <TableHead>Relatie</TableHead>
                   <TableHead>Nummer</TableHead>
-                  <TableHead>Datum</TableHead>
-                  <TableHead className="text-right">Openstaand</TableHead>
+                  <TableHead className="@max-xl/main:hidden">Datum</TableHead>
+                  <TableHead className="text-right">Openstaand (EUR)</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -283,18 +284,18 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
                 )}
                 {preview.openItems.map((o, i) => (
                   <TableRow key={`${o.number}-${i}`}>
-                    <TableCell>{o.side === 'debtors' ? 'Debiteur' : 'Crediteur'}</TableCell>
-                    <TableCell>{o.relationName ?? '-'}</TableCell>
-                    <TableCell>{o.number}</TableCell>
-                    <TableCell>{formatDateNl(o.date)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{formatEuro(o.openCents)}</TableCell>
+                    <TableCell className="@max-xl/main:hidden">{o.side === 'debtors' ? 'Debiteur' : 'Crediteur'}</TableCell>
+                    <TableCell className="whitespace-normal">{o.relationName ?? '-'}</TableCell>
+                    <TableCell className="whitespace-normal">{o.number}</TableCell>
+                    <TableCell className="@max-xl/main:hidden">{formatDateNl(o.date)}</TableCell>
+                    <TableCell className="text-right"><Money cents={o.openCents} bare /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           </section>
 
-          <section className="flex flex-col gap-3">
+          <section className="flex flex-col gap-3 border-t border-rule pt-5">
             <Alert data-testid="import-warning">
               <AlertTitle>Dit kan niet ongedaan worden gemaakt</AlertTitle>
               <AlertDescription>
@@ -310,10 +311,10 @@ export function ImportFlow({ accounts, vatCodes }: { accounts: Option[]; vatCode
               </div>
             )}
             {asking && (
-              <div role="alertdialog" aria-label="Import bevestigen" className="flex flex-wrap items-center gap-2 rounded-lg border p-3" data-testid="import-confirm-box">
+              <div role="alertdialog" aria-label="Import bevestigen" className="flex flex-wrap items-center gap-x-6 gap-y-2 border-y border-rule py-4" data-testid="import-confirm-box">
                 <span className="text-sm">Boekjaar {preview.fiscalYear} nu importeren?</span>
                 <Button type="button" disabled={pending} onClick={confirm}>{pending ? 'Bezig...' : 'Ja, importeren'}</Button>
-                <Button type="button" variant="ghost" disabled={pending} onClick={() => setAsking(false)}>Annuleren</Button>
+                <Button type="button" variant="link" className="px-0" disabled={pending} onClick={() => setAsking(false)}>Annuleren</Button>
               </div>
             )}
           </section>

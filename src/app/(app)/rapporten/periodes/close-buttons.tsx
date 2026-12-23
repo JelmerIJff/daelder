@@ -18,13 +18,14 @@ export function CloseQuarterButton({ year, quarter, canClose, payableLabel }: { 
     <div className="flex flex-col gap-2">
       {!asking && (
         <div>
-          <Button type="button" disabled={!canClose || pending} onClick={() => setAsking(true)} data-testid={`close-quarter-${quarter}`}>
+          {/* Solid only when it can be done: one main action on the screen. */}
+          <Button type="button" variant={canClose ? 'default' : 'outline'} disabled={!canClose || pending} onClick={() => setAsking(true)} data-testid={`close-quarter-${quarter}`}>
             Kwartaal afsluiten
           </Button>
         </div>
       )}
       {asking && (
-        <div role="alertdialog" aria-label={`Kwartaal ${quarter} afsluiten`} className="flex flex-col gap-3 rounded-lg border p-3" data-testid={`close-quarter-confirm-${quarter}`}>
+        <div role="alertdialog" aria-label={`Kwartaal ${quarter} afsluiten`} className="flex flex-col gap-3 border-y border-rule py-4" data-testid={`close-quarter-confirm-${quarter}`}>
           <p className="text-sm">
             Kwartaal {quarter} {year} afsluiten? De aangifte ({payableLabel}) wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
           </p>
@@ -32,7 +33,7 @@ export function CloseQuarterButton({ year, quarter, canClose, payableLabel }: { 
             <Label htmlFor={`filed-${quarter}`}>Aangifte gedaan op (optioneel)</Label>
             <Input id={`filed-${quarter}`} type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)} className="w-44" />
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <Button
               type="button"
               disabled={pending}
@@ -49,7 +50,7 @@ export function CloseQuarterButton({ year, quarter, canClose, payableLabel }: { 
             >
               Ja, kwartaal afsluiten
             </Button>
-            <Button type="button" variant="ghost" onClick={() => setAsking(false)}>
+            <Button type="button" variant="link" className="px-0" onClick={() => setAsking(false)}>
               Annuleren
             </Button>
           </div>
@@ -75,9 +76,9 @@ export function CloseYearButton({ year, disabled }: { year: number; disabled: bo
         </div>
       )}
       {asking && (
-        <div role="alertdialog" aria-label={`Jaar ${year} afsluiten`} className="flex flex-col gap-3 rounded-lg border p-3" data-testid="close-year-confirm">
+        <div role="alertdialog" aria-label={`Jaar ${year} afsluiten`} className="flex flex-col gap-3 border-y border-rule py-4" data-testid="close-year-confirm">
           <p className="text-sm">Boekjaar {year} afsluiten? Het resultaat en de privérekeningen worden naar eigen vermogen geboekt en het hele jaar gaat op slot. Dit kan in de app niet ongedaan worden gemaakt.</p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <Button
               type="button"
               disabled={pending}
@@ -94,7 +95,7 @@ export function CloseYearButton({ year, disabled }: { year: number; disabled: bo
             >
               Ja, jaar afsluiten
             </Button>
-            <Button type="button" variant="ghost" onClick={() => setAsking(false)}>
+            <Button type="button" variant="link" className="px-0" onClick={() => setAsking(false)}>
               Annuleren
             </Button>
           </div>
@@ -127,7 +128,7 @@ export function SetFiledOnButton({ vatReturnId, quarter }: { vatReturnId: string
         <Input id={`filed-on-${quarter}`} type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)} className="w-44" />
         <p className="text-xs text-muted-foreground">Dit kan één keer en pas na afloop van het kwartaal.</p>
       </div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <Button
           type="button"
           disabled={pending || !filedOn}
@@ -142,7 +143,7 @@ export function SetFiledOnButton({ vatReturnId, quarter }: { vatReturnId: string
         >
           Vastleggen
         </Button>
-        <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+        <Button type="button" variant="link" className="px-0" onClick={() => setOpen(false)}>
           Annuleren
         </Button>
       </div>

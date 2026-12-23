@@ -1,14 +1,46 @@
-import { BanknoteIcon, BookOpenIcon, BookPlusIcon, ChartNoAxesColumnIcon, FileDownIcon, FileUpIcon, LayoutDashboardIcon, PackageIcon, SettingsIcon, UsersIcon } from 'lucide-react';
+import { type AppIcon, BankIcon, ContactsIcon, DashboardIcon, JournalIcon, LedgerIcon, ProductsIcon, PurchaseIcon, ReportsIcon, SalesIcon, SettingsIcon } from '@/components/icons';
 
-export const NAV_ITEMS = [
-  { href: '/', title: 'Dashboard', icon: LayoutDashboardIcon, phase: null },
-  { href: '/verkoop', title: 'Verkoop', icon: FileUpIcon, phase: null },
-  { href: '/contacten', title: 'Contacten', icon: UsersIcon, phase: null },
-  { href: '/producten', title: 'Producten', icon: PackageIcon, phase: null },
-  { href: '/inkoop', title: 'Inkoop', icon: FileDownIcon, phase: 4 },
-  { href: '/bank', title: 'Bank', icon: BanknoteIcon, phase: 5 },
-  { href: '/rapporten', title: 'Rapporten', icon: ChartNoAxesColumnIcon, phase: null },
-  { href: '/memoriaal', title: 'Memoriaal', icon: BookPlusIcon, phase: null },
-  { href: '/grootboek', title: 'Grootboek', icon: BookOpenIcon, phase: null },
-  { href: '/instellingen', title: 'Instellingen', icon: SettingsIcon, phase: null },
-] as const;
+export interface NavItem {
+  href: string;
+  title: string;
+  icon: AppIcon;
+  /** Which work count (see getWorkCounts) is shown behind the title. */
+  count?: 'bank' | 'purchases';
+}
+
+export const NAV_GROUPS: NavItem[][] = [
+  [{ href: '/', title: 'Dashboard', icon: DashboardIcon }],
+  [
+    { href: '/bank', title: 'Bank', icon: BankIcon, count: 'bank' },
+    { href: '/inkoop', title: 'Inkoop', icon: PurchaseIcon, count: 'purchases' },
+    { href: '/verkoop', title: 'Verkoop', icon: SalesIcon },
+  ],
+  [
+    { href: '/contacten', title: 'Contacten', icon: ContactsIcon },
+    { href: '/producten', title: 'Producten', icon: ProductsIcon },
+  ],
+  [
+    { href: '/rapporten', title: 'Rapporten', icon: ReportsIcon },
+    { href: '/memoriaal', title: 'Memoriaal', icon: JournalIcon },
+    { href: '/grootboek', title: 'Grootboek', icon: LedgerIcon },
+  ],
+];
+
+export const SETTINGS_ITEM: NavItem = { href: '/instellingen', title: 'Instellingen', icon: SettingsIcon };
+
+/** The reports, shown in the menu below Rapporten and as the list on the overview page. */
+export const REPORT_LINKS = [
+  { href: '/rapporten/btw', title: 'Btw-overzicht', text: 'Per kwartaal of jaar, per rubriek van de aangifte, met drill-down naar de boekingsregels en de ICP-lijst.' },
+  { href: '/rapporten/winst-verlies', title: 'Winst en verlies', text: 'Omzet en kosten per rekening over een periode.' },
+  { href: '/rapporten/balans', title: 'Balans', text: 'Activa, schulden en eigen vermogen op een datum.' },
+  { href: '/rapporten/openstaande-posten', title: 'Openstaande posten', text: 'Debiteuren en crediteuren met het aantal dagen te laat.' },
+  { href: '/rapporten/grootboekkaart', title: 'Grootboekkaart', text: 'Alle boekingen op een rekening met lopend saldo.' },
+  { href: '/rapporten/journaal', title: 'Journaal', text: 'Doorzoekbaar overzicht van alle journaalposten met hun regels.' },
+  { href: '/rapporten/kolommenbalans', title: 'Kolommenbalans', text: 'Beginsaldo, debet, credit en eindsaldo per rekening.' },
+  { href: '/rapporten/periodes', title: 'Periodes', text: 'Status per kwartaal: open, btw afgesloten of jaar afgesloten.' },
+  { href: '/rapporten/export', title: 'Export', text: 'Alle tabellen als CSV, alle documenten als zip en het jaaroverzicht als pdf.' },
+];
+
+export function isActive(item: Pick<NavItem, 'href'>, pathname: string): boolean {
+  return item.href === '/' ? pathname === '/' : pathname === item.href || pathname.startsWith(`${item.href}/`);
+}

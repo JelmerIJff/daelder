@@ -33,7 +33,7 @@ export function FormError({ error, details }: { error: string | null; details?: 
 export function FormSuccess({ message }: { message: string | null }) {
   if (!message) return null;
   return (
-    <p className="text-sm text-green-700 dark:text-green-400" data-testid="form-success" role="status">
+    <p className="text-sm text-success" data-testid="form-success" role="status">
       {message}
     </p>
   );

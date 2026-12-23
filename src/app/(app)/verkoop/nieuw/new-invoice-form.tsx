@@ -24,20 +24,20 @@ export function NewInvoiceForm({ customers }: { customers: { id: string; name: s
   }
 
   return (
-    <form onSubmit={submit} className="flex max-w-md flex-col gap-4">
-      <Field label="Klant" htmlFor="contactId" hint={customers.length === 0 ? 'Er zijn nog geen klanten. Maak eerst een contact aan.' : undefined}>
+    <form onSubmit={submit} className="flex max-w-xl flex-col gap-5 border-t border-rule pt-5">
+      <Field label="Klant" htmlFor="contactId" className="max-w-sm" hint={customers.length === 0 ? 'Er zijn nog geen klanten. Maak eerst een contact aan.' : undefined}>
         <NativeSelect id="contactId" value={contactId} onChange={(e) => setContactId(e.target.value)} required>
           <option value="">Kies een klant</option>
           {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </NativeSelect>
       </Field>
-      <Field label="Factuurdatum" htmlFor="invoiceDate" hint="Leeg: vandaag.">
+      <Field label="Factuurdatum" htmlFor="invoiceDate" hint="Leeg: vandaag." className="max-w-48">
         <Input id="invoiceDate" type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} />
       </Field>
       <FormError error={error} />
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <Button type="submit" disabled={pending}>Concept maken</Button>
-        <Button variant="ghost" nativeButton={false} render={<Link href="/verkoop" />}>Annuleren</Button>
+        <Button variant="link" className="px-0" nativeButton={false} render={<Link href="/verkoop" />}>Annuleren</Button>
       </div>
     </form>
   );

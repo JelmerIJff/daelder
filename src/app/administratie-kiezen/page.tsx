@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { AuthShell } from '@/components/auth-shell';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { listMyAdministrationsCached, requireSession } from '@/lib/session';
+import { AUTH_TITLE, AuthColumn } from '../login/auth-column';
 import { AdministrationPicker } from './picker';
 
 export const metadata: Metadata = { title: 'Administratie kiezen' };
@@ -14,10 +14,12 @@ export default async function ChooseAdministrationPage({ searchParams }: { searc
   return (
     <AuthShell>
       {administrations.length === 0 ? (
-        <Alert variant="destructive" role="alert">
-          <AlertTitle>Geen administratie</AlertTitle>
-          <AlertDescription>Je account is nog niet gekoppeld aan een administratie. Vraag de beheerder om toegang.</AlertDescription>
-        </Alert>
+        <AuthColumn>
+          <div role="alert">
+            <h1 className={AUTH_TITLE}>Geen administratie</h1>
+            <p>Je account is nog niet gekoppeld aan een administratie. Vraag de beheerder om toegang.</p>
+          </div>
+        </AuthColumn>
       ) : (
         <AdministrationPicker administrations={administrations} activeId={active} oauth={'sig' in params} />
       )}

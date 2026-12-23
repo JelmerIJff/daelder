@@ -1,12 +1,9 @@
 import type { Metadata } from 'next';
-import { PageHeader } from '@/components/form-bits';
-import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { requireSessionCtx } from '@/lib/session';
 import { getProfitAndLoss } from '@/services/reports';
-import { FilterForm, Money, YearSelect, formatDateNl, param, parseYear } from '../shared';
-import { ReportsNav } from '../reports-nav';
+import { FilterField, FilterForm, Money, ReportHeader, YearSelect, formatDateNl, param, parseYear } from '../shared';
 
 export const metadata: Metadata = { title: 'Winst en verlies' };
 
@@ -19,8 +16,8 @@ export default async function WinstVerliesPage({ searchParams }: { searchParams:
   const pl = await getProfitAndLoss(ctx, { year, ...(quarter ? { quarter } : {}) });
   const section = (title: string, rows: typeof pl.revenue, total: number, testId: string) => (
     <>
-      <TableRow className="bg-muted/40">
-        <TableCell colSpan={2} className="font-medium">
+      <TableRow className="border-rule hover:bg-transparent">
+        <TableCell colSpan={2} className="pt-6 font-semibold">
           {title}
         </TableCell>
       </TableRow>
@@ -33,39 +30,41 @@ export default async function WinstVerliesPage({ searchParams }: { searchParams:
       )}
       {rows.map((a) => (
         <TableRow key={a.accountId}>
-          <TableCell>
+          <TableCell className="whitespace-normal">
             {a.code} {a.name}
           </TableCell>
           <TableCell className="text-right">
-            <Money cents={a.amountCents} />
+            <Money cents={a.amountCents} bare />
           </TableCell>
         </TableRow>
       ))}
-      <TableRow>
-        <TableCell className="font-medium">Totaal {title.toLowerCase()}</TableCell>
-        <TableCell className="text-right font-medium" data-testid={testId}>
-          <Money cents={total} />
+      <TableRow className="font-semibold">
+        <TableCell>Totaal {title.toLowerCase()}</TableCell>
+        <TableCell className="text-right" data-testid={testId}>
+          <Money cents={total} bare />
         </TableCell>
       </TableRow>
     </>
   );
   return (
     <div className="max-w-3xl">
-      <ReportsNav />
-      <PageHeader title="Winst en verlies" description={`Van ${formatDateNl(pl.period.from)} tot en met ${formatDateNl(pl.period.to)}, op boekingsdatum.`} />
-      <FilterForm>
-        <YearSelect year={year} />
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="kwartaal">Periode</Label>
-          <NativeSelect id="kwartaal" name="kwartaal" defaultValue={quarter ? String(quarter) : 'jaar'} className="w-40">
-            <option value="jaar">Heel jaar</option>
-            <option value="1">Kwartaal 1</option>
-            <option value="2">Kwartaal 2</option>
-            <option value="3">Kwartaal 3</option>
-            <option value="4">Kwartaal 4</option>
-          </NativeSelect>
-        </div>
-      </FilterForm>
+      <ReportHeader
+        title={`Winst en verlies, ${quarter ? `kwartaal ${quarter} ` : ''}${year}`}
+        description={`Van ${formatDateNl(pl.period.from)} tot en met ${formatDateNl(pl.period.to)}, op boekingsdatum. Bedragen in EUR.`}
+      >
+        <FilterForm>
+          <YearSelect year={year} />
+          <FilterField label="Periode" htmlFor="kwartaal">
+            <NativeSelect id="kwartaal" name="kwartaal" defaultValue={quarter ? String(quarter) : 'jaar'} className="w-36">
+              <option value="jaar">Heel jaar</option>
+              <option value="1">Kwartaal 1</option>
+              <option value="2">Kwartaal 2</option>
+              <option value="3">Kwartaal 3</option>
+              <option value="4">Kwartaal 4</option>
+            </NativeSelect>
+          </FilterField>
+        </FilterForm>
+      </ReportHeader>
       <Table data-testid="pl-table">
         <TableHeader>
           <TableRow>
@@ -79,9 +78,9 @@ export default async function WinstVerliesPage({ searchParams }: { searchParams:
         </TableBody>
         <TableFooter>
           <TableRow>
-            <TableCell className="font-medium">{pl.resultCents < 0 ? 'Verlies' : 'Winst'}</TableCell>
-            <TableCell className="text-right font-medium" data-testid="pl-result">
-              <Money cents={pl.resultCents} />
+            <TableCell>{pl.resultCents < 0 ? 'Verlies' : 'Winst'}</TableCell>
+            <TableCell className="text-right" data-testid="pl-result">
+              <Money cents={pl.resultCents} bare />
             </TableCell>
           </TableRow>
         </TableFooter>

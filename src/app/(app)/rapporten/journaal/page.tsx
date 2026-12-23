@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
-import { PageHeader } from '@/components/form-bits';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { requireSessionCtx } from '@/lib/session';
 import { listLedgerAccounts } from '@/services/ledger-accounts';
 import { SOURCE_TYPES, searchJournalEntries } from '@/services/reports';
-import { DateInput, FilterForm, Money, NextPageLink, SOURCE_LABELS, SourceLink, formatDateNl, param, qs, sourceLabel } from '../shared';
-import { ReportsNav } from '../reports-nav';
+import { DateInput, FilterField, FilterForm, Money, NextPageLink, ReportHeader, SOURCE_LABELS, SourceLink, formatDateNl, param, qs, sourceLabel } from '../shared';
 
 export const metadata: Metadata = { title: 'Journaal' };
 
@@ -34,47 +31,45 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
     ...(cursor && /^\d+$/.test(cursor) ? { cursor } : {}),
   });
   return (
-    <div>
-      <ReportsNav />
-      <PageHeader title="Journaal" description="Alle journaalposten, nieuwste eerst." />
-      <FilterForm testId="journal-filter">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="q">Zoeken</Label>
-          <Input id="q" name="q" defaultValue={q ?? ''} placeholder="Omschrijving" className="w-52" />
-        </div>
-        <DateInput label="Van" name="van" value={van ?? ''} />
-        <DateInput label="Tot" name="tot" value={tot ?? ''} />
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="bron">Bron</Label>
-          <NativeSelect id="bron" name="bron" defaultValue={bron ?? ''} className="w-44">
-            <option value="">Alle bronnen</option>
-            {SOURCE_TYPES.map((s) => (
-              <option key={s} value={s}>
-                {SOURCE_LABELS[s] ?? s}
-              </option>
-            ))}
-          </NativeSelect>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="rekening">Rekening</Label>
-          <NativeSelect id="rekening" name="rekening" defaultValue={rekening ?? ''} className="w-56">
-            <option value="">Alle rekeningen</option>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.code} - {a.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </div>
-      </FilterForm>
-      <div className="flex flex-col gap-4" data-testid="journal-list">
-        {r.items.length === 0 && <p className="text-sm text-muted-foreground">Geen journaalposten gevonden.</p>}
+    <div className="max-w-6xl">
+      <ReportHeader title="Journaal" description="Alle journaalposten, nieuwste eerst. Bedragen in EUR." />
+      <div className="mb-8">
+        <FilterForm testId="journal-filter">
+          <FilterField label="Zoeken" htmlFor="q">
+            <Input id="q" name="q" defaultValue={q ?? ''} placeholder="Omschrijving" className="w-48" />
+          </FilterField>
+          <DateInput label="Van" name="van" value={van ?? ''} />
+          <DateInput label="Tot" name="tot" value={tot ?? ''} />
+          <FilterField label="Bron" htmlFor="bron">
+            <NativeSelect id="bron" name="bron" defaultValue={bron ?? ''} className="w-44">
+              <option value="">Alle bronnen</option>
+              {SOURCE_TYPES.map((s) => (
+                <option key={s} value={s}>
+                  {SOURCE_LABELS[s] ?? s}
+                </option>
+              ))}
+            </NativeSelect>
+          </FilterField>
+          <FilterField label="Rekening" htmlFor="rekening">
+            <NativeSelect id="rekening" name="rekening" defaultValue={rekening ?? ''} className="w-56">
+              <option value="">Alle rekeningen</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.code} - {a.name}
+                </option>
+              ))}
+            </NativeSelect>
+          </FilterField>
+        </FilterForm>
+      </div>
+      <div className="flex flex-col gap-8" data-testid="journal-list">
+        {r.items.length === 0 && <p className="border-t border-rule pt-4 text-sm text-muted-foreground">Geen journaalposten gevonden.</p>}
         {r.items.map((e) => (
-          <section key={e.id} className="rounded-xl ring-1 ring-foreground/10" data-testid="journal-entry-item">
-            <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pt-3 text-sm">
+          <section key={e.id} className="border-t border-rule pt-3" data-testid="journal-entry-item">
+            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 text-sm">
               <div>
-                <span className="font-medium tabular-nums">#{e.entryNo}</span> <span className="ml-2">{formatDateNl(e.date)}</span>
-                <span className="ml-3">{e.description}</span>
+                <span className="font-semibold tabular-nums">#{e.entryNo}</span> <span className="ml-2">{formatDateNl(e.date)}</span>
+                <span className="ml-3 font-semibold">{e.description}</span>
               </div>
               <div className="text-muted-foreground">
                 <SourceLink sourceType={e.sourceType} sourceId={e.salesInvoiceId ?? e.purchaseDocumentId ?? e.bankTransactionId}>
@@ -83,26 +78,26 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
                 {e.reversedByEntryId && <span className="ml-2">(teruggedraaid)</span>}
               </div>
             </div>
-            <Table>
+            <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead>Rekening</TableHead>
-                  <TableHead>Omschrijving</TableHead>
-                  <TableHead>Btw</TableHead>
-                  <TableHead className="text-right">Debet</TableHead>
-                  <TableHead className="text-right">Credit</TableHead>
+                  <TableHead className="@max-2xl/main:hidden">Omschrijving</TableHead>
+                  <TableHead className="w-20 @max-2xl/main:hidden">Btw</TableHead>
+                  <TableHead className="w-28 text-right @max-xl/main:w-24">Debet</TableHead>
+                  <TableHead className="w-28 text-right @max-xl/main:w-24">Credit</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {e.lines.map((l) => (
                   <TableRow key={l.lineNo}>
-                    <TableCell>
+                    <TableCell className="whitespace-normal hyphens-auto">
                       {l.ledgerAccountCode} {l.ledgerAccountName}
                     </TableCell>
-                    <TableCell>{l.description}</TableCell>
-                    <TableCell>{l.vatCode}</TableCell>
-                    <TableCell className="text-right">{l.amountCents > 0 ? <Money cents={l.amountCents} /> : ''}</TableCell>
-                    <TableCell className="text-right">{l.amountCents < 0 ? <Money cents={-l.amountCents} /> : ''}</TableCell>
+                    <TableCell className="whitespace-normal @max-2xl/main:hidden">{l.description}</TableCell>
+                    <TableCell className="@max-2xl/main:hidden">{l.vatCode}</TableCell>
+                    <TableCell className="text-right">{l.amountCents > 0 ? <Money cents={l.amountCents} bare /> : ''}</TableCell>
+                    <TableCell className="text-right">{l.amountCents < 0 ? <Money cents={-l.amountCents} bare /> : ''}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

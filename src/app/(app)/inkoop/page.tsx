@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { PageHeader } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { formatEuro } from '@/core/money';
+import { Money } from '@/components/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { requireSessionCtx } from '@/lib/session';
 import { listPurchaseDocuments } from '@/services/purchases';
@@ -24,29 +24,29 @@ export default async function InkoopPage({ searchParams }: { searchParams: Promi
       <UploadArea />
       <Table data-testid="purchase-list">
         <TableHeader>
-          <TableRow>
-            <TableHead>Datum</TableHead>
-            <TableHead>Leverancier</TableHead>
-            <TableHead>Omschrijving</TableHead>
-            <TableHead className="text-right">Totaal</TableHead>
-            <TableHead>Status</TableHead>
+          <TableRow className="max-md:flex max-md:justify-between">
+            <TableHead className="max-md:px-0">Datum</TableHead>
+            <TableHead className="max-md:hidden">Leverancier</TableHead>
+            <TableHead className="max-md:hidden">Omschrijving</TableHead>
+            <TableHead className="text-right max-md:border-l-0! max-md:px-0">Totaal (EUR)</TableHead>
+            <TableHead className="max-md:hidden">Status</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {items.length === 0 && <TableRow><TableCell colSpan={5} className="text-muted-foreground">Nog geen inkoopstukken.</TableCell></TableRow>}
           {items.map((d) => (
-            <TableRow key={d.id}>
-              <TableCell>
-                <Link className="font-medium underline-offset-4 hover:underline" href={`/inkoop/${d.id}`}>{d.invoiceDate ? formatDateNl(d.invoiceDate) : 'Zonder datum'}</Link>
+            <TableRow key={d.id} className="relative md:h-12 [transform:translate(0)] max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-center max-md:py-2">
+              <TableCell className="max-md:row-start-1 max-md:col-start-1 max-md:p-0">
+                <Link className="font-medium underline-offset-4 after:absolute after:inset-0 hover:underline" href={`/inkoop/${d.id}`}>{d.invoiceDate ? formatDateNl(d.invoiceDate) : 'Zonder datum'}</Link>
               </TableCell>
-              <TableCell>{d.contactName ?? <span className="text-muted-foreground">Nog te kiezen</span>}</TableCell>
-              <TableCell>{d.description ?? d.invoiceNumber ?? ''}</TableCell>
-              <TableCell className="text-right tabular-nums">
-                {d.totalCents === null ? '' : formatEuro(d.totalCents)}
+              <TableCell className="whitespace-normal max-md:row-start-2 max-md:col-start-1 max-md:p-0">{d.contactName ?? <span className="text-muted-foreground">Nog te kiezen</span>}</TableCell>
+              <TableCell className="whitespace-normal max-md:hidden">{d.description ?? d.invoiceNumber ?? ''}</TableCell>
+              <TableCell className="text-right max-md:border-l-0! max-md:row-start-1 max-md:col-start-2 max-md:justify-self-end max-md:p-0">
+                {d.totalCents === null ? '' : <Money cents={d.totalCents} bare />}
                 {d.currency !== 'EUR' && <span className="ml-1 text-xs text-muted-foreground">({d.currency})</span>}
               </TableCell>
-              <TableCell>
-                <div className="flex flex-wrap gap-1">
+              <TableCell className="max-md:row-start-2 max-md:col-start-2 max-md:justify-self-end max-md:p-0">
+                <div className="flex flex-wrap gap-1 max-md:max-w-44 max-md:justify-end">
                   <PurchaseStatusBadge status={d.status} paid={d.paid} />
                   {d.status === 'draft' && <ExtractionBadge status={d.extractionStatus} />}
                   {isImportedPurchase(d) && <ImportedBadge />}

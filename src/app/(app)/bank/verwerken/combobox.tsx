@@ -57,6 +57,7 @@ export function Combobox({
     <div className="relative flex flex-col gap-1.5">
       <label htmlFor={id} className="text-sm font-medium">{label}</label>
       <Input
+        className="max-md:h-10"
         ref={ref}
         id={id}
         role="combobox"
@@ -98,7 +99,7 @@ export function Combobox({
         }}
       />
       {open && (
-        <ul id={listId} role="listbox" aria-label={`${label} (opties)`} className="absolute top-full z-20 mt-1 max-h-56 w-full overflow-auto rounded-lg border bg-popover p-1 text-sm shadow-md">
+        <ul id={listId} role="listbox" aria-label={`${label} (opties)`} className="absolute top-full z-20 mt-1 max-h-56 w-full overflow-auto border border-rule bg-popover p-1 text-sm">
           {filtered.length === 0 && <li className="px-2 py-1 text-muted-foreground">Geen resultaten</li>}
           {filtered.map((o, i) => (
             <li
@@ -106,7 +107,7 @@ export function Combobox({
               id={`${listId}-${o.value}`}
               role="option"
               aria-selected={i === active}
-              className={`cursor-pointer rounded-md px-2 py-1 ${i === active ? 'bg-muted' : ''}`}
+              className={`cursor-pointer px-2 py-1 max-md:py-2.5 ${i === active ? 'bg-muted' : ''}`}
               onMouseDown={(e) => {
                 e.preventDefault();
                 choose(o);

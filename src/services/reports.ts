@@ -899,6 +899,33 @@ export const dashboardSchema = z.object({
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;
 
+export interface WorkCounts {
+  unprocessedCount: number;
+  unprocessedOnArchivedAccounts: number;
+  purchaseDraftCount: number;
+}
+
+async function loadWorkCounts(tx: Tx, ctx: Ctx): Promise<WorkCounts> {
+  const [unprocessed] = await tx
+    .select({
+      all: sql<number>`count(*)::int`,
+      archived: sql<number>`count(*) filter (where ${bankAccounts.archivedAt} is not null)::int`,
+    })
+    .from(bankTransactions)
+    .innerJoin(bankAccounts, and(eq(bankAccounts.administrationId, bankTransactions.administrationId), eq(bankAccounts.id, bankTransactions.bankAccountId)))
+    .where(and(eq(bankTransactions.administrationId, ctx.administrationId), isNull(bankTransactions.journalEntryId)));
+  const [drafts] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(purchaseDocuments)
+    .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.status, 'draft')));
+  return { unprocessedCount: Number(unprocessed?.all ?? 0), unprocessedOnArchivedAccounts: Number(unprocessed?.archived ?? 0), purchaseDraftCount: Number(drafts?.n ?? 0) };
+}
+
+/** What still has to be processed, for the counts in the menu. MCP clients read the same numbers from get_dashboard. */
+export async function getWorkCounts(ctx: Ctx): Promise<WorkCounts> {
+  return read(ctx, (tx) => loadWorkCounts(tx, ctx));
+}
+
 /** Dashboard (SPEC.md 10): VAT this quarter, unprocessed transactions, unpaid purchase documents, open sales invoices. */
 export async function getDashboard(ctx: Ctx, input: z.input<typeof dashboardInput> = {}): Promise<Dashboard> {
   const q = parseInput(dashboardInput, input);
@@ -914,18 +941,7 @@ export async function getDashboard(ctx: Ctx, input: z.input<typeof dashboardInpu
       const status = await loadPeriodStatus(tx, ctx, y);
       return { year: y, quarter, from: p.from, to: p.to, returnDueDate: vatReturnDueDate(y, quarter), vatLocked: status.quarters[quarter - 1]!.vatLocked, due5aCents: r.due5aCents, input5bCents: r.input5bCents, totalCents: r.totalCents };
     };
-    const [unprocessed] = await tx
-      .select({
-        all: sql<number>`count(*)::int`,
-        archived: sql<number>`count(*) filter (where ${bankAccounts.archivedAt} is not null)::int`,
-      })
-      .from(bankTransactions)
-      .innerJoin(bankAccounts, and(eq(bankAccounts.administrationId, bankTransactions.administrationId), eq(bankAccounts.id, bankTransactions.bankAccountId)))
-      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), isNull(bankTransactions.journalEntryId)));
-    const [drafts] = await tx
-      .select({ n: sql<number>`count(*)::int` })
-      .from(purchaseDocuments)
-      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.status, 'draft')));
+    const work = await loadWorkCounts(tx, ctx);
     const { views } = await openItemViews(tx, ctx, books, undefined);
     const unpaid = views.filter((v) => v.kind === 'purchase_document');
     const open = views.filter((v) => v.kind === 'sales_invoice');
@@ -935,8 +951,8 @@ export async function getDashboard(ctx: Ctx, input: z.input<typeof dashboardInpu
       date,
       vat: await quarterVat(current.year, current.quarter),
       previousQuarterVat: await quarterVat(previous.year, previous.quarter),
-      bank: { unprocessedCount: Number(unprocessed?.all ?? 0), unprocessedOnArchivedAccounts: Number(unprocessed?.archived ?? 0) },
-      purchases: { draftCount: Number(drafts?.n ?? 0), unpaidCount: unpaid.length, unpaidCents: total(unpaid) },
+      bank: { unprocessedCount: work.unprocessedCount, unprocessedOnArchivedAccounts: work.unprocessedOnArchivedAccounts },
+      purchases: { draftCount: work.purchaseDraftCount, unpaidCount: unpaid.length, unpaidCents: total(unpaid) },
       sales: { openCount: open.length, openCents: total(open), overdueCount: overdue.length, overdueCents: total(overdue) },
     };
   });

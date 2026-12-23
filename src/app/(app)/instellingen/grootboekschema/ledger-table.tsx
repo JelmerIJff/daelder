@@ -4,7 +4,6 @@ import { useState, useTransition } from 'react';
 import { Field, FormError } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -41,53 +40,51 @@ export function LedgerTable({ accounts }: { accounts: LedgerAccount[] }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <Card>
-        <CardHeader><CardTitle>Rekening toevoegen</CardTitle></CardHeader>
-        <CardContent>
-          <form
-            className="grid items-end gap-4 sm:grid-cols-[8rem_1fr_12rem_auto]"
-            onSubmit={(e) => {
-              e.preventDefault();
-              run(() => addAccount({ code, name, type }), () => { setCode(''); setName(''); });
-            }}
-          >
-            <Field label="Code" htmlFor="account-code"><Input id="account-code" value={code} onChange={(e) => setCode(e.target.value)} required /></Field>
-            <Field label="Naam" htmlFor="account-name"><Input id="account-name" value={name} onChange={(e) => setName(e.target.value)} required /></Field>
-            <Field label="Type" htmlFor="account-type">
-              <NativeSelect id="account-type" value={type} onChange={(e) => setType(e.target.value as typeof type)}>
-                {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-              </NativeSelect>
-            </Field>
-            <Button type="submit" disabled={pending}>Rekening toevoegen</Button>
-          </form>
-        </CardContent>
-      </Card>
+      <section className="flex flex-col gap-4 border-t border-rule pt-5">
+        <h2 className="text-lg">Rekening toevoegen</h2>
+        <form
+          className="grid items-end gap-4 @2xl/main:grid-cols-[8rem_1fr_12rem_auto]"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(() => addAccount({ code, name, type }), () => { setCode(''); setName(''); });
+          }}
+        >
+          <Field label="Code" htmlFor="account-code"><Input id="account-code" value={code} onChange={(e) => setCode(e.target.value)} required /></Field>
+          <Field label="Naam" htmlFor="account-name"><Input id="account-name" value={name} onChange={(e) => setName(e.target.value)} required /></Field>
+          <Field label="Type" htmlFor="account-type">
+            <NativeSelect id="account-type" value={type} onChange={(e) => setType(e.target.value as typeof type)}>
+              {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </NativeSelect>
+          </Field>
+          <Button type="submit" disabled={pending}>Rekening toevoegen</Button>
+        </form>
+      </section>
       <FormError error={error} />
-      <Table data-testid="ledger-accounts">
-        <TableHeader>
+      <Table data-testid="ledger-accounts" className="@max-2xl/main:block">
+        <TableHeader className="@max-2xl/main:hidden">
           <TableRow>
             <TableHead>Code</TableHead>
             <TableHead>Naam</TableHead>
-            <TableHead>Type</TableHead>
-            <TableHead className="text-right">Acties</TableHead>
+            <TableHead className="@max-2xl/main:hidden">Type</TableHead>
+            <TableHead><span className="sr-only">Acties</span></TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody>
+        <TableBody className="@max-2xl/main:block">
           {accounts.map((a) => (
-            <TableRow key={a.id} data-testid="ledger-account" className={a.archived ? 'text-muted-foreground' : undefined}>
-              <TableCell className="font-mono">{a.code}</TableCell>
-              <TableCell>
+            <TableRow key={a.id} data-testid="ledger-account" className={`@max-2xl/main:flex @max-2xl/main:flex-wrap @max-2xl/main:items-center @max-2xl/main:py-1 ${a.archived ? 'text-muted-foreground' : ''}`}>
+              <TableCell className="tabular-nums">{a.code}</TableCell>
+              <TableCell className="whitespace-normal @max-2xl/main:min-w-0 @max-2xl/main:flex-1">
                 {editing === a.id ? (
                   <form
-                    className="flex gap-2"
+                    className="flex flex-wrap items-center gap-2"
                     onSubmit={(e) => {
                       e.preventDefault();
                       run(() => renameAccount(a.id, editName), () => setEditing(null));
                     }}
                   >
                     <Input aria-label={`Naam van rekening ${a.code}`} value={editName} onChange={(e) => setEditName(e.target.value)} required />
-                    <Button type="submit" size="sm" disabled={pending}>Opslaan</Button>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(null)}>Annuleren</Button>
+                    <Button type="submit" variant="outline" disabled={pending}>Opslaan</Button>
+                    <Button type="button" variant="link" className="px-0" onClick={() => setEditing(null)}>Annuleren</Button>
                   </form>
                 ) : (
                   <>
@@ -95,12 +92,12 @@ export function LedgerTable({ accounts }: { accounts: LedgerAccount[] }) {
                   </>
                 )}
               </TableCell>
-              <TableCell>{typeLabel(a.type)}</TableCell>
-              <TableCell className="text-right">
-                <div className="flex justify-end gap-1">
-                  <Button size="sm" variant="ghost" disabled={pending} onClick={() => { setEditing(a.id); setEditName(a.name); }}>Naam wijzigen</Button>
-                  <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => setAccountArchived(a.id, !a.archived))}>{a.archived ? 'Herstellen' : 'Archiveren'}</Button>
-                  <Button size="sm" variant="destructive" disabled={pending} onClick={() => run(() => removeAccount(a.id))}>Verwijderen</Button>
+              <TableCell className="@max-2xl/main:hidden">{typeLabel(a.type)}</TableCell>
+              <TableCell className="@max-2xl/main:w-full @max-2xl/main:px-0 @max-2xl/main:py-0">
+                <div className="flex flex-wrap items-center gap-x-4 @2xl/main:flex-nowrap @2xl/main:justify-end">
+                  <Button variant="link" className="px-0" disabled={pending} onClick={() => { setEditing(a.id); setEditName(a.name); }}>Naam wijzigen</Button>
+                  <Button variant="link" className="px-0" disabled={pending} onClick={() => run(() => setAccountArchived(a.id, !a.archived))}>{a.archived ? 'Herstellen' : 'Archiveren'}</Button>
+                  <Button variant="link" className="px-0 text-destructive" disabled={pending} onClick={() => run(() => removeAccount(a.id))}>Verwijderen</Button>
                 </div>
               </TableCell>
             </TableRow>

@@ -4,12 +4,14 @@ import { PageHeader } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { formatEuro } from '@/core/money';
+import { Money } from '@/components/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { requireSessionCtx } from '@/lib/session';
 import { listManualEntries } from '@/services/manual-entries';
 
 export const metadata: Metadata = { title: 'Memoriaal' };
+
+const status = (s: string) => <Badge variant={s === 'posted' ? 'secondary' : 'outline'}>{s === 'posted' ? 'Definitief' : 'Concept'}</Badge>;
 
 export default async function MemoriaalPage({ searchParams }: { searchParams: Promise<{ cursor?: string }> }) {
   const { cursor } = await searchParams;
@@ -27,9 +29,9 @@ export default async function MemoriaalPage({ searchParams }: { searchParams: Pr
           <TableRow>
             <TableHead>Datum</TableHead>
             <TableHead>Omschrijving</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Post</TableHead>
-            <TableHead className="text-right">Bedrag</TableHead>
+            <TableHead className="@max-xl/main:hidden">Status</TableHead>
+            <TableHead className="@max-xl/main:hidden">Post</TableHead>
+            <TableHead className="text-right">Bedrag (EUR)</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -43,16 +45,17 @@ export default async function MemoriaalPage({ searchParams }: { searchParams: Pr
           {items.map((e) => (
             <TableRow key={e.id}>
               <TableCell>{formatDateNl(e.date)}</TableCell>
-              <TableCell>
+              <TableCell className="whitespace-normal">
                 <Link className="font-medium underline-offset-4 hover:underline" href={`/memoriaal/${e.id}`}>
                   {e.description}
                 </Link>
+                <div className="mt-1 @xl/main:hidden">{status(e.status)}</div>
               </TableCell>
-              <TableCell>
-                <Badge variant={e.status === 'posted' ? 'secondary' : 'outline'}>{e.status === 'posted' ? 'Definitief' : 'Concept'}</Badge>
+              <TableCell className="@max-xl/main:hidden">{status(e.status)}</TableCell>
+              <TableCell className="tabular-nums @max-xl/main:hidden">{e.entryNo ?? '-'}</TableCell>
+              <TableCell className="text-right">
+                <Money cents={e.debitCents} bare />
               </TableCell>
-              <TableCell className="tabular-nums">{e.entryNo ?? '-'}</TableCell>
-              <TableCell className="text-right tabular-nums">{formatEuro(e.debitCents)}</TableCell>
             </TableRow>
           ))}
         </TableBody>

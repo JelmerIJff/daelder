@@ -3,12 +3,12 @@
 import { useState, useTransition } from 'react';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import type { ErrorDetail } from '@/lib/action';
 import type { Administration } from '@/services/administration';
 import { type CompanyValues, saveCompany } from './actions';
+import { SettingsSection } from './section';
 
 export function CompanyForm({ administration: a }: { administration: Administration }) {
   const [v, setV] = useState<CompanyValues>({
@@ -48,12 +48,8 @@ export function CompanyForm({ administration: a }: { administration: Administrat
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Bedrijfsgegevens</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+    <SettingsSection title="Bedrijfsgegevens">
+        <form onSubmit={submit} className="grid gap-4 @lg:grid-cols-2">
           <Field label="Naam" htmlFor="name"><Input id="name" value={v.name} onChange={set('name')} required /></Field>
           <Field label="Juridische naam" htmlFor="legalName"><Input id="legalName" value={v.legalName} onChange={set('legalName')} /></Field>
           <Field label="Adres" htmlFor="addressLine1"><Input id="addressLine1" value={v.addressLine1} onChange={set('addressLine1')} /></Field>
@@ -67,14 +63,13 @@ export function CompanyForm({ administration: a }: { administration: Administrat
           <Field label="E-mailadres" htmlFor="email"><Input id="email" type="email" value={v.email} onChange={set('email')} /></Field>
           <Field label="Telefoon" htmlFor="phone"><Input id="phone" value={v.phone} onChange={set('phone')} /></Field>
           <Field label="Betaaltermijn (dagen)" htmlFor="defaultPaymentTermDays"><Input id="defaultPaymentTermDays" value={v.defaultPaymentTermDays} onChange={set('defaultPaymentTermDays')} inputMode="numeric" /></Field>
-          <Field label="Factuurvoettekst" htmlFor="invoiceFooter" className="sm:col-span-2"><Textarea id="invoiceFooter" value={v.invoiceFooter} onChange={set('invoiceFooter')} /></Field>
-          <div className="flex flex-col gap-3 sm:col-span-2">
+          <Field label="Factuurvoettekst" htmlFor="invoiceFooter" className="@lg:col-span-2"><Textarea id="invoiceFooter" value={v.invoiceFooter} onChange={set('invoiceFooter')} /></Field>
+          <div className="flex flex-col gap-3 @lg:col-span-2">
             <FormError error={error} details={details} />
             <FormSuccess message={saved} />
             <div><Button type="submit" disabled={pending}>{pending ? 'Bezig met opslaan...' : 'Bedrijfsgegevens opslaan'}</Button></div>
           </div>
         </form>
-      </CardContent>
-    </Card>
+    </SettingsSection>
   );
 }

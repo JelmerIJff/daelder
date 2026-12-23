@@ -1,12 +1,12 @@
 'use client';
 
-import { BuildingIcon } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
+import { ChevronRightIcon } from '@/components/icons';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { authClient } from '@/lib/auth-client';
+import { AUTH_TITLE, AuthColumn } from '../login/auth-column';
 import { chooseAdministration } from './actions';
 
 export function AdministrationPicker({
@@ -61,42 +61,33 @@ export function AdministrationPicker({
 
   if (single && !error) {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Administratie openen</CardTitle>
-          <CardDescription>{single.name} wordt geopend...</CardDescription>
-        </CardHeader>
-      </Card>
+      <AuthColumn>
+        <h1 className={AUTH_TITLE}>Administratie openen</h1>
+        <p>{single.name} wordt geopend...</p>
+      </AuthColumn>
     );
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Administratie kiezen</CardTitle>
-        <CardDescription>Met welke administratie wil je werken?</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-2">
-        {error && (
-          <Alert variant="destructive" role="alert">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
+    <AuthColumn>
+      <h1 className={AUTH_TITLE}>Administratie kiezen</h1>
+      <p className="mb-6">Met welke administratie wil je werken?</p>
+      {error && (
+        <Alert variant="destructive" role="alert" className="mb-4">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      <ul className="w-full border-t border-rule">
         {administrations.map((a, i) => (
-          <Button
-            key={a.id}
-            variant={a.id === activeId ? 'secondary' : 'outline'}
-            size="lg"
-            className="justify-start"
-            disabled={pendingId !== null}
-            autoFocus={i === 0}
-            onClick={() => choose(a.id)}
-          >
-            <BuildingIcon /> {a.name}
-            {a.id === activeId && <span className="ml-auto text-xs text-muted-foreground">actief</span>}
-          </Button>
+          <li key={a.id} className="border-b">
+            <Button variant="ghost" className="h-auto min-h-14 w-full justify-start gap-3 px-2 py-3 text-left text-lg whitespace-normal" disabled={pendingId !== null} autoFocus={i === 0} onClick={() => choose(a.id)}>
+              <span className="min-w-0 flex-1 wrap-anywhere">{a.name}</span>
+              {a.id === activeId && <span className="bg-mark px-1.5 text-xs text-mark-foreground">actief</span>}
+              <ChevronRightIcon className="size-5" />
+            </Button>
+          </li>
         ))}
-      </CardContent>
-    </Card>
+      </ul>
+    </AuthColumn>
   );
 }

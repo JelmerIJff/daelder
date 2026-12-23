@@ -1,12 +1,11 @@
 'use client';
 
-import { KeyRoundIcon } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { authClient } from '@/lib/auth-client';
+import { AUTH_TITLE, AuthColumn } from '../login/auth-column';
 
 export function RegisterForm({ token, name }: { token: string; name: string }) {
   const router = useRouter();
@@ -31,21 +30,17 @@ export function RegisterForm({ token, name }: { token: string; name: string }) {
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Passkey aanmaken</CardTitle>
-        <CardDescription>Welkom, {name}. Maak een passkey aan om voortaan in te loggen met je vingerafdruk, gezicht of beveiligingssleutel.</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {error && (
-          <Alert variant="destructive" role="alert">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-        <Button size="lg" onClick={register} disabled={pending} autoFocus>
-          <KeyRoundIcon /> {pending ? 'Bezig...' : 'Passkey aanmaken'}
-        </Button>
-      </CardContent>
-    </Card>
+    <AuthColumn>
+      <h1 className={AUTH_TITLE}>Passkey aanmaken</h1>
+      <p className="mb-7">Welkom, {name}. Maak een passkey aan om voortaan in te loggen met je vingerafdruk, gezicht of beveiligingssleutel.</p>
+      {error && (
+        <Alert variant="destructive" role="alert" className="mb-4">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      <Button size="lg" className="h-14 px-7 text-lg" onClick={register} disabled={pending} autoFocus>
+        {pending ? 'Bezig...' : 'Passkey aanmaken'}
+      </Button>
+    </AuthColumn>
   );
 }

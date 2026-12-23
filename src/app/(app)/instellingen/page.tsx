@@ -16,7 +16,7 @@ export default async function InstellingenPage() {
   const ctx = await requireSessionCtx();
   const [administration, numbering, logoId] = await Promise.all([getAdministration(ctx), getInvoiceNumbering(ctx), getLogoDocumentId(ctx)]);
   return (
-    <div className="flex max-w-3xl flex-col gap-8">
+    <div className="flex max-w-4xl flex-col">
       <PageHeader
         title="Instellingen"
         description="Bedrijfsgegevens, logo en factuurnummers."

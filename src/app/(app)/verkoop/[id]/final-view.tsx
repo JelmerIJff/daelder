@@ -1,9 +1,8 @@
 import Link from 'next/link';
-import { PageHeader } from '@/components/form-bits';
+import { Money } from '@/components/money';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { formatEuro } from '@/core/money';
 import { formatDateNl, formatQuantity, signedAmount } from '@/core/sales-invoice';
 import { allLedgerAccounts } from '@/lib/lookups';
 import type { Ctx } from '@/services/context';
@@ -11,7 +10,10 @@ import { getJournalEntry } from '@/services/journal';
 import type { SalesInvoice } from '@/services/sales-invoices';
 import { ImportedBadge } from '@/components/imported-badge';
 import { isImportedInvoice } from '@/lib/imported';
+import { todayInNetherlands } from '@/services/reports';
 import { StatusBadge } from '../status-badge';
+import { TitleRow } from '../title-row';
+import { TotalRow, Totals } from '../totals';
 import { CreditButton } from './credit-button';
 
 export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvoice }) {
@@ -22,15 +24,14 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const kind = invoice.kind;
   const imported = isImportedInvoice(invoice);
-  const fmt = (cents: number) => formatEuro(signedAmount(kind, cents));
+  const amountOf = (cents: number) => <Money cents={signedAmount(kind, cents)} bare />;
+  const overdue = kind === 'invoice' && !invoice.paid && invoice.dueDate !== null && invoice.dueDate < todayInNetherlands();
 
   return (
     <div className="flex max-w-5xl flex-col gap-6">
-      <PageHeader
-        title={`${kind === 'credit_note' ? 'Creditfactuur' : 'Factuur'} ${invoice.number ?? ''}`}
-        description={`Klant: ${invoice.contactName}`}
-        actions={<span className="flex gap-1" data-testid="invoice-status"><StatusBadge status="final" paid={invoice.paid} />{imported && <ImportedBadge />}</span>}
-      />
+      <TitleRow title={`${kind === 'credit_note' ? 'Creditfactuur' : 'Factuur'} ${invoice.number ?? ''}`} description={`Klant: ${invoice.contactName}`}>
+        <span className="flex gap-1" data-testid="invoice-status"><StatusBadge status="final" paid={invoice.paid} overdue={overdue} />{imported && <ImportedBadge />}</span>
+      </TitleRow>
       <span className="sr-only" data-testid="invoice-number">{invoice.number}</span>
       {kind === 'credit_note' && invoice.creditedInvoiceId && (
         <Alert>
@@ -39,63 +40,64 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
           </AlertDescription>
         </Alert>
       )}
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-rule pt-4 @2xl/main:grid-cols-4">
         <div><dt className="text-muted-foreground">Factuurdatum</dt><dd>{formatDateNl(invoice.invoiceDate)}</dd></div>
         <div><dt className="text-muted-foreground">Leverdatum</dt><dd>{invoice.deliveryDate ? formatDateNl(invoice.deliveryDate) : '-'}</dd></div>
-        <div><dt className="text-muted-foreground">Vervaldatum</dt><dd>{invoice.dueDate ? formatDateNl(invoice.dueDate) : '-'}</dd></div>
+        <div><dt className="text-muted-foreground">Vervaldatum</dt><dd className={overdue ? 'text-destructive' : undefined}>{invoice.dueDate ? formatDateNl(invoice.dueDate) : '-'}</dd></div>
         <div><dt className="text-muted-foreground">Referentie</dt><dd>{invoice.reference ?? '-'}</dd></div>
-        {invoice.notes && <div className="col-span-2 sm:col-span-4"><dt className="text-muted-foreground">Notities</dt><dd className="whitespace-pre-line">{invoice.notes}</dd></div>}
+        {invoice.notes && <div className="col-span-2 @2xl/main:col-span-4"><dt className="text-muted-foreground">Notities</dt><dd className="whitespace-pre-line">{invoice.notes}</dd></div>}
       </dl>
 
-      <Table data-testid="invoice-lines">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Omschrijving</TableHead>
-            <TableHead className="text-right">Aantal</TableHead>
-            <TableHead className="text-right">Prijs</TableHead>
-            <TableHead>Btw</TableHead>
-            <TableHead className="text-right">Bedrag</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {invoice.lines.map((l) => (
-            <TableRow key={l.id} data-testid="invoice-line">
-              <TableCell>{l.description}</TableCell>
-              <TableCell className="text-right tabular-nums">{formatQuantity(l.quantityMilli)}</TableCell>
-              <TableCell className="text-right tabular-nums">{formatEuro(l.unitPriceCents)}</TableCell>
-              <TableCell>{l.vatCode}</TableCell>
-              <TableCell className="text-right tabular-nums">{fmt(l.lineTotalCents)}</TableCell>
+      <div className="flex flex-col gap-3">
+        <Table data-testid="invoice-lines">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Omschrijving</TableHead>
+              <TableHead className="text-end">Aantal</TableHead>
+              <TableHead className="text-right max-md:hidden">Prijs (EUR)</TableHead>
+              <TableHead className="max-md:hidden">Btw</TableHead>
+              <TableHead className="text-right">Bedrag (EUR)</TableHead>
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {invoice.lines.map((l) => (
+              <TableRow key={l.id} data-testid="invoice-line">
+                <TableCell className="whitespace-normal">{l.description}</TableCell>
+                <TableCell className="text-end">{formatQuantity(l.quantityMilli)}</TableCell>
+                <TableCell className="text-right max-md:hidden"><Money cents={l.unitPriceCents} bare /></TableCell>
+                <TableCell className="max-md:hidden">{l.vatCode}</TableCell>
+                <TableCell className="text-right">{amountOf(l.lineTotalCents)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
 
-      <dl className="ml-auto grid w-full max-w-xs grid-cols-2 gap-y-1 text-sm" data-testid="invoice-totals">
-        <dt>Subtotaal</dt><dd className="text-right tabular-nums">{fmt(invoice.subtotalCents)}</dd>
-        <dt>Btw</dt><dd className="text-right tabular-nums">{fmt(invoice.vatCents)}</dd>
-        <dt className="font-semibold">Totaal</dt><dd className="text-right font-semibold tabular-nums">{fmt(invoice.totalCents)}</dd>
-        <dt>Openstaand</dt>
-        <dd className="text-right tabular-nums" data-testid="open-amount">{invoice.paid ? 'Betaald' : formatEuro(invoice.openCents ?? 0)}</dd>
-      </dl>
+        <Totals data-testid="invoice-totals">
+          <TotalRow label="Subtotaal">{amountOf(invoice.subtotalCents)}</TotalRow>
+          <TotalRow label="Btw">{amountOf(invoice.vatCents)}</TotalRow>
+          <TotalRow label="Totaal" total>{amountOf(invoice.totalCents)}</TotalRow>
+          <TotalRow label="Openstaand" testId="open-amount">{invoice.paid ? 'Betaald' : <Money cents={invoice.openCents ?? 0} bare />}</TotalRow>
+        </Totals>
+      </div>
 
-      <div className="flex flex-wrap items-start gap-2">
-        {!imported && <Button variant="outline" nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf`} target="_blank" rel="noreferrer" />}>Pdf bekijken</Button>}
-        {!imported && <Button variant="outline" nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf?download`} />}>Pdf downloaden</Button>}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-rule pt-5">
+        {!imported && <Button nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf`} target="_blank" rel="noreferrer" />}>Pdf bekijken</Button>}
+        {!imported && <Button variant="link" className="px-0" nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf?download`} />}>Pdf downloaden</Button>}
         {kind === 'invoice' && !imported && <CreditButton invoiceId={invoice.id} />}
-        <Button variant="ghost" nativeButton={false} render={<Link href="/verkoop" />}>Terug naar verkoop</Button>
+        <Button variant="link" className="px-0" nativeButton={false} render={<Link href="/verkoop" />}>Terug naar verkoop</Button>
       </div>
 
       {entry && (
-        <section className="flex flex-col gap-2">
+        <section className="mt-4 flex flex-col gap-2">
           <h2 className="text-lg font-semibold">Journaalpost</h2>
           <p className="text-sm text-muted-foreground">Boeking {entry.entryNo} van {formatDateNl(entry.date)}: {entry.description}</p>
           <Table data-testid="journal-entry">
             <TableHeader>
               <TableRow>
                 <TableHead>Rekening</TableHead>
-                <TableHead className="text-right">Debet</TableHead>
-                <TableHead className="text-right">Credit</TableHead>
-                <TableHead>Rubriek</TableHead>
+                <TableHead className="text-right">Debet (EUR)</TableHead>
+                <TableHead className="text-right">Credit (EUR)</TableHead>
+                <TableHead className="max-md:hidden">Rubriek</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -103,10 +105,10 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
                 const a = accountById.get(l.ledgerAccountId);
                 return (
                   <TableRow key={l.lineNo} data-testid="journal-line">
-                    <TableCell>{a ? `${a.code} ${a.name}` : l.ledgerAccountId}</TableCell>
-                    <TableCell className="text-right tabular-nums">{l.amountCents > 0 ? formatEuro(l.amountCents) : ''}</TableCell>
-                    <TableCell className="text-right tabular-nums">{l.amountCents < 0 ? formatEuro(-l.amountCents) : ''}</TableCell>
-                    <TableCell>{l.vatRubric ?? ''}</TableCell>
+                    <TableCell className="whitespace-normal">{a ? `${a.code} ${a.name}` : l.ledgerAccountId}</TableCell>
+                    <TableCell className="text-right tabular-nums">{l.amountCents > 0 ? <Money cents={l.amountCents} bare /> : ''}</TableCell>
+                    <TableCell className="text-right tabular-nums">{l.amountCents < 0 ? <Money cents={-l.amountCents} bare /> : ''}</TableCell>
+                    <TableCell className="max-md:hidden">{l.vatRubric ?? ''}</TableCell>
                   </TableRow>
                 );
               })}

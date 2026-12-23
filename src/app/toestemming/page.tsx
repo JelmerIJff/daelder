@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { AuthShell } from '@/components/auth-shell';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { getAuth } from '@/lib/auth';
 import { listMyAdministrationsCached, requireSession } from '@/lib/session';
+import { AUTH_TITLE, AuthColumn } from '../login/auth-column';
 import { ConsentForm } from './consent-form';
 
 export const metadata: Metadata = { title: 'Toestemming' };
@@ -33,10 +33,12 @@ export default async function ConsentPage({ searchParams }: { searchParams: Prom
   if (!clientId || !('sig' in params)) {
     return (
       <AuthShell>
-        <Alert variant="destructive" role="alert">
-          <AlertTitle>Geen koppelverzoek</AlertTitle>
-          <AlertDescription>Deze pagina is alleen bedoeld voor een verzoek van een externe applicatie, zoals Claude.</AlertDescription>
-        </Alert>
+        <AuthColumn>
+          <div role="alert">
+            <h1 className={AUTH_TITLE}>Geen koppelverzoek</h1>
+            <p>Deze pagina is alleen bedoeld voor een verzoek van een externe applicatie, zoals Claude.</p>
+          </div>
+        </AuthColumn>
       </AuthShell>
     );
   }

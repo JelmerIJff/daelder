@@ -11,6 +11,15 @@ import type { Contact } from '@/services/contacts';
 import type { VatCode } from '@/services/vat-codes';
 import { type ContactValues, saveContact, setContactArchived } from './actions';
 
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-4 border-t border-rule pt-4">
+      <h2 className="text-lg font-semibold">{title}</h2>
+      <div className="flex flex-wrap items-start gap-x-5 gap-y-4">{children}</div>
+    </div>
+  );
+}
+
 export function ContactForm({ contact, vatCodes }: { contact?: Contact; vatCodes: VatCode[] }) {
   const [v, setV] = useState<ContactValues>({
     companyName: contact?.companyName ?? '',
@@ -62,41 +71,49 @@ export function ContactForm({ contact, vatCodes }: { contact?: Contact; vatCodes
   }
 
   return (
-    <form onSubmit={submit} className="grid max-w-3xl gap-4 sm:grid-cols-2">
-      <Field label="Bedrijfsnaam" htmlFor="companyName" className="sm:col-span-2"><Input id="companyName" value={v.companyName} onChange={set('companyName')} required /></Field>
-      <div className="flex gap-6 sm:col-span-2">
-        <label className="flex items-center gap-2 text-sm" htmlFor="isCustomer">
-          <input id="isCustomer" type="checkbox" className="size-4" checked={v.isCustomer} onChange={(e) => setV((p) => ({ ...p, isCustomer: e.target.checked }))} /> Klant
-        </label>
-        <label className="flex items-center gap-2 text-sm" htmlFor="isSupplier">
-          <input id="isSupplier" type="checkbox" className="size-4" checked={v.isSupplier} onChange={(e) => setV((p) => ({ ...p, isSupplier: e.target.checked }))} /> Leverancier
-        </label>
-      </div>
-      <Field label="T.a.v." htmlFor="attention"><Input id="attention" value={v.attention} onChange={set('attention')} /></Field>
-      <Field label="E-mailadres" htmlFor="email"><Input id="email" type="email" value={v.email} onChange={set('email')} /></Field>
-      <Field label="Adres" htmlFor="addressLine1"><Input id="addressLine1" value={v.addressLine1} onChange={set('addressLine1')} /></Field>
-      <Field label="Adres (regel 2)" htmlFor="addressLine2"><Input id="addressLine2" value={v.addressLine2} onChange={set('addressLine2')} /></Field>
-      <Field label="Postcode" htmlFor="postalCode"><Input id="postalCode" value={v.postalCode} onChange={set('postalCode')} /></Field>
-      <Field label="Plaats" htmlFor="city"><Input id="city" value={v.city} onChange={set('city')} /></Field>
-      <Field label="Land" htmlFor="countryCode" hint="Code van 2 letters, bijvoorbeeld NL."><Input id="countryCode" value={v.countryCode} onChange={set('countryCode')} maxLength={2} /></Field>
-      <Field label="Telefoon" htmlFor="phone"><Input id="phone" value={v.phone} onChange={set('phone')} /></Field>
-      <Field label="KVK-nummer" htmlFor="kvkNumber"><Input id="kvkNumber" value={v.kvkNumber} onChange={set('kvkNumber')} inputMode="numeric" /></Field>
-      <Field label="Btw-id" htmlFor="vatId"><Input id="vatId" value={v.vatId} onChange={set('vatId')} /></Field>
-      <Field label="Betaaltermijn (dagen)" htmlFor="paymentTermDays" hint="Leeg: de betaaltermijn uit de instellingen."><Input id="paymentTermDays" value={v.paymentTermDays} onChange={set('paymentTermDays')} inputMode="numeric" /></Field>
-      <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId">
-        <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>
-          <option value="">Geen</option>
-          {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
-        </NativeSelect>
-      </Field>
-      <Field label="Eigen referentie" htmlFor="externalRef"><Input id="externalRef" value={v.externalRef} onChange={set('externalRef')} /></Field>
-      <div className="flex flex-col gap-3 sm:col-span-2">
+    <form onSubmit={submit} className="flex max-w-3xl flex-col gap-8">
+      <Section title="Bedrijf">
+        <Field label="Bedrijfsnaam" htmlFor="companyName" className="w-full max-w-md"><Input id="companyName" value={v.companyName} onChange={set('companyName')} required /></Field>
+        <div className="flex w-full gap-6">
+          <label className="flex min-h-10 items-center gap-2 text-sm" htmlFor="isCustomer">
+            <input id="isCustomer" type="checkbox" className="size-4" checked={v.isCustomer} onChange={(e) => setV((p) => ({ ...p, isCustomer: e.target.checked }))} /> Klant
+          </label>
+          <label className="flex min-h-10 items-center gap-2 text-sm" htmlFor="isSupplier">
+            <input id="isSupplier" type="checkbox" className="size-4" checked={v.isSupplier} onChange={(e) => setV((p) => ({ ...p, isSupplier: e.target.checked }))} /> Leverancier
+          </label>
+        </div>
+        <Field label="T.a.v." htmlFor="attention" className="flex-[1_1_14rem]"><Input id="attention" value={v.attention} onChange={set('attention')} /></Field>
+        <Field label="E-mailadres" htmlFor="email" className="flex-[1_1_14rem]"><Input id="email" value={v.email} onChange={set('email')} type="email" /></Field>
+        <Field label="Telefoon" htmlFor="phone" className="w-48 max-w-full"><Input id="phone" value={v.phone} onChange={set('phone')} /></Field>
+      </Section>
+      <Section title="Adresgegevens">
+        <Field label="Adres" htmlFor="addressLine1" className="w-full max-w-md"><Input id="addressLine1" value={v.addressLine1} onChange={set('addressLine1')} /></Field>
+        <Field label="Adres (regel 2)" htmlFor="addressLine2" className="w-full max-w-md"><Input id="addressLine2" value={v.addressLine2} onChange={set('addressLine2')} /></Field>
+        <div className="flex w-full flex-wrap items-start gap-x-5 gap-y-4">
+          <Field label="Postcode" htmlFor="postalCode" className="w-32"><Input id="postalCode" value={v.postalCode} onChange={set('postalCode')} /></Field>
+          <Field label="Plaats" htmlFor="city" className="flex-[1_1_12rem] max-w-xs"><Input id="city" value={v.city} onChange={set('city')} /></Field>
+          <Field label="Land" htmlFor="countryCode" className="w-64 max-w-full" hint="Code van 2 letters, bijvoorbeeld NL."><Input id="countryCode" value={v.countryCode} onChange={set('countryCode')} className="w-20" maxLength={2} /></Field>
+        </div>
+      </Section>
+      <Section title="Registratie en facturen">
+        <Field label="KVK-nummer" htmlFor="kvkNumber" className="w-44"><Input id="kvkNumber" value={v.kvkNumber} onChange={set('kvkNumber')} inputMode="numeric" /></Field>
+        <Field label="Btw-id" htmlFor="vatId" className="w-56 max-w-full"><Input id="vatId" value={v.vatId} onChange={set('vatId')} /></Field>
+        <Field label="Eigen referentie" htmlFor="externalRef" className="w-48 max-w-full"><Input id="externalRef" value={v.externalRef} onChange={set('externalRef')} /></Field>
+        <Field label="Betaaltermijn (dagen)" htmlFor="paymentTermDays" className="w-64 max-w-full" hint="Leeg: de betaaltermijn uit de instellingen."><Input id="paymentTermDays" value={v.paymentTermDays} onChange={set('paymentTermDays')} className="w-24" inputMode="numeric" /></Field>
+        <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId" className="w-64 max-w-full">
+          <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>
+            <option value="">Geen</option>
+            {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+          </NativeSelect>
+        </Field>
+      </Section>
+      <div className="flex flex-col gap-3 border-t border-rule pt-5">
         <FormError error={error} details={details} />
         <FormSuccess message={saved} />
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <Button type="submit" disabled={pending}>{contact ? 'Contact opslaan' : 'Contact aanmaken'}</Button>
-          {contact && <Button type="button" variant="outline" disabled={pending} onClick={toggleArchive}>{archived ? 'Herstellen' : 'Archiveren'}</Button>}
-          <Button variant="ghost" nativeButton={false} render={<Link href="/contacten" />}>Terug naar contacten</Button>
+          {contact && <Button type="button" variant="link" className="px-0" disabled={pending} onClick={toggleArchive}>{archived ? 'Herstellen' : 'Archiveren'}</Button>}
+          <Button variant="link" className="px-0" nativeButton={false} render={<Link href="/contacten" />}>Terug naar contacten</Button>
         </div>
         {archived && <p className="text-sm text-muted-foreground">Dit contact is gearchiveerd.</p>}
       </div>

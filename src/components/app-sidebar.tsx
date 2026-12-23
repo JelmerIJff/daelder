@@ -1,15 +1,89 @@
 'use client';
 
-import { ArrowLeftRightIcon, FeatherIcon, LogOutIcon } from 'lucide-react';
+import { LogOutIcon, MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail } from '@/components/ui/sidebar';
+import { useTheme } from 'next-themes';
+import { ChevronDownIcon, CloseIcon, HeronMark, MenuIcon, SwitchIcon } from '@/components/icons';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, SidebarTrigger, useSidebar } from '@/components/ui/sidebar';
 import { authClient } from '@/lib/auth-client';
-import { NAV_ITEMS } from '@/lib/nav';
+import { NAV_GROUPS, type NavItem, REPORT_LINKS, SETTINGS_ITEM, isActive } from '@/lib/nav';
 
-export function AppSidebar({ userName }: { userName: string }) {
+export type MenuCounts = Record<NonNullable<NavItem['count']>, number>;
+
+const COUNT_LABELS: Record<NonNullable<NavItem['count']>, string> = { bank: 'te verwerken', purchases: 'te boeken' };
+
+const collapsedHidden = 'group-data-[collapsible=icon]:hidden';
+// A collapsed link shows only its icon, but keeps its name for screen readers.
+const collapsedName = 'group-data-[collapsible=icon]:sr-only';
+
+function NavLink({ item, count = 0 }: { item: NavItem; count?: number }) {
   const pathname = usePathname();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const active = isActive(item, pathname);
+  const reports = item.href === '/rapporten' && active;
+  // On a report page the report itself is the current page, not the group.
+  const current = active && (!reports || pathname === '/rapporten');
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        isActive={current}
+        size={isMobile ? 'lg' : 'default'}
+        tooltip={item.title}
+        className={active ? 'font-bold text-foreground' : undefined}
+        render={<Link href={item.href} aria-current={current ? 'page' : undefined} onClick={() => setOpenMobile(false)} />}
+      >
+        <item.icon active={active} className={isMobile ? 'size-6' : undefined} />
+        <span className={`flex-1 truncate ${collapsedName}`}>{item.title}</span>
+        {count > 0 && item.count && (
+          <span
+            className="bg-mark px-1.5 text-xs leading-5 font-bold text-mark-foreground group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:top-0.5 group-data-[collapsible=icon]:right-0 group-data-[collapsible=icon]:px-1 group-data-[collapsible=icon]:leading-4"
+            data-testid={`menu-count-${item.count}`}
+          >
+            {count > 99 ? '99+' : count}
+            <span className="sr-only"> {COUNT_LABELS[item.count]}</span>
+          </span>
+        )}
+        {reports && <ChevronDownIcon className={`size-4 ${collapsedHidden}`} />}
+      </SidebarMenuButton>
+      {reports && (
+        <ul className={collapsedHidden}>
+          {REPORT_LINKS.map((r) => {
+            const here = isActive(r, pathname);
+            return (
+              <li key={r.href}>
+                <Link
+                  href={r.href}
+                  aria-current={here ? 'page' : undefined}
+                  onClick={() => setOpenMobile(false)}
+                  className={`flex min-h-11 items-center pr-3 pl-11 outline-hidden ring-sidebar-ring hover:text-foreground focus-visible:ring-2 md:min-h-8 md:text-[0.875rem] ${here ? 'bg-sidebar-accent font-bold text-foreground' : 'text-muted-foreground'}`}
+                >
+                  {r.title}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </SidebarMenuItem>
+  );
+}
+
+/** The administration at the bottom of the menu: switch, theme and sign out. */
+function AccountMenu({ administrationName, userName }: { administrationName: string; userName: string }) {
   const router = useRouter();
+  const { isMobile } = useSidebar();
+  const { theme = 'system', setTheme } = useTheme();
 
   async function signOut() {
     await authClient.signOut();
@@ -18,49 +92,73 @@ export function AppSidebar({ userName }: { userName: string }) {
   }
 
   return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<SidebarMenuButton size={isMobile ? 'lg' : 'default'} aria-label={`${administrationName}: administratie, thema en uitloggen`} />}>
+        <SwitchIcon className={isMobile ? 'size-6' : undefined} />
+        <span className={`flex-1 truncate ${collapsedHidden}`} data-testid="administration-name">{administrationName}</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="min-w-56">
+        <DropdownMenuItem render={<Link href="/administratie-kiezen" />}><SwitchIcon className="size-4" /> Administratie wisselen</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioGroup value={theme} onValueChange={setTheme} aria-label="Thema">
+          <DropdownMenuRadioItem value="light"><SunIcon /> Licht</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="dark"><MoonIcon /> Donker</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="system"><MonitorIcon /> Systeem</DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => void signOut()}><LogOutIcon /> Uitloggen{userName ? ` (${userName})` : ''}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function AppSidebar({ administrationName, userName, counts }: { administrationName: string; userName: string; counts: MenuCounts }) {
+  const { isMobile, setOpenMobile } = useSidebar();
+  return (
     <Sidebar collapsible="icon">
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton size="lg" render={<Link href="/" />}>
-              <FeatherIcon /> <span className="font-semibold tracking-tight">Frugalbird</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+      <SidebarHeader className="flex-row items-center gap-0 border-rule px-4 py-1.5 max-md:border-b-2 md:px-3 md:pt-3.5 md:pb-2.5 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-2">
+        <Link href="/" onClick={() => setOpenMobile(false)} className="flex h-11 flex-1 items-center gap-2 text-[1.0625rem] font-bold outline-hidden ring-sidebar-ring focus-visible:ring-2 md:pl-2 group-data-[collapsible=icon]:w-11 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:pl-0">
+          <HeronMark className="size-7" />
+          <span className="group-data-[collapsible=icon]:sr-only">Frugalbird</span>
+        </Link>
+        {isMobile ? (
+          <Button variant="ghost" size="icon-lg" className="-mr-2" aria-label="Menu sluiten" onClick={() => setOpenMobile(false)}><CloseIcon className="size-5.5" /></Button>
+        ) : (
+          <SidebarTrigger size="icon-lg" aria-label="Menu in- of uitklappen" className="text-muted-foreground group-data-[collapsible=icon]:mt-1" />
+        )}
       </SidebarHeader>
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {NAV_ITEMS.map((item) => {
-                const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
-                return (
-                  <SidebarMenuItem key={item.href}>
-                    <SidebarMenuButton isActive={active} tooltip={item.title} render={<Link href={item.href} aria-current={active ? 'page' : undefined} />}>
-                      <item.icon /> <span>{item.title}</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+      <SidebarContent render={<nav aria-label="Hoofdmenu" />} className="gap-3 py-2 md:px-3 group-data-[collapsible=icon]:px-2">
+        {NAV_GROUPS.map((group) => (
+          <SidebarMenu key={group[0]!.href} className="max-md:border-b max-md:pb-2 max-md:last:border-b-0">
+            {group.map((item) => <NavLink key={item.href} item={item} count={item.count ? counts[item.count] : 0} />)}
+          </SidebarMenu>
+        ))}
       </SidebarContent>
-      <SidebarFooter>
+      <SidebarFooter className="border-rule py-3 max-md:border-t max-md:px-0 md:px-3 group-data-[collapsible=icon]:px-2">
         <SidebarMenu>
+          <NavLink item={SETTINGS_ITEM} />
           <SidebarMenuItem>
-            <SidebarMenuButton tooltip="Administratie wisselen" render={<Link href="/administratie-kiezen" />}>
-              <ArrowLeftRightIcon /> <span>Administratie wisselen</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton tooltip={`Uitloggen (${userName})`} onClick={signOut}>
-              <LogOutIcon /> <span>Uitloggen</span>
-            </SidebarMenuButton>
+            <AccountMenu administrationName={administrationName} userName={userName} />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>
+  );
+}
+
+/** The bar above the page on a phone, where the menu is a full screen of its own. */
+export function MobileHeader() {
+  const pathname = usePathname();
+  const { setOpenMobile } = useSidebar();
+  const item = [...NAV_GROUPS.flat(), SETTINGS_ITEM].find((i) => isActive(i, pathname));
+  return (
+    <header className="sticky top-0 z-10 flex items-center border-b-2 border-rule bg-background py-1.5 pr-2 pl-4 md:hidden">
+      <Link href="/" className="flex h-11 flex-1 items-center gap-2 text-[1.0625rem] font-bold">
+        <HeronMark className="size-7" />
+        {!item || item.href === '/' ? 'Frugalbird' : item.title}
+      </Link>
+      <Button variant="ghost" size="icon-lg" aria-label="Menu openen" onClick={() => setOpenMobile(true)}><MenuIcon className="size-5.5" /></Button>
+    </header>
   );
 }

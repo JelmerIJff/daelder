@@ -1,9 +1,9 @@
 import Link from 'next/link';
+import { ChevronRightIcon } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { formatEuro } from '@/core/money';
 import { formatDateNl, isIsoDate } from '@/core/sales-invoice';
 import { todayInNetherlands } from '@/services/reports';
 
@@ -43,12 +43,7 @@ export function SourceLink({ sourceType, sourceId, children }: { sourceType: str
   );
 }
 
-/** Amount cell, right aligned. Zero is shown as a dash when `dashZero`. */
-export function Money({ cents, dashZero = false, className }: { cents: number; dashZero?: boolean; className?: string }) {
-  if (dashZero && cents === 0) return <span className="text-muted-foreground">-</span>;
-  return <span className={`tabular-nums ${cents < 0 ? 'text-red-700 dark:text-red-400' : ''} ${className ?? ''}`}>{formatEuro(cents)}</span>;
-}
-
+export { Money } from '@/components/money';
 export { formatDateNl };
 
 type Params = Record<string, string | string[] | undefined>;
@@ -81,39 +76,78 @@ export function yearChoices(selected: number): number[] {
   return [...years].sort((a, b) => b - a);
 }
 
+/** Title with the period in it; the filters sit on the same line, at the right. */
+export function ReportHeader({ title, description, children }: { title: string; description?: string; children?: React.ReactNode }) {
+  return (
+    <div className="mb-6 flex flex-col gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {children}
+      </div>
+      {description && <p className="text-sm text-muted-foreground">{description}</p>}
+    </div>
+  );
+}
+
+export function FilterField({ label, htmlFor, children }: { label: string; htmlFor: string; children: React.ReactNode }) {
+  return (
+    <div className="flex max-w-full min-w-0 items-center gap-2">
+      <Label htmlFor={htmlFor}>{label}</Label>
+      {children}
+    </div>
+  );
+}
+
 export function YearSelect({ year, name = 'jaar', id = 'jaar' }: { year: number; name?: string; id?: string }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>Jaar</Label>
-      <NativeSelect id={id} name={name} defaultValue={String(year)} className="w-28">
+    <FilterField label="Jaar" htmlFor={id}>
+      <NativeSelect id={id} name={name} defaultValue={String(year)} className="w-24">
         {yearChoices(year).map((y) => (
           <option key={y} value={y}>
             {y}
           </option>
         ))}
       </NativeSelect>
-    </div>
+    </FilterField>
   );
 }
 
 export function DateInput({ label, name, value, id }: { label: string; name: string; value: string; id?: string }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id ?? name}>{label}</Label>
+    <FilterField label={label} htmlFor={id ?? name}>
       <Input id={id ?? name} name={name} type="date" defaultValue={value} className="w-40" />
-    </div>
+    </FilterField>
   );
 }
 
 /** A GET form: filters live in the URL, so every view can be bookmarked and needs no client code. */
 export function FilterForm({ children, testId }: { children: React.ReactNode; testId?: string }) {
   return (
-    <form method="get" className="mb-6 flex flex-wrap items-end gap-3" data-testid={testId}>
+    <form method="get" className="flex max-w-full flex-wrap items-center gap-x-4 gap-y-2" data-testid={testId}>
       {children}
       <Button type="submit" variant="outline">
         Tonen
       </Button>
     </form>
+  );
+}
+
+/** Rows with hairlines that lead to another page. */
+export function LinkList({ items, testId }: { items: readonly { href: string; title: string; text: string }[]; testId?: string }) {
+  return (
+    <ul className="border-t border-rule" data-testid={testId}>
+      {items.map((i) => (
+        <li key={i.href} className="border-b">
+          <Link href={i.href} className="flex min-h-14 items-center justify-between gap-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50">
+            <span className="flex flex-col">
+              <span className="condensed text-lg font-semibold">{i.title}</span>
+              <span className="text-sm text-muted-foreground">{i.text}</span>
+            </span>
+            <ChevronRightIcon aria-hidden className="size-4 shrink-0" />
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -14,18 +14,18 @@ export function ArchivedAccounts({ accounts }: { accounts: BankAccount[] }) {
   const [pending, run] = useTransition();
   if (accounts.length === 0) return null;
   return (
-    <section className="flex flex-col gap-2" aria-labelledby="archived-heading" data-testid="archived-accounts">
-      <h2 id="archived-heading" className="text-sm font-medium text-muted-foreground">Gearchiveerde rekeningen</h2>
-      <ul className="flex flex-col gap-1 text-sm">
+    <section className="flex flex-col gap-2 border-t border-rule pt-3" aria-labelledby="archived-heading" data-testid="archived-accounts">
+      <h3 id="archived-heading" className="text-sm font-bold [font-stretch:normal]">Gearchiveerde rekeningen</h3>
+      <ul className="flex flex-col divide-y text-sm">
         {accounts.map((a) => (
-          <li key={a.id} className="flex flex-wrap items-center gap-2" data-testid="archived-account">
+          <li key={a.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1" data-testid="archived-account">
             <span>{a.name}</span>
-            <span className="font-mono text-muted-foreground">{a.iban}</span>
+            <span className="text-muted-foreground tabular-nums">{a.iban}</span>
             <span className="text-muted-foreground">{a.transactionCount} transacties, {a.unprocessedCount} onverwerkt</span>
             <Button
               type="button"
-              size="sm"
-              variant="outline"
+              variant="link"
+              className="ml-auto px-0"
               disabled={pending}
               onClick={() => {
                 setError(null);

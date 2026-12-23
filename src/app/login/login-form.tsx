@@ -1,12 +1,11 @@
 'use client';
 
-import { KeyRoundIcon } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { authClient, isOAuthFlow } from '@/lib/auth-client';
+import { AuthColumn } from './auth-column';
 
 export function LoginForm() {
   const router = useRouter();
@@ -35,22 +34,18 @@ export function LoginForm() {
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Inloggen</CardTitle>
-        <CardDescription>Log in met je passkey. Een wachtwoord is niet nodig.</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {error && (
-          <Alert variant="destructive" role="alert">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-        <Button size="lg" onClick={signIn} disabled={pending} autoFocus>
-          <KeyRoundIcon /> {pending ? 'Bezig met inloggen...' : 'Inloggen met passkey'}
-        </Button>
-        <p className="text-sm text-muted-foreground">Nog geen passkey? Vraag een registratielink aan de beheerder.</p>
-      </CardContent>
-    </Card>
+    <AuthColumn>
+      <h1 className="mb-3 text-[clamp(3.25rem,7vw,5.5rem)] leading-none tracking-[-0.025em]">Inloggen</h1>
+      <p className="mb-7">Log in met je passkey. Een wachtwoord is niet nodig.</p>
+      {error && (
+        <Alert variant="destructive" role="alert" className="mb-4">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      <Button size="lg" className="h-14 px-7 text-lg" onClick={signIn} disabled={pending} autoFocus>
+        {pending ? 'Bezig met inloggen...' : 'Inloggen met passkey'}
+      </Button>
+      <p className="mt-7 max-w-80 text-base leading-6 text-muted-foreground">Nog geen passkey? Vraag een registratielink aan de beheerder.</p>
+    </AuthColumn>
   );
 }

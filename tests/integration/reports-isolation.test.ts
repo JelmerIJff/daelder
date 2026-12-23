@@ -16,6 +16,7 @@ import {
   getProfitAndLoss,
   getTrialBalance,
   getVatReport,
+  getWorkCounts,
   getYearOverview,
   listOpenItems,
   searchJournalEntries,
@@ -124,6 +125,9 @@ describe('report services: A sees nothing of B', () => {
     expect(d.purchases).toEqual({ draftCount: 0, unpaidCount: 0, unpaidCents: 0 });
     expect(d.bank.unprocessedCount).toBe(0);
     expect(d.vat.totalCents).toBe(2100);
+    // The menu counts are the same numbers; B has unprocessed transactions, A has none.
+    expect(await getWorkCounts(A.ctx)).toEqual({ unprocessedCount: 0, unprocessedOnArchivedAccounts: 0, purchaseDraftCount: 0 });
+    expect((await getWorkCounts(B.ctx)).unprocessedCount).toBeGreaterThan(0);
     expect((await getPeriodStatus(A.ctx, { year: 2026 })).quarters[0]!.vatLocked).toBe(false);
     expect((await getPeriodStatus(B.ctx, { year: 2026 })).quarters[0]!.vatLocked).toBe(true);
   });
@@ -140,6 +144,7 @@ describe('report services: A sees nothing of B', () => {
       ['getLedgerAccountStatement', async () => getLedgerAccountStatement(ctx, { ledgerAccountId: await accountId(B.administrationId, '1000'), year: 2026 })],
       ['searchJournalEntries', () => searchJournalEntries(ctx)],
       ['getDashboard', () => getDashboard(ctx)],
+      ['getWorkCounts', () => getWorkCounts(ctx)],
       ['getPeriodStatus', () => getPeriodStatus(ctx, { year: 2026 })],
       ['getYearOverview', () => getYearOverview(ctx, { year: 2026 })],
       ['requestExport', () => requestExport(ctx, { kind: 'tables_csv' })],

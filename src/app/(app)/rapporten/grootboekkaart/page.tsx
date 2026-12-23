@@ -1,13 +1,10 @@
 import type { Metadata } from 'next';
-import { PageHeader } from '@/components/form-bits';
-import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { requireSessionCtx } from '@/lib/session';
 import { listLedgerAccounts } from '@/services/ledger-accounts';
 import { getLedgerAccountStatement } from '@/services/reports';
-import { FilterForm, Money, NextPageLink, SourceLink, YearSelect, formatDateNl, param, parseYear, qs } from '../shared';
-import { ReportsNav } from '../reports-nav';
+import { FilterField, FilterForm, Money, NextPageLink, ReportHeader, SourceLink, YearSelect, formatDateNl, param, parseYear, qs } from '../shared';
 
 export const metadata: Metadata = { title: 'Grootboekkaart' };
 
@@ -22,79 +19,94 @@ export default async function LedgerCardPage({ searchParams }: { searchParams: P
   const accountId = rekening && UUID.test(rekening) ? rekening : undefined;
   const cursor = param(sp, 'cursor');
   const st = accountId ? await getLedgerAccountStatement(ctx, { ledgerAccountId: accountId, year, ...(cursor && /^\d+$/.test(cursor) ? { cursor } : {}) }) : null;
+  const wide = '@max-xl/main:hidden';
+  const wider = '@max-3xl/main:hidden';
   return (
-    <div>
-      <ReportsNav />
-      <PageHeader title="Grootboekkaart" description="Alle boekingen op een rekening met het lopende saldo (debet positief)." />
-      <FilterForm testId="ledger-filter">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="rekening">Rekening</Label>
-          <NativeSelect id="rekening" name="rekening" defaultValue={accountId ?? ''} className="w-72">
-            <option value="">Kies een rekening</option>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.code} - {a.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </div>
-        <YearSelect year={year} />
-      </FilterForm>
-      {!st && <p className="text-sm text-muted-foreground">Kies een rekening om de kaart te zien.</p>}
+    <div className="max-w-6xl">
+      <ReportHeader title={`Grootboekkaart, ${year}`} description="Alle boekingen op een rekening met het lopende saldo (debet positief). Bedragen in EUR.">
+        <FilterForm testId="ledger-filter">
+          <FilterField label="Rekening" htmlFor="rekening">
+            <NativeSelect id="rekening" name="rekening" defaultValue={accountId ?? ''} className="w-64">
+              <option value="">Kies een rekening</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.code} - {a.name}
+                </option>
+              ))}
+            </NativeSelect>
+          </FilterField>
+          <YearSelect year={year} />
+        </FilterForm>
+      </ReportHeader>
+      {!st && <p className="border-t border-rule pt-4 text-sm text-muted-foreground">Kies een rekening om de kaart te zien.</p>}
       {st && (
         <>
-          <h2 className="mb-3 text-lg font-medium">
+          <h2 className="mb-3 text-lg">
             {st.account.code} {st.account.name}
           </h2>
           <Table data-testid="ledger-card">
             <TableHeader>
               <TableRow>
-                <TableHead>Datum</TableHead>
-                <TableHead>Post</TableHead>
-                <TableHead>Bron</TableHead>
+                <TableHead className={wide}>Datum</TableHead>
+                <TableHead className={wider}>Post</TableHead>
+                <TableHead className={wider}>Bron</TableHead>
                 <TableHead>Omschrijving</TableHead>
-                <TableHead className="text-right">Debet</TableHead>
-                <TableHead className="text-right">Credit</TableHead>
+                <TableHead className={`text-right ${wide}`}>Debet</TableHead>
+                <TableHead className={`text-right ${wide}`}>Credit</TableHead>
                 <TableHead className="text-right">Saldo</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow className="bg-muted/40">
-                <TableCell colSpan={6} className="font-medium">
-                  Beginsaldo {formatDateNl(st.period.from)}
-                </TableCell>
+              <TableRow className="font-semibold">
+                <TableCell className={wide} />
+                <TableCell className={wider} />
+                <TableCell className={wider} />
+                <TableCell className="whitespace-normal">Beginsaldo {formatDateNl(st.period.from)}</TableCell>
+                <TableCell className={`text-right ${wide}`} />
+                <TableCell className={`text-right ${wide}`} />
                 <TableCell className="text-right" data-testid="ledger-opening">
-                  <Money cents={st.openingBalanceCents} />
+                  <Money cents={st.openingBalanceCents} bare />
                 </TableCell>
               </TableRow>
               {st.items.map((l) => (
                 <TableRow key={`${l.entryId}-${l.lineNo}`}>
-                  <TableCell>{formatDateNl(l.date)}</TableCell>
-                  <TableCell className="tabular-nums">{l.entryNo}</TableCell>
-                  <TableCell>
+                  <TableCell className={wide}>{formatDateNl(l.date)}</TableCell>
+                  <TableCell className={`tabular-nums ${wider}`}>{l.entryNo}</TableCell>
+                  <TableCell className={wider}>
                     <SourceLink sourceType={l.sourceType} sourceId={l.sourceId} />
                   </TableCell>
-                  <TableCell>{l.description ?? l.entryDescription}</TableCell>
-                  <TableCell className="text-right">{l.amountCents > 0 ? <Money cents={l.amountCents} /> : ''}</TableCell>
-                  <TableCell className="text-right">{l.amountCents < 0 ? <Money cents={-l.amountCents} /> : ''}</TableCell>
+                  <TableCell className="whitespace-normal">
+                    {l.description ?? l.entryDescription}
+                    {/* On a narrow screen date, source and amount move under the description. */}
+                    <span className="block text-xs text-muted-foreground @xl/main:hidden">
+                      {formatDateNl(l.date)}, <SourceLink sourceType={l.sourceType} sourceId={l.sourceId} />, {l.amountCents > 0 ? 'debet' : 'credit'} <Money cents={Math.abs(l.amountCents)} bare />
+                    </span>
+                  </TableCell>
+                  <TableCell className={`text-right ${wide}`}>{l.amountCents > 0 ? <Money cents={l.amountCents} bare /> : ''}</TableCell>
+                  <TableCell className={`text-right ${wide}`}>{l.amountCents < 0 ? <Money cents={-l.amountCents} bare /> : ''}</TableCell>
                   <TableCell className="text-right">
-                    <Money cents={l.balanceCents} />
+                    <Money cents={l.balanceCents} bare />
                   </TableCell>
                 </TableRow>
               ))}
-              <TableRow className="bg-muted/40 font-medium">
-                <TableCell colSpan={4}>Totaal en eindsaldo</TableCell>
-                <TableCell className="text-right">
-                  <Money cents={st.debitCents} />
+            </TableBody>
+            <TableFooter>
+              <TableRow>
+                <TableCell className={wide} />
+                <TableCell className={wider} />
+                <TableCell className={wider} />
+                <TableCell className="whitespace-normal">Totaal en eindsaldo</TableCell>
+                <TableCell className={`text-right ${wide}`}>
+                  <Money cents={st.debitCents} bare />
                 </TableCell>
-                <TableCell className="text-right">
-                  <Money cents={st.creditCents} />
+                <TableCell className={`text-right ${wide}`}>
+                  <Money cents={st.creditCents} bare />
                 </TableCell>
                 <TableCell className="text-right" data-testid="ledger-closing">
-                  <Money cents={st.closingBalanceCents} />
+                  <Money cents={st.closingBalanceCents} bare />
                 </TableCell>
               </TableRow>
-            </TableBody>
+            </TableFooter>
           </Table>
           {st.nextCursor && <NextPageLink href={`/rapporten/grootboekkaart${qs({ rekening: accountId, jaar: year, cursor: st.nextCursor })}`} />}
         </>

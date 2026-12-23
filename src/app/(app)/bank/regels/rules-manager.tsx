@@ -5,7 +5,6 @@ import { useState, useTransition } from 'react';
 import { Field, FormError } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -53,6 +52,10 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes }: Props) {
     return a ? `${a.code} ${a.name}` : '';
   };
 
+  const condition = (r: BookingRule) => `${DIRECTION_LABELS[r.direction]}: ${FIELD_LABELS[r.matchField].toLowerCase()} ${OPERATOR_LABELS[r.matchOperator]} "${r.matchValue}"`;
+  const outcome = (r: BookingRule) =>
+    `${r.action === 'private' ? 'Privé' : accountName(r.ledgerAccountId) || 'Boeken'}${r.vatCodeId ? ` (${vatCodes.find((v) => v.id === r.vatCodeId)?.code ?? 'btw'})` : ''}`;
+
   function startEdit(r: BookingRule) {
     setEditing(r.id);
     setError(null);
@@ -78,43 +81,43 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes }: Props) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-8">
       <Table data-testid="rule-list">
         <TableHeader>
           <TableRow>
-            <TableHead>Volgorde</TableHead>
+            <TableHead className="max-md:hidden">Volgorde</TableHead>
             <TableHead>Naam</TableHead>
-            <TableHead>Voorwaarde</TableHead>
-            <TableHead>Actie</TableHead>
+            <TableHead className="max-md:hidden">Voorwaarde</TableHead>
+            <TableHead className="max-md:hidden">Actie</TableHead>
             <TableHead>Status</TableHead>
-            <TableHead className="text-right">Beheer</TableHead>
+            <TableHead><span className="flex justify-end">Beheer</span></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {rules.length === 0 && <TableRow><TableCell colSpan={6} className="text-muted-foreground">Nog geen boekingsregels.</TableCell></TableRow>}
           {rules.map((r) => (
             <TableRow key={r.id} data-testid="rule-row">
-              <TableCell className="tabular-nums">{r.priority}</TableCell>
-              <TableCell className="font-medium">{r.name}</TableCell>
-              <TableCell>
-                {DIRECTION_LABELS[r.direction]}: {FIELD_LABELS[r.matchField].toLowerCase()} {OPERATOR_LABELS[r.matchOperator]} &quot;{r.matchValue}&quot;
+              <TableCell className="tabular-nums max-md:hidden">{r.priority}</TableCell>
+              <TableCell className="font-semibold whitespace-normal">
+                {r.name}
+                <span className="block text-xs font-normal text-muted-foreground md:hidden">{condition(r)}. {outcome(r)}</span>
               </TableCell>
-              <TableCell>
-                {r.action === 'private' ? 'Privé' : accountName(r.ledgerAccountId) || 'Boeken'}
-                {r.vatCodeId ? ` (${vatCodes.find((v) => v.id === r.vatCodeId)?.code ?? 'btw'})` : ''}
+              <TableCell className="whitespace-normal max-md:hidden">
+                {condition(r)}
               </TableCell>
-              <TableCell>{r.isActive ? <Badge>Aan</Badge> : <Badge variant="secondary">Uit</Badge>}</TableCell>
+              <TableCell className="whitespace-normal max-md:hidden">{outcome(r)}</TableCell>
+              <TableCell>{r.isActive ? <Badge variant="outline">Aan</Badge> : <Badge variant="secondary">Uit</Badge>}</TableCell>
               <TableCell>
-                <div className="flex flex-wrap justify-end gap-1">
-                  <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => startEdit(r)}>Wijzigen</Button>
-                  <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => act(() => setRuleActive(r.id, !r.isActive))}>{r.isActive ? 'Uitzetten' : 'Aanzetten'}</Button>
+                <div className="flex justify-end gap-x-4 max-md:flex-col max-md:items-end">
+                  <Button type="button" variant="link" className="px-0" disabled={pending} onClick={() => startEdit(r)}>Wijzigen</Button>
+                  <Button type="button" variant="link" className="px-0" disabled={pending} onClick={() => act(() => setRuleActive(r.id, !r.isActive))}>{r.isActive ? 'Uitzetten' : 'Aanzetten'}</Button>
                   {deleting === r.id ? (
                     <>
-                      <Button type="button" size="sm" variant="destructive" disabled={pending} onClick={() => act(() => removeRule(r.id), () => setDeleting(null))}>Ja, verwijderen</Button>
-                      <Button type="button" size="sm" variant="ghost" onClick={() => setDeleting(null)}>Annuleren</Button>
+                      <Button type="button" variant="destructive" disabled={pending} onClick={() => act(() => removeRule(r.id), () => setDeleting(null))}>Ja, verwijderen</Button>
+                      <Button type="button" variant="link" className="px-0" onClick={() => setDeleting(null)}>Annuleren</Button>
                     </>
                   ) : (
-                    <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => setDeleting(r.id)}>Verwijderen</Button>
+                    <Button type="button" variant="link" className="px-0 text-destructive" disabled={pending} onClick={() => setDeleting(r.id)}>Verwijderen</Button>
                   )}
                 </div>
               </TableCell>
@@ -123,71 +126,67 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes }: Props) {
         </TableBody>
       </Table>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{editing ? 'Regel wijzigen' : 'Nieuwe regel'}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form
-            className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
-            data-testid="rule-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              act(() => saveRule(editing, values), reset);
-            }}
-          >
-            <Field label="Naam" htmlFor="rule-name"><Input id="rule-name" value={values.name} onChange={(e) => set('name', e.target.value)} required /></Field>
-            <Field label="Volgnummer" htmlFor="rule-priority" hint="Laagste eerst.">
-              <Input id="rule-priority" type="number" min={0} max={10000} value={values.priority} onChange={(e) => set('priority', Number(e.target.value))} required />
-            </Field>
-            <Field label="Richting" htmlFor="rule-direction">
-              <NativeSelect id="rule-direction" value={values.direction} onChange={(e) => set('direction', e.target.value as RuleValues['direction'])}>
-                {(Object.keys(DIRECTION_LABELS) as BookingRule['direction'][]).map((d) => <option key={d} value={d}>{DIRECTION_LABELS[d]}</option>)}
-              </NativeSelect>
-            </Field>
-            <Field label="Veld" htmlFor="rule-field">
-              <NativeSelect id="rule-field" value={values.matchField} onChange={(e) => set('matchField', e.target.value as RuleValues['matchField'])}>
-                {(Object.keys(FIELD_LABELS) as BookingRule['matchField'][]).map((f) => <option key={f} value={f}>{FIELD_LABELS[f]}</option>)}
-              </NativeSelect>
-            </Field>
-            <Field label="Voorwaarde" htmlFor="rule-operator">
-              <NativeSelect id="rule-operator" value={values.matchOperator} onChange={(e) => set('matchOperator', e.target.value as RuleValues['matchOperator'])}>
-                {(Object.keys(OPERATOR_LABELS) as BookingRule['matchOperator'][]).map((o) => <option key={o} value={o}>{OPERATOR_LABELS[o]}</option>)}
-              </NativeSelect>
-            </Field>
-            <Field label="Waarde" htmlFor="rule-value"><Input id="rule-value" value={values.matchValue} onChange={(e) => set('matchValue', e.target.value)} required /></Field>
-            <Field label="Actie" htmlFor="rule-action">
-              <NativeSelect id="rule-action" value={values.action} onChange={(e) => set('action', e.target.value as RuleValues['action'])}>
-                {(Object.keys(ACTION_LABELS) as BookingRule['action'][]).map((a) => <option key={a} value={a}>{ACTION_LABELS[a]}</option>)}
-              </NativeSelect>
-            </Field>
-            {values.action === 'book' && (
-              <>
-                <Field label="Grootboekrekening" htmlFor="rule-account">
-                  <NativeSelect id="rule-account" value={values.ledgerAccountId ?? ''} onChange={(e) => set('ledgerAccountId', e.target.value || null)} required>
-                    <option value="">Kies een rekening</option>
-                    {ledgerAccounts.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
-                  </NativeSelect>
-                </Field>
-                <Field label="Btw-code" htmlFor="rule-vat">
-                  <NativeSelect id="rule-vat" value={values.vatCodeId ?? ''} onChange={(e) => set('vatCodeId', e.target.value || null)}>
-                    <option value="">Geen btw</option>
-                    {vatCodes.map((v) => <option key={v.id} value={v.id}>{v.code} - {v.name}</option>)}
-                  </NativeSelect>
-                </Field>
-              </>
-            )}
-            <label className="flex items-center gap-2 self-end text-sm">
-              <input type="checkbox" checked={values.isActive} onChange={(e) => set('isActive', e.target.checked)} /> Regel is actief
-            </label>
-            <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-3">
-              <Button type="submit" disabled={pending}>{editing ? 'Regel opslaan' : 'Regel toevoegen'}</Button>
-              {editing && <Button type="button" variant="ghost" onClick={reset}>Annuleren</Button>}
-            </div>
-          </form>
-          <div className="mt-3"><FormError error={error} /></div>
-        </CardContent>
-      </Card>
+      <section className="flex flex-col gap-4 border-t border-rule pt-4" aria-labelledby="rule-form-heading">
+          <h2 id="rule-form-heading" className="text-lg">{editing ? 'Regel wijzigen' : 'Nieuwe regel'}</h2>
+        <form
+          className="grid gap-4 @xl/main:grid-cols-2 @3xl/main:grid-cols-3"
+          data-testid="rule-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            act(() => saveRule(editing, values), reset);
+          }}
+        >
+          <Field label="Naam" htmlFor="rule-name"><Input id="rule-name" value={values.name} onChange={(e) => set('name', e.target.value)} required /></Field>
+          <Field label="Volgnummer" htmlFor="rule-priority" hint="Laagste eerst.">
+            <Input id="rule-priority" type="number" min={0} max={10000} value={values.priority} onChange={(e) => set('priority', Number(e.target.value))} required />
+          </Field>
+          <Field label="Richting" htmlFor="rule-direction">
+            <NativeSelect id="rule-direction" value={values.direction} onChange={(e) => set('direction', e.target.value as RuleValues['direction'])}>
+              {(Object.keys(DIRECTION_LABELS) as BookingRule['direction'][]).map((d) => <option key={d} value={d}>{DIRECTION_LABELS[d]}</option>)}
+            </NativeSelect>
+          </Field>
+          <Field label="Veld" htmlFor="rule-field">
+            <NativeSelect id="rule-field" value={values.matchField} onChange={(e) => set('matchField', e.target.value as RuleValues['matchField'])}>
+              {(Object.keys(FIELD_LABELS) as BookingRule['matchField'][]).map((f) => <option key={f} value={f}>{FIELD_LABELS[f]}</option>)}
+            </NativeSelect>
+          </Field>
+          <Field label="Voorwaarde" htmlFor="rule-operator">
+            <NativeSelect id="rule-operator" value={values.matchOperator} onChange={(e) => set('matchOperator', e.target.value as RuleValues['matchOperator'])}>
+              {(Object.keys(OPERATOR_LABELS) as BookingRule['matchOperator'][]).map((o) => <option key={o} value={o}>{OPERATOR_LABELS[o]}</option>)}
+            </NativeSelect>
+          </Field>
+          <Field label="Waarde" htmlFor="rule-value"><Input id="rule-value" value={values.matchValue} onChange={(e) => set('matchValue', e.target.value)} required /></Field>
+          <Field label="Actie" htmlFor="rule-action">
+            <NativeSelect id="rule-action" value={values.action} onChange={(e) => set('action', e.target.value as RuleValues['action'])}>
+              {(Object.keys(ACTION_LABELS) as BookingRule['action'][]).map((a) => <option key={a} value={a}>{ACTION_LABELS[a]}</option>)}
+            </NativeSelect>
+          </Field>
+          {values.action === 'book' && (
+            <>
+              <Field label="Grootboekrekening" htmlFor="rule-account">
+                <NativeSelect id="rule-account" value={values.ledgerAccountId ?? ''} onChange={(e) => set('ledgerAccountId', e.target.value || null)} required>
+                  <option value="">Kies een rekening</option>
+                  {ledgerAccounts.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
+                </NativeSelect>
+              </Field>
+              <Field label="Btw-code" htmlFor="rule-vat">
+                <NativeSelect id="rule-vat" value={values.vatCodeId ?? ''} onChange={(e) => set('vatCodeId', e.target.value || null)}>
+                  <option value="">Geen btw</option>
+                  {vatCodes.map((v) => <option key={v.id} value={v.id}>{v.code} - {v.name}</option>)}
+                </NativeSelect>
+              </Field>
+            </>
+          )}
+          <label className="flex min-h-10 items-center gap-2 self-end text-sm">
+            <input type="checkbox" className="size-4 accent-primary" checked={values.isActive} onChange={(e) => set('isActive', e.target.checked)} /> Regel is actief
+          </label>
+          <div className="flex flex-wrap items-center gap-2 @xl/main:col-span-2 @3xl/main:col-span-3">
+            <Button type="submit" disabled={pending}>{editing ? 'Regel opslaan' : 'Regel toevoegen'}</Button>
+            {editing && <Button type="button" variant="link" className="px-0" onClick={reset}>Annuleren</Button>}
+          </div>
+        </form>
+        <FormError error={error} />
+      </section>
     </div>
   );
 }

@@ -3,9 +3,9 @@
 import { useState, useTransition } from 'react';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { saveNumbering } from './actions';
+import { SettingsSection } from './section';
 
 interface Numbering {
   format: string;
@@ -36,15 +36,15 @@ export function NumberingForm({ numbering }: { numbering: Numbering }) {
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Factuurnummers</CardTitle>
-        <CardDescription>
+    <SettingsSection
+      title="Factuurnummers"
+      description={
+        <>
           Gebruik {'{jjjj}'} voor het jaar en {'{nnnn}'} voor de teller, bijvoorbeeld {'{jjjj}-{nnnn}'}.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+        </>
+      }
+    >
+        <form onSubmit={submit} className="grid gap-4 @lg:grid-cols-2">
           <Field label="Nummerformaat" htmlFor="invoiceNumberFormat"><Input id="invoiceNumberFormat" value={format} onChange={(e) => setFormat(e.target.value)} /></Field>
           <Field
             label="Eerstvolgend nummer"
@@ -53,16 +53,15 @@ export function NumberingForm({ numbering }: { numbering: Numbering }) {
           >
             <Input id="nextValue" value={nextValue} onChange={(e) => setNextValue(e.target.value)} inputMode="numeric" disabled={!numbering.editable} />
           </Field>
-          <p className="text-sm sm:col-span-2">
-            Voorbeeld van het volgende factuurnummer: <span className="font-mono" data-testid="next-invoice-number">{nextNumber}</span>
+          <p className="text-sm @lg:col-span-2">
+            Voorbeeld van het volgende factuurnummer: <span className="font-semibold tabular-nums" data-testid="next-invoice-number">{nextNumber}</span>
           </p>
-          <div className="flex flex-col gap-3 sm:col-span-2">
+          <div className="flex flex-col gap-3 @lg:col-span-2">
             <FormError error={error} />
             <FormSuccess message={saved} />
-            <div><Button type="submit" disabled={pending}>Nummering opslaan</Button></div>
+            <div><Button type="submit" variant="outline" disabled={pending}>Nummering opslaan</Button></div>
           </div>
         </form>
-      </CardContent>
-    </Card>
+    </SettingsSection>
   );
 }

@@ -1,13 +1,13 @@
 'use client';
 
-import { PlusIcon, Trash2Icon } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMemo, useState, useSyncExternalStore, useTransition } from 'react';
-import { Field, FormError, FormSuccess, PageHeader } from '@/components/form-bits';
+import { Field, FormError, FormSuccess } from '@/components/form-bits';
+import { CloseIcon, PlusIcon } from '@/components/icons';
+import { Money } from '@/components/money';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -23,10 +23,18 @@ import type { SalesInvoice } from '@/services/sales-invoices';
 import type { VatCode } from '@/services/vat-codes';
 import { type DraftValues, type LineValues, deleteDraft, saveAndFinalize, saveDraft } from '../actions';
 import { StatusBadge } from '../status-badge';
+import { TitleRow } from '../title-row';
+import { TotalRow, Totals } from '../totals';
 
 const noSubscription = () => () => {};
 
 const plainEuro = (cents: number) => formatEuro(cents).replace('EUR ', '');
+
+// Narrow screens stack each line with visible labels; from @4xl the same elements form a table.
+const cell = 'block p-0 whitespace-normal @4xl/main:table-cell @4xl/main:py-1.5 @4xl/main:pr-2';
+const hairline = 'border-x-transparent border-t-transparent px-1';
+const lineLabel = 'mb-1 @4xl/main:sr-only';
+const head = 'px-1';
 
 export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice: SalesInvoice; vatCodes: VatCode[]; accounts: LedgerAccount[]; products: Product[] }) {
   const router = useRouter();
@@ -140,17 +148,15 @@ export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice
   }
 
   const kind = invoice.kind;
-  const fmt = (cents: number) => formatEuro(signedAmount(kind, cents));
+  const amountOf = (cents: number) => <Money cents={signedAmount(kind, cents)} bare />;
 
   // autoComplete off: otherwise the browser puts the old field values back when an outdated screen is reloaded.
   return (
     <form autoComplete="off" onSubmit={(e) => e.preventDefault()} className="max-w-6xl">
       <fieldset disabled={!ready} className="flex min-w-0 flex-col gap-6">
-      <PageHeader
-        title={kind === 'credit_note' ? 'Creditfactuur (concept)' : 'Factuur (concept)'}
-        description={`Klant: ${invoice.contactName}`}
-        actions={<StatusBadge status="draft" paid={false} />}
-      />
+      <TitleRow title={`${kind === 'credit_note' ? 'Creditfactuur' : 'Factuur'} voor ${invoice.contactName}`}>
+        <StatusBadge status="draft" paid={false} />
+      </TitleRow>
       {kind === 'credit_note' && invoice.creditedInvoiceId && (
         <Alert>
           <AlertDescription data-testid="credited-invoice">
@@ -158,84 +164,89 @@ export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice
           </AlertDescription>
         </Alert>
       )}
-      <Card>
-        <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Factuurdatum" htmlFor="invoiceDate"><Input id="invoiceDate" type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></Field>
-          <Field label="Leverdatum" htmlFor="deliveryDate"><Input id="deliveryDate" type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} /></Field>
-          <Field label="Referentie" htmlFor="reference" className="sm:col-span-2"><Input id="reference" value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
-          <Field label="Notities" htmlFor="notes" className="sm:col-span-2 lg:col-span-4"><Textarea id="notes" value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
-        </CardContent>
-      </Card>
+      <div className="flex flex-wrap items-start gap-x-5 gap-y-4 border-t border-rule pt-5">
+        <Field label="Factuurdatum" htmlFor="invoiceDate" className="flex-[1_1_9rem]"><Input id="invoiceDate" type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></Field>
+        <Field label="Leverdatum" htmlFor="deliveryDate" className="flex-[1_1_9rem]"><Input id="deliveryDate" type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} /></Field>
+        <Field label="Referentie" htmlFor="reference" className="flex-[2_1_14rem]"><Input id="reference" value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
+        <Field label="Notities" htmlFor="notes" className="flex-[3_1_18rem]"><Textarea id="notes" className="min-h-10" rows={1} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
+      </div>
 
-      <Table data-testid="invoice-lines">
-        <TableHeader>
-          <TableRow>
-            <TableHead className="w-44">Product</TableHead>
-            <TableHead>Omschrijving</TableHead>
-            <TableHead className="w-24">Aantal</TableHead>
-            <TableHead className="w-28">Prijs (EUR)</TableHead>
-            <TableHead className="w-44">Btw-code</TableHead>
-            <TableHead className="w-48">Omzetrekening</TableHead>
-            <TableHead className="w-28 text-right">Bedrag</TableHead>
-            <TableHead className="w-10"><span className="sr-only">Verwijderen</span></TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {lines.length === 0 && <TableRow><TableCell colSpan={8} className="text-muted-foreground">Nog geen regels.</TableCell></TableRow>}
-          {lines.map((l, i) => {
-            const n = i + 1;
-            const amount = lineAmounts[i];
-            return (
-              <TableRow key={i} data-testid="invoice-line">
-                <TableCell>
-                  <Label htmlFor={`line-${i}-product`} className="sr-only">Product regel {n}</Label>
-                  <NativeSelect id={`line-${i}-product`} value={l.productId} onChange={(e) => pickProduct(i, e.target.value)}>
-                    <option value="">Geen product</option>
-                    {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </NativeSelect>
-                </TableCell>
-                <TableCell>
-                  <Label htmlFor={`line-${i}-description`} className="sr-only">Omschrijving regel {n}</Label>
-                  <Input id={`line-${i}-description`} value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} />
-                </TableCell>
-                <TableCell>
-                  <Label htmlFor={`line-${i}-quantity`} className="sr-only">Aantal regel {n}</Label>
-                  <Input id={`line-${i}-quantity`} value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} inputMode="decimal" />
-                </TableCell>
-                <TableCell>
-                  <Label htmlFor={`line-${i}-price`} className="sr-only">Prijs regel {n}</Label>
-                  <Input id={`line-${i}-price`} value={l.price} onChange={(e) => setLine(i, { price: e.target.value })} inputMode="decimal" placeholder="0,00" />
-                </TableCell>
-                <TableCell>
-                  <Label htmlFor={`line-${i}-vat`} className="sr-only">Btw-code regel {n}</Label>
-                  <NativeSelect id={`line-${i}-vat`} value={l.vatCodeId} onChange={(e) => setLine(i, { vatCodeId: e.target.value })}>
-                    {!salesCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>{codeById.get(l.vatCodeId)?.code ?? 'Kies een btw-code'}</option>}
-                    {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
-                  </NativeSelect>
-                </TableCell>
-                <TableCell>
-                  <Label htmlFor={`line-${i}-account`} className="sr-only">Omzetrekening regel {n}</Label>
-                  <NativeSelect id={`line-${i}-account`} value={l.revenueAccountId} onChange={(e) => setLine(i, { revenueAccountId: e.target.value })}>
-                    {!accounts.some((a) => a.id === l.revenueAccountId) && <option value={l.revenueAccountId}>Kies een rekening</option>}
-                    {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
-                  </NativeSelect>
-                </TableCell>
-                <TableCell className="text-right tabular-nums">{amount == null ? '' : fmt(amount)}</TableCell>
-                <TableCell>
-                  <Button type="button" variant="ghost" size="icon-sm" aria-label={`Regel ${n} verwijderen`} onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Trash2Icon /></Button>
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
-      <div><Button type="button" variant="outline" onClick={addLine}><PlusIcon /> Regel toevoegen</Button></div>
-
-      <dl className="ml-auto grid w-full max-w-xs grid-cols-2 gap-y-1 text-sm" data-testid="invoice-totals">
-        <dt>Subtotaal</dt><dd className="text-right tabular-nums" data-testid="total-subtotal">{totals ? fmt(totals.subtotalCents) : ''}</dd>
-        <dt>Btw</dt><dd className="text-right tabular-nums" data-testid="total-vat">{totals ? fmt(totals.vatCents) : ''}</dd>
-        <dt className="font-semibold">Totaal</dt><dd className="text-right font-semibold tabular-nums" data-testid="total-total">{totals ? fmt(totals.totalCents) : ''}</dd>
-      </dl>
+      <section className="flex flex-col gap-3">
+        <h2 className="text-lg font-semibold">Regels</h2>
+        <Table data-testid="invoice-lines" className="block @4xl/main:table @4xl/main:table-fixed">
+          <TableHeader className="hidden @4xl/main:table-header-group">
+            <TableRow>
+              <TableHead className={`${head} w-[14%]`}>Product</TableHead>
+              <TableHead className={`${head} w-[20%]`}>Omschrijving</TableHead>
+              <TableHead className={`${head} w-[7%] text-end`}>Aantal</TableHead>
+              <TableHead className={`${head} w-[11%] text-end`}>Prijs (EUR)</TableHead>
+              <TableHead className={`${head} w-[18%]`}>Btw-code</TableHead>
+              <TableHead className={`${head} w-[15%]`}>Omzetrekening</TableHead>
+              <TableHead className={`${head} w-[11%] text-end`}>Bedrag (EUR)</TableHead>
+              <TableHead className="w-[4%] px-0"><span className="sr-only">Verwijderen</span></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody className="block @4xl/main:table-row-group">
+            {lines.length === 0 && <TableRow className="block @4xl/main:table-row"><TableCell colSpan={8} className={`${cell} py-3 text-muted-foreground`}>Nog geen regels.</TableCell></TableRow>}
+            {lines.map((l, i) => {
+              const n = i + 1;
+              const amount = lineAmounts[i];
+              return (
+                <TableRow key={i} data-testid="invoice-line" className="grid grid-cols-6 items-end gap-x-3 gap-y-3 py-4 @4xl/main:table-row">
+                  <TableCell className={`${cell} col-span-6 @xl/main:col-span-2`}>
+                    <Label htmlFor={`line-${i}-product`} className={lineLabel}>Product<span className="sr-only"> regel {n}</span></Label>
+                    <NativeSelect id={`line-${i}-product`} className={hairline} value={l.productId} onChange={(e) => pickProduct(i, e.target.value)}>
+                      <option value="">Geen product</option>
+                      {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </NativeSelect>
+                  </TableCell>
+                  <TableCell className={`${cell} col-span-6 @xl/main:col-span-4`}>
+                    <Label htmlFor={`line-${i}-description`} className={lineLabel}>Omschrijving<span className="sr-only"> regel {n}</span></Label>
+                    <Input id={`line-${i}-description`} className={hairline} value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} />
+                  </TableCell>
+                  <TableCell className={`${cell} col-span-3 @xl/main:col-span-2`}>
+                    <Label htmlFor={`line-${i}-quantity`} className={lineLabel}>Aantal<span className="sr-only"> regel {n}</span></Label>
+                    <Input id={`line-${i}-quantity`} className={`${hairline} text-right`} value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} inputMode="decimal" />
+                  </TableCell>
+                  <TableCell className={`${cell} col-span-3 @xl/main:col-span-2`}>
+                    <Label htmlFor={`line-${i}-price`} className={lineLabel}>Prijs<span className="sr-only"> regel {n}</span></Label>
+                    <Input id={`line-${i}-price`} className={`${hairline} text-right`} value={l.price} onChange={(e) => setLine(i, { price: e.target.value })} inputMode="decimal" placeholder="0,00" />
+                  </TableCell>
+                  <TableCell className={`${cell} col-span-6 @xl/main:col-span-3`}>
+                    <Label htmlFor={`line-${i}-vat`} className={lineLabel}>Btw-code<span className="sr-only"> regel {n}</span></Label>
+                    <NativeSelect id={`line-${i}-vat`} className={hairline} value={l.vatCodeId} onChange={(e) => setLine(i, { vatCodeId: e.target.value })}>
+                      {!salesCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>{codeById.get(l.vatCodeId)?.code ?? 'Kies een btw-code'}</option>}
+                      {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+                    </NativeSelect>
+                  </TableCell>
+                  <TableCell className={`${cell} col-span-6 @xl/main:col-span-3`}>
+                    <Label htmlFor={`line-${i}-account`} className={lineLabel}>Omzetrekening<span className="sr-only"> regel {n}</span></Label>
+                    <NativeSelect id={`line-${i}-account`} className={hairline} value={l.revenueAccountId} onChange={(e) => setLine(i, { revenueAccountId: e.target.value })}>
+                      {!accounts.some((a) => a.id === l.revenueAccountId) && <option value={l.revenueAccountId}>Kies een rekening</option>}
+                      {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
+                    </NativeSelect>
+                  </TableCell>
+                  <TableCell className={`${cell} col-span-5 self-center font-semibold @4xl/main:pl-0 @4xl/main:text-end`}>
+                    <span aria-hidden className="mr-2 font-normal text-muted-foreground @4xl/main:hidden">Bedrag (EUR)</span>
+                    {amount == null ? '' : amountOf(amount)}
+                  </TableCell>
+                  <TableCell className={`${cell} col-span-1 justify-self-end @4xl/main:pr-0`}>
+                    <Button type="button" variant="ghost" size="icon" className="text-muted-foreground @4xl/main:w-full" aria-label={`Regel ${n} verwijderen`} onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><CloseIcon className="size-4" /></Button>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+        <div className="flex flex-wrap items-start justify-between gap-x-10 gap-y-4">
+          <Button type="button" variant="link" className="px-0 no-underline hover:underline" onClick={addLine}><PlusIcon /> Regel toevoegen</Button>
+          <Totals data-testid="invoice-totals">
+            <TotalRow label="Subtotaal" testId="total-subtotal">{totals ? amountOf(totals.subtotalCents) : ''}</TotalRow>
+            <TotalRow label="Btw" testId="total-vat">{totals ? amountOf(totals.vatCents) : ''}</TotalRow>
+            <TotalRow label="Totaal" total testId="total-total">{totals ? amountOf(totals.totalCents) : ''}</TotalRow>
+          </Totals>
+        </div>
+      </section>
 
       <FormError error={error} details={details} />
       {outdated && <div><Button type="button" variant="outline" onClick={() => window.location.reload()}>Nieuwste versie laden</Button></div>}
@@ -245,9 +256,9 @@ export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice
         <Alert data-testid="confirm-finalize">
           <AlertDescription className="flex flex-col gap-3">
             <p>Na definitief maken krijgt de factuur een nummer, wordt de journaalpost geboekt en kan de factuur niet meer worden gewijzigd. Wijzigingen worden eerst opgeslagen.</p>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
               <Button type="button" onClick={finalize} disabled={pending}>Ja, definitief maken</Button>
-              <Button type="button" variant="ghost" onClick={() => setConfirming(null)}>Annuleren</Button>
+              <Button type="button" variant="link" onClick={() => setConfirming(null)}>Annuleren</Button>
             </div>
           </AlertDescription>
         </Alert>
@@ -256,19 +267,19 @@ export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice
         <Alert data-testid="confirm-delete">
           <AlertDescription className="flex flex-col gap-3">
             <p>Dit concept wordt verwijderd en kan niet worden teruggehaald.</p>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
               <Button type="button" variant="destructive" onClick={remove} disabled={pending}>Ja, concept verwijderen</Button>
-              <Button type="button" variant="ghost" onClick={() => setConfirming(null)}>Annuleren</Button>
+              <Button type="button" variant="link" onClick={() => setConfirming(null)}>Annuleren</Button>
             </div>
           </AlertDescription>
         </Alert>
       )}
 
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" onClick={save} disabled={pending}>Opslaan</Button>
-        <Button variant="outline" nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf`} target="_blank" rel="noreferrer" />}>Voorbeeld-pdf</Button>
-        <Button type="button" onClick={() => setConfirming('finalize')} disabled={pending}>Definitief maken</Button>
-        <Button type="button" variant="destructive" onClick={() => setConfirming('delete')} disabled={pending}>Concept verwijderen</Button>
+      <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-rule pt-5">
+        <Button type="button" size="lg" onClick={() => setConfirming('finalize')} disabled={pending}>Definitief maken</Button>
+        <Button type="button" variant="link" className="px-0" onClick={save} disabled={pending}>Opslaan</Button>
+        <Button variant="link" className="px-0" nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf`} target="_blank" rel="noreferrer" />}>Voorbeeld-pdf</Button>
+        <Button type="button" variant="link" className="ml-auto px-0 text-destructive" onClick={() => setConfirming('delete')} disabled={pending}>Concept verwijderen</Button>
       </div>
       </fieldset>
     </form>

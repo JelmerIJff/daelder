@@ -4,8 +4,8 @@ import { CheckIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { authClient } from '@/lib/auth-client';
+import { AUTH_TITLE, AuthColumn } from '../login/auth-column';
 
 export function ConsentForm({
   clientName,
@@ -33,37 +33,33 @@ export function ConsentForm({
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{clientName} wil toegang</CardTitle>
-        <CardDescription>
-          {administrationName ? <>Tot de administratie <strong>{administrationName}</strong>.</> : 'Tot je administratie.'} Je kunt de toegang later intrekken.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {error && (
-          <Alert variant="destructive" role="alert">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-        <ul className="flex flex-col gap-2 text-sm">
-          {scopes.map((s) => (
-            <li key={s.scope} className="flex gap-2">
-              <CheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-              {s.text}
-            </li>
-          ))}
-          {scopes.length === 0 && <li className="text-muted-foreground">Alleen basisgegevens van je account.</li>}
-        </ul>
-      </CardContent>
-      <CardFooter className="gap-2">
-        <Button className="flex-1" onClick={() => answer(true)} disabled={pending !== null} autoFocus>
+    <AuthColumn>
+      <h1 className={AUTH_TITLE}>{clientName} wil toegang</h1>
+      <p className="mb-6">
+        {administrationName ? <>Tot de administratie <strong>{administrationName}</strong>.</> : 'Tot je administratie.'} Je kunt de toegang later intrekken.
+      </p>
+      {error && (
+        <Alert variant="destructive" role="alert" className="mb-4">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      <ul className="mb-7 w-full border-t border-rule text-base leading-6">
+        {scopes.map((s) => (
+          <li key={s.scope} className="flex gap-3 border-b py-3">
+            <CheckIcon className="mt-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            {s.text}
+          </li>
+        ))}
+        {scopes.length === 0 && <li className="border-b py-3 text-muted-foreground">Alleen basisgegevens van je account.</li>}
+      </ul>
+      <div className="flex flex-wrap gap-3">
+        <Button size="lg" onClick={() => answer(true)} disabled={pending !== null} autoFocus>
           {pending === 'accept' ? 'Bezig...' : 'Toestaan'}
         </Button>
-        <Button className="flex-1" variant="outline" onClick={() => answer(false)} disabled={pending !== null}>
+        <Button size="lg" variant="outline" onClick={() => answer(false)} disabled={pending !== null}>
           Weigeren
         </Button>
-      </CardFooter>
-    </Card>
+      </div>
+    </AuthColumn>
   );
 }

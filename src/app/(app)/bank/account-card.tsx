@@ -6,7 +6,6 @@ import { useState, useTransition } from 'react';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { formatDateNl } from '@/core/sales-invoice';
 import type { BankAccount } from '@/services/bank';
@@ -21,21 +20,21 @@ export function AccountCard({ account }: { account: BankAccount }) {
   const [pending, run] = useTransition();
   const id = account.id;
   return (
-    <Card data-testid="bank-account">
-      <CardHeader>
-        <CardTitle className="flex flex-wrap items-center gap-2">
+    <section className="flex flex-col gap-4 py-4 first:pt-1" data-testid="bank-account" aria-labelledby={`account-${id}`}>
+      <div className="flex flex-col gap-1">
+        <h3 id={`account-${id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-lg">
           <span>{account.name}</span>
-          <span className="font-mono text-sm font-normal text-muted-foreground" data-testid="bank-account-iban">{account.iban}</span>
-          <Badge variant={account.unprocessedCount > 0 ? 'default' : 'outline'} data-testid="unprocessed-count">{account.unprocessedCount} onverwerkt</Badge>
-        </CardTitle>
+          <span className="font-sans text-sm font-normal tracking-normal text-muted-foreground tabular-nums [font-stretch:normal]" data-testid="bank-account-iban">{account.iban}</span>
+          <Badge variant="outline" className={account.unprocessedCount > 0 ? 'border-mark bg-mark text-mark-foreground' : undefined} data-testid="unprocessed-count">{account.unprocessedCount} onverwerkt</Badge>
+        </h3>
         <p className="text-sm text-muted-foreground">
           {account.transactionCount} transacties, grootboekrekening {account.ledgerAccountCode}
           {account.lastBookingDate ? `, laatste boeking ${formatDateNl(account.lastBookingDate)}` : ''}
         </p>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
+      </div>
+      <div className="flex flex-col gap-3">
         <form
-          className="flex flex-wrap items-end gap-3"
+          className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
             setError(null);
@@ -49,34 +48,39 @@ export function AccountCard({ account }: { account: BankAccount }) {
             });
           }}
         >
-          <Field label="Naam" htmlFor={`name-${id}`}>
-            <Input id={`name-${id}`} value={name} onChange={(e) => setName(e.target.value)} required />
-          </Field>
-          <Field label="Importstartdatum" htmlFor={`start-${id}`} hint="Transacties van vóór deze datum worden overgeslagen.">
-            <Input id={`start-${id}`} type="date" value={start} onChange={(e) => setStart(e.target.value)} />
-          </Field>
-          <Button type="submit" variant="outline" disabled={pending}>Instellingen opslaan</Button>
-          {account.unprocessedCount > 0 && <Button type="button" nativeButton={false} render={<Link href="/bank/verwerken" />}>Verwerken</Button>}
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={pending}
-            onClick={() => {
-              if (!window.confirm(`Rekening ${account.iban} archiveren? Ze verdwijnt uit dit overzicht en importeert niets meer. Geboekte transacties blijven staan.`)) return;
-              setError(null);
-              run(async () => {
-                const r = await archiveBankAccount(id, true);
-                if (r.ok) router.refresh();
-                else setError(r.error);
-              });
-            }}
-          >
-            Archiveren
-          </Button>
+          <div className="grid items-start gap-3 @2xl/main:grid-cols-[minmax(0,16rem)_minmax(0,20rem)]">
+            <Field label="Naam" htmlFor={`name-${id}`}>
+              <Input id={`name-${id}`} value={name} onChange={(e) => setName(e.target.value)} required />
+            </Field>
+            <Field label="Importstartdatum" htmlFor={`start-${id}`} hint="Transacties van vóór deze datum worden overgeslagen.">
+              <Input id={`start-${id}`} type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+            </Field>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <Button type="submit" variant="outline" disabled={pending}>Instellingen opslaan</Button>
+            {account.unprocessedCount > 0 && <Button type="button" variant="link" className="h-10 px-0" nativeButton={false} render={<Link href="/bank/verwerken" />}>Verwerken</Button>}
+            <Button
+              type="button"
+              variant="link"
+              className="h-10 px-0"
+              disabled={pending}
+              onClick={() => {
+                if (!window.confirm(`Rekening ${account.iban} archiveren? Ze verdwijnt uit dit overzicht en importeert niets meer. Geboekte transacties blijven staan.`)) return;
+                setError(null);
+                run(async () => {
+                  const r = await archiveBankAccount(id, true);
+                  if (r.ok) router.refresh();
+                  else setError(r.error);
+                });
+              }}
+            >
+              Archiveren
+            </Button>
+          </div>
         </form>
         <FormError error={error} />
         <FormSuccess message={saved} />
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 }

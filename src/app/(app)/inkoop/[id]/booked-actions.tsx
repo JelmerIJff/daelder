@@ -18,11 +18,12 @@ export function BookedActions({ id, canPay, canReverse, defaultDate }: { id: str
   if (!canPay && !canReverse) return null;
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-x-6 gap-y-2">
         {canPay && (
           <Button
             type="button"
-            variant="outline"
+            variant="link"
+            className="px-0"
             disabled={pending}
             onClick={() => {
               setError(null);
@@ -36,7 +37,7 @@ export function BookedActions({ id, canPay, canReverse, defaultDate }: { id: str
             Privé betaald
           </Button>
         )}
-        {canReverse && !reversing && <Button type="button" variant="outline" disabled={pending} onClick={() => setReversing(true)}>Tegenboeken</Button>}
+        {canReverse && !reversing && <Button type="button" variant="link" className="px-0 text-destructive" disabled={pending} onClick={() => setReversing(true)}>Tegenboeken</Button>}
       </div>
       {reversing && (
         <div className="flex flex-wrap items-end gap-2" data-testid="reverse-form">
@@ -58,7 +59,7 @@ export function BookedActions({ id, canPay, canReverse, defaultDate }: { id: str
           >
             Tegenboeking bevestigen
           </Button>
-          <Button type="button" variant="ghost" onClick={() => setReversing(false)}>Annuleren</Button>
+          <Button type="button" variant="link" onClick={() => setReversing(false)}>Annuleren</Button>
         </div>
       )}
       <FormError error={error} />
