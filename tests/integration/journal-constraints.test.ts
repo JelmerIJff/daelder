@@ -223,10 +223,12 @@ describe('journal constraints as app role', () => {
         const booking = insertEntry(booker, '2023-06-01', [[bank, 100], [revenue, -100]]).then(() => {
           booked = true;
         });
+        // Handle the refusal from the start: it can arrive before the commit below returns.
+        const refused = expect(booking).rejects.toThrow(/Period of .* is closed/);
         await new Promise((r) => setTimeout(r, 300));
         expect(booked).toBe(false); // blocked on the period guard
         await closer.query('commit');
-        await expect(booking).rejects.toThrow(/Period of .* is closed/);
+        await refused;
       } finally {
         await booker.query('rollback').catch(() => undefined);
         await closer.end();
