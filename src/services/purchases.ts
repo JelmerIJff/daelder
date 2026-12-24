@@ -388,7 +388,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
       message:
         'Dit concept vervangt een stuk uit een btw-kwartaal dat al is afgesloten. De tegenboeking haalt de btw van dat stuk uit de aangifte over het kwartaal van de tegenboeking. ' +
         'Boek ook dit concept in een open kwartaal, anders klopt de aftrek niet. Verschilt de btw meer dan EUR 1.000 van het oude stuk, dan moet dat verschil met een suppletie bij de Belastingdienst (B21) en mag het niet ook in de aangifte. ' +
-        'Boek dit concept dan met de oude btw en corrigeer het verschil met een memoriaalboeking zonder btw-codes, met het btw-bedrag op Btw-afdracht.',
+        'Boek dit concept dan met de oude bedragen en de oude btw. Corrigeer daarna het hele verschil met een memoriaalboeking zonder btw-codes: het bedrag zonder btw op de kosten, het btw-bedrag op Btw-afdracht en het totaal op Crediteuren bij dit stuk.',
     });
   }
 

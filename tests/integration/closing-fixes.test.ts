@@ -358,6 +358,40 @@ describe('the advice for a VAT correction above EUR 1.000 (B78)', () => {
     expect(await payableQ2(t)).toBe(before);
     expect(codes(await reversePurchaseDocument(t.ctx, { id: other.id, date: '2026-05-01' }))).not.toContain('replaces_filed_document');
   });
+
+  it('a purchase draft with a VAT difference above EUR 1.000: old amounts first, then the whole difference', async () => {
+    const t = await createTenant('Suppletie inkoop verschil');
+    const a = await accounts(t, ['4220', '1550', '1600']);
+    const i21 = await vatCodeId(t.administrationId, 'I21');
+    const line = (amountCents: number, vatCents: number) => [{ description: 'Hosting', ledgerAccountId: a['4220']!, vatCodeId: i21, amountCents, vatCents }];
+    // Booked in Q1 as 10.000 + 2.100; the invoice says 16.000 + 3.360.
+    extractorAnswers(answer({ invoice_number: 'SUP-3', invoice_date: '2026-02-05', due_date: '2026-02-05' }));
+    const doc = await uploadPurchaseDocument(t.ctx, { filename: 'SUP-3.pdf', bytes: pdfBytes() });
+    await updatePurchaseDocumentDraft(t.ctx, { id: doc.id, newSupplier: { companyName: 'Voorbeeld Hosting B.V.', vatId: 'NL000099998B57', countryCode: 'NL' }, lines: line(1000000, 210000) });
+    await bookPurchaseDocument(t.ctx, { id: doc.id });
+    await closeVatQuarter(t.ctx, { year: 2026, quarter: 1, filedOn: '2026-04-20' });
+    const before = await payableQ2(t);
+    const draftDoc = await reversePurchaseDocument(t.ctx, { id: doc.id, date: '2026-05-01' });
+    expect(draftDoc.warnings.find((w) => w.code === 'replaces_filed_document')?.message).toMatch(/met de oude bedragen en de oude btw.*hele verschil.*zonder btw-codes.*kosten.*Btw-afdracht.*Crediteuren/);
+    // The corrected amount with the old VAT is refused (B8a), so the draft keeps both.
+    await updatePurchaseDocumentDraft(t.ctx, { id: draftDoc.id, invoiceDate: '2026-05-01', lines: line(1600000, 210000) });
+    await expect(bookPurchaseDocument(t.ctx, { id: draftDoc.id })).rejects.toThrow(/btw-bedrag wijkt meer af/);
+    await updatePurchaseDocumentDraft(t.ctx, { id: draftDoc.id, lines: line(1000000, 210000) });
+    await bookPurchaseDocument(t.ctx, { id: draftDoc.id });
+    const m = await createManualEntryDraft(t.ctx, {
+      date: '2026-05-01',
+      description: 'Verschil SUP-3',
+      lines: [
+        { ledgerAccountId: a['4220']!, amountCents: 600000 },
+        { ledgerAccountId: a['1550']!, amountCents: 126000 },
+        { ledgerAccountId: a['1600']!, amountCents: -726000, purchaseDocumentId: draftDoc.id },
+      ],
+    });
+    expect(codes(await postManualEntry(t.ctx, { id: m.id }))).toEqual([]);
+    expect(await payableQ2(t)).toBe(before);
+    expect(await balanceOn(t, a['4220']!)).toBe(1600000);
+    expect((await getPurchaseDocument(t.ctx, draftDoc.id)).openCents).toBe(1936000);
+  });
 });
 
 describe('closing and memoriaal services refuse a viewer and a non-member (finding 18)', () => {
