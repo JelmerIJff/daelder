@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
+import { EntryDateError, FIRST_ENTRY_YEAR } from '@/core/journal';
 import { auditLog, idempotencyKeys } from '@/db/schema/public';
 import { NoMembershipError, withAdministration } from '@/db/tenant';
 import { type Tx } from '@/db/types';
@@ -40,6 +41,10 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
 
 /** Maps Postgres constraint errors to service errors with a Dutch message; other errors pass through. */
 export function mapDbError(e: unknown): unknown {
+  if (e instanceof EntryDateError) {
+    const [y, m, d] = e.date.split('-');
+    return new ServiceError('validation', `De datum ${d}-${m}-${y} ligt voor ${FIRST_ENTRY_YEAR}. Controleer het jaartal.`);
+  }
   const err = (e as { cause?: unknown })?.cause ?? e;
   const code = (err as { code?: string })?.code;
   const detail = (err as { message?: string })?.message ?? 'Databasefout';
