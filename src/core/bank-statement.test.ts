@@ -338,5 +338,7 @@ describe('dedupe sequence', () => {
       'NL61TEST0001234567|2025-01-02|-2256|NL90XBNK0000001001',
     );
     expect(dedupeKeyMaterial('NL61TEST0001234567', { bookingDate: '2025-01-02', amountCents: 5, counterpartyIban: null })).toBe('NL61TEST0001234567|2025-01-02|5|');
+    // CAMT does not give a counter account that is not an IBAN.
+    expect(dedupeKeyMaterial('NL61TEST0001234567', { bookingDate: '2025-01-02', amountCents: 5, counterpartyIban: '123456789' })).toBe('NL61TEST0001234567|2025-01-02|5|');
   });
 });

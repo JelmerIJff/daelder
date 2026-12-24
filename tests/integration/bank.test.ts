@@ -142,6 +142,41 @@ describe('import: every fixture file, deduplication and balance checks', () => {
     expect(r.warnings).toEqual([expect.objectContaining({ code: 'stored_balance_mismatch' })]);
   });
 
+  describe('a counter account that is not an IBAN', () => {
+    const dates = ['2026-05-01', '2026-05-02'];
+    const csv = ingCsv(IBAN, dates.map((date) => ({ date, amountCents: 5000, iban: '123456789' })));
+    const camt = new TextEncoder().encode(
+      `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Acct><Id><IBAN>${IBAN}</IBAN></Id></Acct>` +
+        [['OPBD', '1000.00', dates[0]], ['CLBD', '1100.00', dates[1]]].map(([type, amount, date]) => `<Bal><Tp><CdOrPrtry><Cd>${type}</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">${amount}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${date}</Dt></Dt></Bal>`).join('') +
+        dates.map((date) => `<Ntry><Amt Ccy="EUR">50.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>${date}</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><DbtrAcct><Id><Othr><Id>123456789</Id></Othr></Id></DbtrAcct></RltdPties></TxDtls></NtryDtls></Ntry>`).join('') +
+        '</Stmt></BkToCstmrStmt></Document>',
+    );
+
+    it.each([['CAMT, then CSV', camt, csv], ['CSV, then CAMT', csv, camt]])('%s: no duplicates', async (name, first, second) => {
+      const T = await createTenant(`Bank ${name}`);
+      expect((await importBankFile(T.ctx, { filename: 'a', bytes: first })).insertedCount).toBe(2);
+      expect(await importBankFile(T.ctx, { filename: 'b', bytes: second })).toMatchObject({ insertedCount: 0, duplicateCount: 2, warnings: [] });
+    });
+
+    it('transactions stored by an earlier version, with another key, are still duplicates', async () => {
+      const T = await createTenant('Bank oude sleutel');
+      const acc = await createBankAccount(T.ctx, { iban: IBAN, name: 'Zakelijk' });
+      await importBankFile(T.ctx, { filename: 'april.csv', bytes: ingCsv(IBAN, [{ date: '2026-04-30', amountCents: 100 }]) });
+      // Same day and amount, with and without a counter account: each had its own key.
+      const old = [{ iban: '123456789', key: 'a'.repeat(64) }, { iban: undefined, key: 'b'.repeat(64) }];
+      for (const o of old) {
+        await asOwner(
+          `insert into bank_transactions (administration_id, bank_account_id, import_id, booking_date, value_date, amount_cents, counterparty_iban, dedupe_key, dedupe_seq)
+           select $1, $2, id, '2026-05-01', '2026-05-01', 5000, $3, $4, 0 from bank_imports where bank_account_id = $2`,
+          [T.administrationId, acc.id, o.iban ?? null, o.key],
+        );
+      }
+      const file = (n: number) => ingCsv(IBAN, ['123456789', undefined, undefined].slice(0, n).map((iban) => ({ date: '2026-05-01', amountCents: 5000, iban })));
+      expect(await importBankFile(T.ctx, { filename: 'a.csv', bytes: file(2) })).toMatchObject({ insertedCount: 0, duplicateCount: 2 });
+      expect(await importBankFile(T.ctx, { filename: 'b.csv', bytes: file(3) })).toMatchObject({ insertedCount: 1, duplicateCount: 2 });
+    });
+  });
+
   it('transactions before the import start date of the account are skipped', async () => {
     const T = await createTenant('Bank startdatum');
     const acc = await createBankAccount(T.ctx, { iban: FIXTURE_IBAN, name: 'Zakelijk', importStartDate: '2025-07-01' });
