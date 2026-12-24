@@ -5,7 +5,7 @@ import { bookBankTransaction, importBankFile, listBankTransactions } from '../..
 import { closeFiscalYear, closeVatQuarter, getVatQuarter, setVatReturnFiledOn } from '../../src/services/closing';
 import { type Ctx, ServiceError } from '../../src/services/context';
 import { postJournalEntry, reverseJournalEntry } from '../../src/services/journal';
-import { createManualEntryDraft, deleteManualEntryDraft, listManualEntries, postManualEntry, reverseManualEntry } from '../../src/services/manual-entries';
+import { createManualEntryDraft, deleteManualEntryDraft, getManualEntry, listManualEntries, postManualEntry, reverseManualEntry } from '../../src/services/manual-entries';
 import { bookPurchaseDocument, deletePurchaseDocumentDraft, getPurchaseDocument, reversePurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { getBalanceSheet } from '../../src/services/reports';
 import { deleteSalesInvoiceDraft } from '../../src/services/sales-invoices';
@@ -291,6 +291,72 @@ describe('memoriaal (findings 10, 15, 18)', () => {
     };
     expect((await post('2026-04-10')).warnings.map((w) => w.code)).not.toContain('suppletion');
     expect((await post('2026-05-10')).warnings.map((w) => w.code)).toContain('suppletion');
+  });
+});
+
+// B78: a correction with VAT codes is in the return of its own quarter. Above EUR 1.000 it goes through
+// a suppletion, so the warning says how to keep it out of that return. Each case follows its advice.
+describe('the advice for a VAT correction above EUR 1.000 (B78)', () => {
+  const FORGOTTEN: [string, number, string?][] = [['0510', 605000], ['8000', -500000, 'V21'], ['1500', -105000, 'V21']];
+  const WITHOUT_CODES: [string, number, string?][] = [['0510', 605000], ['8000', -500000], ['1550', -105000]];
+  const codes = (e: { warnings: { code: string }[] }) => e.warnings.map((w) => w.code);
+  const payableQ2 = async (t: Tenant) => (await getVatQuarter(t.ctx, { year: 2026, quarter: 2 })).payableCents;
+  const post = async (t: Tenant, date: string, lines: [string, number, string?][]) => {
+    const d = await createManualEntryDraft(t.ctx, {
+      date,
+      description: 'Omzet vergeten',
+      lines: await Promise.all(lines.map(async ([account, amountCents, vat]) => ({ ledgerAccountId: await accountId(t.administrationId, account), amountCents, ...(vat ? { vatCodeId: await vatCodeId(t.administrationId, vat) } : {}) }))),
+    });
+    return postManualEntry(t.ctx, { id: d.id });
+  };
+
+  it('a memoriaal: the warning stays until the correction is out of the return', async () => {
+    const t = await createTenant('Suppletie memoriaal');
+    await closeVatQuarter(t.ctx, { year: 2026, quarter: 1, filedOn: '2026-04-20' });
+    const wrong = await post(t, '2026-05-01', FORGOTTEN);
+    expect(wrong.warnings).toEqual([{ code: 'suppletion', message: expect.stringMatching(/niet ook in deze aangifte.*tegen op haar eigen datum.*zonder btw-codes.*Btw-afdracht/) }]);
+    expect(codes(await getManualEntry(t.ctx, wrong.id))).toEqual(['suppletion']);
+    expect(await payableQ2(t)).toBe(105000);
+    expect(codes(await reverseManualEntry(t.ctx, { id: wrong.id, date: '2026-05-01' }))).toEqual([]);
+    expect(codes(await post(t, '2026-05-01', WITHOUT_CODES))).toEqual([]);
+    expect(await payableQ2(t)).toBe(0);
+    expect(await balanceOn(t, await accountId(t.administrationId, '1550'))).toBe(-105000);
+  });
+
+  it('is gone once the quarter is closed, when the advice can no longer be followed', async () => {
+    const t = await createTenant('Suppletie gesloten');
+    const m = await post(t, '2026-05-01', FORGOTTEN);
+    expect(codes(m)).toEqual(['suppletion']);
+    await closeVatQuarter(t.ctx, { year: 2026, quarter: 2 });
+    expect(codes(await getManualEntry(t.ctx, m.id))).toEqual([]);
+  });
+
+  it('a reversal of a memoriaal from an earlier quarter', async () => {
+    const t = await createTenant('Suppletie tegenboeking');
+    const m = await post(t, '2026-03-01', FORGOTTEN);
+    await closeVatQuarter(t.ctx, { year: 2026, quarter: 1, filedOn: '2026-04-20' });
+    const reversed = await reverseManualEntry(t.ctx, { id: m.id, date: '2026-05-01' });
+    expect(reversed.warnings).toEqual([{ code: 'suppletion', message: expect.stringMatching(/dezelfde regels en btw-codes als de oorspronkelijke/) }]);
+    expect(await payableQ2(t)).toBe(-105000);
+    expect(codes(await post(t, '2026-05-01', FORGOTTEN))).toEqual([]);
+    expect(codes(await getManualEntry(t.ctx, m.id))).toEqual([]);
+    expect(codes(await post(t, '2026-05-01', WITHOUT_CODES.map(([a, n]) => [a, -n])))).toEqual([]);
+    expect(await payableQ2(t)).toBe(0);
+    expect(await balanceOn(t, await accountId(t.administrationId, '1550'))).toBe(0);
+  });
+
+  it('a purchase draft that replaces a document from a closed quarter, not one from an open quarter', async () => {
+    const t = await createTenant('Suppletie inkoop');
+    const doc = await bookedPurchase(t.ctx, 'SUP-1', '2026-02-05');
+    const other = await bookedPurchase(t.ctx, 'SUP-2', '2026-04-05');
+    await closeVatQuarter(t.ctx, { year: 2026, quarter: 1, filedOn: '2026-04-20' });
+    const before = await payableQ2(t);
+    const draftDoc = await reversePurchaseDocument(t.ctx, { id: doc.id, date: '2026-05-01' });
+    expect(codes(draftDoc)).toContain('replaces_filed_document');
+    await updatePurchaseDocumentDraft(t.ctx, { id: draftDoc.id, invoiceDate: '2026-05-01' });
+    expect(codes(await bookPurchaseDocument(t.ctx, { id: draftDoc.id }))).not.toContain('replaces_filed_document');
+    expect(await payableQ2(t)).toBe(before);
+    expect(codes(await reversePurchaseDocument(t.ctx, { id: other.id, date: '2026-05-01' }))).not.toContain('replaces_filed_document');
   });
 });
 
