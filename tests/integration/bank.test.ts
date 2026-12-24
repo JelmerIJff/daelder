@@ -154,6 +154,23 @@ describe('import: every fixture file, deduplication and balance checks', () => {
     expect(early.rows[0]!.n).toBe(0);
   });
 
+  it('a file from before the import start date does not disturb the checks of later files', async () => {
+    const T = await createTenant('Bank oud bestand');
+    await createBankAccount(T.ctx, { iban: IBAN, name: 'Zakelijk', importStartDate: '2026-01-01' });
+    const old = await importBankFile(T.ctx, { filename: 'oud.csv', bytes: ingCsv(IBAN, [{ date: '2025-11-10', amountCents: 5000 }, { date: '2025-11-20', amountCents: 5000 }]) });
+    expect(old).toMatchObject({ insertedCount: 0, skippedCount: 2, warnings: [] });
+    const january = (middleIban: string) => ingCsv(IBAN, [
+      { date: '2026-01-05', amountCents: 100, iban: 'NL02XBNK0000000001' },
+      { date: '2026-01-06', amountCents: 200, iban: middleIban },
+      { date: '2026-01-07', amountCents: 300, iban: 'NL02XBNK0000000003' },
+    ], 150000);
+    expect((await importBankFile(T.ctx, { filename: 'jan.csv', bytes: january('NL02XBNK0000000002') })).warnings).toEqual([]);
+    expect((await importBankFile(T.ctx, { filename: 'feb.csv', bytes: ingCsv(IBAN, [{ date: '2026-02-05', amountCents: 100 }], 150600) })).warnings).toEqual([]);
+    // The check on transactions stored twice still runs.
+    const twice = await importBankFile(T.ctx, { filename: 'jan2.csv', bytes: january('NL02XBNK0000000099') });
+    expect(twice.warnings.map((w) => w.code)).toEqual(['stored_balance_mismatch']);
+  });
+
   it('a file of another account is refused for a chosen bank account', async () => {
     const T = await createTenant('Bank verkeerde rekening');
     const acc = await createBankAccount(T.ctx, { iban: IBAN, name: 'Andere' });

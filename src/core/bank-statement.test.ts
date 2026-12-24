@@ -255,6 +255,13 @@ describe('import start date and continuity', () => {
     expect(withoutTransactionsBefore(s, '2024-01-01').skipped).toBe(0);
   });
 
+  it('a file that ends before the import start date only keeps a balance when it reaches that date', () => {
+    const s = parseCamt053(camtXml);
+    // The file ends on 2025-12-31.
+    expect(withoutTransactionsBefore(s, '2026-01-01').statement).toMatchObject({ periodStart: '2026-01-01', openingBalanceCents: 454129, closingBalanceCents: 454129, transactions: [] });
+    expect(withoutTransactionsBefore(s, '2026-01-02')).toMatchObject({ skipped: 66, statement: { periodStart: '2026-01-02', openingBalanceCents: null, closingBalanceCents: null, transactions: [] } });
+  });
+
   it.each([
     ['connects', { periodStart: '2025-01-01', openingBalanceCents: 1000 }, 250, { periodStart: '2025-02-01', openingBalanceCents: 1250 }, null],
     ['does not connect', { periodStart: '2025-01-01', openingBalanceCents: 1000 }, 250, { periodStart: '2025-02-01', openingBalanceCents: 1200 }, -50],
