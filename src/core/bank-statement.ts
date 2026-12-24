@@ -217,12 +217,16 @@ export function withoutTransactionsBefore(s: ParsedStatement, startDate: string 
 
 // ===== Deduplication (PLAN.md 5.5) =====
 
+const IBAN_SHAPE = /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/;
+
 /**
  * The material of the dedupe key: account, booking date, signed amount and counter account. Equal in
- * every format of the same transaction; the service stores its hash.
+ * every format of the same transaction; the service stores its hash. A counter account that is not an
+ * IBAN is left out: the CSV gives it, CAMT does not.
  */
 export function dedupeKeyMaterial(accountIban: string, t: Pick<ParsedTransaction, 'bookingDate' | 'amountCents' | 'counterpartyIban'>): string {
-  return [normalizeIban(accountIban) ?? '', t.bookingDate, String(t.amountCents), normalizeIban(t.counterpartyIban) ?? ''].join('|');
+  const counterparty = normalizeIban(t.counterpartyIban) ?? '';
+  return [normalizeIban(accountIban) ?? '', t.bookingDate, String(t.amountCents), IBAN_SHAPE.test(counterparty) ? counterparty : ''].join('|');
 }
 
 /** The sequence number of each key within one file: 0 for the first occurrence, then 1, 2, ... */
