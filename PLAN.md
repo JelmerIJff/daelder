@@ -697,7 +697,8 @@ Notitie bij afronding (11-11-2026), afwijkingen van dit plan:
   en `sales_invoice_id`. De check op `line_total_cents` rekent in de database met dezelfde afronding.
 - **Creditfactuur:** de debiteurenregel verwijst naar de oorspronkelijke factuur zolang die
   openstaat. Staat er minder open dan gecrediteerd wordt, dan splitst de regel: de rest wordt een
-  eigen (negatieve) open post van de creditfactuur. Meer crediteren dan het origineel wordt geweigerd.
+  eigen (negatieve) open post van de creditfactuur. Meer crediteren dan het origineel wordt geweigerd,
+  in totaal en per btw-code (B77).
   Het generieke tegenboeken weigert verkoopposten ("corrigeer met een creditfactuur").
 - **Definitief maken** controleert ook dat EU-diensten (3b) naar een klant in een ander EU-land
   gaan, en weigert een factuur waarop EU-diensten en andere codes een verschillende btw-datum
