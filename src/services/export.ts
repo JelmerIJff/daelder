@@ -142,12 +142,12 @@ export async function requestExport(ctx: Ctx, input: z.input<typeof requestExpor
     let file: { filename: string; mimeType: string; bytes: Uint8Array; count: number };
     if (q.kind === 'tables_csv') {
       const files = await tablesCsv(tx);
-      file = { filename: `frugalbird-tabellen-${today}.zip`, mimeType: ZIP, bytes: createZip(files), count: files.length };
+      file = { filename: `daelder-tabellen-${today}.zip`, mimeType: ZIP, bytes: createZip(files), count: files.length };
     } else if (q.kind === 'documents_zip') {
       const files = prepared.files!;
-      file = { filename: `frugalbird-documenten-${today}.zip`, mimeType: ZIP, bytes: createZip(files), count: files.length };
+      file = { filename: `daelder-documenten-${today}.zip`, mimeType: ZIP, bytes: createZip(files), count: files.length };
     } else {
-      file = { filename: `frugalbird-jaaroverzicht-${q.year}.pdf`, mimeType: 'application/pdf', bytes: prepared.pdf!, count: 1 };
+      file = { filename: `daelder-jaaroverzicht-${q.year}.pdf`, mimeType: 'application/pdf', bytes: prepared.pdf!, count: 1 };
     }
     const doc = await storeDocument(tx, ctx, { kind: 'export', filename: file.filename, mimeType: file.mimeType, bytes: file.bytes });
     return { result: { doc, count: file.count }, entityId: doc.id, summary: { exportKind: q.kind, year: q.year ?? null, sizeBytes: doc.sizeBytes, fileCount: file.count } };

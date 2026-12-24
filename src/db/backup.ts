@@ -15,7 +15,8 @@ import { bootstrapDatabase, type RoleUrls } from './admin';
  */
 
 export const MANIFEST_VERSION = 1;
-const NAME = /^frugalbird-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z$/;
+// Backups made before the app was renamed start with frugalbird-. They stay valid.
+const NAME = /^(?:daelder|frugalbird)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z)$/;
 
 export interface BackupManifest {
   version: number;
@@ -70,8 +71,14 @@ async function fileSha256(file: string): Promise<{ sha256: string; bytes: number
   return { sha256: hash.digest('hex'), bytes };
 }
 
+/** The names of complete backups in a listing, oldest first: by date, not by prefix. */
+function sortedBackups(names: string[]): string[] {
+  const date = (n: string) => NAME.exec(n)![1]!;
+  return names.filter((n) => NAME.test(n)).sort((a, b) => (date(a) < date(b) ? -1 : 1));
+}
+
 function backupName(now: Date): string {
-  return `frugalbird-${now.toISOString().slice(0, 19).replace(/:/g, '-')}Z`;
+  return `daelder-${now.toISOString().slice(0, 19).replace(/:/g, '-')}Z`;
 }
 
 /** Writes a new backup folder into `dir` and returns its path. A half-written backup never has its final name. */
@@ -127,7 +134,7 @@ export async function createBackup(opts: { backupUrl: string; storage: Storage; 
 /** Removes the oldest complete backups in `dir` beyond `keep`. Returns the removed names. */
 export async function pruneBackups(dir: string, keep: number): Promise<string[]> {
   if (!Number.isInteger(keep) || keep < 1) throw new Error('keep must be a positive integer');
-  const names = (await readdir(dir)).filter((n) => NAME.test(n)).sort();
+  const names = sortedBackups(await readdir(dir));
   const remove = names.slice(0, Math.max(0, names.length - keep));
   for (const n of remove) await rm(path.join(dir, n), { recursive: true, force: true });
   return remove;
@@ -153,7 +160,7 @@ export async function verifyBackup(from: string): Promise<BackupManifest> {
  */
 export async function requireRecentBackup(dir: string, maxAgeMs: number, now = new Date()): Promise<string> {
   const names = await readdir(dir).catch(() => [] as string[]);
-  const newest = names.filter((n) => NAME.test(n)).sort().at(-1);
+  const newest = sortedBackups(names).at(-1);
   if (newest) {
     const from = path.join(dir, newest);
     const age = now.getTime() - Date.parse((await verifyBackup(from)).createdAt);

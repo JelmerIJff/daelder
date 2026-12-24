@@ -1,4 +1,4 @@
-# Frugalbird: plan
+# Daelder: plan
 
 Opgesteld op 11-11-2026 op basis van SPEC.md, CLAUDE.md, de bestanden in fixtures/ en
 de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
@@ -1094,7 +1094,7 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
     De toetsen zijn gelijk gebleven, maar boeken alleen nog een transactie die in beeld is.
   - Tabellen tonen bedragen zonder "EUR" als de kop of omschrijving dat al zegt; schermlezers krijgen het wel.
 - Zelf hosten zonder broncode: [deploy/docker-compose.yml](deploy/docker-compose.yml) met een image van `ghcr.io`, dat
-  `.github/workflows/release.yml` bij een tag `v*` bouwt. [install.sh](install.sh) installeert dat met één commando. `frugalbird init` maakt de `.env`. De eigen installatie
+  `.github/workflows/release.yml` bij een tag `v*` bouwt. [install.sh](install.sh) installeert dat met één commando. `daelder init` maakt de `.env`. De eigen installatie
   (`docker-compose.prod.yml`, `pnpm prod`) is niet veranderd. De backupservice stopt nu met een melding als de backupmap
   niet schrijfbaar is, in plaats van zonder backups door te draaien.
 - Onboarding na de eerste keer inloggen (`/start`, migratie 0013): rechtsvorm, bedrijfsgegevens en startdatum. Alleen de
@@ -1106,6 +1106,9 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
   als foto werd twee keer geboekt, omdat alleen het bestand zelf werd vergeleken. `src/core/purchase-duplicates.ts` vergelijkt nu
   per leverancier; bij een al geboekt factuurnummer vraagt het scherm om bevestiging en weigert `book_purchase_document` zonder
   `confirm_duplicate`. Ook eerder geboekte dubbele stukken tonen de waarschuwing. Geen migratie en geen nieuwe tool.
+- Naam gewijzigd van Frugalbird naar Daelder (24-12-2026, B72): app, commando, image, installatiescript en documentatie. Wat in
+  bestaande databases, volumes en backups zit, houdt de oude naam. Het image verschijnt onder beide namen en het commando
+  `frugalbird` blijft werken, zodat een installatie van v0.1.0 gewoon bijwerkt.
 
 ## 10. Risico's
 

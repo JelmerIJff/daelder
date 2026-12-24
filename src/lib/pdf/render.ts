@@ -2,17 +2,17 @@ import { type Browser, chromium } from 'playwright';
 
 /** HTML to PDF with headless Chromium (PLAN.md 3). One browser per process, a fresh page per document. */
 
-const g = globalThis as unknown as { __frugalbirdBrowser?: Promise<Browser> };
+const g = globalThis as unknown as { __daelderBrowser?: Promise<Browser> };
 
 function browser(): Promise<Browser> {
-  g.__frugalbirdBrowser ??= chromium.launch({ headless: true }).then((b) => {
+  g.__daelderBrowser ??= chromium.launch({ headless: true }).then((b) => {
     b.on('disconnected', () => {
-      g.__frugalbirdBrowser = undefined;
+      g.__daelderBrowser = undefined;
     });
     return b;
   });
-  return g.__frugalbirdBrowser.catch((e: unknown) => {
-    g.__frugalbirdBrowser = undefined;
+  return g.__daelderBrowser.catch((e: unknown) => {
+    g.__daelderBrowser = undefined;
     throw e;
   });
 }
@@ -31,7 +31,7 @@ export async function renderPdf(html: string): Promise<Uint8Array> {
 }
 
 export async function closePdfBrowser(): Promise<void> {
-  const b = await g.__frugalbirdBrowser?.catch(() => undefined);
-  g.__frugalbirdBrowser = undefined;
+  const b = await g.__daelderBrowser?.catch(() => undefined);
+  g.__daelderBrowser = undefined;
   await b?.close();
 }

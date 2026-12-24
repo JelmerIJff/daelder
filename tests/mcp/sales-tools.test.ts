@@ -22,7 +22,7 @@ const b = { contact: '', invoice: '', pdf: '', product: '' };
 
 async function connect(administration: { userId: string; administrationId: string }, scope = 'read write'): Promise<Client> {
   const token = await signAccessToken({ userId: administration.userId, administrationId: administration.administrationId, scope });
-  const client = new Client({ name: 'frugalbird-test', version: '1.0.0' });
+  const client = new Client({ name: 'daelder-test', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${server.url}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
   return client;
 }

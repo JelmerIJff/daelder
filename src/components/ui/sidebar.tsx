@@ -197,7 +197,7 @@ function Sidebar({
         >
           <SheetHeader className="sr-only">
             <SheetTitle>Menu</SheetTitle>
-            <SheetDescription>Hoofdmenu van Frugalbird</SheetDescription>
+            <SheetDescription>Hoofdmenu van Daelder</SheetDescription>
           </SheetHeader>
           <div className="flex h-full w-full flex-col">{children}</div>
         </SheetContent>

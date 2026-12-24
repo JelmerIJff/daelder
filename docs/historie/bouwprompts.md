@@ -1,6 +1,6 @@
 # Bouwprompts per fase (historie)
 
-Frugalbird is gebouwd met Claude Code, een sessie per fase uit [PLAN.md](../../PLAN.md). Dit zijn de prompts zoals ze
+Daelder, toen nog Frugalbird, is gebouwd met Claude Code, een sessie per fase uit [PLAN.md](../../PLAN.md). Dit zijn de prompts zoals ze
 vooraf zijn geschreven, bewaard als documentatie. Je hebt ze niet nodig om de app te draaien of eraan mee te werken;
 zie daarvoor de [README](../../README.md) en [CONTRIBUTING.md](../../CONTRIBUTING.md).
 

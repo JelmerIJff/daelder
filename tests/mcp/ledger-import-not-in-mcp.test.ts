@@ -23,7 +23,7 @@ describe('XAF import via MCP', () => {
     expect(Object.keys(TOOL_MANIFEST).filter((n) => IMPORT_TOOL.test(n))).toEqual([]);
     const t = await createTenant('MCP XAF');
     const token = await signAccessToken({ userId: t.userId, administrationId: t.administrationId, scope: 'read write' });
-    const client = new Client({ name: 'frugalbird-test', version: '1.0.0' });
+    const client = new Client({ name: 'daelder-test', version: '1.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${server.url}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
     const { tools } = await client.listTools();
     expect(tools.length).toBeGreaterThan(0);

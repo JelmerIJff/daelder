@@ -753,7 +753,7 @@ export async function confirmLedgerImport(ctx: Ctx, input: z.input<typeof confir
     const openingEntry = opening ? await store(opening) : null;
     for (const e of entries) await store(e);
 
-    // Bookkeeping in Frugalbird starts after the imported year (bank imports skip what came before).
+    // Bookkeeping in Daelder starts after the imported year (bank imports skip what came before).
     const start = addDays(file.header.endDate, 1);
 
     // Each IBAN in the file becomes a bank account on the ledger account it was mapped to (B54), so a

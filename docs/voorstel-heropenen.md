@@ -10,7 +10,7 @@ Status: **akkoord en gebouwd** (23-12-2026). Hoort bij fase 7, B32 en B40. De ke
   correctie via de volgende aangifte of een suppletie, niet via heropenen.
 - **Er wordt niets gewist of gewijzigd in het grootboek.** De afsluitpost krijgt een tegenboeking, het slot wordt als
   opgeheven gemarkeerd, en wie, wanneer en waarom worden vastgelegd.
-- Het is een script op de computer waar Frugalbird draait, niet een knop in de app en niet via MCP.
+- Het is een script op de computer waar Daelder draait, niet een knop in de app en niet via MCP.
 
 ## Waarom het nodig is
 
@@ -91,8 +91,8 @@ ongeluk ingevulde indieningsdatum is niet terug te draaien; zo'n kwartaal blijft
 ## Hoe je het gebruikt
 
 ```
-pnpm prod exec app frugalbird reopen --administration <id> --year 2026 --email <gebruiker> --reason "Bankbestand december vergeten"
-pnpm prod exec app frugalbird reopen --administration <id> --quarter 2027-Q1 --email <gebruiker> --reason "..." --not-filed
+pnpm prod exec app daelder reopen --administration <id> --year 2026 --email <gebruiker> --reason "Bankbestand december vergeten"
+pnpm prod exec app daelder reopen --administration <id> --quarter 2027-Q1 --email <gebruiker> --reason "..." --not-filed
 ```
 
 - `--administration` is verplicht: de eigenaarsrol ziet alle administraties, dus elke query filtert daarop.

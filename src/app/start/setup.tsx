@@ -144,7 +144,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
                 );
               })}
             </fieldset>
-            <p className="text-sm">Frugalbird werkt nu voor de eenmanszaak met btw-aangifte per kwartaal. De kleineondernemersregeling (KOR) wordt niet ondersteund.</p>
+            <p className="text-sm">Daelder werkt nu voor de eenmanszaak met btw-aangifte per kwartaal. De kleineondernemersregeling (KOR) wordt niet ondersteund.</p>
           </>
         )}
 
@@ -168,7 +168,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
           <Field label="Startdatum" htmlFor="bookkeepingStartDate" className="text-sm">
             <Input {...input('bookkeepingStartDate')} type="date" aria-describedby="start-date-hint" className="max-w-56 dark:[color-scheme:dark]" />
             <p id="start-date-hint" className="text-xs text-muted-foreground">
-              Banktransacties van vóór deze datum slaat Frugalbird over bij het importeren.
+              Banktransacties van vóór deze datum slaat Daelder over bij het importeren.
             </p>
           </Field>
         )}

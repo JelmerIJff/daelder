@@ -1,4 +1,4 @@
-# Frugalbird: boekhoudapp voor een Nederlandse eenmanszaak
+# Daelder: boekhoudapp voor een Nederlandse eenmanszaak
 
 ## Doel
 Een zelf-gehoste webapp, voorlopig met een gebruiker maar met een multi-tenant

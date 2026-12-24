@@ -99,7 +99,7 @@ async function findQuarter(tx: Tx, input: ReopenInput, year: number, quarter: nu
     .select()
     .from(vatReturns)
     .where(and(eq(vatReturns.administrationId, input.administrationId), eq(vatReturns.periodStart, start), isNull(vatReturns.reopenedAt)));
-  if (!ret) throw invalid(`${label} is niet afgesloten met een btw-aangifte in Frugalbird.`);
+  if (!ret) throw invalid(`${label} is niet afgesloten met een btw-aangifte in Daelder.`);
   if (ret.filedOn) {
     throw invalid(
       `De aangifte over ${label} is ingediend op ${nl(ret.filedOn)}; dit kwartaal blijft dicht. Een btw-verschil tot en met EUR 1.000 gaat mee in de volgende aangifte ` +

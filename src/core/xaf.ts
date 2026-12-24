@@ -744,7 +744,7 @@ function vatTags(file: XafFile, t: XafTransaction, mapping: ImportMapping, notes
   t.lines.forEach((l, i) => {
     if (l.vat.length === 0) return;
     if (new Set(l.vat.map((v) => v.vatId)).size > 1) {
-      throw new XafMappingError({ code: 'vat_multiple_codes', message: `Een regel van ${what} heeft meer dan één btw-code; dat kan Frugalbird niet als één journaalregel overnemen.` });
+      throw new XafMappingError({ code: 'vat_multiple_codes', message: `Een regel van ${what} heeft meer dan één btw-code; dat kan Daelder niet als één journaalregel overnemen.` });
     }
     const def = mapping.vatCodes.get(l.vat[0]!.vatId)!;
     tags.set(i, { vatCode: def.code, vatRubric: def.baseRubric, vatComponent: def.baseRubric ? 'base' : null, charged: false });

@@ -21,5 +21,5 @@ fixes.
   hardened or audited for the open internet: keep it inside your own network or VPN. Doing otherwise is your own
   responsibility.
 - The passwords in `docker-compose.yml` and `.env.example` are public and for development only.
-  `frugalbird init` and `scripts/init-prod-env.sh` generate random ones for real use.
-- Backups and stored documents are not encrypted by Frugalbird. Protect the disk they are on.
+  `daelder init` and `scripts/init-prod-env.sh` generate random ones for real use.
+- Backups and stored documents are not encrypted by Daelder. Protect the disk they are on.

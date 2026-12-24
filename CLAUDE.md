@@ -1,4 +1,4 @@
-# Frugalbird
+# Daelder
 
 Lees SPEC.md en PLAN.md voor je iets bouwt. Werk per fase uit PLAN.md.
 

@@ -1,19 +1,21 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
-  <img alt="Frugalbird: bookkeeping for Dutch businesses. Self-hosted, with an MCP server." src="docs/images/banner-light.png">
+  <img alt="Daelder: bookkeeping for Dutch businesses. Self-hosted, with an MCP server." src="docs/images/banner-light.png">
 </picture>
 
-# Frugalbird
+# Daelder
 
-[![CI](https://github.com/JelmerIJff/frugalbird/actions/workflows/ci.yml/badge.svg)](https://github.com/JelmerIJff/frugalbird/actions/workflows/ci.yml)
+[![CI](https://github.com/JelmerIJff/daelder/actions/workflows/ci.yml/badge.svg)](https://github.com/JelmerIJff/daelder/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-1b2833)](LICENSE)
 
 Self-hosted double-entry bookkeeping for Dutch businesses, with an MCP server so an AI assistant can work in the
 same books. It works for the *eenmanszaak* today; the vof, bv and other legal forms will follow soon.
 
+Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your installation keeps working](#installed-as-frugalbird).
+
 [Install](#install) · [What it does](#what-it-does) · [Your data](#your-data) · [Develop](#develop)
 
-> **Nederlands:** Frugalbird is een boekhoudapp voor Nederlandse bedrijven met btw-aangifte per kwartaal, nu voor de
+> **Nederlands:** Daelder is een boekhoudapp voor Nederlandse bedrijven met btw-aangifte per kwartaal, nu voor de
 > eenmanszaak; de vof, bv en andere rechtsvormen volgen snel. Je draait hem zelf, op je eigen computer. De app en de
 > boekhoudkundige documentatie zijn in het Nederlands; deze README en de regels voor bijdragen zijn in het Engels.
 > Beginnen: [docs/deploy.md](docs/deploy.md). Waarom iets zo geboekt wordt, met bron:
@@ -66,17 +68,17 @@ Built for the author's own administration and used on one computer. It is not ce
 advice. You remain responsible for your own books and VAT returns: compare the figures with your current software or
 your accountant before you rely on them. The software comes without any warranty, see [LICENSE](LICENSE).
 
-Frugalbird is not affiliated with or endorsed by Moneybird, ING or the Belastingdienst.
+Daelder is not affiliated with or endorsed by Moneybird, ING or the Belastingdienst.
 
 ## Install
 
 You need Docker with Compose, on Linux, macOS or Windows (WSL 2). There are images for amd64 and arm64.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/JelmerIJff/daelder/main/install.sh | sh
 ```
 
-This makes a folder `frugalbird`, asks for your e-mail address and name, generates the passwords and starts the app. The
+This makes a folder `daelder`, asks for your e-mail address and name, generates the passwords and starts the app. The
 app never sends mail: the address only identifies your account. You can [read the script](install.sh) first; it also lists
 the settings, such as another port. Running it again overwrites nothing.
 
@@ -90,41 +92,46 @@ details and the start date of your books the first time.
 **1. Make a folder and get the Compose file.**
 
 ```bash
-mkdir -p frugalbird/backups && cd frugalbird
-curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/frugalbird/main/deploy/docker-compose.yml
+mkdir -p daelder/backups && cd daelder
+curl -fsSLO https://raw.githubusercontent.com/JelmerIJff/daelder/main/deploy/docker-compose.yml
 ```
 
 **2. Generate the passwords and start.** The first command never overwrites an existing `.env`.
 
 ```bash
-[ -s .env ] || docker run --rm ghcr.io/jelmerijff/frugalbird init > .env
+[ -s .env ] || docker run --rm ghcr.io/jelmerijff/daelder init > .env
 docker compose up -d
 ```
 
 **3. Create your user** and open the link that this prints.
 
 ```bash
-docker compose exec app frugalbird create-user --email you@example.com --name "Your Name"
+docker compose exec app daelder create-user --email you@example.com --name "Your Name"
 ```
 
 </details>
 
-Run these in the folder `frugalbird`:
+Run these in the folder `daelder`:
 
 | To | Run |
 |---|---|
 | Update | `docker compose pull && docker compose up -d` |
-| Stay on one version | Set `FRUGALBIRD_VERSION=0.1.0` in `.env` |
-| Make a backup now | `docker compose exec backup frugalbird backup` |
+| Stay on one version | Set `DAELDER_VERSION=0.2.0` in `.env` |
+| Make a backup now | `docker compose exec backup daelder backup` |
 | Read receipts automatically | Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`, then `docker compose up -d` |
-| Connect Claude Code | `claude mcp add --transport http frugalbird http://localhost:3100/mcp` |
+| Connect Claude Code | `claude mcp add --transport http daelder http://localhost:3100/mcp` |
 
 A backup is written to `backups/` at every start and once a day. Copy that folder **and `.env`** to another disk. Never run
 `docker compose down -v`: `-v` deletes your books.
 
+<a id="installed-as-frugalbird"></a>
+**Installed as Frugalbird?** Keep your folder, `docker-compose.yml` and `.env` as they are. Update with
+`docker compose pull && docker compose up -d`, as before; the command `frugalbird` still works too. Do not replace your
+Compose file by the new one: that one belongs to a new, empty database.
+
 **Other devices.** The app listens on `127.0.0.1` only, and passkeys work on `localhost` or over HTTPS, not on
 `http://192.168.x.x`. To reach it from other devices, put a reverse proxy with HTTPS in front and install with
-`curl ... | FRUGALBIRD_URL=https://books.example.com sh`. Preferably keep it inside your own network or VPN: the app has not been hardened or
+`curl ... | DAELDER_URL=https://books.example.com sh`. Preferably keep it inside your own network or VPN: the app has not been hardened or
 audited for the open internet.
 
 [docs/deploy.md](docs/deploy.md) (Dutch) covers restoring, reopening a period, building the image yourself and all settings.
@@ -166,7 +173,7 @@ from, and the database itself refuses changes to final documents, closed periods
 ## Your data
 
 - Everything is stored in your own database and a local folder (or S3-compatible storage). There is no telemetry in
-  Frugalbird itself; `NEXT_TELEMETRY_DISABLED=1` is set in the Docker image.
+  Daelder itself; `NEXT_TELEMETRY_DISABLED=1` is set in the Docker image.
 - **Receipts leave your computer when you set an API key.** With `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, each uploaded
   purchase document is sent to that provider for extraction. Without a key you fill in the fields yourself.
 - An MCP client you connect can read your books and passes what it reads to its model provider.

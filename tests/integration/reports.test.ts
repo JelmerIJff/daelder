@@ -305,7 +305,7 @@ describe('year overview PDF', () => {
   it('is rendered like the invoice PDF and holds profit and loss, balance sheet and VAT per quarter', async () => {
     const T = await copyOfTestAdministration('Jaaroverzicht');
     const exp = await requestExport(T.ctx, { kind: 'year_overview_pdf', year: 2026 });
-    expect(exp).toMatchObject({ kind: 'export', exportKind: 'year_overview_pdf', mimeType: 'application/pdf', originalFilename: 'frugalbird-jaaroverzicht-2026.pdf', fileCount: 1 });
+    expect(exp).toMatchObject({ kind: 'export', exportKind: 'year_overview_pdf', mimeType: 'application/pdf', originalFilename: 'daelder-jaaroverzicht-2026.pdf', fileCount: 1 });
     expect(exp.downloadUrl).toContain(`/api/documenten/${exp.id}`);
     const { bytes } = await readDocument(T.ctx, exp.id);
     const text = (await extractText(new Uint8Array(bytes), { mergePages: true })).text.replace(/\s+/g, ' ');
