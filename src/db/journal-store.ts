@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { assertEntryDate } from '@/core/journal';
 import { type Rubric, type VatComponent } from '@/core/vat';
 import { journalEntries, journalLines } from './schema/public';
 import { type Tx } from './types';
@@ -38,7 +39,7 @@ export async function nextNumber(tx: Tx, administrationId: string, kind: 'sales_
   return Number(value);
 }
 
-/** Inserts an entry and its lines. Balance and locks are enforced by the database at commit. */
+/** Inserts an entry and its lines; refuses a date before 2000 (B74). Balance and locks are enforced by the database at commit. */
 export async function insertJournalEntry(
   tx: Tx,
   administrationId: string,
@@ -60,6 +61,8 @@ export async function insertJournalEntry(
     lines: readonly StoredLineInput[];
   },
 ): Promise<{ id: string; entryNo: number }> {
+  assertEntryDate(input.date);
+  if (input.vatDate) assertEntryDate(input.vatDate);
   // Period guard first (shared), before any row lock, so booking and closing cannot deadlock.
   await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${administrationId}::uuid))`);
   const entryNo = await nextNumber(tx, administrationId, 'journal_entry', 'all');

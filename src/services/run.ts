@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
+import { EntryDateError, FIRST_ENTRY_YEAR } from '@/core/journal';
 import { auditLog, idempotencyKeys } from '@/db/schema/public';
 import { NoMembershipError, withAdministration } from '@/db/tenant';
 import { type Tx } from '@/db/types';
@@ -23,6 +24,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/VAT return .*|VAT accounts are not 0/, 'De btw-afsluiting is niet volledig of past niet bij de aangifte.'],
   [/year closing|Fiscal year closing/, 'De jaarafsluiting is niet volledig of brengt niet alle resultaat- en privérekeningen naar 0.'],
   [/VAT period of .* is closed/, 'De btw-periode van deze boeking is afgesloten.'],
+  [/lies before a closed fiscal year/, 'Deze datum ligt voor een afgesloten boekjaar. Boek in een open periode na dat jaar.'],
   [/Period of .* is closed/, 'De periode van deze boeking is afgesloten.'],
   [/not balanced|at least two lines/, 'De journaalpost is niet in balans.'],
   [/does not belong to the VAT code/, 'De rubriek hoort niet bij de btw-code van de regel.'],
@@ -40,6 +42,10 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
 
 /** Maps Postgres constraint errors to service errors with a Dutch message; other errors pass through. */
 export function mapDbError(e: unknown): unknown {
+  if (e instanceof EntryDateError) {
+    const [y, m, d] = e.date.split('-');
+    return new ServiceError('validation', `De datum ${d}-${m}-${y} ligt voor ${FIRST_ENTRY_YEAR}. Controleer het jaartal.`);
+  }
   const err = (e as { cause?: unknown })?.cause ?? e;
   const code = (err as { code?: string })?.code;
   const detail = (err as { message?: string })?.message ?? 'Databasefout';
