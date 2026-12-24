@@ -458,3 +458,43 @@ describe('the 0006 closing rules in the database (raw SQL as the app role, findi
     expect(err?.message).toMatch(/result and private accounts are not 0 on 31-12/);
   });
 });
+
+describe('entries before a closed fiscal year (B75)', () => {
+  let t: Tenant;
+  let a: Record<string, string>;
+  const cost = async (date: string) => {
+    const d = await createManualEntryDraft(t.ctx, { date, description: 'Late bon', lines: [{ ledgerAccountId: a['4800']!, amountCents: 50000 }, { ledgerAccountId: a['0500']!, amountCents: -50000 }] });
+    return postManualEntry(t.ctx, { id: d.id });
+  };
+
+  beforeAll(async () => {
+    t = await createTenant('Late bon BV');
+    a = await accounts(t, ['4800', '0500']);
+    await completeSeller(t.ctx);
+    const c = await dutchCustomer(t.ctx);
+    await finalInvoice(t.ctx, c.id, { invoiceDate: '2024-02-10', amountCents: 100000 });
+    await finalInvoice(t.ctx, c.id, { invoiceDate: '2025-02-10', amountCents: 200000 });
+    for (const quarter of [1, 2, 3, 4]) await closeVatQuarter(t.ctx, { year: 2024, quarter });
+    await closeFiscalYear(t.ctx, { year: 2024 });
+  });
+
+  it('is refused, and the closed year keeps its balance sheet', async () => {
+    const before = await getBalanceSheet(t.ctx, { date: '2024-12-31' });
+    await expect(cost('2023-12-20')).rejects.toThrow('voor een afgesloten boekjaar');
+    await expect(cost('2024-12-20')).rejects.toThrow('is afgesloten');
+    expect(await getBalanceSheet(t.ctx, { date: '2024-12-31' })).toEqual(before);
+  });
+
+  it('the database refuses it for raw SQL too', async () => {
+    const err = await inAppTransaction(appCtx(t), async (c) => {
+      await rawEntry(c, t, '2023-12-20', [[a['4800']!, 50000], [a['0500']!, -50000]]);
+    });
+    expect(err?.message).toMatch(/lies before a closed fiscal year/);
+  });
+
+  it('a later year closes with its own result only', async () => {
+    await cost('2025-03-01');
+    for (const quarter of [1, 2, 3, 4]) await closeVatQuarter(t.ctx, { year: 2025, quarter });
+    expect((await closeFiscalYear(t.ctx, { year: 2025 })).resultCents).toBe(150000);
+  });
+});
