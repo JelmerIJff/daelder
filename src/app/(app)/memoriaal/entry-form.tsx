@@ -71,6 +71,9 @@ function lineCents(l: LineState): number | null {
   }
 }
 
+/** Nothing was filled in; such a line is left out when saving. */
+const isEmpty = (l: LineState) => !l.accountId && !l.debit.trim() && !l.credit.trim() && !l.description.trim() && !l.vatCodeId && !l.ref;
+
 export function EntryForm({ entry, options }: { entry: ManualEntry | null; options: FormOptions }) {
   const router = useRouter();
   const posted = entry?.status === 'posted';
@@ -136,6 +139,11 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
     setWarnings([]);
     if (totals.invalid) {
       setError('Een bedrag is niet geldig. Gebruik bijvoorbeeld 1.234,56.');
+      return;
+    }
+    const noAccount = lines.findIndex((l) => !l.accountId && !isEmpty(l));
+    if (noAccount >= 0) {
+      setError(`Regel ${noAccount + 1}: kies een rekening, of verwijder de regel.`);
       return;
     }
     run(async () => {
