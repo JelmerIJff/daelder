@@ -158,6 +158,22 @@ describe('import: every fixture file, deduplication and balance checks', () => {
       expect(await importBankFile(T.ctx, { filename: 'b', bytes: second })).toMatchObject({ insertedCount: 0, duplicateCount: 2, warnings: [] });
     });
 
+    it('two payments from different accounts in separate files: a warning, and a file of the whole day adds the second', async () => {
+      const T = await createTenant('Bank twee betalers');
+      const file = (...accounts: string[]) => ingCsv(IBAN, accounts.map((iban) => ({ date: '2026-05-01', amountCents: 5000, iban })));
+      expect(await importBankFile(T.ctx, { filename: 'a.csv', bytes: file('123456789') })).toMatchObject({ insertedCount: 1, warnings: [] });
+      const second = await importBankFile(T.ctx, { filename: 'b.csv', bytes: file('987654321') });
+      expect(second).toMatchObject({ insertedCount: 0, duplicateCount: 1 });
+      const warning = second.warnings.find((w) => w.code === 'duplicate_other_account');
+      expect(warning?.message).toContain('987654321');
+      expect(warning?.message).toContain('123456789');
+      const whole = await importBankFile(T.ctx, { filename: 'dag.csv', bytes: file('987654321', '123456789') });
+      expect(whole).toMatchObject({ insertedCount: 1, duplicateCount: 1 });
+      expect(whole.warnings.map((w) => w.code)).not.toContain('duplicate_other_account');
+      const stored = (await listBankTransactions(T.ctx, { status: 'all', limit: 10 })).items.map((t) => t.counterpartyIban).sort();
+      expect(stored).toEqual(['123456789', '987654321']);
+    });
+
     it('transactions stored by an earlier version, with another key, are still duplicates', async () => {
       const T = await createTenant('Bank oude sleutel');
       const acc = await createBankAccount(T.ctx, { iban: IBAN, name: 'Zakelijk' });
