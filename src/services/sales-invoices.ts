@@ -218,6 +218,13 @@ async function loadCreditedBefore(tx: Tx, administrationId: string, creditedInvo
   return rows.flatMap((r) => (r.vatSnapshot as VatSnapshot).perCode.map((c) => ({ vatCode: c.code, rateBps: c.rateBps, baseCents: c.baseCents, vatCents: c.vatCents })));
 }
 
+/** The base per VAT code of a final invoice. An imported open item may not have its lines: null. */
+function invoicedPerCode(inv: { isImported: boolean; vatSnapshot: unknown }): { vatCode: string; baseCents: number }[] | null {
+  const { perCode } = inv.vatSnapshot as VatSnapshot;
+  if (inv.isImported && perCode.length === 0) return null;
+  return perCode.map((c) => ({ vatCode: c.code, baseCents: c.baseCents }));
+}
+
 function totalsOf(lines: { quantityMilli: number; unitPriceCents: number; vatCode: VatRow }[], creditedBefore: readonly CreditedVat[]) {
   const defs = vatCodeMap(lines.map((l) => toDef(l.vatCode)));
   return invoiceTotals(lines.map((l) => ({ quantityMilli: l.quantityMilli, unitPriceCents: l.unitPriceCents, vatCode: l.vatCode.code })), defs, creditedBefore);
@@ -555,6 +562,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
         totalCents: orig.totalCents ?? 0,
         alreadyCreditedCents: Number(prev?.sum ?? 0),
         creditedBefore,
+        invoiced: invoicedPerCode(orig),
       };
       originalOpenCents = (await openAmounts(tx, ctx.administrationId, [orig.id])).get(orig.id) ?? 0;
       if (orig.number) creditedRef = { number: orig.number, invoiceDate: orig.invoiceDate };

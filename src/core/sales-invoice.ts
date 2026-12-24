@@ -173,6 +173,8 @@ export interface FinalizationInput {
     alreadyCreditedCents: Cents;
     /** The VAT per code of those credit notes. */
     creditedBefore?: readonly CreditedVat[];
+    /** The base per code of that invoice; null when unknown (an imported open item without its lines). */
+    invoiced?: readonly Pick<CreditedVat, 'vatCode' | 'baseCents'>[] | null;
   } | null;
 }
 
@@ -236,6 +238,14 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
         if (c.kind !== 'invoice' || c.status !== 'final') add('credited', 'Alleen een definitieve factuur kan worden gecrediteerd.');
         if (!c.sameContact) add('credited', 'De creditfactuur moet aan dezelfde klant zijn als de oorspronkelijke factuur.');
         if (totals.totalCents + c.alreadyCreditedCents > c.totalCents) add('credited', 'Er wordt meer gecrediteerd dan de oorspronkelijke factuur.');
+        // The total alone would let VAT be credited that was never invoiced (B77).
+        const base = (rows: readonly Pick<CreditedVat, 'vatCode' | 'baseCents'>[], code: string) => rows.filter((r) => r.vatCode === code).reduce((a, r) => a + r.baseCents, 0);
+        for (const t of c.invoiced ? totals.perCode : []) {
+          if (input.codes.get(t.vatCode)?.mechanism !== 'charged') continue;
+          if (t.baseCents + base(c.creditedBefore ?? [], t.vatCode) > base(c.invoiced!, t.vatCode)) {
+            add('credited', `Met btw-code ${t.vatCode} wordt meer gecrediteerd dan er met die code is gefactureerd.`);
+          }
+        }
       }
     }
   }
