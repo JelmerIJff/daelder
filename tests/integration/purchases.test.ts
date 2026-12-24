@@ -1,10 +1,11 @@
 import '../helpers/storage';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { POST as uploadViaUrl } from '../../src/app/api/uploads/route';
 import { setExtractor } from '../../src/lib/extraction';
 import { ServiceError } from '../../src/services/context';
 import { reverseJournalEntry } from '../../src/services/journal';
 import {
+  DuplicatePurchaseError,
   bookPurchaseDocument,
   deletePurchaseDocumentDraft,
   getPurchaseDocument,
@@ -201,6 +202,7 @@ describe('booking: journal entries per case (PLAN.md 7)', () => {
       T,
       answer({
         document_type: 'receipt',
+        invoice_number: 'TT-1',
         total_amount: '34.55',
         vat_lines: [
           { rate_percent: '21', base_amount: '10.00', vat_amount: '2.10' },
@@ -297,7 +299,7 @@ describe('booking: journal entries per case (PLAN.md 7)', () => {
   });
 
   it('no VAT: gross on costs without rubric', async () => {
-    const doc = await uploadAndBook(T, answer({ total_amount: '35.00', vat_lines: [], vat_treatment: 'none' }), { supplier: 'Vereniging Zonder Btw', account: '4600' });
+    const doc = await uploadAndBook(T, answer({ invoice_number: 'ZB-1', total_amount: '35.00', vat_lines: [], vat_treatment: 'none' }), { supplier: 'Vereniging Zonder Btw', account: '4600' });
     expect(await bookingLines(doc.id)).toEqual([
       ['4600', 3500, null, null],
       ['1600', -3500, null, null],
@@ -307,7 +309,7 @@ describe('booking: journal entries per case (PLAN.md 7)', () => {
   it('an invoice with a settled prepayment: creditors get the amount due', async () => {
     const doc = await uploadAndBook(
       T,
-      answer({ total_amount: '36.91', amount_due: '31.66', vat_lines: [{ rate_percent: '21', base_amount: '30.50', vat_amount: '6.41' }] }),
+      answer({ invoice_number: 'VB-1', total_amount: '36.91', amount_due: '31.66', vat_lines: [{ rate_percent: '21', base_amount: '30.50', vat_amount: '6.41' }] }),
       { supplier: 'Hosting Met Vooruitbetaling' },
     );
     expect(await bookingLines(doc.id)).toEqual([
@@ -322,7 +324,7 @@ describe('booking: journal entries per case (PLAN.md 7)', () => {
 
   it('refuses a booking in a closed period', async () => {
     await asOwner(`insert into period_locks (administration_id, kind, start_date, end_date) values ($1, 'full', '2025-01-01', '2025-12-31')`, [T.administrationId]);
-    const e = await uploadAndBook(T, answer({ invoice_date: '2025-06-01' }), { supplier: 'Te Laat BV' }).catch((x: unknown) => x);
+    const e = await uploadAndBook(T, answer({ invoice_number: 'TL-1', invoice_date: '2025-06-01' }), { supplier: 'Te Laat BV' }).catch((x: unknown) => x);
     expect(code(e)).toBe('validation');
     expect((e as Error).message).toMatch(/afgesloten/);
   });
@@ -400,6 +402,92 @@ describe('warnings', () => {
   });
 });
 
+describe('the same purchase invoice twice (B71)', () => {
+  let T: Tenant;
+  beforeEach(async () => {
+    T = await createTenant('Inkoop dubbel');
+  });
+  /** Uploads other bytes (the photo of the pdf) with this answer; the supplier is matched. */
+  async function uploadAgain(a = answer()) {
+    extractorAnswers(a);
+    return uploadPurchaseDocument(T.ctx, { filename: 'foto.pdf', bytes: pdfBytes() });
+  }
+  const duplicateWarnings = (d: { warnings: { code: string; purchaseDocumentId?: string }[] }) => d.warnings.filter((w) => w.code.startsWith('duplicate_')).map((w) => [w.code, w.purchaseDocumentId]);
+  const inputVat = async () =>
+    (await asOwner<{ n: number }>(`select coalesce(sum(amount_cents), 0)::int as n from journal_lines where administration_id = $1 and vat_rubric = '5b'`, [T.administrationId])).rows[0]!.n;
+
+  it('warns on the draft, refuses to book, and books after confirmation with a trace in the audit log', async () => {
+    const first = await uploadAndBook(T);
+    const second = await uploadAgain(answer({ invoice_number: 'vh 2026 0042' }));
+    expect(second.duplicate).toBe(false);
+    expect(duplicateWarnings(second)).toEqual([['duplicate_invoice_number', first.id]]);
+
+    const e = await bookPurchaseDocument(T.ctx, { id: second.id, idempotencyKey: 'dubbel-1' }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(DuplicatePurchaseError);
+    expect(code(e)).toBe('conflict');
+    expect((e as DuplicatePurchaseError).duplicates).toMatchObject([{ purchaseDocumentId: first.id }]);
+    expect((await getPurchaseDocument(T.ctx, second.id)).status).toBe('draft');
+    expect(await inputVat()).toBe(2100);
+
+    // A refusal does not use up the idempotency key.
+    const booked = await bookPurchaseDocument(T.ctx, { id: second.id, confirmDuplicate: true, idempotencyKey: 'dubbel-1' });
+    expect(booked.status).toBe('booked');
+    const log = await asOwner<{ summary: { confirmedDuplicateOf?: string[] } }>(`select summary from audit_log where action = 'purchase_document.book' and entity_id = $1`, [second.id]);
+    expect(log.rows.map((r) => r.summary.confirmedDuplicateOf)).toEqual([[first.id]]);
+    // Both booked documents now point to each other.
+    expect(duplicateWarnings(await getPurchaseDocument(T.ctx, first.id))).toEqual([['duplicate_invoice_number', second.id]]);
+  });
+
+  it('the same date and amount without a number warns, but books without confirmation', async () => {
+    const receipt = answer({ document_type: 'receipt', invoice_number: null });
+    const first = await uploadAndBook(T, receipt);
+    const second = await uploadAgain(receipt);
+    expect(duplicateWarnings(second)).toEqual([['duplicate_date_amount', first.id]]);
+    expect((await bookPurchaseDocument(T.ctx, { id: second.id })).status).toBe('booked');
+  });
+
+  it('another draft with the same number warns only; the one booked last needs confirmation', async () => {
+    const supplier = (await uploadAndBook(T, answer({ invoice_number: 'EERSTE', invoice_date: '2026-01-02' }))).contactId;
+    const a = await uploadAgain();
+    const b = await uploadAgain();
+    expect([a.contactId, b.contactId]).toEqual([supplier, supplier]);
+    expect(duplicateWarnings(b)).toEqual([['duplicate_invoice_number', a.id]]);
+    expect((await bookPurchaseDocument(T.ctx, { id: a.id })).status).toBe('booked');
+    expect(code(await bookPurchaseDocument(T.ctx, { id: b.id }).catch((x: unknown) => x))).toBe('conflict');
+  });
+
+  it('two bookings at the same time cannot both miss the other', async () => {
+    await uploadAndBook(T, answer({ invoice_number: 'EERSTE', invoice_date: '2026-01-02' }));
+    const drafts = [await uploadAgain(), await uploadAgain()];
+    const results = await Promise.allSettled(drafts.map((d) => bookPurchaseDocument(T.ctx, { id: d.id })));
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(code((results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason)).toBe('conflict');
+  });
+
+  it('a subscription, another supplier with the same number and a credit note give no warning', async () => {
+    await uploadAndBook(T);
+    expect(duplicateWarnings(await uploadAgain(answer({ invoice_number: 'VH-2026-0043', invoice_date: '2026-04-02' })))).toEqual([]);
+    expect(duplicateWarnings(await uploadAgain(answer({ document_type: 'credit_note' })))).toEqual([]);
+    const other = await uploadAndBook(T, answer({ supplier: { name: 'Andere Leverancier', vat_id: null, kvk_number: null, country_code: 'NL', iban: null } }));
+    expect(duplicateWarnings(other)).toEqual([]);
+  });
+
+  it('a reversed document does not count: its replacement books without confirmation', async () => {
+    const first = await uploadAndBook(T);
+    const draft = await reversePurchaseDocument(T.ctx, { id: first.id, date: '2026-03-20' });
+    expect(duplicateWarnings(draft)).toEqual([]);
+    expect((await bookPurchaseDocument(T.ctx, { id: draft.id })).status).toBe('booked');
+  });
+
+  it('never compares with documents of another administration', async () => {
+    const mine = await uploadAndBook(T);
+    const O = await createTenant('Inkoop dubbel ander');
+    const theirs = await uploadAndBook(O);
+    expect(duplicateWarnings(mine)).toEqual([]);
+    expect(duplicateWarnings(theirs)).toEqual([]);
+  });
+});
+
 describe('private payment and reversal', () => {
   let T: Tenant;
   beforeAll(async () => {
@@ -425,7 +513,7 @@ describe('private payment and reversal', () => {
   });
 
   it('reversing makes a reversal entry and a new draft with the same file and lines', async () => {
-    const doc = await uploadAndBook(T, answer(), { supplier: 'Tegenboek BV' });
+    const doc = await uploadAndBook(T, answer({ invoice_number: 'TB-1' }), { supplier: 'Tegenboek BV' });
     const draft = await reversePurchaseDocument(T.ctx, { id: doc.id, date: '2026-03-20' });
     expect(draft).toMatchObject({ status: 'draft', replacesId: doc.id, documentId: doc.documentId, contactId: doc.contactId, totalCents: 12100 });
     expect(draft.lines.map((l) => [l.vatCode, l.amountCents])).toEqual([['I21', 10000]]);

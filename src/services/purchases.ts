@@ -17,6 +17,7 @@ import {
   rememberedDefaults,
   toEuroCents,
 } from '@/core/purchase';
+import { duplicateWarning, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { insertJournalEntry } from '@/db/journal-store';
 import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
@@ -30,7 +31,12 @@ import { mutate, parseInput, read } from './run';
 
 // ===== Schemas =====
 
-export const purchaseWarningSchema = z.object({ code: z.string(), message: z.string() });
+export const purchaseWarningSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  /** Duplicate warnings: the other document. */
+  purchaseDocumentId: z.uuid().optional(),
+});
 
 export const purchaseLineSchema = z.object({
   id: z.uuid(),
@@ -274,6 +280,40 @@ function summaryOf(d: DocRow, contactName: string | null, open: Map<string, numb
   };
 }
 
+/** Other documents of the same supplier that may be this document (B71). A booked document is only compared with booked ones. */
+async function duplicatesOf(tx: Tx, ctx: Ctx, d: DocRow) {
+  if (!d.contactId || d.status === 'reversed') return [];
+  const others = await tx
+    .select({
+      id: purchaseDocuments.id,
+      status: purchaseDocuments.status,
+      invoiceNumber: purchaseDocuments.invoiceNumber,
+      invoiceDate: purchaseDocuments.invoiceDate,
+      currency: purchaseDocuments.currency,
+      totalCents: purchaseDocuments.totalCents,
+      totalForeignCents: purchaseDocuments.totalForeignCents,
+    })
+    .from(purchaseDocuments)
+    .where(
+      and(
+        eq(purchaseDocuments.administrationId, ctx.administrationId),
+        eq(purchaseDocuments.contactId, d.contactId),
+        ne(purchaseDocuments.id, d.id),
+        inArray(purchaseDocuments.status, d.status === 'draft' ? ['draft', 'booked'] : ['booked']),
+      ),
+    )
+    .orderBy(asc(purchaseDocuments.createdAt));
+  const candidate = (x: (typeof others)[number]) => ({ ...x, status: x.status as PurchaseDocumentSummary['status'] });
+  return findPurchaseDuplicates(candidate(d), others.map(candidate));
+}
+
+/** Booking refused because the invoice number of this supplier is already booked; `confirmDuplicate` books anyway. */
+export class DuplicatePurchaseError extends ServiceError {
+  constructor(public readonly duplicates: PurchaseWarning[]) {
+    super('conflict', duplicates.map((w) => w.message).join(' '), duplicates);
+  }
+}
+
 async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument> {
   const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
   if (!d) throw notFound('Inkoopstuk');
@@ -330,6 +370,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de btw-datum (B24).` });
   }
   warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
 
   const booking = entries.find((e) => e.sourceType === 'purchase_document' && !e.reversesEntryId);
   const reversedPayments = new Set(entries.filter((e) => e.reversesEntryId).map((e) => e.reversesEntryId));
@@ -716,11 +757,12 @@ export async function deletePurchaseDocumentDraft(ctx: Ctx, input: { id: string 
 
 /**
  * Books a confirmed draft: the journal entry of paragraph 7 in the same transaction, and the
- * supplier remembers the category and VAT code of the largest line.
+ * supplier remembers the category and VAT code of the largest line. When a booked document of the
+ * supplier has the same invoice number, it refuses until `confirmDuplicate` is given (B71).
  */
-export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
-  const { id, idempotencyKey: key } = parseInput(z.object({ id: z.uuid(), idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.book', entityType: 'purchase_document', input: { id }, idempotencyKey: key }, async (tx) => {
+export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confirmDuplicate?: boolean; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const { id, confirmDuplicate, idempotencyKey: key } = parseInput(z.object({ id: z.uuid(), confirmDuplicate: z.boolean().optional(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.book', entityType: 'purchase_document', input: { id, confirmDuplicate: confirmDuplicate || undefined }, idempotencyKey: key }, async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
     const d = await lockDraft(tx, ctx, id);
     const books = await loadBooks(tx, ctx.administrationId);
@@ -729,7 +771,8 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; idempo
     if (!d.contactId) throw new ServiceError('validation', 'Kies of maak eerst de leverancier.');
     if (!d.invoiceDate) throw new ServiceError('validation', 'Vul de datum van het stuk in.');
     if (d.currency !== 'EUR' && !d.fxRateE6) throw new ServiceError('validation', `Vul de koers van ${d.currency} in.`);
-    const [contact] = await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, d.contactId)));
+    // The lock makes two bookings of the same supplier wait for each other, so both cannot miss the other as duplicate.
+    const [contact] = await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, d.contactId))).for('no key update');
     if (!contact) throw notFound('Leverancier');
     const rows = await tx
       .select()
@@ -749,6 +792,9 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; idempo
       if (e instanceof Error && /afwijkende leverdatum/.test(e.message)) throw new ServiceError('validation', e.message);
       mapCoreError(e);
     }
+
+    const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');
+    if (duplicates.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(duplicates.map(duplicateWarning));
 
     await tx
       .update(purchaseDocuments)
@@ -779,7 +825,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; idempo
       .update(contacts)
       .set({ isSupplier: true, ...(remember ? { defaultExpenseAccountId: remember.accountId, defaultPurchaseVatCodeId: remember.vatCode } : {}) })
       .where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, contact.id)));
-    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo } };
+    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}) } };
   });
 }
 

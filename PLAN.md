@@ -1102,6 +1102,10 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
   en dus geen MCP-tool; `get_administration` geeft de rechtsvorm wel terug.
   De startdatum is daarna bij Instellingen te wijzigen.
   `create-user` vraagt geen bedrijfsnaam meer: een nieuwe gebruiker krijgt een administratie zonder naam en vult die hier in.
+- Dubbele inkoopfacturen (24-12-2026, B71), naar aanleiding van een reactie op de openbare versie: dezelfde factuur als pdf en
+  als foto werd twee keer geboekt, omdat alleen het bestand zelf werd vergeleken. `src/core/purchase-duplicates.ts` vergelijkt nu
+  per leverancier; bij een al geboekt factuurnummer vraagt het scherm om bevestiging en weigert `book_purchase_document` zonder
+  `confirm_duplicate`. Ook eerder geboekte dubbele stukken tonen de waarschuwing. Geen migratie en geen nieuwe tool.
 
 ## 10. Risico's
 

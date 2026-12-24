@@ -8,7 +8,9 @@ import { parseFxRateE6 } from '@/lib/fx-rate';
 import { requireSessionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
 import {
+  DuplicatePurchaseError,
   MAX_UPLOAD_BYTES,
+  type PurchaseDocument,
   bookPurchaseDocument,
   deletePurchaseDocumentDraft,
   extractPurchaseDocument,
@@ -48,7 +50,7 @@ export interface SavedInfo {
   contactName: string | null;
 }
 
-export type SaveResult = { ok: true; data: SavedInfo } | { ok: false; error: string; details?: ErrorDetail[]; saved?: SavedInfo };
+export type SaveResult = { ok: true; data: SavedInfo } | { ok: false; error: string; details?: ErrorDetail[]; saved?: SavedInfo; duplicates?: PurchaseDocument['warnings'] };
 
 export async function uploadDocument(formData: FormData): Promise<ActionResult> {
   const ctx = await requireSessionCtx();
@@ -153,13 +155,20 @@ export async function chooseSupplier(id: string, contactId: string): Promise<Act
   return result;
 }
 
-/** Saves the draft first, then books it. A refusal leaves the saved draft in place. */
-export async function saveAndBook(id: string, v: PurchaseDraftValues): Promise<SaveResult> {
+/**
+ * Saves the draft first, then books it. A refusal leaves the saved draft in place. When the invoice
+ * number is already booked, `duplicates` names those documents and booking needs confirmDuplicate.
+ */
+export async function saveAndBook(id: string, v: PurchaseDraftValues, confirmDuplicate = false): Promise<SaveResult> {
   const saved = await saveDraft(id, v);
   if (!saved.ok) return saved;
   const ctx = await requireSessionCtx();
+  let duplicates: PurchaseDocument['warnings'] | undefined;
   const result = await runAction(async () => {
-    await bookPurchaseDocument(ctx, { id });
+    await bookPurchaseDocument(ctx, { id, confirmDuplicate }).catch((e: unknown) => {
+      if (e instanceof DuplicatePurchaseError) duplicates = e.duplicates;
+      throw e;
+    });
     return saved.data;
   });
   if (result.ok) {
@@ -167,7 +176,7 @@ export async function saveAndBook(id: string, v: PurchaseDraftValues): Promise<S
     revalidatePath(`/inkoop/${id}`);
     return result;
   }
-  return { ...result, saved: saved.data };
+  return { ...result, saved: saved.data, duplicates };
 }
 
 export async function deleteDraft(id: string): Promise<ActionResult> {

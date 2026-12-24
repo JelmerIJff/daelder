@@ -13,6 +13,7 @@ import { isImportedPurchase } from '@/lib/imported';
 import { TitleRow } from '../../verkoop/title-row';
 import { TotalRow, Totals } from '../../verkoop/totals';
 import { PurchaseStatusBadge } from '../status-badge';
+import { WarningList } from '../warning-list';
 import { BookedActions } from './booked-actions';
 import { formatFxRateE6 } from '@/lib/fx-rate';
 
@@ -87,13 +88,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
             <TotalRow label="Openstaand" testId="open-amount">{doc.paid ? 'Betaald' : <Money cents={doc.openCents ?? 0} bare />}</TotalRow>
           </Totals>
 
-          {doc.warnings.length > 0 && (
-            <ul className="flex flex-col gap-2" data-testid="warnings">
-              {doc.warnings.map((w) => (
-                <li key={w.code + w.message}><Alert><AlertDescription>{w.message}</AlertDescription></Alert></li>
-              ))}
-            </ul>
-          )}
+          <WarningList warnings={doc.warnings} />
 
           <BookedActions id={doc.id} canPay={doc.status === 'booked' && (doc.openCents ?? 0) > 0} canReverse={doc.status === 'booked'} defaultDate={today} />
           <div><Link className="inline-flex min-h-10 items-center underline underline-offset-4" href="/inkoop">Terug naar inkoop</Link></div>

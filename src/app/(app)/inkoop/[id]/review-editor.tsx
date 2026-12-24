@@ -24,6 +24,7 @@ import { TitleRow } from '../../verkoop/title-row';
 import { TotalRow, Totals } from '../../verkoop/totals';
 import { type PurchaseDraftValues, type PurchaseLineValues, type SaveResult, chooseSupplier, deleteDraft, retryExtraction, saveAndBook, saveDraft } from '../actions';
 import { ExtractionBadge, PurchaseStatusBadge } from '../status-badge';
+import { WarningList, WarningText } from '../warning-list';
 
 const plainEuro = (cents: number) => formatEuro(cents).replace('EUR ', '');
 
@@ -82,6 +83,8 @@ export function ReviewEditor({
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
   const [saved, setSaved] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  /** Set when booking was refused because this number of this supplier is already booked. */
+  const [duplicate, setDuplicate] = useState<{ warnings: PurchaseDocument['warnings']; invoiceNumber: string; contactId: string | null } | null>(null);
   const [pending, start] = useTransition();
 
   const foreign = currency !== 'EUR';
@@ -166,6 +169,7 @@ export function ReviewEditor({
     setError(null);
     setDetails(undefined);
     setSaved(null);
+    setDuplicate(null);
   }
 
   /** The supplier that was just created becomes a normal choice, so a second save does not create it again. */
@@ -184,8 +188,12 @@ export function ReviewEditor({
       router.refresh();
     } else {
       adopt(r.saved);
-      setError(r.error);
-      setDetails(r.details);
+      if (r.duplicates && r.saved) {
+        setDuplicate({ warnings: r.duplicates, invoiceNumber, contactId: r.saved.contactId });
+      } else {
+        setError(r.error);
+        setDetails(r.details);
+      }
       if (r.saved) router.refresh();
     }
   }
@@ -195,10 +203,10 @@ export function ReviewEditor({
     start(async () => done(await saveDraft(doc.id, values()), 'Concept opgeslagen.'));
   }
 
-  function book() {
+  function book(confirmDuplicate = false) {
     if (pending) return;
     reset();
-    start(async () => done(await saveAndBook(doc.id, values()), null));
+    start(async () => done(await saveAndBook(doc.id, values(), confirmDuplicate), null));
   }
 
   function remove() {
@@ -266,13 +274,7 @@ export function ReviewEditor({
           )}
           {ext?.status === 'succeeded' && <p className="text-sm text-muted-foreground" data-testid="extraction-succeeded">Voorstel uit het stuk ingevuld. Controleer alle velden.</p>}
 
-          {doc.warnings.length > 0 && (
-            <ul className="flex flex-col gap-2" data-testid="warnings">
-              {doc.warnings.map((w) => (
-                <li key={w.code + w.message}><Alert><AlertDescription>{w.message}</AlertDescription></Alert></li>
-              ))}
-            </ul>
-          )}
+          <WarningList warnings={doc.warnings} />
 
           <div className="flex flex-wrap items-start gap-x-5 gap-y-4 border-t border-rule pt-5">
             <div className="flex w-full flex-col gap-2" data-testid="supplier-block">
@@ -390,6 +392,21 @@ export function ReviewEditor({
           <FormError error={error} details={details} />
           <FormSuccess message={saved} />
 
+          {/* Another number or supplier makes the question void; booking then checks again. */}
+          {duplicate && duplicate.invoiceNumber === invoiceNumber && duplicate.contactId === contactId && !creating && (
+            <Alert data-testid="confirm-duplicate" role="alert">
+              <AlertDescription className="flex flex-col gap-3">
+                <p className="font-semibold">Deze factuur lijkt al geboekt. Er is nu niets geboekt.</p>
+                {duplicate.warnings.map((w) => <WarningText key={w.purchaseDocumentId} warning={w} />)}
+                <p>Boek hem alleen als het echt een andere factuur is; anders tellen de kosten en de btw dubbel.</p>
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                  <Button type="button" variant="outline" onClick={() => book(true)} disabled={pending}>Toch boeken</Button>
+                  <Button type="button" variant="link" onClick={() => setDuplicate(null)}>Annuleren</Button>
+                </div>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {confirmingDelete && (
             <Alert data-testid="confirm-delete">
               <AlertDescription className="flex flex-col gap-3">
@@ -403,7 +420,7 @@ export function ReviewEditor({
           )}
 
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-rule pt-5">
-            <Button type="button" size="lg" onClick={book} disabled={pending}>Boeken</Button>
+            <Button type="button" size="lg" onClick={() => book()} disabled={pending}>Boeken</Button>
             <Button type="button" variant="link" className="px-0" onClick={save} disabled={pending}>Opslaan</Button>
             <span className="text-xs text-muted-foreground max-md:hidden">Ctrl/Cmd+Enter boekt</span>
             <Button type="button" variant="link" className="ml-auto px-0 text-destructive" onClick={() => setConfirmingDelete(true)} disabled={pending}>Verwijderen</Button>

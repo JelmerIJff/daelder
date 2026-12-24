@@ -47,7 +47,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 6. Inkoop: upload van pdf of foto (ook via telefooncamera). Extractie van
    leverancier, datum, totaal, btw-bedrag en -tarief, omschrijving via de Claude API
    met een strikt schema. Gebruiker bevestigt en kiest de kostencategorie; de app
-   onthoudt de categorie per leverancier.
+   onthoudt de categorie per leverancier. Een factuurnummer dat bij die leverancier al is
+   geboekt, vraagt om bevestiging.
 7. Bank: import van CAMT.053 (xml) en CSV (ING-formaat, begin met de bestanden
    in fixtures/). Idempotent: hetzelfde of een overlappend bestand opnieuw importeren
    geeft geen dubbele transacties. Per transactie: koppelen aan een openstaande

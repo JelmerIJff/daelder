@@ -166,8 +166,10 @@ export function emptyExtraction(): ParsedExtraction {
 export type PurchaseLineDraft = PurchaseLine;
 
 export interface PurchaseWarning {
-  code: 'simplified_invoice_over_limit' | 'totals_mismatch' | 'prepayment_settled' | 'foreign_vat' | 'foreign_currency' | 'unknown_rate' | 'vat_not_found' | 'import_of_goods';
+  code: 'simplified_invoice_over_limit' | 'totals_mismatch' | 'prepayment_settled' | 'foreign_vat' | 'foreign_currency' | 'unknown_rate' | 'vat_not_found' | 'import_of_goods' | 'duplicate_invoice_number' | 'duplicate_date_amount';
   message: string;
+  /** The other document a duplicate warning is about. */
+  purchaseDocumentId?: string;
 }
 
 export const EU_COUNTRIES: ReadonlySet<string> = new Set([

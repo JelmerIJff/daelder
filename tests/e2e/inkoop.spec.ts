@@ -101,4 +101,21 @@ test('purchase invoice from upload to booked journal entry, with a remembered su
   await expect(list.getByRole('row').filter({ hasText: 'Geboekt' })).toHaveCount(1);
   await expect(list.getByRole('row').filter({ hasText: 'Concept' })).toHaveCount(1);
   await expect(list).toContainText('EUR 121,00');
+
+  // The second document has the same invoice number (B71): a warning with a link, and booking asks first
+  await page.goto(`/inkoop/${id2}`);
+  await expect(page.getByTestId('warnings')).toContainText('Factuurnummer VH-2026-0042 van deze leverancier staat ook op een ander geboekt stuk');
+  await expect(page.getByTestId('warnings').getByRole('link', { name: 'Bekijk het andere stuk' })).toHaveAttribute('href', `/inkoop/${id1}`);
+  const confirm = page.getByTestId('confirm-duplicate');
+  await page.getByRole('button', { name: 'Boeken', exact: true }).click();
+  await expect(confirm).toContainText('Er is nu niets geboekt');
+  await confirm.getByRole('button', { name: 'Annuleren' }).click();
+  await expect(confirm).toBeHidden();
+  const refused = await ownerQuery<{ n: string }>('select count(*)::text as n from journal_entries where purchase_document_id = $1', [id2]);
+  expect(Number(refused[0]!.n)).toBe(0);
+  await page.getByRole('button', { name: 'Boeken', exact: true }).click();
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Toch boeken' }).click();
+  await expect(page.getByTestId('journal-entry')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('warnings').getByRole('link', { name: 'Bekijk het andere stuk' })).toHaveAttribute('href', `/inkoop/${id1}`);
 });

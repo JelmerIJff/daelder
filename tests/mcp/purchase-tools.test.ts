@@ -126,7 +126,7 @@ describe('from upload to booked journal entry through MCP', () => {
     expect(await callError(client, 'book_purchase_document', { id: draft.id, idempotency_key: 'mcp-book-2' })).toMatch(/validation/);
 
     // The next document of this supplier gets the remembered category.
-    const next = await call<{ contactId: string; lines: { ledgerAccountId: string }[] }>(client, 'upload_purchase_document', { filename: 'volgende.pdf', content_base64: b64(pdfBytes()), idempotency_key: 'mcp-upload-3' });
+    const next = await call<{ id: string; contactId: string; lines: { ledgerAccountId: string }[]; warnings: { code: string; purchaseDocumentId?: string }[] }>(client, 'upload_purchase_document', { filename: 'volgende.pdf', content_base64: b64(pdfBytes()), idempotency_key: 'mcp-upload-3' });
     expect(next.contactId).toBe(updated.contactId);
     expect(next.lines[0]?.ledgerAccountId).toBe(hosting);
 
@@ -139,7 +139,15 @@ describe('from upload to booked journal entry through MCP', () => {
     // Paid privately, then a fresh one reversed.
     const paid = await call<{ openCents: number; paid: boolean }>(client, 'register_private_payment', { id: draft.id, idempotency_key: 'mcp-private-1' });
     expect(paid).toMatchObject({ openCents: 0, paid: true });
-    const nextBooked = await call<{ id: string }>(client, 'book_purchase_document', { id: next.lines.length ? (next as unknown as { id: string }).id : '', idempotency_key: 'mcp-book-3' });
+    // It has the same invoice number (B71): a warning, a refusal that names the other document, then a confirmed booking.
+    expect(next.lines).toHaveLength(1);
+    expect(next.warnings).toContainEqual(expect.objectContaining({ code: 'duplicate_invoice_number', purchaseDocumentId: draft.id }));
+    const refusal = await callError(client, 'book_purchase_document', { id: next.id, idempotency_key: 'mcp-book-3' });
+    expect(refusal).toMatch(/conflict: Factuurnummer VH-2026-0042/);
+    expect(refusal).toContain(draft.id);
+    expect(refusal).toMatch(/Vraag de gebruiker.*confirm_duplicate/);
+    expect((await call<{ status: string }>(client, 'get_purchase_document', { id: next.id })).status).toBe('draft');
+    const nextBooked = await call<{ id: string }>(client, 'book_purchase_document', { id: next.id, confirm_duplicate: true, idempotency_key: 'mcp-book-3' });
     const replacement = await call<{ status: string; replacesId: string }>(client, 'reverse_purchase_document', { id: nextBooked.id, date: '2026-12-01', idempotency_key: 'mcp-reverse-1' });
     expect(replacement).toMatchObject({ status: 'draft', replacesId: nextBooked.id });
     await client.close();
