@@ -68,7 +68,7 @@ function daysBetween(a: string, b: string): number {
   return Math.abs(Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10)) - Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10))) / 86_400_000;
 }
 
-function namesMatch(a: string | null, b: string | null): boolean {
+export function namesMatch(a: string | null, b: string | null): boolean {
   if (!a || !b) return false;
   const x = normalizeCompanyName(a);
   const y = normalizeCompanyName(b);

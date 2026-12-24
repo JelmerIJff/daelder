@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
@@ -17,10 +17,10 @@ import {
   rememberedDefaults,
   toEuroCents,
 } from '@/core/purchase';
-import { duplicateWarning, findPurchaseDuplicates } from '@/core/purchase-duplicates';
+import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { insertJournalEntry } from '@/db/journal-store';
-import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
+import { bankTransactions, contactIbans, contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, periodLocks, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { getExtractor } from '@/lib/extraction';
 import { heicToJpeg, prepareForExtraction } from '@/lib/images';
@@ -36,6 +36,8 @@ export const purchaseWarningSchema = z.object({
   message: z.string(),
   /** Duplicate warnings: the other document. */
   purchaseDocumentId: z.uuid().optional(),
+  /** payment_booked_directly: the bank transaction that already booked these costs. */
+  bankTransactionId: z.uuid().optional(),
 });
 
 export const purchaseLineSchema = z.object({
@@ -312,7 +314,47 @@ async function duplicatesOf(tx: Tx, ctx: Ctx, d: DocRow) {
   return findPurchaseDuplicates(candidate(d), others.map(candidate));
 }
 
-/** Booking refused because the invoice number of this supplier is already booked; `confirmDuplicate` books anyway. */
+/**
+ * A payment of this document that is already booked as costs, by a booking rule or directly (B71). A payment
+ * matched to a document, or booked as private, transfer or VAT payment, is not one of these.
+ */
+async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status'>, supplierName: string | null): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
+  if (!d.invoiceDate) return null;
+  const { from, to } = directPaymentWindow(d.invoiceDate);
+  const rows = await tx
+    .select()
+    .from(bankTransactions)
+    .where(
+      and(
+        eq(bankTransactions.administrationId, ctx.administrationId),
+        gte(bankTransactions.bookingDate, from),
+        lte(bankTransactions.bookingDate, to),
+        sql`exists (select 1 from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
+                     where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId}
+                       and (a.type = 'expense' or l.vat_rubric = '5b'))`,
+        sql`not exists (select 1 from journal_lines l
+                         where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId}
+                           and (l.purchase_document_id is not null or l.sales_invoice_id is not null))`,
+      ),
+    );
+  if (rows.length === 0) return null;
+  const ibans = d.contactId
+    ? await tx.select({ iban: contactIbans.iban }).from(contactIbans).where(and(eq(contactIbans.administrationId, ctx.administrationId), eq(contactIbans.contactId, d.contactId)))
+    : [];
+  const payment = findDirectPayment(
+    { ...d, supplierName, supplierIbans: ibans.map((i) => i.iban) },
+    rows.map((t) => ({ ...t, text: [t.description, t.paymentReference, t.endToEndId].filter(Boolean).join(' ') })),
+  );
+  if (!payment) return null;
+  const [lock] = await tx
+    .select({ id: periodLocks.id })
+    .from(periodLocks)
+    .where(and(eq(periodLocks.administrationId, ctx.administrationId), isNull(periodLocks.releasedAt), lte(periodLocks.startDate, payment.bookingDate), gte(periodLocks.endDate, payment.bookingDate)))
+    .limit(1);
+  return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed: lock !== undefined }) };
+}
+
+/** Booking refused because this supplier's invoice number is already booked, or its payment is already booked as costs; `confirmDuplicate` books anyway. */
 export class DuplicatePurchaseError extends ServiceError {
   constructor(public readonly duplicates: PurchaseWarning[]) {
     super('conflict', duplicates.map((w) => w.message).join(' '), duplicates);
@@ -375,6 +417,10 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de btw-datum (B24).` });
   }
   warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  if (d.status === 'draft' || (d.status === 'booked' && (open.get(id) ?? 0) !== 0)) {
+    const paid = await directPaymentOf(tx, ctx, d, contact?.companyName ?? parsed?.supplier.name ?? null);
+    if (paid) warnings.push(paid.warning);
+  }
   warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
 
   const booking = entries.find((e) => e.sourceType === 'purchase_document' && !e.reversesEntryId);
@@ -802,7 +848,9 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');
-    if (duplicates.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(duplicates.map(duplicateWarning));
+    const paid = await directPaymentOf(tx, ctx, { ...d, totalCents: totals.totalCents }, contact.companyName);
+    const doubles = [...duplicates.map(duplicateWarning), ...(paid ? [paid.warning] : [])];
+    if (doubles.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(doubles);
 
     await tx
       .update(purchaseDocuments)
@@ -833,7 +881,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       .update(contacts)
       .set({ isSupplier: true, ...(remember ? { defaultExpenseAccountId: remember.accountId, defaultPurchaseVatCodeId: remember.vatCode } : {}) })
       .where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, contact.id)));
-    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}) } };
+    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}), ...(paid ? { confirmedPaymentBookedDirectly: paid.payment.id } : {}) } };
   });
 }
 

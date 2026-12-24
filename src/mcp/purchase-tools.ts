@@ -185,14 +185,14 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
     'book_purchase_document',
     {
       title: 'Inkoopstuk boeken',
-      description: 'Boekt een gecontroleerd concept: journaalpost op kosten, btw en crediteuren. De leverancier onthoudt de kostenrekening en btw-code. Corrigeren kan daarna alleen met reverse_purchase_document. Is hetzelfde factuurnummer van deze leverancier al geboekt, dan weigert de tool met een verwijzing naar dat stuk: leg dat eerst voor aan de gebruiker.',
+      description: 'Boekt een gecontroleerd concept: journaalpost op kosten, btw en crediteuren. De leverancier onthoudt de kostenrekening en btw-code. Corrigeren kan daarna alleen met reverse_purchase_document. Is hetzelfde factuurnummer van deze leverancier al geboekt, of is de bankbetaling al rechtstreeks als kosten geboekt, dan weigert de tool met een verwijzing naar dat stuk of die transactie: leg dat eerst voor aan de gebruiker.',
       inputSchema: z
         .object({
           id: uuid,
           confirm_duplicate: z
             .boolean()
             .optional()
-            .describe('Alleen true na een weigering wegens een dubbel factuurnummer, en alleen als de gebruiker heeft bevestigd dat het echt een ander stuk is. Wordt vastgelegd in het auditlog.'),
+            .describe('Alleen true na een weigering wegens een dubbel factuurnummer of een al geboekte betaling, en alleen als de gebruiker heeft bevestigd dat het echt iets anders is. Wordt vastgelegd in het auditlog.'),
           idempotency_key: idempotencyKey,
         })
         .strict(),
@@ -204,8 +204,8 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
         requireWrite(ctx);
         return bookPurchaseDocument(ctx, { id: a.id, confirmDuplicate: a.confirm_duplicate, idempotencyKey: a.idempotency_key }).catch((e: unknown) => {
           if (!(e instanceof DuplicatePurchaseError)) throw e;
-          const ids = e.duplicates.map((w) => w.purchaseDocumentId).join(', ');
-          throw new ServiceError(e.code, `${e.message} Niet geboekt. Al geboekt als: ${ids}. Vraag de gebruiker of dit een ander stuk is; boek het alleen na bevestiging met confirm_duplicate: true.`);
+          const ids = e.duplicates.map((w) => w.purchaseDocumentId ?? `banktransactie ${w.bankTransactionId}`).join(', ');
+          throw new ServiceError(e.code, `${e.message} Niet geboekt. Al geboekt als: ${ids}. Vraag de gebruiker of dit iets anders is; boek het alleen na bevestiging met confirm_duplicate: true.`);
         });
       }),
   );
