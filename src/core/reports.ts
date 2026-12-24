@@ -260,16 +260,24 @@ export function balanceSheet(accounts: readonly ReportAccount[], lines: readonly
   const sums = new Sums();
   let result = 0n;
   let currentYear = 0n;
+  let openingResult = 0n;
+  // Net amount per account of the closing entries of this year: a reopened closing adds up to zero.
+  const closing = new Sums();
   for (const l of lines) {
     if (l.date > date) continue;
+    if (l.date >= yearStart && l.fiscalYearClosingId) closing.add(l.accountId, l.amountCents);
     const a = accountOf(index, l.accountId);
     if (a.type === 'revenue' || a.type === 'expense') {
       result -= BigInt(l.amountCents);
-      if (l.date >= yearStart && !isResultOfEarlierYears(l)) currentYear -= BigInt(l.amountCents);
+      if (l.date < yearStart) continue;
+      if (isResultOfEarlierYears(l)) openingResult -= BigInt(l.amountCents);
+      else currentYear -= BigInt(l.amountCents);
     } else {
       sums.add(a.id, l.amountCents);
     }
   }
+  // The closing entry of the year also clears the result of earlier years in its opening balance (B79).
+  if (accounts.some((a) => closing.get(a.id) !== 0)) currentYear += openingResult;
   const assets = rows(index, sums, 'asset', 1);
   const liabilities = rows(index, sums, 'liability', -1);
   const equity = rows(index, sums, 'equity', -1);

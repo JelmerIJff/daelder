@@ -53,4 +53,19 @@ describe('an opening balance on revenue and expense accounts (B79)', () => {
     expect(profitAndLoss(accounts, lines, year).resultCents).toBe(80000);
     expect(balanceSheet(accounts, lines, '2025-12-31')).toMatchObject({ currentYearResultCents: 80000, priorYearsResultCents: 0 });
   });
+
+  it('closing the year also clears it, and reopening the year brings both parts back', () => {
+    const lines = [...entry(1, '2025-01-01', 80000, 'opening_balance'), ...entry(2, '2025-03-01', 50000, 'ledger_import')];
+    const close = (entryNo: number, amountCents: number) => [
+      { ...line(entryNo, '2025-12-31', amountCents, 'year_close'), fiscalYearClosingId: 'closing2025' },
+      { ...line(entryNo, '2025-12-31', -amountCents, 'year_close'), accountId: 'C', lineNo: 2, fiscalYearClosingId: 'closing2025' },
+    ];
+    const withEquity = [...accounts, { id: 'C', code: '0500', name: 'Eigen vermogen', type: 'equity' as const }];
+    const closed = [...lines, ...close(3, 130000)];
+    expect(profitAndLoss(withEquity, closed, year).resultCents).toBe(50000);
+    expect(balanceSheet(withEquity, closed, '2025-12-31')).toMatchObject({ equityCents: 130000, resultCents: 0, currentYearResultCents: 0, priorYearsResultCents: 0, balanced: true });
+    expect(balanceSheet(withEquity, closed, '2025-12-30')).toMatchObject({ currentYearResultCents: 50000, priorYearsResultCents: 80000 });
+    expect(balanceSheet(withEquity, closed, '2026-01-01')).toMatchObject({ resultCents: 0, currentYearResultCents: 0, priorYearsResultCents: 0 });
+    expect(balanceSheet(withEquity, [...closed, ...close(4, -130000)], '2025-12-31')).toMatchObject({ equityCents: 0, currentYearResultCents: 50000, priorYearsResultCents: 80000, balanced: true });
+  });
 });
