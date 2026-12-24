@@ -1,6 +1,7 @@
 import '../helpers/storage';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { bookBankTransaction, getBankTransaction, importBankFile, listBankAccounts, listBankTransactions } from '../../src/services/bank';
+import { closeFiscalYear, listFiscalYearClosings } from '../../src/services/closing';
 import { vatOnBase } from '../../src/core/vat';
 import { ServiceError } from '../../src/services/context';
 import { postJournalEntry } from '../../src/services/journal';
@@ -397,6 +398,13 @@ describe('result of an earlier year and a year that was already closed (B79)', (
     expect(result.warnings.join(' ')).not.toMatch(/al afgesloten/);
     expect((await getProfitAndLoss(T.ctx, { year: 2025 })).resultCents).toBe(50000);
     expect(await getBalanceSheet(T.ctx, { date: '2025-12-31' })).toMatchObject({ currentYearResultCents: 50000, priorYearsResultCents: 80000, balanced: true });
+
+    // Closing the imported year in Daelder brings both to equity, and names them apart.
+    const closing = await closeFiscalYear(T.ctx, { year: 2025 });
+    expect(closing).toMatchObject({ resultCents: 50000, priorYearsResultCents: 80000, privateCents: 0 });
+    expect((await listFiscalYearClosings(T.ctx)).items).toEqual([closing]);
+    expect((await getProfitAndLoss(T.ctx, { year: 2025 })).resultCents).toBe(50000);
+    expect(await getBalanceSheet(T.ctx, { date: '2025-12-31' })).toMatchObject({ equityCents: 130000, currentYearResultCents: 0, priorYearsResultCents: 0, balanced: true });
   });
 
   it('warns before and after the import when the previous package already closed the year', async () => {
