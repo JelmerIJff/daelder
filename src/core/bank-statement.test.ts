@@ -225,6 +225,8 @@ describe('CAMT.053 variants and broken files', () => {
     expect(merged.periodEnd).toBe('2026-12-31');
     expect(merged.openingBalanceCents).toBe(158651);
     expect(merged.closingBalanceCents).toBe(749607);
+    // The newest statement first gives the same result.
+    expect(parseCamt053(head + second + stmt + tail)).toEqual(merged);
     const gap = second.replace('<Amt Ccy="EUR">4541.29</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-01-01</Dt>', '<Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-01-01</Dt>');
     expect(() => parseCamt053(head + stmt + gap + tail)).toThrow(/sluit niet aan/);
   });
