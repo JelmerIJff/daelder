@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState, useTransition } from 'react';
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
 import { CloseIcon, PlusIcon } from '@/components/icons';
 import { Money } from '@/components/money';
@@ -79,6 +79,12 @@ export function ReviewEditor({
       vat: l.vatCents === null ? '' : plainEuro(l.vatCents),
     })),
   );
+  /** Lines changed on this screen are never replaced by a new proposal. A ref, because an answer from the server can arrive after the change. */
+  const linesEdited = useRef(false);
+  const editLines = (change: (p: PurchaseLineValues[]) => PurchaseLineValues[]) => {
+    linesEdited.current = true;
+    setLines(change);
+  };
   const [error, setError] = useState<string | null>(null);
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
   const [saved, setSaved] = useState<string | null>(null);
@@ -133,11 +139,11 @@ export function ReviewEditor({
     fxRate,
     lines,
   });
-  const setLine = (i: number, patch: Partial<PurchaseLineValues>) => setLines((p) => p.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const setLine = (i: number, patch: Partial<PurchaseLineValues>) => editLines((p) => p.map((l, j) => (j === i ? { ...l, ...patch } : l)));
 
   function addLine() {
     const last = lines.at(-1);
-    setLines((p) => [
+    editLines((p) => [
       ...p,
       {
         description: '',
@@ -149,7 +155,7 @@ export function ReviewEditor({
     ]);
   }
 
-  /** A chosen supplier brings its remembered category: the server proposes the lines again. */
+  /** A chosen supplier brings its remembered category: the server proposes the lines again, unless they were changed. */
   function pickSupplier(id: string) {
     setContactId(id);
     if (!id) return;
@@ -161,7 +167,9 @@ export function ReviewEditor({
         setDetails(r.details);
         return;
       }
-      if (r.data.lines) setLines(r.data.lines);
+      if (!r.data.lines) return;
+      if (linesEdited.current) setSaved('Leverancier gekozen. Je eigen regels zijn behouden; controleer de kostenrekening en de btw-code.');
+      else setLines(r.data.lines);
     });
   }
 
@@ -372,7 +380,7 @@ export function ReviewEditor({
                         />
                       </TableCell>
                       <TableCell className={`${cell} self-end @3xl/form:pr-0`}>
-                        <Button type="button" variant="ghost" size="icon" className="text-muted-foreground @3xl/form:w-full" aria-label={`Regel ${n} verwijderen`} onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><CloseIcon className="size-4" /></Button>
+                        <Button type="button" variant="ghost" size="icon" className="text-muted-foreground @3xl/form:w-full" aria-label={`Regel ${n} verwijderen`} onClick={() => editLines((p) => p.filter((_, j) => j !== i))}><CloseIcon className="size-4" /></Button>
                       </TableCell>
                     </TableRow>
                   );

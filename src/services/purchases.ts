@@ -226,6 +226,11 @@ function proposalRows(lines: readonly PurchaseLineDraft[], currency: string, fxR
   });
 }
 
+function sameLines(a: readonly LineRow[], b: readonly LineRow[]): boolean {
+  const key = (rows: readonly LineRow[]) => JSON.stringify(rows.map((l) => [l.description, l.ledgerAccountId, l.vatCodeId, l.amountCents, l.vatCents, l.foreignAmountCents]));
+  return key(a) === key(b);
+}
+
 function rememberedFor(contact: typeof contacts.$inferSelect | undefined, books: Books) {
   if (!contact?.defaultExpenseAccountId) return null;
   const codeOf = (id: string | null | undefined) => (id ? (books.codeById.get(id)?.code ?? null) : null);
@@ -723,10 +728,13 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
       const ext = d.extractionId ? (await tx.select().from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId))))[0] : undefined;
       const parsed = ext?.status === 'succeeded' ? parsedResult(ext.result) : null;
       if (contactChanged && parsed) {
-        // A newly chosen supplier brings its remembered category: propose the lines again.
-        const [contact] = await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, contactId!)));
-        const remembered = rememberedFor(contact, books);
-        if (remembered) rows = proposalRows(propose({ ...parsed, currency }, contact, books).lines, currency, fxRateE6, books);
+        // A newly chosen supplier brings its remembered category: propose the lines again, unless they were changed by hand.
+        const contactOf = async (id: string | null) => (id ? (await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, id))))[0] : undefined);
+        const contact = await contactOf(contactId);
+        if (rememberedFor(contact, books)) {
+          const proposed = proposalRows(propose({ ...parsed, currency: d.currency }, await contactOf(d.contactId), books).lines, d.currency, d.fxRateE6, books);
+          if (sameLines(current, proposed)) rows = proposalRows(propose({ ...parsed, currency }, contact, books).lines, currency, fxRateE6, books);
+        }
       }
       if (!rows && (data.currency !== undefined || data.fxRateE6 !== undefined)) {
         rows = current.map((l) => ({

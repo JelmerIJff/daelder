@@ -459,6 +459,36 @@ describe('the 0006 closing rules in the database (raw SQL as the app role, findi
   });
 });
 
+describe('dates before 2000 (B74)', () => {
+  const manual = async (t: Tenant, a: Record<string, string>, date: string) => {
+    const d = await createManualEntryDraft(t.ctx, { date, description: 'Jaartal', lines: [{ ledgerAccountId: a['1190']!, amountCents: 100 }, { ledgerAccountId: a['0500']!, amountCents: -100 }] });
+    return postManualEntry(t.ctx, { id: d.id });
+  };
+
+  it('a mistyped year is refused, so the quarter can still be closed', async () => {
+    const t = await createTenant('Jaartal BV');
+    const a = await accounts(t, ['1190', '0500']);
+    await completeSeller(t.ctx);
+    const c = await dutchCustomer(t.ctx);
+    await finalInvoice(t.ctx, c.id, { invoiceDate: '2026-02-10' });
+    for (const date of ['0026-03-01', '1026-03-01', '1999-12-31']) await expect(manual(t, a, date)).rejects.toThrow('Controleer het jaartal');
+    await expect(finalInvoice(t.ctx, c.id, { invoiceDate: '1926-02-10' })).rejects.toSatisfy((e) => code(e) === 'validation');
+    expect((await closeVatQuarter(t.ctx, { year: 2026, quarter: 1 })).closed).toBe(true);
+  });
+
+  it('a mistyped delivery date of an EU service is refused too', async () => {
+    const t = await createTenant('Leverdatum BV');
+    await completeSeller(t.ctx);
+    const c = await dutchCustomer(t.ctx, { countryCode: 'DE', vatId: 'DE123456789' });
+    await expect(finalInvoice(t.ctx, c.id, { code: 'VEUD', invoiceDate: '2026-02-10', deliveryDate: '1926-02-10' })).rejects.toThrow('10-02-1926');
+  });
+
+  it('the first day of 2000 is accepted', async () => {
+    const t = await createTenant('Eerste dag BV');
+    expect((await manual(t, await accounts(t, ['1190', '0500']), '2000-01-01')).status).toBe('posted');
+  });
+});
+
 describe('entries before a closed fiscal year (B75)', () => {
   let t: Tenant;
   let a: Record<string, string>;

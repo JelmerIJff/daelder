@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { RUBRICS } from '@/core/vat';
 import { VatClosingError, buildVatClosing, buildYearClosing, quarterOf, quarterRange, quartersToClose, shiftDate } from '@/core/vat-closing';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -16,7 +17,7 @@ import { mutate, parseInput, read } from './run';
  */
 
 const idempotencyKey = z.string().min(1).max(200).optional();
-const year = z.number().int().min(2000).max(2999);
+const year = z.number().int().min(FIRST_ENTRY_YEAR).max(2999);
 
 const amounts = z.object({ baseCents: z.number().int(), vatCents: z.number().int() });
 export const vatReturnRubricsSchema = z.object({
