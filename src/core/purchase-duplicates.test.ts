@@ -121,6 +121,8 @@ describe('a payment that was booked as costs before its document', () => {
   it('the advice fits what can still be done', () => {
     const advice = (booked: boolean, periodClosed: boolean, documentPeriodClosed = false, vatCents = 2100) => directPaymentWarning(payment({ vatCents }), { booked, periodClosed, documentPeriodClosed }).message;
     expect(advice(false, false)).toMatch(/Boek die bankboeking eerst tegen, boek dan dit stuk/);
+    expect(advice(false, false, true)).toMatch(/afgesloten periode. Geef dit stuk een datum in een open kwartaal, boek die bankboeking tegen, boek dan dit stuk en koppel/);
+    expect(advice(true, false, true)).toBe(advice(true, false));
     expect(advice(true, false)).toMatch(/tellen nu dubbel. Boek die bankboeking tegen/);
     expect(advice(false, true)).toMatch(/afgesloten periode.* Boek dit stuk toch;.*daarna weer uit met een memoriaalboeking op de datum van dit stuk/);
     expect(advice(false, true, true)).toMatch(/Geef dit stuk een datum in een open kwartaal en boek het toch;.*op de datum van dit stuk/);

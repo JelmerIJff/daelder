@@ -722,6 +722,34 @@ describe('a document whose payment was booked as costs in a closed period (B71)'
     await closeVatQuarter(t.ctx, { year: 2026, quarter: 1 });
   });
 
+  it('a document from a closed quarter, paid in an open one: a later date first, then reverse, book and match', async () => {
+    const { t, paymentId, upload } = await setup('Stuk dicht, betaald open', { paidOn: '2026-04-10', invoiceDate: '2026-03-28' });
+    await asOwner(`update administrations set bookkeeping_start_date = '2026-01-01' where id = $1`, [t.administrationId]);
+    await closeVatQuarter(t.ctx, { year: 2026, quarter: 1 });
+    const doc = await upload();
+    expect(message(doc)).toMatch(/Geef dit stuk een datum in een open kwartaal, boek die bankboeking tegen, boek dan dit stuk/);
+    await expect(bookPurchaseDocument(t.ctx, { id: doc.id, confirmDuplicate: true })).rejects.toThrow(/btw-periode.*afgesloten/);
+    const moved = await updatePurchaseDocumentDraft(t.ctx, { id: doc.id, invoiceDate: '2026-04-10' });
+    expect(message(moved)).toMatch(/Boek die bankboeking eerst tegen/);
+    await reverseBankBooking(t.ctx, { id: paymentId });
+    await bookPurchaseDocument(t.ctx, { id: doc.id });
+    await bookBankTransaction(t.ctx, { id: paymentId, booking: { type: 'match', items: [{ kind: 'purchase_document', id: doc.id }] } });
+    expect(await counted(t)).toEqual({ costs: 10000, vat: 2100 });
+    expect((await getPurchaseDocument(t.ctx, doc.id)).openCents).toBe(0);
+    await closeVatQuarter(t.ctx, { year: 2026, quarter: 2 });
+  });
+
+  it('a document from before the first closed year is closed too (B75) and gets the same advice', async () => {
+    const { t, upload } = await setup('Stuk van voor de start', { paidOn: '2025-01-05', invoiceDate: '2024-12-30' });
+    for (const quarter of [1, 2, 3, 4]) await closeVatQuarter(t.ctx, { year: 2025, quarter });
+    await closeFiscalYear(t.ctx, { year: 2025 });
+    const doc = await upload();
+    await expect(bookPurchaseDocument(t.ctx, { id: doc.id, confirmDuplicate: true })).rejects.toThrow(/afgesloten/);
+    expect(message(doc)).toMatch(/Geef dit stuk een datum in een open kwartaal en boek het toch/);
+    // The later date keeps the question, because the date read from the document still counts.
+    expect(message(await updatePurchaseDocumentDraft(t.ctx, { id: doc.id, invoiceDate: '2026-04-01' }))).toMatch(/Boek dit stuk toch/);
+  });
+
   it('both already booked in the closed quarter: the manual entry goes into an open one', async () => {
     const { t, paymentId, upload } = await setup('Beide geboekt en dicht', { paidOn: '2026-03-30', invoiceDate: '2026-03-28' });
     const doc = await upload();
@@ -741,8 +769,13 @@ describe('a document whose payment was booked as costs in a closed period (B71)'
     const first = await open.upload();
     expect(message(first)).toBeUndefined();
     const next = await updatePurchaseDocumentDraft(open.t.ctx, { id: first.id, invoiceDate: '2025-12-24' });
-    expect(message(next)).toMatch(/Boek die bankboeking eerst tegen/);
+    // The document has VAT, so it cannot be booked in the closed quarter; without VAT it can.
+    expect(message(next)).toMatch(/Geef dit stuk een datum in een open kwartaal, boek die bankboeking tegen/);
+    const igeen = await vatCodeId(open.t.administrationId, 'IGEEN');
+    const noVat = await updatePurchaseDocumentDraft(open.t.ctx, { id: first.id, lines: [{ description: 'Hosting', ledgerAccountId: open.costs, vatCodeId: igeen, amountCents: 12100 }] });
+    expect(message(noVat)).toMatch(/Boek die bankboeking eerst tegen, boek dan dit stuk/);
     await reverseBankBooking(open.t.ctx, { id: open.paymentId });
+    await bookPurchaseDocument(open.t.ctx, { id: first.id });
 
     const closed = await setup('Zonder btw, jaar dicht', { paidOn: '2025-12-30', invoiceDate: '2026-01-02', withVat: false });
     await closeVatQuarter(closed.t.ctx, { year: 2025, quarter: 4 });

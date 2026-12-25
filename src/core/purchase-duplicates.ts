@@ -153,7 +153,9 @@ export function directPaymentWarning(
   const advice: string[] = [];
   if (booked) advice.push('De kosten en de btw tellen nu dubbel.');
   if (!periodClosed) {
-    advice.push(booked ? 'Boek die bankboeking tegen en koppel de transactie aan dit stuk.' : 'Boek die bankboeking eerst tegen, boek dan dit stuk en koppel de transactie eraan.');
+    if (booked) advice.push('Boek die bankboeking tegen en koppel de transactie aan dit stuk.');
+    else if (documentPeriodClosed) advice.push('Dit stuk valt in een afgesloten periode. Geef dit stuk een datum in een open kwartaal, boek die bankboeking tegen, boek dan dit stuk en koppel de transactie eraan.');
+    else advice.push('Boek die bankboeking eerst tegen, boek dan dit stuk en koppel de transactie eraan.');
   } else {
     advice.push('De bankboeking valt in een afgesloten periode en kan niet meer worden tegengeboekt.');
     if (!booked) {
