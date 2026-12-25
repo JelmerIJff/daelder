@@ -66,7 +66,8 @@ describe.each(versions)('updating from %s', (version) => {
     outcome = await updateDatabase({ ownerUrl: urls.ownerUrl, backupUrl: urls.backupUrl, backupDir: path.join(work, 'backups'), storageDir: path.join(work, 'storage'), storage: () => storage, log: () => undefined });
 
     // The app as it runs after the update, on the settings of that installation.
-    const internal = `http://127.0.0.1:${4700 + Number(process.env.VITEST_POOL_ID ?? 1)}`;
+    // An address of its own per version: Better Auth keeps the keys of an address, and looks for new ones at most every 30 seconds.
+    const internal = `http://127.0.0.1:${14700 + versions.indexOf(version) * 100 + Number(process.env.VITEST_POOL_ID ?? 1)}`;
     Object.assign(process.env, {
       DATABASE_APP_URL: urls.appUrl, DATABASE_AUTH_URL: urls.authUrl, DATABASE_OWNER_URL: urls.ownerUrl,
       APP_URL: fixture.appUrl, INTERNAL_APP_URL: internal, BETTER_AUTH_SECRET: fixture.authSecret, STORAGE_DRIVER: 'local', STORAGE_DIR: path.join(work, 'storage'),
