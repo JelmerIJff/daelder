@@ -107,3 +107,16 @@ export async function mcpClient(origin: string, accessToken: string): Promise<Cl
 }
 
 export { exec };
+
+/** Waits until the network addresses of this computer stay the same: on Linux, new containers get theirs seconds after they start. */
+export async function networkSettled(quietMs = 5000, timeoutMs = 40_000): Promise<void> {
+  const addresses = () => JSON.stringify(Object.entries(os.networkInterfaces()).flatMap(([name, a]) => (a ?? []).map((x) => `${name} ${x.address}`)).sort());
+  const end = Date.now() + timeoutMs;
+  let last = addresses();
+  let since = Date.now();
+  while (Date.now() - since < quietMs && Date.now() < end) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const now = addresses();
+    if (now !== last) [last, since] = [now, Date.now()];
+  }
+}
