@@ -27,6 +27,16 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   weigert transacties in een afgesloten periode (heropenscript is nu een harde eis voor fase 7).
 - [x] Fase 7: deploy (23-12-2026). Lokaal draaien in Docker is af (18-11-2026); Coolify vervalt op verzoek van de eigenaar.
   Het script voor heropenen (harde eis, B40) is af (23-12-2026, B65-B68). Afwijkingen staan onder "Fase 7: deploy" in paragraaf 9.
+- [ ] Fase 8: veilig op internet
+- [ ] Fase 9: profiel per rechtsvorm
+- [ ] Fase 10: administratie zonder btw
+- [ ] Fase 11: bv en holding
+- [ ] Fase 12: toegang voor de boekhouder
+- [ ] Fase 13: auditfile-export
+- [ ] Fase 14: vof en maatschap
+- [ ] Fase 15: stichting en vereniging
+
+Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
 Per fase: afvinken met een korte notitie over wat afwijkt van dit plan.
 
@@ -1118,6 +1128,284 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
   bestaande databases, volumes en backups zit, houdt de oude naam. Het image verschijnt onder beide namen en het commando
   `frugalbird` blijft werken, zodat een installatie van v0.1.0 gewoon bijwerkt.
 
+### Fase 8 t/m 15: internet, rechtsvormen en boekhouder
+
+Opgesteld op 24-12-2026. Aanleiding: de app is openbaar en mensen hosten hem zelf, dus ook op internet. Er is vraag naar
+andere rechtsvormen, en veel ondernemers laten hun boekhouding door een boekhouder doen. Fiscale regels met bron staan in
+[beslissingen.md](docs/beslissingen.md) (B80 t/m B92), wat nog open is in O13 t/m O20.
+
+- **Fase 8, veilig op internet en veilig bijwerken:** eerst. De updatetest daaruit is bij elke volgende fase nodig.
+- **Fase 9, profiel per rechtsvorm:** na fase 8. Voorbereiding; er verandert niets zichtbaars.
+- **Fase 10, administratie zonder btw:** na fase 9. Nodig voor een holding die alleen aandelen houdt en voor veel stichtingen.
+- **Fase 11, bv en holding:** na fase 10.
+- **Fase 12, toegang voor de boekhouder:** na fase 8. Heeft de rechtsvormen niet nodig en mag dus eerder.
+- **Fase 13, auditfile-export:** na fase 8, verder los.
+- **Fase 14, vof en maatschap:** na fase 9.
+- **Fase 15, stichting en vereniging:** na fase 10.
+
+**Werkwijze.** Een sessie per fase, een voor een: bijna elke fase heeft een migratie en raakt dezelfde tests. Commit na elke fase.
+De goals draai je in auto mode. Fase 9, 10, 11 en 14 vragen het sterkste model; schermen gaan naar ui-builder. Elke fase begint
+met het lezen van haar open vragen: is er een nodig om verder te kunnen, dan stopt de sessie en stelt ze die, in plaats van te gokken.
+
+**Geldt voor elke fase**
+- De eerste stap is SPEC.md bijwerken met alleen de wijziging die bij die fase staat. Akkoord op dit plan is akkoord op die wijziging.
+- Bestaande tests blijven gelijk. De uitzonderingen staan per fase genoemd; een andere test wijzigen vraagt eerst akkoord.
+- Een rechtsvorm gaat pas open in de onboarding en in `administrations_legal_form_check` als alles van zijn fase af is.
+- Bestaande installaties blijven werken; zie hieronder.
+- README.md, SECURITY.md en docs/deploy.md beloven niets wat nog niet werkt.
+
+**Bestaande installaties (B93).** Er draaien al installaties op v0.1.0 en v0.2.0, ook met de oude naam. Voor elke fase geldt:
+- Bijwerken blijft `docker compose pull && docker compose up -d`. Wie zijn `.env` en Compose-bestand niet aanraakt, houdt een
+  werkende app. Een nieuwe instelling is optioneel en heeft een veilige standaardwaarde; iets nieuws in het Compose-bestand ook.
+- Iets wat nu werkt wordt niet ineens geweigerd. Een bestaande installatie met een onhandige instelling krijgt een waarschuwing;
+  alleen een nieuwe installatie wordt geweigerd.
+- De updatetest (fase 8) slaagt vanaf elke uitgebrachte versie, ook als iemand versies overslaat: balans, winst-en-verlies,
+  btw-overzicht, afgesloten perioden, documenten, passkeys en MCP-koppelingen zijn na de update gelijk.
+- Een migratie verwijdert geen gegevens en wijzigt geen bestaande boekingen, facturen of sloten.
+- Bestaande MCP-tools houden hun naam en betekenis. Een nieuw veld is optioneel voor administraties die er al waren.
+- `install.sh` en `deploy/docker-compose.yml` worden van `main` gehaald, terwijl het image van de laatste release komt. Ze moeten
+  op `main` dus altijd werken met het laatst uitgebrachte image.
+- De release notes noemen wat een gebruiker merkt, zoals een keer opnieuw inloggen.
+
+### Fase 8: veilig op internet
+
+Wat er al is: inloggen alleen met passkeys, geen openbare aanmelding, een container zonder root, de pdf-maker zonder netwerk, en de
+standaardlimiet van Better Auth op de inlogroutes. Wat ontbreekt staat hieronder.
+
+SPEC.md: onder Kwaliteitseisen komt "De app is geschikt om achter HTTPS op internet te draaien".
+
+Op te leveren:
+- **Veilig bijwerken, als eerste.** Nu start de backupservice pas nadat de app gezond is, dus na de migraties. Voortaan maakt de
+  app zelf een backup voordat hij een migratie uitvoert, en alleen dan. Lukt dat niet, dan gaat de update door en toont de app een
+  waarschuwing (B93). Die backup telt mee bij het opruimen, maar de laatste van voor een migratie blijft altijd staan. In
+  docs/deploy.md staat hoe je teruggaat: de vorige versie vastzetten en die backup terugzetten.
+- **Updatetest in CI:** een verzonnen database per uitgebrachte versie in tests/fixtures, met boekingen, een afgesloten jaar en
+  kwartaal, een passkey en een MCP-koppeling. Elke release voegt de zijne toe.
+- **Beveiligingsheaders** op elk antwoord: Content-Security-Policy, HSTS als `APP_URL` https is (alleen voor dat adres, zonder
+  subdomeinen), geen insluiting in een frame, `nosniff`, en geen Referer (registratielinks hebben een token in de URL). Het
+  beleid mag opslag in S3 en de terugkeer naar een MCP-client na toestemming niet blokkeren.
+- **Limieten.** Het echte IP-adres achter een proxy: alleen de ingestelde proxy wordt vertrouwd (`TRUSTED_PROXIES`), een zelf
+  meegestuurde `X-Forwarded-For` telt niet. Eigen limieten op registratielinks, `/mcp`, uploaden en bon-extractie (die kost geld).
+  In het geheugen: er draait een container. Zonder `TRUSTED_PROXIES`, zoals bij iedereen die nu al een proxy heeft, lijkt al het
+  verkeer van een adres te komen. De limieten zijn dan ruim genoeg voor normaal gebruik en de app wijst op de instelling.
+- **Uploads** worden geweigerd voordat ze helemaal zijn ingelezen, ook zonder `content-length` en ook bij server actions zonder sessie.
+- **Scherm "Mijn toegang":** eigen passkeys bekijken, een tweede toevoegen en verwijderen (nooit de laatste), en andere sessies
+  en gekoppelde MCP-clients intrekken. Persoonlijk en dus niet via MCP. Alle passkeys kwijt blijft `create-user` op de server.
+- **Sessies:** een vastgelegde maximale duur (bestaande gebruikers loggen hooguit een keer opnieuw in, MCP-koppelingen
+  blijven), en opnieuw je passkey gebruiken voor passkeys beheren en (fase 12) mensen uitnodigen.
+- **HTTPS bij installatie:** een optionele Caddy in `deploy/docker-compose.yml` met automatisch certificaat, en een keuze in
+  `install.sh`. Zonder domein blijft alles op `127.0.0.1`. Een `http`-adres dat niet lokaal is wordt bij een nieuwe
+  installatie geweigerd (dat doet `init` al); een bestaande installatie start gewoon en krijgt een waarschuwing.
+- **Afhankelijkheden:** een controle op bekende lekken in CI en automatische updatevoorstellen.
+- **Documentatie:** wat je zelf moet doen (updates, firewall, versleutelde schijf, een backup buiten de server), en in
+  SECURITY.md precies wat is nagekeken en door wie. "Audited" staat er alleen na een externe audit.
+
+Tests: bijwerken vanaf v0.1.0 en v0.2.0 met het oude Compose-bestand en de oude `.env`, ook achter een proxy zonder
+`TRUSTED_PROXIES` en met een backupmap die niet schrijfbaar is; een migratie die halverwege faalt laat de database ongewijzigd;
+headers op pagina, API en MCP; een vervalst IP omzeilt de limiet niet; een te grote upload zonder lengte stopt; intrekken
+van een sessie of client werkt direct; e2e via Caddy met HTTPS: registreren, inloggen, uploaden en een MCP-koppeling.
+
+```text
+/goal Fase 8 uit PLAN.md is af: alle onderdelen onder "Fase 8: veilig op internet" zijn gebouwd en getest, een vervalste X-Forwarded-For omzeilt de limieten aantoonbaar niet, inloggen, uploaden en een MCP-koppeling werken via Caddy met HTTPS, een installatie van v0.1.0 en van v0.2.0 werkt na de update met haar oude Compose-bestand en .env ongewijzigd, ook achter een bestaande proxy, met een backup van vlak voor de migratie, en een onafhankelijke beveiligingsreview (een verse subagent die de code niet heeft geschreven, op inloggen, uitgifte van tokens, uploads, parsers, tenant-isolatie en de proxy-instelling) heeft geen open bevindingen van hoog of middel niveau. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 8 is afgevinkt in PLAN.md met de bevindingen van de review. Geen bestaande tests aangepast of verwijderd. Zet niets online en push niets. Of stop na 50 beurten en vat samen wat nog open staat.
+```
+
+### Fase 9: profiel per rechtsvorm
+
+SPEC.md: de titel en "standaard schema voor een eenmanszaak" worden "per rechtsvorm"; er gaat nog geen nieuwe rechtsvorm open.
+
+Op te leveren:
+- **`src/core/legal-form-profiles.ts`:** per rechtsvorm het grootboekschema (een gedeeld deel plus het eigen vermogen), waar een
+  privéboeking heen gaat, waar het resultaat bij de jaarafsluiting heen gaat, en de woorden op het scherm. Geen losse
+  vergelijkingen op rechtsvorm buiten dit bestand.
+- **Afsluiten per rekening.** Nu gaat elke vermogensrekening behalve 0500 bij de jaarafsluiting naar nul, in `isYearClosingAccount`
+  en nog eens in de databasecontrole (0012). Bij een bv zou dat het aandelenkapitaal wissen. Er komt een kolom
+  `ledger_accounts.closes_at_year_end`; code en database lezen allebei die. De migratie vult hem zo dat de eenmanszaak precies
+  hetzelfde blijft doen. Hij ligt vast zodra er op de rekening is geboekt. De systeemrol `equity` betekent voortaan: de rekening
+  waar het resultaat heen gaat.
+- **Schema na de keuze.** `createAdministration` laadt het schema nu voordat de rechtsvorm bekend is. `create-user` laat het
+  vermogensdeel voortaan weg en de onboarding voegt het toe, in dezelfde transactie. Tot de onboarding klaar is weigert
+  de app boekingen, ook via MCP.
+- **Administraties die er al zijn** houden hun hele schema, ook eigen rekeningen; de migratie verwijdert geen rekening. Is de
+  onboarding nog niet gedaan (`onboarded_at` leeg) maar is er al iets geboekt, dan blijft het een eenmanszaak en blijft boeken
+  gewoon werken. Is er nog niets geboekt, dan voegt de onboarding alleen toe wat de gekozen rechtsvorm nog mist en archiveert ze
+  het ongebruikte vermogensdeel.
+- **De rechtsvorm ligt vast** na de onboarding. Van eenmanszaak naar bv is een nieuwe administratie.
+- XAF-import, de prompt voor bon-extractie, MCP-beschrijvingen, balans en jaaroverzicht halen hun rekeningen en woorden uit het profiel.
+
+Tests: de vaste testadministratie en de jaarafsluiting geven voor en na de migratie dezelfde bedragen, ook met zelf toegevoegde
+vermogensrekeningen en met boekingen van voor de onboarding; een vermogensrekening die
+blijft staan houdt haar saldo na het afsluiten, en de database weigert een afsluitpost die haar leegt; boeken voor de onboarding faalt.
+
+```text
+/goal Fase 9 uit PLAN.md is af: grootboekschema, privéboeking en jaarafsluiting komen uit een profiel per rechtsvorm in src/core, code en database bepalen per rekening (closes_at_year_end) of die bij de jaarafsluiting naar nul gaat, het vermogensdeel van het schema wordt pas bij de onboarding geladen, en een database van v0.1.0 en van v0.2.0 met boekingen en een afgesloten jaar geeft na de migratie exact dezelfde balans, winst-en-verliesrekening en btw-cijfers. Bv, vof en stichting blijven geweigerd. De boekhoud-reviewer heeft geen open bevindingen meer. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 9 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 40 beurten en vat samen wat nog open staat.
+```
+
+### Fase 10: administratie zonder btw
+
+SPEC.md: bij Instellingen wordt het btw-tijdvak "kwartaal of geen btw-aangifte". De KOR blijft buiten scope (O5).
+
+Op te leveren:
+- Een keuze in de onboarding: doet deze onderneming btw-aangifte? Opgeslagen als `vat_period` = `none` naast `quarter` (B82).
+- Zonder btw: btw op een inkoop hoort bij de kosten, facturen hebben geen btw, en btw-codes, btw-overzicht en kwartalen zijn weg uit
+  schermen en dashboard. De btw-tools in MCP geven een duidelijke melding.
+- Het jaar sluit af zonder btw-kwartalen. De database weigert in zo'n administratie elke journaalregel met een btw-rubriek.
+- Bij een inkoop uit een ander EU-land, of met verlegde btw, waarschuwt de app dat een losse aangifte nodig kan zijn, met uitleg
+  over de grens van EUR 10.000 voor goederen. De app maakt die aangifte niet (B83).
+- De keuze ligt vast na de eerste boeking. Later wel of niet btw-plichtig worden is een open vraag (O13).
+
+Tests: een tweede vaste testadministratie zonder btw met met de hand uitgerekende uitkomsten; van bon tot jaarafsluiting;
+bestaande administraties met btw veranderen niet.
+
+```text
+/goal Fase 10 uit PLAN.md is af: een administratie zonder btw-aangifte werkt van onboarding tot jaarafsluiting in de UI en via MCP, btw op inkopen gaat naar de kosten, de database weigert daar journaalregels met een btw-rubriek, een inkoop uit de EU geeft de waarschuwing uit het plan, en de uitkomsten kloppen met een met de hand uitgerekende testadministratie in tests/fixtures/verwacht. Administraties met btw geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 10 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 40 beurten en vat samen wat nog open staat.
+```
+
+### Fase 11: bv en holding
+
+SPEC.md: de bv komt bij de rechtsvormen. Buiten scope komen te staan: salarisadministratie, aangiften Vpb, dividendbelasting en
+loonheffingen, de jaarrekening opstellen en deponeren, consolidatie, een fiscale eenheid en een boekjaar dat geen kalenderjaar is.
+
+Op te leveren:
+- **Schema:** geplaatst kapitaal, agio, wettelijke en statutaire reserves, overige reserves en onverdeeld resultaat (B84);
+  deelnemingen; leningen; rekening-courant met de aandeelhouder en met groepsmaatschappijen; te betalen Vpb, loonheffingen, nettoloon,
+  dividend en dividendbelasting; lonen en sociale lasten; rente; resultaat deelnemingen; vennootschapsbelasting.
+- **Privé bestaat niet.** De knop en de toets P boeken op rekening-courant aandeelhouder en heten ook zo. Een bon die de
+  aandeelhouder zelf betaalde gaat dezelfde kant op.
+- **Jaarafsluiting:** het resultaat na belasting gaat naar onverdeeld resultaat; kapitaal en reserves blijven staan (B85).
+- **Resultaatbestemming** is een eigen stap na het besluit van de aandeelhouders: een deel naar de reserves, een deel dividend, met
+  15% dividendbelasting of zonder inhouding aan een moeder-bv (B86). De app zet een memoriaalconcept klaar op de datum van het
+  besluit; via UI en MCP (`create_result_appropriation_draft`). Definitief maken blijft een aparte stap.
+- **Winst-en-verliesrekening:** resultaat voor belasting, vennootschapsbelasting, resultaat na belasting. De Vpb zelf vul je in; de
+  app rekent hem niet uit.
+- **Balans** vermeldt dat hij van voor de resultaatbestemming is, zolang die niet is geboekt.
+- **Holding:** deelnemingen tegen verkrijgingsprijs, ontvangen dividend als bate. Nettovermogenswaarde kan met een
+  memoriaalboeking (O14). Elke bv is een eigen administratie, toe te voegen met `create-user --administration`; de app boekt niets
+  automatisch in de andere bv.
+- **Signalen, geen advies:** termijnen voor vaststellen en deponeren (B87), en een melding als de schuld van de aandeelhouder in de
+  buurt van de grens voor excessief lenen komt. Die grens staat als tabel per jaar, omdat hij na 2026 waarschijnlijk daalt (O15).
+- **De onboarding zegt vooraf wat niet kan:** een fiscale eenheid voor de btw, een gebroken of verlengd boekjaar, maandaangifte.
+- **Import** van een auditfile van een bv: kapitaal en reserves komen op de juiste rekeningen, niet op Eigen vermogen.
+
+Te wijzigen bestaande tests: alleen de asserties die beweren dat een bv wordt geweigerd of "Komt later" is
+(`tests/integration/services.test.ts`, `tests/e2e/onboarding.spec.ts`). `tests/mcp/mcp.test.ts` leest de fase uit de tabel in
+paragraaf 8 als een cijfer; vanaf fase 10 moet dat `\d+` worden, verder niets.
+
+Tests: twee vaste testadministraties, een werkmaatschappij en een holding zonder btw, over twee boekjaren, met winst, verlies,
+dividend met en zonder inhouding, en een rekening-courant die van schuld naar vordering gaat.
+
+```text
+/goal Fase 11 uit PLAN.md is af: een bv en een holding werken van onboarding tot en met jaarafsluiting en resultaatbestemming in de UI en via de MCP-tools uit het plan, aandelenkapitaal en reserves blijven na de jaarafsluiting staan, het resultaat na belasting staat op onverdeeld resultaat, privé boekt op rekening-courant aandeelhouder, en balans en winst-en-verliesrekening van twee met de hand uitgerekende testadministraties (werkmaatschappij en holding, elk twee boekjaren) kloppen exact met tests/fixtures/verwacht. De eenmanszaak geeft dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 11 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 11 noemt. Bij een fiscale regel zonder bron: niet gokken, vastleggen als open vraag. Of stop na 60 beurten en vat samen wat nog open staat.
+```
+
+### Fase 12: toegang voor de boekhouder
+
+De eigenaar kiest per persoon hoeveel die mag, en kan dat altijd wijzigen of intrekken. **Volledig** is de standaard, omdat veel
+ondernemers alles door hun boekhouder laten doen (B80).
+
+| Wat | Eigenaar | Volledig | Klaarzetten | Alleen lezen |
+|---|---|---|---|---|
+| Alles bekijken, rapporten, exporteren | ja | ja | ja | ja |
+| Contacten, producten, concepten, bonnen en bankbestanden uploaden | ja | ja | ja | nee |
+| Bonnen en banktransacties boeken en tegenboeken, boekingsregels | ja | ja | nee | nee |
+| Facturen en memoriaal definitief maken | ja | ja | nee | nee |
+| Kwartaal en jaar afsluiten, auditfile importeren | ja | ja | nee | nee |
+| Grootboekschema en btw-codes | ja | ja | nee | nee |
+| Bedrijfsgegevens, IBAN, logo, factuurnummering, onboarding | ja | nee | nee | nee |
+| Mensen uitnodigen, rol wijzigen, toegang intrekken | ja | nee | nee | nee |
+
+Een ondernemer die ook dat laatste uit handen geeft, maakt de boekhouder mede-eigenaar. Heropenen blijft een script (B68).
+
+SPEC.md: "boekhouder-login" verdwijnt uit Buiten scope; de rollen komen bij de functionaliteit. Mensen en rollen beheren komt
+in de lijst "Niet via MCP".
+
+Op te leveren:
+- **Rollen:** `memberships.role` wordt `owner`, `bookkeeper`, `preparer` of `viewer`. Bestaande leden houden hun rol;
+  een bestaande `viewer` mag voortaan ook exporteren.
+- **Een lijst met rechten** in `src/services/permissions.ts`: elke actie die `mutate` kent, met de laagste rol die hem mag. Een
+  actie zonder regel wordt geweigerd en een test vergelijkt de lijst met de code. `mutate` laat nu alleen de eigenaar door; daardoor
+  kan een `viewer` nu ook niet exporteren.
+- **De schermen** tonen geen knoppen die je niet mag gebruiken; de server blijft de controle doen.
+- **Uitnodigen:** de eigenaar vult naam, e-mailadres en rol in en krijgt een link om zelf te versturen (de app verstuurt geen
+  e-mail). Zeven dagen geldig, een keer te gebruiken, in te trekken, alleen als hash bewaard. Wie nog geen account heeft maakt een
+  passkey; wie er al een heeft logt in en accepteert.
+- **Database:** tabel `invitations` met `administration_id`, RLS en isolatietest. De app-rol krijgt geen vrije schrijfrechten op
+  `memberships`: uitnodigen, accepteren, rol wijzigen en intrekken gaan via databasefuncties die zelf controleren of de aanvrager
+  eigenaar is. De laatste eigenaar kan niet weg.
+- **Intrekken werkt direct,** ook voor een open sessie en een gekoppelde MCP-client.
+- **Wie deed wat:** een scherm en een MCP-leestool `list_audit_log`, en de naam bij elke boeking.
+- **Meer klanten:** een boekhouder met meer administraties op dezelfde installatie wisselt daartussen. Bij klanten die elk zelf
+  hosten heeft hij per adres een eigen passkey.
+- **Documentatie** voor de eigenaar: hoe je iemand toegang geeft, en dat een verwerkersovereenkomst nodig kan zijn (O18).
+
+Tests: elke actie met elke rol, via service en MCP; iemand met een lagere rol kan zichzelf niet ophogen, ook niet met directe SQL
+onder de app-rol; een link werkt een keer, niet na intrekken en niet voor een andere administratie.
+
+```text
+/goal Fase 12 uit PLAN.md is af: een eigenaar nodigt via een link iemand uit als Volledig, Klaarzetten of Alleen lezen, wijzigt die rol en trekt de toegang in, de rechten kloppen exact met de tabel bij fase 12 en zijn voor elke actie en elke rol getest via service en MCP, de app-rol kan zichzelf in de database geen toegang of hogere rol geven, intrekken werkt direct voor sessies en MCP-tokens, en een Playwright-test loopt van uitnodiging tot een door de boekhouder afgesloten kwartaal. Een onafhankelijke beveiligingsreview door een verse subagent heeft geen open bevindingen van hoog of middel niveau. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 12 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd, behalve het fasecijfer in tests/mcp/mcp.test.ts als fase 11 dat nog niet deed. Of stop na 50 beurten en vat samen wat nog open staat.
+```
+
+### Fase 13: auditfile-export
+
+SPEC.md: bij Export komt "auditfile (XAF 4.0) per boekjaar".
+
+Op te leveren:
+- XAF 4.0 per boekjaar, als pure functie in `src/core`, in `request_export` (UI en MCP) naast csv, zip en pdf. Alleen 4.0: vanaf
+  01-01-2027 accepteert de Belastingdienst geen oudere versie (B88).
+- Beginbalans, alle journaalposten, relaties, btw-codes en grootboekrekeningen, met controletotalen. Geen RGS-codes, want de app
+  gebruikt ze niet zelf.
+- Een jaar dat nog niet is afgesloten mag ook; het scherm meldt dat het dan nog kan veranderen.
+
+Tests: geldig volgens de officiële XSD; onze eigen import leest het bestand terug met dezelfde kolommenbalans; namen met `&`, `<`
+en accenten; een jaar met een heropening en tegenboekingen. Laat daarna een boekhouder een testbestand inlezen (O17).
+
+```text
+/goal Fase 13 uit PLAN.md is af: request_export levert in de UI en via MCP een auditfile XAF 4.0 per boekjaar, het bestand is geldig volgens de officiële XSD van odb.belastingdienst.nl, onze eigen import leest het terug in een lege administratie met exact dezelfde kolommenbalans, en er staat niets in van een andere administratie. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 13 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 30 beurten en vat samen wat nog open staat.
+```
+
+### Fase 14: vof en maatschap
+
+SPEC.md: vof en maatschap komen bij de rechtsvormen. Buiten scope: een cv, in- en uittreden tijdens het jaar en de aangifte per vennoot.
+
+Op te leveren:
+- **Vennoten:** tabel `partners` met naam en winstpercentage, en per vennoot eigen rekeningen voor kapitaal, stortingen, opnamen en
+  inkomstenbelasting. Twee tot negen vennoten. De btw blijft van de vof als geheel (B89).
+- **Privé vraagt welke vennoot,** bij de bank, bij een zelf betaalde bon en in boekingsregels. Met het toetsenbord: P en dan het
+  cijfer van de vennoot. MCP krijgt `partner_id`, verplicht bij een vof en verboden bij andere rechtsvormen, zodat
+  bestaande koppelingen niets merken.
+- **Jaarafsluiting met winstverdeling:** de app stelt een verdeling voor op percentage, tot op de cent sluitend. Je past de
+  bedragen per vennoot aan als het contract een arbeidsbeloning of rente kent (B90). De som moet precies het resultaat zijn; dat
+  dwingt de database af. Privé van elke vennoot gaat naar zijn eigen kapitaal.
+- **Overzicht per vennoot** in jaaroverzicht en MCP: beginkapitaal, stortingen, opnamen, winstaandeel, eindkapitaal.
+
+Te wijzigen bestaande tests: alleen de asserties dat een vof wordt geweigerd of "Komt later" is.
+
+Tests: een vof met twee en een met drie vennoten, winst en verlies, percentages die niet mooi uitkomen, aangepaste bedragen, en
+heropenen en opnieuw afsluiten met een andere verdeling.
+
+```text
+/goal Fase 14 uit PLAN.md is af: een vof met twee en met drie vennoten werkt van onboarding tot jaarafsluiting in de UI en via MCP, elke privéboeking hoort bij een vennoot, de winstverdeling is bij het afsluiten aan te passen en de database weigert een verdeling die niet exact het resultaat is, en kapitaal per vennoot klopt met een met de hand uitgerekende testadministratie in tests/fixtures/verwacht. Heropenen en opnieuw afsluiten met een andere verdeling werkt. Andere rechtsvormen geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 14 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 14 noemt. Of stop na 50 beurten en vat samen wat nog open staat.
+```
+
+### Fase 15: stichting en vereniging
+
+SPEC.md: stichting en vereniging komen bij de rechtsvormen. Buiten scope: ledenadministratie en contributie innen, begroting,
+aangifte Vpb, de publicatie voor een ANBI en gedeeltelijke btw-aftrek.
+
+Op te leveren:
+- **Schema:** vrij vermogen, bestemmingsreserves en bestemmingsfondsen; contributies, giften, subsidies en opbrengst van
+  activiteiten; kosten van activiteiten. Het resultaat gaat naar het vrije vermogen, reserves en fondsen blijven staan.
+- **Privé bestaat niet.** De knop verdwijnt. Een bon die een bestuurslid voorschoot komt op een schuld aan dat bestuurslid.
+- **Woorden:** "staat van baten en lasten" in plaats van winst-en-verliesrekening, in schermen, pdf en MCP-beschrijvingen.
+- **Btw:** wel of geen aangifte (fase 10). Wie zowel belaste als vrijgestelde activiteiten heeft, krijgt in de onboarding te horen
+  dat de app de aftrek niet verdeelt (O20).
+- **Signalen, geen advies:** jaarstukken binnen zes maanden (B91), en dat Vpb kan spelen bij een onderneming (B92).
+
+Te wijzigen bestaande tests: alleen de asserties dat een stichting of vereniging wordt geweigerd of "Komt later" is.
+
+```text
+/goal Fase 15 uit PLAN.md is af: een stichting zonder btw en een vereniging met btw werken van onboarding tot jaarafsluiting in de UI en via MCP, het resultaat gaat naar het vrije vermogen terwijl bestemmingsreserves en fondsen blijven staan, privé boeken is onmogelijk, een voorgeschoten bon staat als schuld op de balans, en de staat van baten en lasten en de balans kloppen met met de hand uitgerekende testadministraties in tests/fixtures/verwacht. Andere rechtsvormen geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 15 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 15 noemt. Of stop na 40 beurten en vat samen wat nog open staat.
+```
+
 ## 10. Risico's
 
 | Risico | Gevolg | Waar opgelost |
@@ -1129,3 +1417,7 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
 | Extractie leest een bon verkeerd | Voorstel wordt altijd bevestigd; eval-script meet de kwaliteit | Fase 4 |
 | Koersregel voor de btw-grondslag is onbekend (O3) | Vreemde valuta wacht tot het is opgezocht | Fase 4 |
 | Chromium maakt het image groot | Aanvaard; alternatief is een aparte pdf-container | Fase 7 |
+| De app wordt op internet gezet terwijl hij daar nog niet op is beoordeeld (staat in SECURITY.md) | Anderen kunnen bij de boekhouding | Fase 8, als eerste |
+| Een update maakt een bestaande installatie stuk | Iemand kan niet bij zijn boekhouding | Regels voor bestaande installaties (paragraaf 9) en de updatetest van fase 8 |
+| Een nieuwe rechtsvorm verandert de cijfers van bestaande eenmanszaken | Verkeerde balans na een update | Fase 9: vergelijking voor en na de migratie, op elke volgende fase herhaald |
+| Een bv-eigenaar denkt dat de app ook de Vpb-aangifte en de jaarrekening doet | Te late of ontbrekende aangifte | Fase 11: vooraf melden in onboarding en README |
