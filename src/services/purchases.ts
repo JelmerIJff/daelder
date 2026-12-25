@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
@@ -318,11 +318,29 @@ async function duplicatesOf(tx: Tx, ctx: Ctx, d: DocRow) {
  * A payment of this document that is already booked as costs, by a booking rule or directly (B71). A payment
  * matched to a document, or booked as private, transfer or VAT payment, is not one of these.
  */
-async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status'>, supplierName: string | null): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
+async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status' | 'extractionId'>, supplierName: string | null): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
   if (!d.invoiceDate) return null;
-  const { from, to } = directPaymentWindow(d.invoiceDate);
+  const locks = await tx
+    .select({ kind: periodLocks.kind, startDate: periodLocks.startDate, endDate: periodLocks.endDate })
+    .from(periodLocks)
+    .where(and(eq(periodLocks.administrationId, ctx.administrationId), isNull(periodLocks.releasedAt)));
+  const isClosed = (date: string, hasVat = true) => locks.some((l) => (hasVat || l.kind === 'full') && l.startDate <= date && date <= l.endDate);
+  // A document from a closed quarter gets a later date to be booked. Its own date must still find the payment.
+  const [ext] = d.extractionId && locks.length > 0
+    ? await tx.select({ status: extractions.status, result: extractions.result }).from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId)))
+    : [];
+  const readDate = ext?.status === 'succeeded' ? (parsedResult(ext.result)?.invoiceDate ?? null) : null;
+  const closedDate = readDate && readDate < d.invoiceDate && isClosed(readDate) ? readDate : null;
+  const { from } = directPaymentWindow(closedDate ?? d.invoiceDate);
+  const { to } = directPaymentWindow(d.invoiceDate);
   const rows = await tx
-    .select()
+    .select({
+      ...getTableColumns(bankTransactions),
+      vatCents: sql<number>`(select coalesce(sum(l.amount_cents), 0)::int from journal_lines l
+                              where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId} and l.vat_rubric = '5b')`,
+      hasVat: sql<boolean>`exists (select 1 from journal_lines l
+                                    where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId} and l.vat_rubric is not null)`,
+    })
     .from(bankTransactions)
     .where(
       and(
@@ -342,16 +360,13 @@ async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | '
     ? await tx.select({ iban: contactIbans.iban }).from(contactIbans).where(and(eq(contactIbans.administrationId, ctx.administrationId), eq(contactIbans.contactId, d.contactId)))
     : [];
   const payment = findDirectPayment(
-    { ...d, supplierName, supplierIbans: ibans.map((i) => i.iban) },
+    { ...d, closedDate, supplierName, supplierIbans: ibans.map((i) => i.iban) },
     rows.map((t) => ({ ...t, text: [t.description, t.paymentReference, t.endToEndId].filter(Boolean).join(' ') })),
   );
   if (!payment) return null;
-  const [lock] = await tx
-    .select({ id: periodLocks.id })
-    .from(periodLocks)
-    .where(and(eq(periodLocks.administrationId, ctx.administrationId), isNull(periodLocks.releasedAt), lte(periodLocks.startDate, payment.bookingDate), gte(periodLocks.endDate, payment.bookingDate)))
-    .limit(1);
-  return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed: lock !== undefined }) };
+  // Without VAT a booking in a closed VAT quarter can still be reversed, as long as the year is open.
+  const periodClosed = isClosed(payment.bookingDate, rows.find((t) => t.id === payment.id)!.hasVat);
+  return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed, documentPeriodClosed: isClosed(d.invoiceDate) }) };
 }
 
 /** Booking refused because this supplier's invoice number is already booked, or its payment is already booked as costs; `confirmDuplicate` books anyway. */

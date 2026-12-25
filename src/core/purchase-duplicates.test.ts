@@ -80,7 +80,7 @@ describe('the warning', () => {
 
 describe('a payment that was booked as costs before its document', () => {
   const paid = (o: Partial<PaidDocument> = {}): PaidDocument => ({ invoiceNumber: 'VH-2026-0042', invoiceDate: '2026-03-02', dueDate: '2026-03-16', totalCents: 12100, supplierName: 'Voorbeeld Hosting B.V.', supplierIbans: [], ...o });
-  const payment = (o: Partial<DirectPayment> = {}): DirectPayment => ({ id: 'p', bookingDate: '2026-03-10', amountCents: -12100, counterpartyName: 'Voorbeeld Hosting', counterpartyIban: null, text: '', ...o });
+  const payment = (o: Partial<DirectPayment> = {}): DirectPayment => ({ id: 'p', bookingDate: '2026-03-10', amountCents: -12100, counterpartyName: 'Voorbeeld Hosting', counterpartyIban: null, text: '', vatCents: 2100, ...o });
   const hit = (d: PaidDocument, ...p: DirectPayment[]) => findDirectPayment(d, p)?.id ?? null;
 
   it('needs two of number, amount and supplier', () => {
@@ -111,14 +111,28 @@ describe('a payment that was booked as costs before its document', () => {
     expect(hit(paid({ totalCents: 0 }), payment())).toBeNull();
     expect(hit(paid({ totalCents: null }), payment({ text: 'VH-2026-0042' }))).toBe('p');
   });
+  it('a document moved out of a closed period is also compared on its own date', () => {
+    const moved = { invoiceDate: '2026-05-01', dueDate: null };
+    expect(hit(paid(moved), payment())).toBeNull();
+    expect(hit(paid({ ...moved, closedDate: '2026-03-02' }), payment())).toBe('p');
+    // The days between the two dates do not count: that may be another month of a subscription.
+    expect(hit(paid({ ...moved, closedDate: '2026-03-02' }), payment({ bookingDate: '2026-04-10' }))).toBeNull();
+  });
   it('the advice fits what can still be done', () => {
-    const advice = (booked: boolean, periodClosed: boolean) => directPaymentWarning(payment(), { booked, periodClosed }).message;
+    const advice = (booked: boolean, periodClosed: boolean, documentPeriodClosed = false, vatCents = 2100) => directPaymentWarning(payment({ vatCents }), { booked, periodClosed, documentPeriodClosed }).message;
     expect(advice(false, false)).toMatch(/Boek die bankboeking eerst tegen, boek dan dit stuk/);
     expect(advice(true, false)).toMatch(/tellen nu dubbel. Boek die bankboeking tegen/);
-    expect(advice(false, true)).toMatch(/afgesloten periode.*bewaar het als concept/);
-    expect(advice(true, true)).toMatch(/afgesloten periode.*Boek daarom dit stuk tegen/);
+    expect(advice(false, true)).toMatch(/afgesloten periode.* Boek dit stuk toch;.*daarna weer uit met een memoriaalboeking op de datum van dit stuk/);
+    expect(advice(false, true, true)).toMatch(/Geef dit stuk een datum in een open kwartaal en boek het toch;.*op de datum van dit stuk/);
+    expect(advice(true, true)).toMatch(/tellen nu dubbel.*afgesloten periode.*memoriaalboeking op de datum van dit stuk/);
+    expect(advice(true, true, true)).toMatch(/memoriaalboeking in een open kwartaal/);
+    for (const a of [advice(false, true), advice(false, true, true), advice(true, true), advice(true, true, true)]) expect(a).not.toMatch(/als concept|dit stuk tegen\b|suppletie/);
+  });
+  it('above EUR 1.000 VAT it explains the suppletion message, unless the document is in a filed quarter', () => {
+    const advice = (booked: boolean, documentPeriodClosed: boolean, vatCents: number) => directPaymentWarning(payment({ vatCents }), { booked, periodClosed: true, documentPeriodClosed }).message;
+    expect([advice(false, false, 100000), advice(false, false, 100001), advice(true, true, 100001)].map((m) => /suppletie.*geldt hier niet/.test(m))).toEqual([false, true, false]);
   });
   it('the warning names the transaction', () => {
-    expect(directPaymentWarning(payment(), { booked: false, periodClosed: false })).toMatchObject({ code: 'payment_booked_directly', bankTransactionId: 'p', message: expect.stringMatching(/10-03-2026.*EUR 121,00.*Voorbeeld Hosting/) });
+    expect(directPaymentWarning(payment(), { booked: false, periodClosed: false, documentPeriodClosed: false })).toMatchObject({ code: 'payment_booked_directly', bankTransactionId: 'p', message: expect.stringMatching(/10-03-2026.*EUR 121,00.*Voorbeeld Hosting/) });
   });
 });

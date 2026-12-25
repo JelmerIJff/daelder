@@ -192,7 +192,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
           confirm_duplicate: z
             .boolean()
             .optional()
-            .describe('Alleen true na een weigering wegens een dubbel factuurnummer of een al geboekte betaling, en alleen als de gebruiker heeft bevestigd dat het echt iets anders is. Wordt vastgelegd in het auditlog.'),
+            .describe('Alleen true na een weigering wegens een dubbel factuurnummer of een al geboekte betaling, en alleen als de gebruiker heeft bevestigd dat het echt iets anders is of dat het stuk volgens de melding toch geboekt moet worden. Wordt vastgelegd in het auditlog.'),
           idempotency_key: idempotencyKey,
         })
         .strict(),
@@ -205,7 +205,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
         return bookPurchaseDocument(ctx, { id: a.id, confirmDuplicate: a.confirm_duplicate, idempotencyKey: a.idempotency_key }).catch((e: unknown) => {
           if (!(e instanceof DuplicatePurchaseError)) throw e;
           const ids = e.duplicates.map((w) => w.purchaseDocumentId ?? `banktransactie ${w.bankTransactionId}`).join(', ');
-          throw new ServiceError(e.code, `${e.message} Niet geboekt. Al geboekt als: ${ids}. Vraag de gebruiker of dit iets anders is; boek het alleen na bevestiging met confirm_duplicate: true.`);
+          throw new ServiceError(e.code, `${e.message} Niet geboekt. Al geboekt als: ${ids}. Vraag de gebruiker of dit iets anders is, of dat het stuk volgens deze melding toch geboekt moet worden; boek het alleen na bevestiging met confirm_duplicate: true.`);
         });
       }),
   );

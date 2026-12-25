@@ -19,7 +19,7 @@ import {
 } from '../../src/services/bank';
 import { ServiceError } from '../../src/services/context';
 import { reverseJournalEntry } from '../../src/services/journal';
-import { bookPurchaseDocument, getPurchaseDocument, reversePurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
+import { bookPurchaseDocument, getPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { createCreditNoteDraft, finalizeSalesInvoice, getSalesInvoice } from '../../src/services/sales-invoices';
 import { CAMT_FIXTURE, CSV_FIXTURE, FIXTURE_IBAN, csvFixtureRows, ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, inAppTransaction, vatCodeId } from '../helpers/db';
@@ -658,24 +658,6 @@ describe('booking rules and the bulk confirmation', () => {
     expect(direct(booked)).toEqual([next.items[0]!.id]);
     const log = await asOwner<{ summary: { confirmedPaymentBookedDirectly?: string } }>(`select summary from audit_log where action = 'purchase_document.book' and entity_id = $1`, [second.id]);
     expect(log.rows.map((r) => r.summary.confirmedPaymentBookedDirectly)).toEqual([next.items[0]!.id]);
-  });
-
-  it('a payment in a closed quarter cannot be reversed, so the advice is another one (B71)', async () => {
-    const T = await createTenant('Bank regel eerst, kwartaal dicht');
-    const { items } = await importTxs(T, [{ date: '2026-03-30', amountCents: -12100, name: 'Voorbeeld Hosting B.V.' }]);
-    await bookBankTransaction(T.ctx, { id: items[0]!.id, booking: { type: 'direct', ledgerAccountId: await accountId(T.administrationId, '4220'), vatCodeId: await vatCodeId(T.administrationId, 'I21') } });
-    await asOwner(`insert into period_locks (administration_id, kind, start_date, end_date) values ($1, 'full', '2026-01-01', '2026-03-31')`, [T.administrationId]);
-    await expect(reverseBankBooking(T.ctx, { id: items[0]!.id })).rejects.toThrow(/afgesloten/);
-    extractorAnswers(answer({ invoice_date: '2026-04-02', due_date: null }));
-    const up = await uploadPurchaseDocument(T.ctx, { filename: 'f.pdf', bytes: pdfBytes() });
-    const message = (d: { warnings: { code: string; message: string }[] }) => d.warnings.find((w) => w.code === 'payment_booked_directly')?.message;
-    expect(message(up)).toMatch(/bewaar het als concept/);
-    await updatePurchaseDocumentDraft(T.ctx, { id: up.id, newSupplier: { companyName: 'Voorbeeld Hosting B.V.' } });
-    expect(message(await bookPurchaseDocument(T.ctx, { id: up.id, confirmDuplicate: true }))).toMatch(/Boek daarom dit stuk tegen/);
-    // The advice works: afterwards the costs count once.
-    await reversePurchaseDocument(T.ctx, { id: up.id, date: '2026-04-02' });
-    const vat = await asOwner<{ n: number }>(`select sum(amount_cents)::int as n from journal_lines where administration_id = $1 and vat_rubric = '5b'`, [T.administrationId]);
-    expect(vat.rows[0]!.n).toBe(2100);
   });
 
   it('a payment booked as private does not stop the document', async () => {

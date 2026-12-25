@@ -406,7 +406,7 @@ export function ReviewEditor({
               <AlertDescription className="flex flex-col gap-3">
                 <p className="font-semibold">Deze factuur lijkt al geboekt. Er is nu niets geboekt.</p>
                 {duplicate.warnings.map((w) => <WarningText key={w.purchaseDocumentId ?? w.bankTransactionId} warning={w} />)}
-                <p>Boek hem alleen als het echt iets anders is; anders tellen de kosten en de btw dubbel.</p>
+                <p>Boek hem alleen als het echt iets anders is, of als hierboven staat dat je hem toch moet boeken; anders tellen de kosten en de btw dubbel.</p>
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
                   <Button type="button" variant="outline" onClick={() => book(true)} disabled={pending}>Toch boeken</Button>
                   <Button type="button" variant="link" onClick={() => setDuplicate(null)}>Annuleren</Button>
