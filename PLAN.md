@@ -30,7 +30,9 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
 - [x] Fase 8: veilig op internet (25-12-2026). Afwijkingen en de bevindingen van de beveiligingsreview staan onder
   "Fase 8: veilig op internet" in paragraaf 9: extra limieten en grenzen aan importbestanden (B101-B105), een nieuw
   toestemmingsscherm, en geen migraties. Er staan geen bevindingen van hoog of middel niveau open.
-- [ ] Fase 9: profiel per rechtsvorm
+- [x] Fase 9: profiel per rechtsvorm (25-12-2026). Afwijkingen staan onder "Fase 9: profiel per rechtsvorm" in paragraaf 9:
+  boeken kan pas als de rekening voor het resultaat er is (B107), de rechtsvorm ligt ook vast na de eerste boeking (B108), en
+  migratie 0015. De boekhoud-reviewer heeft geen open bevindingen.
 - [ ] Fase 10: administratie zonder btw
 - [ ] Fase 11: bv en holding
 - [ ] Fase 12: toegang voor de boekhouder
@@ -230,9 +232,12 @@ Teken in het journaal: positief is debet, negatief is credit.
 `system_role` (nullable, uniek per administratie: `debtors`, `creditors`,
 `vat_receivable`, `vat_payable`, `vat_settlement`, `equity`, `private_deposits`,
 `private_withdrawals`, `transfers`, `suspense`, `payment_differences`,
-`fx_differences`, `vat_rounding`), `default_vat_code_id`, `archived_at`.
-Trigger: `type` en `system_role` wijzigen niet zodra er journaalregels zijn;
-verwijderen kan alleen zonder regels (foreign key).
+`fx_differences`, `vat_rounding`), `closes_at_year_end` (gaat de rekening bij de
+jaarafsluiting naar nul; ligt vast bij elk type behalve `equity`),
+`default_vat_code_id`, `archived_at`.
+Trigger: `type`, `system_role` en `closes_at_year_end` wijzigen niet zodra er
+journaalregels zijn; verwijderen kan alleen zonder regels (foreign key). Zonder
+rekening met de rol `equity` weigert de database elke journaalpost.
 
 **vat_codes**: `code` (uniek per administratie), `name`, `direction` (`sales`,
 `purchase`), `rate_bps`, `mechanism` (`charged`, `reverse_charge`, `none`),
@@ -1267,6 +1272,29 @@ Op te leveren:
 Tests: de vaste testadministratie en de jaarafsluiting geven voor en na de migratie dezelfde bedragen, ook met zelf toegevoegde
 vermogensrekeningen en met boekingen van voor de onboarding; een vermogensrekening die
 blijft staan houdt haar saldo na het afsluiten, en de database weigert een afsluitpost die haar leegt; boeken voor de onboarding faalt.
+
+Uitgevoerd (25-12-2026), met deze afwijkingen en keuzes (B106-B108, migratie 0015):
+- **Boeken voor de onboarding** hangt aan de rekening met de rol `equity`: zonder die rekening weigert de database elke journaalpost
+  en zegt de app dat de inrichting nog moet. Een administratie van een oudere versie heeft die rekening al. Daar blijft boeken dus
+  ook werken als er nog niets is geboekt en de onboarding niet is gedaan. Het plan noemde alleen het geval met boekingen, maar
+  een update mag niets weigeren wat eerst werkte (B93).
+- **De rechtsvorm** ligt ook vast zodra er is geboekt, niet pas na de onboarding. De database weigert een wijziging.
+- **Jaaroverzicht:** er stonden geen woorden van een rechtsvorm in; de rekeningen komen uit het journaal. Er is niets aan veranderd.
+- **Rekeningtype "Eigen vermogen"** bij Instellingen en in de import blijft een vast woord, naast Activa, Schulden, Omzet en Kosten.
+- **`closes_at_year_end` staat niet in de app of in `list_ledger_accounts`:** er valt voor de eenmanszaak niets te kiezen.
+- **Verwijderde standaardrekening:** is er niets geboekt, dan zet de onboarding een standaardrekening die de eigenaar had verwijderd
+  terug ("alleen toevoegen wat mist"). Is er wel geboekt, dan verandert de onboarding geen enkele rekening.
+- **De afsluitcontrole** (0012) kijkt nu naar `closes_at_year_end` en de rol `equity` in plaats van naar het type. Een nieuwe check
+  houdt die rol en de twee privérollen op vermogensrekeningen, zodat een afsluitpost nog steeds geen activa of schulden raakt (B62).
+- **`scripts/seed.ts`** laadt het vermogensdeel alleen bij administraties die zijn ingericht of het al hebben.
+- **MCP:** elk verzoek leest eerst de rechtsvorm voor de woorden in de toolbeschrijvingen, in een korte transactie extra. Die telt
+  mee in de grenzen van B105; is het te druk, dan gelden de standaardwoorden.
+- **Voor fase 11:** `suggestAccountMapping`, `validateBookingRule` en `buildYearClosing` vallen zonder profiel terug op de
+  eenmanszaak, omdat bestaande tests ze zo aanroepen. Alle aanroepen in de app geven het profiel mee; houd dat zo. De uitleg in
+  de onboarding ("werkt nu voor de eenmanszaak") verandert als er een rechtsvorm opengaat.
+- **Vergelijking per release** (`tests/integration/legal-form-migration.test.ts`): een installatie van 0.1.0, 0.2.0 en 0.3.0, met
+  een eigen vermogensrekening en boekingen zonder afgeronde onboarding, geeft voor en na 0015 dezelfde cijfers. 2025 heropenen en
+  opnieuw afsluiten geeft dezelfde afsluitpost als die release maakte.
 
 ```text
 /goal Fase 9 uit PLAN.md is af: grootboekschema, privéboeking en jaarafsluiting komen uit een profiel per rechtsvorm in src/core, code en database bepalen per rekening (closes_at_year_end) of die bij de jaarafsluiting naar nul gaat, het vermogensdeel van het schema wordt pas bij de onboarding geladen, en een database van v0.1.0 en van v0.2.0 met boekingen en een afgesloten jaar geeft na de migratie exact dezelfde balans, winst-en-verliesrekening en btw-cijfers. Bv, vof en stichting blijven geweigerd. De boekhoud-reviewer heeft geen open bevindingen meer. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 9 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 40 beurten en vat samen wat nog open staat.

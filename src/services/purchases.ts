@@ -27,6 +27,7 @@ import { heicToJpeg, prepareForExtraction } from '@/lib/images';
 import { signUploadUrl } from '@/lib/upload-url';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
+import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { mutate, parseInput, read, requireOwner } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
 import { consume } from '@/lib/rate-limit';
@@ -159,7 +160,7 @@ async function loadBooks(tx: Tx, administrationId: string) {
     defs: vatCodeMap(codeRows.map(toDef)),
     accountRows,
     accountById: new Map(accountRows.map((a) => [a.id, a])),
-    roles: { creditors: role('creditors'), vatPayable: role('vat_payable'), vatReceivable: role('vat_receivable'), privateDeposits: role('private_deposits') },
+    roles: { creditors: role('creditors'), vatPayable: role('vat_payable'), vatReceivable: role('vat_receivable') },
     fallbackExpense,
     prepayment,
   };
@@ -521,8 +522,8 @@ async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint
   if (!type) throw new ServiceError('validation', 'Upload een pdf of een foto (jpeg, png, webp of heic).');
   const jpeg = type === 'image/heic' ? await heicToJpeg(data.bytes) : null;
   const sha256 = createHash('sha256').update(data.bytes).digest('hex');
-  const extractor = getExtractor();
   return mutate<{ id: string; duplicate: boolean }>(ctx, { action: 'purchase_document.upload', entityType: 'purchase_document', input: { sha256, filename: data.filename }, idempotencyKey: key }, async (tx) => {
+    const extractor = getExtractor((await loadProfile(tx, ctx.administrationId)).words.buyer);
     const base = data.filename.replace(/\.[^.]*$/, '') || 'bon';
     const original = await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.${UPLOAD_EXTENSIONS[type]}`, mimeType: type, bytes: data.bytes });
     let extractDocId = original.id;
@@ -586,7 +587,7 @@ async function extractOnce(ctx: Ctx, id: string): Promise<void> {
   });
   if (!pending) return;
 
-  const extractor = getExtractor();
+  const extractor = getExtractor((await getLegalFormProfile(ctx)).words.buyer);
   let outcome: { ok: true; raw: unknown; parsed: ParsedExtraction } | { ok: false; error: string };
   let tokens: { input: number | null; output: number | null } = { input: null, output: null };
   try {
@@ -897,17 +898,20 @@ export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date
   return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
     if (!d) throw notFound('Inkoopstuk');
-    if (d.status !== 'booked') throw new ServiceError('validation', 'Alleen een geboekt inkoopstuk kan privé betaald zijn.');
+    const { privateBooking, words } = await loadProfile(tx, ctx.administrationId);
+    if (d.status !== 'booked') throw new ServiceError('validation', `Alleen een geboekt inkoopstuk kan ${words.privateInline} betaald zijn.`);
     const books = await loadBooks(tx, ctx.administrationId);
-    const { creditors, privateDeposits } = books.roles;
-    if (!creditors || !privateDeposits) throw new ServiceError('validation', 'De rekeningen Crediteuren en Privéstortingen ontbreken.');
+    const { creditors } = books.roles;
+    if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');
+    const privateDeposits = books.accountRows.find((a) => a.systemRole === privateBooking.deposits)?.id;
+    if (!creditors || !privateDeposits) throw missingAccount(`Crediteuren of die voor ${words.privateInline}`, books.accountRows.some((a) => a.systemRole === 'equity'));
     const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
     if (open <= 0) throw new ServiceError('validation', 'Er staat niets meer open op dit inkoopstuk.');
     const date = data.date ?? d.invoiceDate!;
     const lines = buildPrivatePaymentEntry({ amountCents: open, accounts: { creditors, privateDeposits } });
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
       date,
-      description: `Privé betaald: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
+      description: `${words.privatePaid}: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
       sourceType: 'private_payment',
       purchaseDocumentId: d.id,
       createdByUserId: ctx.userId,

@@ -198,7 +198,7 @@ export const balanceSheetSchema = z.object({
   date: z.string(),
   assets: z.array(accountAmountSchema).describe('Activa, debet positief.'),
   liabilities: z.array(accountAmountSchema).describe('Schulden, credit positief.'),
-  equity: z.array(accountAmountSchema).describe('Eigen vermogen en privérekeningen, credit positief.'),
+  equity: z.array(accountAmountSchema).describe('Rekeningen van het eigen vermogen, credit positief.'),
   balances: z.record(z.string(), z.number().int()).describe('Saldo per rekeningcode, debet positief.'),
   assetsCents: z.number().int(),
   liabilitiesCents: z.number().int(),

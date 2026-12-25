@@ -4,8 +4,9 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { requireSessionCtx } from '@/lib/session';
 import { listLedgerAccounts } from '@/services/ledger-accounts';
+import { getLegalFormProfile } from '@/services/legal-form';
 import { SOURCE_TYPES, searchJournalEntries } from '@/services/reports';
-import { DateInput, FilterField, FilterForm, Money, NextPageLink, ReportHeader, SOURCE_LABELS, SourceLink, formatDateNl, param, qs, sourceLabel } from '../shared';
+import { DateInput, FilterField, FilterForm, Money, NextPageLink, ReportHeader, SourceLink, formatDateNl, param, qs, sourceLabel } from '../shared';
 
 export const metadata: Metadata = { title: 'Journaal' };
 
@@ -21,7 +22,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
   const rekening = param(sp, 'rekening');
   const q = param(sp, 'q');
   const cursor = param(sp, 'cursor');
-  const { items: accounts } = await listLedgerAccounts(ctx, { includeArchived: true });
+  const [{ items: accounts }, { words }] = await Promise.all([listLedgerAccounts(ctx, { includeArchived: true }), getLegalFormProfile(ctx)]);
   const r = await searchJournalEntries(ctx, {
     ...(van && DATE.test(van) ? { from: van } : {}),
     ...(tot && DATE.test(tot) ? { to: tot } : {}),
@@ -45,7 +46,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
               <option value="">Alle bronnen</option>
               {SOURCE_TYPES.map((s) => (
                 <option key={s} value={s}>
-                  {SOURCE_LABELS[s] ?? s}
+                  {sourceLabel(s, words.privatePayment)}
                 </option>
               ))}
             </NativeSelect>
@@ -72,9 +73,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
                 <span className="ml-3 font-semibold">{e.description}</span>
               </div>
               <div className="text-muted-foreground">
-                <SourceLink sourceType={e.sourceType} sourceId={e.salesInvoiceId ?? e.purchaseDocumentId ?? e.bankTransactionId}>
-                  {sourceLabel(e.sourceType)}
-                </SourceLink>
+                <SourceLink sourceType={e.sourceType} sourceId={e.salesInvoiceId ?? e.purchaseDocumentId ?? e.bankTransactionId} privatePayment={words.privatePayment} />
                 {e.reversedByEntryId && <span className="ml-2">(teruggedraaid)</span>}
               </div>
             </div>

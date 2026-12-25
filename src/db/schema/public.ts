@@ -142,6 +142,8 @@ export const ledgerAccounts = pgTable(
     name: text('name').notNull(),
     type: text('type').notNull(),
     systemRole: text('system_role'),
+    /** Whether closing a fiscal year brings the account to 0. Fixed once it has journal lines (0015). */
+    closesAtYearEnd: boolean('closes_at_year_end').notNull(),
     defaultVatCodeId: uuid('default_vat_code_id'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -160,6 +162,13 @@ export const ledgerAccounts = pgTable(
       'ledger_accounts_system_role_check',
       sql`${t.systemRole} is null or ${t.systemRole} in ('debtors','creditors','vat_receivable','vat_payable','vat_settlement','equity','private_deposits','private_withdrawals','transfers','suspense','payment_differences','fx_differences','vat_rounding')`,
     ),
+    check(
+      'ledger_accounts_closes_at_year_end_check',
+      sql`case when ${t.type} in ('revenue', 'expense') then ${t.closesAtYearEnd}
+            when ${t.type} = 'equity' then ${t.systemRole} is distinct from 'equity' or not ${t.closesAtYearEnd}
+            else not ${t.closesAtYearEnd} end`,
+    ),
+    check('ledger_accounts_equity_role_check', sql`${t.type} = 'equity' or ${t.systemRole} is null or ${t.systemRole} not in ('equity', 'private_deposits', 'private_withdrawals')`),
     check('ledger_accounts_code_check', sql`${t.code} ~ '^[0-9A-Za-z.-]{1,10}$'`),
     check('ledger_accounts_system_role_not_archived', sql`${t.systemRole} is null or ${t.archivedAt} is null`),
   ],

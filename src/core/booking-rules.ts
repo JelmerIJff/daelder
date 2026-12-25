@@ -1,3 +1,4 @@
+import { DEFAULT_LEGAL_FORM, type LegalFormWords, legalFormProfile } from './legal-form-profiles';
 import { type Cents } from './money';
 import { normalizeIban } from './bank-statement';
 
@@ -79,11 +80,11 @@ export function ruleFinder<T extends BookingRuleDef>(rules: readonly T[]): (tx: 
 }
 
 /** Dutch error messages; empty when the rule is valid. Account and VAT code ids are checked by the service. */
-export function validateBookingRule(rule: Pick<BookingRuleDef, 'priority' | 'matchValue' | 'action' | 'ledgerAccountId' | 'vatCodeId'>): string[] {
+export function validateBookingRule(rule: Pick<BookingRuleDef, 'priority' | 'matchValue' | 'action' | 'ledgerAccountId' | 'vatCodeId'>, words: LegalFormWords = legalFormProfile(DEFAULT_LEGAL_FORM).words): string[] {
   const errors: string[] = [];
   if (!rule.matchValue.trim()) errors.push('Vul in waarop de regel moet passen.');
   if (!Number.isSafeInteger(rule.priority) || rule.priority < 0 || rule.priority > 10000) errors.push('De prioriteit is een geheel getal van 0 tot en met 10000.');
   if (rule.action === 'book' && !rule.ledgerAccountId) errors.push('Kies de grootboekrekening.');
-  if (rule.action === 'private' && (rule.ledgerAccountId || rule.vatCodeId)) errors.push('Een privéregel boekt op de privérekeningen; laat rekening en btw-code leeg.');
+  if (rule.action === 'private' && (rule.ledgerAccountId || rule.vatCodeId)) errors.push(words.privateRuleHint);
   return errors;
 }

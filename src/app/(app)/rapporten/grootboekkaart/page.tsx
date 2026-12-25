@@ -3,6 +3,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { requireSessionCtx } from '@/lib/session';
 import { listLedgerAccounts } from '@/services/ledger-accounts';
+import { getLegalFormProfile } from '@/services/legal-form';
 import { getLedgerAccountStatement } from '@/services/reports';
 import { FilterField, FilterForm, Money, NextPageLink, ReportHeader, SourceLink, YearSelect, formatDateNl, param, parseYear, qs } from '../shared';
 
@@ -14,7 +15,7 @@ export default async function LedgerCardPage({ searchParams }: { searchParams: P
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
   const year = parseYear(sp);
-  const { items: accounts } = await listLedgerAccounts(ctx, { includeArchived: true });
+  const [{ items: accounts }, { words }] = await Promise.all([listLedgerAccounts(ctx, { includeArchived: true }), getLegalFormProfile(ctx)]);
   const rekening = param(sp, 'rekening');
   const accountId = rekening && UUID.test(rekening) ? rekening : undefined;
   const cursor = param(sp, 'cursor');
@@ -73,13 +74,13 @@ export default async function LedgerCardPage({ searchParams }: { searchParams: P
                   <TableCell className={wide}>{formatDateNl(l.date)}</TableCell>
                   <TableCell className={`tabular-nums ${wider}`}>{l.entryNo}</TableCell>
                   <TableCell className={wider}>
-                    <SourceLink sourceType={l.sourceType} sourceId={l.sourceId} />
+                    <SourceLink sourceType={l.sourceType} sourceId={l.sourceId} privatePayment={words.privatePayment} />
                   </TableCell>
                   <TableCell className="whitespace-normal">
                     {l.description ?? l.entryDescription}
                     {/* On a narrow screen date, source and amount move under the description. */}
                     <span className="block text-xs text-muted-foreground @xl/main:hidden">
-                      {formatDateNl(l.date)}, <SourceLink sourceType={l.sourceType} sourceId={l.sourceId} />, {l.amountCents > 0 ? 'debet' : 'credit'} <Money cents={Math.abs(l.amountCents)} bare />
+                      {formatDateNl(l.date)}, <SourceLink sourceType={l.sourceType} sourceId={l.sourceId} privatePayment={words.privatePayment} />, {l.amountCents > 0 ? 'debet' : 'credit'} <Money cents={Math.abs(l.amountCents)} bare />
                     </span>
                   </TableCell>
                   <TableCell className={`text-right ${wide}`}>{l.amountCents > 0 ? <Money cents={l.amountCents} bare /> : ''}</TableCell>

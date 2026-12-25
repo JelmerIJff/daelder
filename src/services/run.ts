@@ -5,9 +5,13 @@ import { auditLog, idempotencyKeys } from '@/db/schema/public';
 import { NoMembershipError, withAdministration } from '@/db/tenant';
 import { BusyError } from '@/db/turns';
 import { type Tx } from '@/db/types';
-import { type Ctx, type ResolvedCtx, ServiceError } from './context';
+import { type Ctx, NOT_SET_UP, type ResolvedCtx, ServiceError } from './context';
 
 const TRIGGER_MESSAGES: [RegExp, string][] = [
+  // Phase 9 (0015_legal_form_profiles.sql); before the generic patterns below.
+  [/is not set up: it has no equity accounts/, NOT_SET_UP],
+  [/legal form of administration .* is fixed|setup of administration .* is done/, 'De rechtsvorm ligt vast. Voor een andere rechtsvorm maak je een nieuwe administratie.'],
+  [/closes at year end cannot change/, 'Of deze rekening bij de jaarafsluiting naar 0 gaat kan niet meer veranderen.'],
   // Phase 6 XAF import (0007_ledger_import.sql) and review fixes (0008); before the generic patterns.
   [/holds imported ledger history|Imported entries cannot be reversed/, 'Geïmporteerde historie is alleen-lezen; corrigeer met een memoriaalboeking in een open periode.'],
   [/only created by (that|their ledger) import|Ledger import .* has .* entries|imported (sales invoice|purchase document) of ledger import/, 'Geïmporteerde boekingen en stukken worden alleen door de import zelf gemaakt.'],
@@ -23,7 +27,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/can only be reversed by reopening/, 'Een afsluitboeking kan niet worden tegengeboekt; de periode is afgesloten.'],
   [/can only be made in the transaction of its/, 'Een afsluitboeking of -slot kan alleen bij het afsluiten zelf worden gemaakt.'],
   [/VAT return .*|VAT accounts are not 0/, 'De btw-afsluiting is niet volledig of past niet bij de aangifte.'],
-  [/year closing|Fiscal year closing/, 'De jaarafsluiting is niet volledig of brengt niet alle resultaat- en privérekeningen naar 0.'],
+  [/year closing|Fiscal year closing/, 'De jaarafsluiting is niet volledig of brengt niet precies de rekeningen naar 0 die bij het afsluiten naar 0 gaan.'],
   [/VAT period of .* is closed/, 'De btw-periode van deze boeking is afgesloten.'],
   [/lies before a closed fiscal year/, 'Deze datum ligt voor een afgesloten boekjaar. Boek in een open periode na dat jaar.'],
   [/Period of .* is closed/, 'De periode van deze boeking is afgesloten.'],

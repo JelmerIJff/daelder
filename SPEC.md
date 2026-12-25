@@ -1,4 +1,4 @@
-# Daelder: boekhoudapp voor een Nederlandse eenmanszaak
+# Daelder: boekhoudapp voor Nederlandse ondernemers, met een profiel per rechtsvorm
 
 ## Doel
 Een zelf-gehoste webapp, voorlopig met een gebruiker maar met een multi-tenant
@@ -34,9 +34,10 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    "komt later"), bedrijfsgegevens en de start van de boekhouding. Eenmalig, niet via MCP.
 1. Instellingen: bedrijfsgegevens (naam, adres, KVK, btw-id, IBAN), logo,
    factuurnummerformaat, btw-tijdvak (kwartaal), KOR aan/uit.
-2. Grootboekschema: standaard schema voor een eenmanszaak als seed (omzet, kosten
-   per categorie, bank, debiteuren, crediteuren, btw te betalen/te vorderen,
-   prive-opnamen en -stortingen, eigen vermogen). Rekeningen zijn aanpasbaar.
+2. Grootboekschema: standaard schema per rechtsvorm (nu alleen de eenmanszaak) als seed:
+   een gedeeld deel (omzet, kosten per categorie, bank, debiteuren, crediteuren, btw te
+   betalen/te vorderen) en het eigen vermogen van de rechtsvorm (bij een eenmanszaak
+   prive-opnamen en -stortingen en eigen vermogen). Rekeningen zijn aanpasbaar.
 3. Btw-codes als data: 21%, 9%, 0%, vrijgesteld, verlegd, EU-inkoop diensten,
    geen btw. Elke code heeft een mapping naar de aangifterubrieken
    (1a, 1b, 1e, 2a, 3b, 4a, 4b, 5b).

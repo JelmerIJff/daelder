@@ -16,11 +16,10 @@ export function sourceHref(sourceType: string, sourceId: string | null | undefin
   return null;
 }
 
-export const SOURCE_LABELS: Record<string, string> = {
+const SOURCE_LABELS: Record<string, string> = {
   sales_invoice: 'Verkoopfactuur',
   purchase_document: 'Inkoopbon',
   bank_transaction: 'Banktransactie',
-  private_payment: 'Privébetaling',
   manual: 'Memoriaal',
   vat_return: 'Btw-aangifte',
   year_close: 'Jaarafsluiting',
@@ -28,13 +27,14 @@ export const SOURCE_LABELS: Record<string, string> = {
   ledger_import: 'Import',
 };
 
-export function sourceLabel(t: string): string {
-  return SOURCE_LABELS[t] ?? t;
+/** `privatePayment` is the word of the legal form for that source. */
+export function sourceLabel(t: string, privatePayment: string): string {
+  return t === 'private_payment' ? privatePayment : (SOURCE_LABELS[t] ?? t);
 }
 
-export function SourceLink({ sourceType, sourceId, children }: { sourceType: string; sourceId: string | null | undefined; children?: React.ReactNode }) {
+export function SourceLink({ sourceType, sourceId, privatePayment }: { sourceType: string; sourceId: string | null | undefined; privatePayment: string }) {
   const href = sourceHref(sourceType, sourceId);
-  const label = children ?? sourceLabel(sourceType);
+  const label = sourceLabel(sourceType, privatePayment);
   if (!href) return <span>{label}</span>;
   return (
     <Link href={href} className="underline-offset-4 hover:underline">

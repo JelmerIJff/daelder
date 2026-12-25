@@ -1,7 +1,9 @@
 import { and, asc, eq, gt, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { closesAtYearEnd } from '@/core/legal-form-profiles';
 import { ledgerAccounts } from '@/db/schema/public';
 import { type Ctx, ServiceError, notFound } from './context';
+import { loadProfile } from './legal-form';
 import { type ListInput, type Page, listInput } from './pagination';
 import { mutate, parseInput, read } from './run';
 
@@ -69,7 +71,7 @@ export async function createLedgerAccount(ctx: Ctx, input: z.input<typeof create
   return mutate(ctx, { action: 'ledger_account.create', entityType: 'ledger_account', input: data, idempotencyKey }, async (tx) => {
     const [row] = await tx
       .insert(ledgerAccounts)
-      .values({ administrationId: ctx.administrationId, ...data })
+      .values({ administrationId: ctx.administrationId, ...data, closesAtYearEnd: closesAtYearEnd(await loadProfile(tx, ctx.administrationId), data.type) })
       .returning(columns);
     if (!row) throw new Error('insert returned nothing');
     return { result: toDto(row), entityId: row.id, summary: { code: row.code } };

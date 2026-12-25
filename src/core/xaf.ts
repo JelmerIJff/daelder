@@ -1,4 +1,5 @@
 import { type JournalLineDraft, validateJournalLines } from './journal';
+import { DEFAULT_LEGAL_FORM, type LegalFormProfile, equityCodes, legalFormProfile } from './legal-form-profiles';
 import { type Cents, formatEuro } from './money';
 import { type AccountType, type SystemRole } from './seed-data';
 import { type Rubric, type VatCodeDef, vatOnBase } from './vat';
@@ -493,7 +494,8 @@ export interface ChartAccount {
 export type AccountSuggestion = { kind: 'existing'; code: string } | { kind: 'new'; code: string; name: string; type: AccountType };
 
 /**
- * RGS prefixes (Referentie GrootboekSchema) to the standard chart (PLAN.md 6). Longest prefix wins.
+ * RGS prefixes (Referentie GrootboekSchema) to the shared chart (PLAN.md 6). Longest prefix wins. Those of
+ * the equity accounts are in the profile of the legal form.
  * Bank accounts (BLimBan) are handled separately: each gets its own ledger account.
  */
 const RGS_RULES: [string, string][] = [
@@ -502,12 +504,6 @@ const RGS_RULES: [string, string][] = [
   ['BMvaBeiCae', '0130'],
   ['BMvaBei', '0120'],
   ['BMva', '0100'],
-  ['BEivKapOnd', '0500'],
-  ['BEivKapPrsOps', '0510'],
-  ['BEivKapProOvp', '0520'],
-  ['BEivKapProPri', '0530'],
-  ['BEivKapPro', '0520'],
-  ['BEiv', '0500'],
   ['BLimKru', '1090'],
   ['BLimKruSto', '1990'],
   ['BVorDeb', '1100'],
@@ -536,7 +532,6 @@ const RGS_RULES: [string, string][] = [
 
 /** Name patterns for accounts without (usable) RGS code. */
 const NAME_RULES: [RegExp, string][] = [
-  [/resultaat (openstaande|vorige|voorgaande) boekja/i, '0500'],
   [/^debiteuren$/i, '1100'],
   [/^crediteuren$/i, '1600'],
   [/te vorderen btw|voorbelasting/i, '1400'],
@@ -548,9 +543,9 @@ const NAME_RULES: [RegExp, string][] = [
 const CODE_RE = /^[0-9A-Za-z.-]{1,10}$/;
 
 /** The most specific RGS rule whose target exists in the chart. */
-function ruleFor(rgs: string | null, exists: (code: string) => boolean): string | null {
+function ruleFor(rules: readonly (readonly [string, string])[], rgs: string | null, exists: (code: string) => boolean): string | null {
   if (!rgs) return null;
-  const fits = RGS_RULES.filter(([prefix, code]) => rgs.startsWith(prefix) && exists(code)).sort((a, b) => b[0].length - a[0].length);
+  const fits = rules.filter(([prefix, code]) => rgs.startsWith(prefix) && exists(code)).sort((a, b) => b[0].length - a[0].length);
   return fits[0]?.[1] ?? null;
 }
 
@@ -559,7 +554,12 @@ function ruleFor(rgs: string | null, exists: (code: string) => boolean): string 
  * each bank account its own ledger account (the first one 1000, the next new ones 1010, 1020, ...).
  * Anything else becomes a new account with the XAF code and description.
  */
-export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccount[]): Map<string, AccountSuggestion> {
+export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccount[], profile: LegalFormProfile = legalFormProfile(DEFAULT_LEGAL_FORM)): Map<string, AccountSuggestion> {
+  const equity = equityCodes(profile, chart);
+  // An equity account that is not in the chart gives no rule; a wider one may still fit.
+  const inChart = <T>(rules: readonly (readonly [T, string])[]) => rules.flatMap(([key, code]): [T, string][] => (equity.has(code) ? [[key, equity.get(code)!]] : []));
+  const rgsRules = [...inChart(profile.xafEquity.rgs), ...RGS_RULES];
+  const nameRules = [...inChart(profile.xafEquity.names), ...NAME_RULES];
   const used = usedAccountIds(file);
   const balances = accountBalances(file);
   const byCode = new Map(chart.map((a) => [a.code, a]));
@@ -591,7 +591,7 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
       continue;
     }
     // A specific name ("Kruisposten", "Te rubriceren ...") says more than a broad RGS group.
-    const target = NAME_RULES.find(([re, code]) => re.test(a.description) && byCode.has(code))?.[1] ?? ruleFor(a.rgsCode, (code) => byCode.has(code));
+    const target = nameRules.find(([re, code]) => re.test(a.description) && byCode.has(code))?.[1] ?? ruleFor(rgsRules, a.rgsCode, (code) => byCode.has(code));
     if (target) {
       out.set(a.id, { kind: 'existing', code: target });
       continue;
