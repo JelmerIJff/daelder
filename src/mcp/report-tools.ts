@@ -1,5 +1,6 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { type LegalFormWords } from '@/core/legal-form-profiles';
 import { RUBRICS } from '@/core/vat';
 import { type Ctx, ServiceError } from '@/services/context';
 import { EXPORT_KINDS, exportResultSchema, requestExport } from '@/services/export';
@@ -52,7 +53,7 @@ function requireWrite(ctx: Ctx) {
   if (!ctx.scopes?.includes('write')) throw new ServiceError('forbidden', 'insufficient_scope: deze tool vereist de scope write.');
 }
 
-export function registerReportTools(server: McpServer, ctx: Ctx): void {
+export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFormWords): void {
   server.registerTool(
     'get_vat_report',
     {
@@ -100,9 +101,9 @@ export function registerReportTools(server: McpServer, ctx: Ctx): void {
     {
       title: 'Balans',
       description:
-        'Balans per datum (inclusief): activa (debet positief), schulden en eigen vermogen (credit positief) en het resultaat dat nog niet is afgesloten ("Resultaat lopend boekjaar"). balances geeft het saldo per rekeningcode, debet positief.',
+        `Balans per datum (inclusief): activa (debet positief), schulden en ${words.equityInline} (credit positief) en het resultaat dat nog niet is afgesloten ("Resultaat lopend boekjaar"). balances geeft het saldo per rekeningcode, debet positief.`,
       inputSchema: z.object({ date: date.describe('Peildatum (JJJJ-MM-DD).') }).strict(),
-      outputSchema: balanceSheetSchema,
+      outputSchema: balanceSheetSchema.extend({ equity: balanceSheetSchema.shape.equity.describe(words.mcp.equityAccounts) }),
       annotations: readOnly,
     },
     (a) => run(() => getBalanceSheet(ctx, a)),

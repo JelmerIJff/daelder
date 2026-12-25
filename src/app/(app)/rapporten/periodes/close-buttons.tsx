@@ -61,7 +61,7 @@ export function CloseQuarterButton({ year, quarter, canClose, payableLabel }: { 
   );
 }
 
-export function CloseYearButton({ year, disabled }: { year: number; disabled: boolean }) {
+export function CloseYearButton({ year, disabled, explanation }: { year: number; disabled: boolean; explanation: string }) {
   const router = useRouter();
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,7 +77,7 @@ export function CloseYearButton({ year, disabled }: { year: number; disabled: bo
       )}
       {asking && (
         <div role="alertdialog" aria-label={`Jaar ${year} afsluiten`} className="flex flex-col gap-3 border-y border-rule py-4" data-testid="close-year-confirm">
-          <p className="text-sm">Boekjaar {year} afsluiten? Het resultaat en de privérekeningen worden naar eigen vermogen geboekt en het hele jaar gaat op slot. Dit kan in de app niet ongedaan worden gemaakt.</p>
+          <p className="text-sm">Boekjaar {year} afsluiten? {explanation} en het hele jaar gaat op slot. Dit kan in de app niet ongedaan worden gemaakt.</p>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <Button
               type="button"

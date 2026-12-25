@@ -31,3 +31,6 @@ export class ServiceError extends Error {
 }
 
 export const notFound = (what: string) => new ServiceError('not_found', `${what} niet gevonden.`);
+
+/** Booking before the onboarding: the equity accounts come with the legal form (PLAN.md fase 9). */
+export const NOT_SET_UP = 'Deze administratie is nog niet ingericht. Open de app, kies de rechtsvorm en rond de inrichting af; daarna kun je boeken.';

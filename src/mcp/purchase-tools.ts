@@ -1,5 +1,6 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { type LegalFormWords } from '@/core/legal-form-profiles';
 import { type Ctx, ServiceError } from '@/services/context';
 import {
   DuplicatePurchaseError,
@@ -46,7 +47,7 @@ const lineInput = z
   })
   .strict();
 
-export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
+export function registerPurchaseTools(server: McpServer, ctx: Ctx, words: LegalFormWords): void {
   // ===== Read =====
   server.registerTool(
     'list_purchase_documents',
@@ -213,8 +214,8 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
   server.registerTool(
     'register_private_payment',
     {
-      title: 'Privé betaald',
-      description: 'Legt vast dat een geboekt inkoopstuk met privégeld is betaald: het openstaande bedrag gaat van crediteuren naar privéstortingen.',
+      title: words.privatePaid,
+      description: words.mcp.privatePayment,
       inputSchema: z.object({ id: uuid, date: z.iso.date().optional().describe('Betaaldatum, standaard de datum van het stuk.'), idempotency_key: idempotencyKey }).strict(),
       outputSchema: purchaseDocumentSchema,
       annotations: write,

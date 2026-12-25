@@ -7,6 +7,7 @@ import { formatDateNl } from '@/core/sales-invoice';
 import { allLedgerAccounts } from '@/lib/lookups';
 import type { Ctx } from '@/services/context';
 import { getJournalEntry } from '@/services/journal';
+import { getLegalFormProfile } from '@/services/legal-form';
 import type { PurchaseDocument } from '@/services/purchases';
 import { ImportedBadge } from '@/components/imported-badge';
 import { isImportedPurchase } from '@/lib/imported';
@@ -18,7 +19,11 @@ import { BookedActions } from './booked-actions';
 import { formatFxRateE6 } from '@/lib/fx-rate';
 
 export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: PurchaseDocument; preview: React.ReactNode }) {
-  const [entry, accounts] = await Promise.all([doc.journalEntryId ? getJournalEntry(ctx, doc.journalEntryId) : Promise.resolve(null), allLedgerAccounts(ctx, true)]);
+  const [entry, accounts, profile] = await Promise.all([
+    doc.journalEntryId ? getJournalEntry(ctx, doc.journalEntryId) : Promise.resolve(null),
+    allLedgerAccounts(ctx, true),
+    getLegalFormProfile(ctx),
+  ]);
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const foreign = doc.currency !== 'EUR';
   const today = new Date().toISOString().slice(0, 10);
@@ -90,7 +95,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
 
           <WarningList warnings={doc.warnings} />
 
-          <BookedActions id={doc.id} canPay={doc.status === 'booked' && (doc.openCents ?? 0) > 0} canReverse={doc.status === 'booked'} defaultDate={today} />
+          <BookedActions id={doc.id} canPay={profile.privateBooking !== null && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} canReverse={doc.status === 'booked'} defaultDate={today} />
           <div><Link className="inline-flex min-h-10 items-center underline underline-offset-4" href="/inkoop">Terug naar inkoop</Link></div>
         </div>
       </div>

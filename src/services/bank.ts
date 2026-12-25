@@ -19,6 +19,7 @@ import {
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
 import { type BookingRuleDef, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
+import { type LegalFormProfile } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
 import { formatEuro } from '@/core/money';
 import { shiftDate } from '@/core/vat-closing';
@@ -42,6 +43,7 @@ import {
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
+import { loadProfile, missingAccount } from './legal-form';
 import { mutate, parseInput, read, requireOwner } from './run';
 import { inUploadTurn, inUserTurn, limitUploads } from './upload-limit';
 
@@ -218,8 +220,15 @@ type Books = Awaited<ReturnType<typeof loadBooks>>;
 
 function requireRole(books: Books, role: string, name: string): string {
   const id = books.role(role);
-  if (!id) throw new ServiceError('validation', `De rekening ${name} ontbreekt in het grootboekschema.`);
+  if (!id) throw missingAccount(name, !!books.role('equity'));
   return id;
+}
+
+/** Where a private booking goes, from the profile of the legal form. */
+async function privateAccounts(tx: Tx, ctx: Ctx, books: Books) {
+  const { privateBooking, words } = await loadProfile(tx, ctx.administrationId);
+  if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');
+  return { privateDeposits: requireRole(books, privateBooking.deposits, `voor ${words.privateInline} (storting)`), privateWithdrawals: requireRole(books, privateBooking.withdrawals, `voor ${words.privateInline} (opname)`) };
 }
 
 const dedupeHash = (material: string) => createHash('sha256').update(material).digest('hex');
@@ -463,7 +472,7 @@ async function ledgerForNewBankAccount(tx: Tx, ctx: Ctx, name: string): Promise<
     if (codes.has(String(n))) continue;
     const [row] = await tx
       .insert(ledgerAccounts)
-      .values({ administrationId: ctx.administrationId, code: String(n), name: `Bank ${name}`.slice(0, 100), type: 'asset' })
+      .values({ administrationId: ctx.administrationId, code: String(n), name: `Bank ${name}`.slice(0, 100), type: 'asset', closesAtYearEnd: false })
       .returning({ id: ledgerAccounts.id });
     return row!.id;
   }
@@ -865,9 +874,8 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
     vatPayable: requireRole(books, 'vat_payable', 'Te betalen btw'),
     vatReceivable: requireRole(books, 'vat_receivable', 'Te vorderen btw'),
     vatSettlement: requireRole(books, 'vat_settlement', 'Btw-afdracht'),
-    privateDeposits: requireRole(books, 'private_deposits', 'Privéstortingen'),
-    privateWithdrawals: requireRole(books, 'private_withdrawals', 'Privé-opnamen'),
     transfers: requireRole(books, 'transfers', 'Kruisposten'),
+    ...(booking.type === 'private' ? await privateAccounts(tx, ctx, books) : {}),
   };
   let spec: BankBookingSpec;
   let vatCode: string | null = null;
@@ -1219,15 +1227,15 @@ export const createBookingRuleInput = z
   })
   .strict();
 
-function assertValidRule(r: Parameters<typeof validateBookingRule>[0]) {
-  const errors = validateBookingRule(r);
+function assertValidRule(r: Parameters<typeof validateBookingRule>[0], profile: LegalFormProfile) {
+  const errors = validateBookingRule(r, profile.words);
   if (errors.length) throw new ServiceError('validation', errors.join(' '));
 }
 
 export async function createBookingRule(ctx: Ctx, input: z.input<typeof createBookingRuleInput>): Promise<BookingRule> {
   const { idempotencyKey: key, ...data } = parseInput(createBookingRuleInput, input);
-  assertValidRule(data);
   return mutate(ctx, { action: 'booking_rule.create', entityType: 'booking_rule', input: data, idempotencyKey: key }, async (tx) => {
+    assertValidRule(data, await loadProfile(tx, ctx.administrationId));
     await checkRuleRefs(tx, ctx, data);
     const [row] = await tx.insert(bookingRules).values({ ...data, administrationId: ctx.administrationId }).returning();
     return { result: bookingRuleSchema.parse(ruleDef(row!)), entityId: row!.id, summary: { name: data.name } };
@@ -1258,7 +1266,7 @@ export async function updateBookingRule(ctx: Ctx, input: z.input<typeof updateBo
     if (!current) throw notFound('Boekingsregel');
     const next = { ...ruleDef(current), ...changes };
     if (changes.action === 'private' && changes.ledgerAccountId === undefined) Object.assign(next, { ledgerAccountId: null, vatCodeId: null });
-    assertValidRule(next);
+    assertValidRule(next, await loadProfile(tx, ctx.administrationId));
     await checkRuleRefs(tx, ctx, next);
     const [row] = await tx
       .update(bookingRules)

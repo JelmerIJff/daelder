@@ -7,6 +7,7 @@ import { insertJournalEntry } from '@/db/journal-store';
 import { fiscalYearClosings, journalEntries, ledgerAccounts, periodLocks, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError } from './context';
+import { loadProfile, missingAccount } from './legal-form';
 import { mutate, parseInput, read } from './run';
 
 /**
@@ -101,7 +102,7 @@ async function lockPeriods(tx: Tx): Promise<void> {
 
 async function systemAccount(tx: Tx, ctx: Ctx, role: string, name: string): Promise<string> {
   const [a] = await tx.select({ id: ledgerAccounts.id }).from(ledgerAccounts).where(and(eq(ledgerAccounts.administrationId, ctx.administrationId), eq(ledgerAccounts.systemRole, role)));
-  if (!a) throw new ServiceError('validation', `De rekening ${name} ontbreekt in het grootboekschema.`);
+  if (!a) throw missingAccount(name, role !== 'equity');
   return a.id;
 }
 
@@ -348,10 +349,10 @@ export async function listFiscalYearClosings(ctx: Ctx): Promise<{ items: FiscalY
 }
 
 async function yearView(tx: Tx, ctx: Ctx, c: typeof fiscalYearClosings.$inferSelect, entryId: string | null): Promise<FiscalYearClosing> {
-  // Result and private amounts from the closing entry itself: what went to Eigen vermogen.
+  // Result and private amounts from the closing entry itself: what went to the account with the role equity.
   const r = await tx.execute<{ result: string; priv: string }>(sql`
     select coalesce(sum(case when a.type in ('revenue', 'expense') then l.amount_cents end), 0)::text as result,
-           coalesce(sum(case when a.type = 'equity' and a.system_role is distinct from 'equity' then -l.amount_cents end), 0)::text as priv
+           coalesce(sum(case when a.type = 'equity' and a.closes_at_year_end then -l.amount_cents end), 0)::text as priv
       from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
      where l.administration_id = ${ctx.administrationId} and l.entry_id = ${entryId ?? '00000000-0000-0000-0000-000000000000'}::uuid`);
   const norm = (s: string | undefined) => {
@@ -449,7 +450,7 @@ export const closeFiscalYearInput = z.object({ year, idempotencyKey }).strict();
 
 /**
  * Closes a fiscal year (PLAN.md 5.6, B32): the closing entry per 31-12 brings revenue, expenses and
- * the private accounts to Eigen vermogen, then a full lock. Requires the VAT locks of every quarter of
+ * every equity account that closes at year end to the account with the role equity, then a full lock. Requires the VAT locks of every quarter of
  * the year (from the quarter of the bookkeeping start date) and a closed previous year.
  */
 export async function closeFiscalYear(ctx: Ctx, input: z.input<typeof closeFiscalYearInput>): Promise<FiscalYearClosing> {
@@ -481,18 +482,19 @@ export async function closeFiscalYear(ctx: Ctx, input: z.input<typeof closeFisca
     if (open.length > 0) throw new ServiceError('validation', `Sluit eerst de btw-kwartalen af: ${open.join(', ')} ${data.year}.`, { openQuarters: open });
 
     const balancesOn = async (date: string) => {
-      const r = await tx.execute<{ id: string; type: string; system_role: string | null; balance: string }>(sql`
-        select a.id, a.type, a.system_role, sum(l.amount_cents)::text as balance
+      const r = await tx.execute<{ id: string; type: string; system_role: string | null; closes: boolean; balance: string }>(sql`
+        select a.id, a.type, a.system_role, a.closes_at_year_end as closes, sum(l.amount_cents)::text as balance
           from journal_entries e
           join journal_lines l on l.administration_id = e.administration_id and l.entry_id = e.id
           join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
          where e.administration_id = ${ctx.administrationId} and e.date <= ${date}::date
-         group by a.id, a.type, a.system_role, a.code
+         group by a.id, a.type, a.system_role, a.closes_at_year_end, a.code
          order by a.code`);
-      return r.rows.map((b) => ({ accountId: b.id, type: b.type, systemRole: b.system_role, balanceCents: Number(b.balance) }));
+      return r.rows.map((b) => ({ accountId: b.id, type: b.type, systemRole: b.system_role, closesAtYearEnd: b.closes, balanceCents: Number(b.balance) }));
     };
-    const equity = await systemAccount(tx, ctx, 'equity', 'Eigen vermogen');
-    const closing = buildYearClosing({ balances: await balancesOn(last), equityAccountId: equity });
+    const { words } = await loadProfile(tx, ctx.administrationId);
+    const equity = await systemAccount(tx, ctx, 'equity', words.equity);
+    const closing = buildYearClosing({ balances: await balancesOn(last), equityAccountId: equity, closingLine: words.closingLine });
     const priorYearsResultCents = await openingResult(tx, ctx, data.year);
     const resultCents = closing.resultCents - priorYearsResultCents;
 

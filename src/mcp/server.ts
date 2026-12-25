@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { type LegalFormWords } from '@/core/legal-form-profiles';
 import { administrationSchema, getAdministration } from '@/services/administration';
 import { type Ctx, ServiceError } from '@/services/context';
 import { ledgerAccountSchema, listLedgerAccounts } from '@/services/ledger-accounts';
@@ -39,7 +40,8 @@ export async function run<T extends object>(fn: () => Promise<T>) {
   }
 }
 
-export function createMcpServer(ctx: Ctx): McpServer {
+/** `words` are those of the legal form of the administration: the descriptions of the tools use them. */
+export function createMcpServer(ctx: Ctx, words: LegalFormWords): McpServer {
   const server = new McpServer({ name: 'daelder', version: '0.3.0' });
 
   server.registerTool(
@@ -79,9 +81,9 @@ export function createMcpServer(ctx: Ctx): McpServer {
   );
 
   registerSalesTools(server, ctx);
-  registerPurchaseTools(server, ctx);
-  registerBankTools(server, ctx);
-  registerReportTools(server, ctx);
+  registerPurchaseTools(server, ctx, words);
+  registerBankTools(server, ctx, words);
+  registerReportTools(server, ctx, words);
   registerManualEntryTools(server, ctx);
 
   return server;

@@ -1,5 +1,6 @@
 import { and, asc, eq, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { closesAtYearEnd } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { addDays } from '@/core/sales-invoice';
 import { type AccountType, type SystemRole } from '@/core/seed-data';
@@ -32,6 +33,7 @@ import { type Tx } from '@/db/types';
 import { getStorage } from '@/lib/storage';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
+import { loadProfile } from './legal-form';
 import { todayInNetherlands } from './reports';
 import { mutate, parseInput, read, requireOwner } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
@@ -345,7 +347,7 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const accountByCode = new Map(activeAccounts.map((a) => [a.code, a]));
   const activeCodes = books.codes.filter((c) => !c.archivedAt);
   const codeByCode = new Map(activeCodes.map((c) => [c.code, c]));
-  const suggestion = suggestAccountMapping(file, chart);
+  const suggestion = suggestAccountMapping(file, chart, await loadProfile(tx, ctx.administrationId));
   const vatSuggestion = suggestVatCodeMapping(file, activeCodes.map(toDef));
   const balances = accountBalances(file);
   const used = usedAccountIds(file);
@@ -522,8 +524,9 @@ async function resolveMapping(tx: Tx, ctx: Ctx, file: XafFile, books: Books, inp
   if (problems.length) throw new ServiceError('validation', problems.join(' '), problems);
 
   const newIds = new Map<string, string>();
+  const profile = await loadProfile(tx, ctx.administrationId);
   for (const [code, a] of newAccounts) {
-    const [row] = await tx.insert(ledgerAccounts).values({ administrationId: ctx.administrationId, code, name: a.name, type: a.type }).returning({ id: ledgerAccounts.id });
+    const [row] = await tx.insert(ledgerAccounts).values({ administrationId: ctx.administrationId, code, name: a.name, type: a.type, closesAtYearEnd: closesAtYearEnd(profile, a.type) }).returning({ id: ledgerAccounts.id });
     newIds.set(code, row!.id);
   }
   const accountIds: Record<string, string> = {};

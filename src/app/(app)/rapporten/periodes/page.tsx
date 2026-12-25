@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { requireSessionCtx } from '@/lib/session';
 import { type ClosingBlockers, getVatQuarter, listFiscalYearClosings } from '@/services/closing';
+import { getLegalFormProfile } from '@/services/legal-form';
 import { type Reopening, getPeriodStatus } from '@/services/reports';
 import { FilterForm, Money, ReportHeader, YearSelect, formatDateNl, parseYear, qs } from '../shared';
 import { CloseQuarterButton, CloseYearButton, SetFiledOnButton } from './close-buttons';
@@ -107,7 +108,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
   const year = parseYear(sp);
-  const status = await getPeriodStatus(ctx, { year });
+  const [status, { words }] = await Promise.all([getPeriodStatus(ctx, { year }), getLegalFormProfile(ctx)]);
   const details = await Promise.all(status.quarters.map((q) => getVatQuarter(ctx, { year, quarter: q.quarter })));
   const { items: closings } = await listFiscalYearClosings(ctx);
   const yearClosing = closings.find((c) => c.year === year) ?? null;
@@ -185,13 +186,13 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
         {yearClosing && (
           <p className="text-sm text-muted-foreground">
             Afgesloten op {formatDateNl(yearClosing.closedAt.slice(0, 10))}. Resultaat: <Money cents={yearClosing.resultCents} />
-            {yearClosing.priorYearsResultCents !== 0 && <>; resultaat eerdere jaren: <Money cents={yearClosing.priorYearsResultCents} /></>}; privé: <Money cents={yearClosing.privateCents} />.
+            {yearClosing.priorYearsResultCents !== 0 && <>; resultaat eerdere jaren: <Money cents={yearClosing.priorYearsResultCents} /></>}; {words.privateInline}: <Money cents={yearClosing.privateCents} />.
           </p>
         )}
         {!status.yearClosed && (
           <>
             {!allVatLocked && <p className="text-sm text-muted-foreground">Het jaar sluit pas als alle kwartalen vanaf de start van de boekhouding zijn afgesloten.</p>}
-            <CloseYearButton year={year} disabled={false} />
+            <CloseYearButton year={year} disabled={false} explanation={words.closingExplanation} />
           </>
         )}
         <Reopenings items={status.reopenings.filter((r) => r.kind === 'year')} />
