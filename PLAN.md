@@ -27,7 +27,9 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   weigert transacties in een afgesloten periode (heropenscript is nu een harde eis voor fase 7).
 - [x] Fase 7: deploy (23-12-2026). Lokaal draaien in Docker is af (18-11-2026); Coolify vervalt op verzoek van de eigenaar.
   Het script voor heropenen (harde eis, B40) is af (23-12-2026, B65-B68). Afwijkingen staan onder "Fase 7: deploy" in paragraaf 9.
-- [ ] Fase 8: veilig op internet
+- [x] Fase 8: veilig op internet (25-12-2026). Afwijkingen en de bevindingen van de beveiligingsreview staan onder
+  "Fase 8: veilig op internet" in paragraaf 9: extra limieten en grenzen aan importbestanden (B101-B105), een nieuw
+  toestemmingsscherm, en geen migraties. Er staan geen bevindingen van hoog of middel niveau open.
 - [ ] Fase 9: profiel per rechtsvorm
 - [ ] Fase 10: administratie zonder btw
 - [ ] Fase 11: bv en holding
@@ -1204,6 +1206,36 @@ Tests: bijwerken vanaf v0.1.0 en v0.2.0 met het oude Compose-bestand en de oude 
 `TRUSTED_PROXIES` en met een backupmap die niet schrijfbaar is; een migratie die halverwege faalt laat de database ongewijzigd;
 headers op pagina, API en MCP; een vervalst IP omzeilt de limiet niet; een te grote upload zonder lengte stopt; intrekken
 van een sessie of client werkt direct; e2e via Caddy met HTTPS: registreren, inloggen, uploaden en een MCP-koppeling.
+
+Notitie bij afronding (25-12-2026), afwijkingen van dit plan:
+- **Geen migratie en geen nieuwe tabel.** Een installatie van v0.1.0 krijgt nog wel de migraties van v0.2.0, met de backup vooraf.
+- **De updatetest** staat op twee plekken. `tests/integration/releases.test.ts` (in `pnpm test`) werkt een verzonnen installatie per
+  versie bij en vergelijkt de cijfers. `tests/docker/` (`pnpm test:docker`, een eigen job in CI) doet hetzelfde met de echte images,
+  het oude Compose-bestand en de oude `.env`, ook achter een bestaande proxy. `pnpm release-fixture` maakt de fixture van een release.
+- **HTTPS** is getest via Caddy met een eigen certificaat. Een echt domein met een certificaat van Let's Encrypt is niet getest.
+- **Meer dan gepland, door de review:** het toestemmingsscherm toont het adres van de app, koppelen vraagt een verse inlog (B101),
+  limieten op onbekende MCP-clients (B102), grenzen aan importbestanden (B104) en aan databaseverbindingen (B105).
+- **Niet gedaan:** een passkey zonder controle van de gebruiker blijft toegestaan (B103).
+
+Beveiligingsreview (25-12-2026) door twee subagents die de code niet hadden geschreven: een voor inloggen, tokens, proxy en
+installatie, een voor uploads, parsers, pdf en tenant-isolatie. Ze lazen de code en vielen een draaiende installatie aan; elke
+oplossing is door dezelfde reviewer nagerekend. `boekhoud-reviewer` keek de wijzigingen in de importparsers na en vond geen
+boekhoudfout. Geen externe audit.
+
+| Bevinding (middel) | Oplossing |
+|---|---|
+| Het toestemmingsscherm toonde alleen de naam die de app zelf koos | Adres van de app, bestemming en duur van de toegang staan erop |
+| Onbekenden konden het opzoeken van MCP-clients opmaken en de database vullen | Limieten per adres en samen; ongebruikte clients verdwijnen na een uur |
+| Een oude of gestolen sessie gaf blijvende toegang via MCP, later ook nog via een POST | Verse inlog verplicht; alleen GET |
+| ING-bestand, auditfile, dubbele transacties, koppelen aan facturen en btw-regels zoeken konden de server minuten ophouden | Snellere algoritmes en grenzen (B104); uitkomst vergeleken met de oude code |
+| De bronvelden van een CSV en het voorbeeld van een auditfile konden de database of het geheugen vullen | Grenzen aan kolommen, tekst en aantal meldingen |
+| Zwaar werk begon voordat de rol was gecontroleerd | Eerst de rol, dan het werk |
+| Een gebruiker kon alle databaseverbindingen bezetten | Hooguit 4 van de 10 per gebruiker en per administratie (B105) |
+| Veel bankbestanden tegelijk van een gebruiker konden het geheugen vullen en de server stoppen | Beurten per gebruiker, voordat een bestand wordt gelezen (B105) |
+
+Hoog: geen. Na de laatste hercontrole staat ook niets van middel niveau meer open. Nog te doen buiten deze fase:
+`tests/integration/sales-isolation.test.ts` vergelijkt rijen zonder vaste volgorde en kan daardoor een enkele keer falen; bestaande
+tests zijn in deze fase niet aangepast. De open punten van laag niveau staan in [SECURITY.md](SECURITY.md).
 
 ```text
 /goal Fase 8 uit PLAN.md is af: alle onderdelen onder "Fase 8: veilig op internet" zijn gebouwd en getest, een vervalste X-Forwarded-For omzeilt de limieten aantoonbaar niet, inloggen, uploaden en een MCP-koppeling werken via Caddy met HTTPS, een installatie van v0.1.0 en van v0.2.0 werkt na de update met haar oude Compose-bestand en .env ongewijzigd, ook achter een bestaande proxy, met een backup van vlak voor de migratie, en een onafhankelijke beveiligingsreview (een verse subagent die de code niet heeft geschreven, op inloggen, uitgifte van tokens, uploads, parsers, tenant-isolatie en de proxy-instelling) heeft geen open bevindingen van hoog of middel niveau. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 8 is afgevinkt in PLAN.md met de bevindingen van de review. Geen bestaande tests aangepast of verwijderd. Zet niets online en push niets. Of stop na 50 beurten en vat samen wat nog open staat.

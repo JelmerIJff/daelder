@@ -3,7 +3,7 @@ import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, lte, ne
 import { z } from 'zod';
 import { BankBookingError, type BankBookingSpec, type DifferenceHandling, allocatePayment, bankBookingWarnings, buildBankBookingEntry } from '@/core/bank-booking';
 import { parseBankFile } from '@/core/bank-file';
-import { type OpenItem, suggestMatches } from '@/core/bank-matching';
+import { type OpenItem, matcher, suggestMatches } from '@/core/bank-matching';
 import {
   BankFileError,
   type ParsedStatement,
@@ -12,12 +12,13 @@ import {
   continuityWarning,
   dedupeKeyMaterial,
   normalizeIban,
+  pairWithStored,
   statementWarnings,
   storedCheckWindow,
   storedPeriodWarning,
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
-import { type BookingRuleDef, findBookingRule, sortRules, validateBookingRule } from '@/core/booking-rules';
+import { type BookingRuleDef, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
 import { UnbalancedEntryError } from '@/core/journal';
 import { formatEuro } from '@/core/money';
 import { shiftDate } from '@/core/vat-closing';
@@ -41,7 +42,8 @@ import {
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
-import { mutate, parseInput, read } from './run';
+import { mutate, parseInput, read, requireOwner } from './run';
+import { inUploadTurn, inUserTurn, limitUploads } from './upload-limit';
 
 /**
  * Bank (PLAN.md fase 5): bank accounts, importing statements with deduplication and balance checks,
@@ -242,22 +244,25 @@ async function withDedupeKeys(tx: Tx, ctx: Ctx, bankAccountId: string, accountIb
   const storedAccounts = new Map<string, (string | null)[]>();
   for (const r of stored) {
     const k = dedupeKeyMaterial(accountIban, r);
-    storedAccounts.set(k, [...(storedAccounts.get(k) ?? []), r.counterpartyIban]);
+    const list = storedAccounts.get(k);
+    if (list) list.push(r.counterpartyIban);
+    else storedAccounts.set(k, [r.counterpartyIban]);
   }
   const keys = transactions.map((t) => dedupeKeyMaterial(accountIban, t));
   const counts = new Map([...storedAccounts].map(([k, list]) => [k, list.length]));
-  // The same counter account first, then one that is missing on either side (CAMT), then any other.
+  const wanted = new Map<string, number[]>();
+  keys.forEach((k, i) => {
+    const list = wanted.get(k);
+    if (list) list.push(i);
+    else wanted.set(k, [i]);
+  });
+  // Per transaction of the file that is stored: the stored counter account.
   const pairs = new Map<number, string | null>();
-  const fits = [
-    (a: string | null, b: string | null) => a === b,
-    (a: string | null, b: string | null) => !a || !b,
-    () => true,
-  ];
-  for (const fit of fits) {
-    transactions.forEach((t, i) => {
-      const left = storedAccounts.get(keys[i]!);
-      const at = pairs.has(i) || !left ? -1 : left.findIndex((a) => fit(a, t.counterpartyIban));
-      if (at >= 0) pairs.set(i, left!.splice(at, 1)[0]!);
+  for (const [k, indexes] of wanted) {
+    const accounts = storedAccounts.get(k);
+    if (!accounts) continue;
+    pairWithStored(accounts, indexes.map((i) => transactions[i]!.counterpartyIban)).forEach((at, n) => {
+      if (at >= 0) pairs.set(indexes[n]!, accounts[at]!);
     });
   }
   const next = new Map<string, number>();
@@ -275,31 +280,36 @@ function ruleDef(r: typeof bookingRules.$inferSelect): BookingRuleDef {
   return { ...r, matchField: r.matchField as BookingRuleDef['matchField'], matchOperator: r.matchOperator as BookingRuleDef['matchOperator'], direction: r.direction as BookingRuleDef['direction'], action: r.action as BookingRuleDef['action'] };
 }
 
-async function activeRules(tx: Tx, administrationId: string): Promise<BookingRuleDef[]> {
+async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder> {
   const rows = await tx.select().from(bookingRules).where(and(eq(bookingRules.administrationId, administrationId), eq(bookingRules.isActive, true)));
-  return rows.map(ruleDef);
+  return ruleFinder(rows.map(ruleDef));
 }
 
-function proposalFor(t: TxRow, rules: readonly BookingRuleDef[]) {
+type RuleFinder = (t: TxRow) => BookingRuleDef | null;
+
+function proposalFor(t: TxRow, ruleOf: RuleFinder) {
   if (t.journalEntryId) return null;
-  const r = findBookingRule(t, rules);
+  const r = ruleOf(t);
   return r ? { ruleId: r.id, ruleName: r.name, action: r.action, ledgerAccountId: r.ledgerAccountId, vatCodeId: r.vatCodeId } : null;
 }
 
-function summaryOf(t: TxRow, rules: readonly BookingRuleDef[]): BankTransactionSummary {
+/** Text of transactions imported before there was a limit (bank-file.ts). */
+const cut = (s: string | null) => s?.slice(0, 500) ?? null;
+
+function summaryOf(t: TxRow, ruleOf: RuleFinder): BankTransactionSummary {
   return {
     id: t.id,
     bankAccountId: t.bankAccountId,
     bookingDate: t.bookingDate,
     valueDate: t.valueDate,
     amountCents: t.amountCents,
-    counterpartyName: t.counterpartyName,
-    counterpartyIban: t.counterpartyIban,
-    description: t.description,
-    paymentReference: t.paymentReference,
+    counterpartyName: cut(t.counterpartyName),
+    counterpartyIban: cut(t.counterpartyIban),
+    description: t.description?.slice(0, 2000) ?? null,
+    paymentReference: cut(t.paymentReference),
     status: t.journalEntryId ? 'processed' : 'unprocessed',
     journalEntryId: t.journalEntryId,
-    ruleProposal: proposalFor(t, rules),
+    ruleProposal: proposalFor(t, ruleOf),
   };
 }
 
@@ -350,7 +360,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
     .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.id, id)));
   if (!row) throw notFound('Banktransactie');
   const t = row.t;
-  const rules = await activeRules(tx, ctx.administrationId);
+  const ruleOf = await activeRules(tx, ctx.administrationId);
   let suggestions: BankTransaction['suggestions'] = [];
   if (!t.journalEntryId) {
     const items = await openItems(tx, ctx.administrationId);
@@ -394,12 +404,12 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
     .from(journalEntries)
     .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.bankTransactionId, t.id), isNotNull(journalEntries.reversesEntryId)))) as [{ n: number }];
   return bankTransactionSchema.parse({
-    ...summaryOf(t, rules),
+    ...summaryOf(t, ruleOf),
     bankAccountName: row.accountName,
-    endToEndId: t.endToEndId,
-    mandateId: t.mandateId,
-    bankReference: t.bankReference,
-    transactionCode: t.transactionCode,
+    endToEndId: cut(t.endToEndId),
+    mandateId: cut(t.mandateId),
+    bankReference: cut(t.bankReference),
+    transactionCode: cut(t.transactionCode),
     balanceAfterCents: t.balanceAfterCents,
     suggestions,
     booking,
@@ -550,6 +560,12 @@ export const importBankFileInput = z
  */
 export async function importBankFile(ctx: Ctx, input: z.input<typeof importBankFileInput>): Promise<BankImportResult> {
   const { idempotencyKey: key, ...data } = parseInput(importBankFileInput, input);
+  limitUploads(ctx);
+  return inUploadTurn(ctx, () => storeBankFile(ctx, data, key));
+}
+
+async function storeBankFile(ctx: Ctx, data: Omit<z.output<typeof importBankFileInput>, 'idempotencyKey'>, key: string | undefined): Promise<BankImportResult> {
+  await requireOwner(ctx);
   let statement: ParsedStatement;
   try {
     statement = parseBankFile(data.bytes);
@@ -595,7 +611,7 @@ export async function importBankFile(ctx: Ctx, input: z.input<typeof importBankF
       const locked = afterStart.transactions.filter((t) => t.bookingDate <= lockedThrough && t.amountCents !== 0);
       if (locked.length > 0) {
         const wanted = await withDedupeKeys(tx, ctx, account.id, afterStart.accountIban, locked);
-        doubtful.push(...wanted.filter((w) => w.otherAccount));
+        for (const w of wanted) if (w.otherAccount) doubtful.push(w);
         const missing = wanted.filter((w) => !w.isStored).map((w) => w.t.bookingDate).sort();
         if (missing.length > 0) {
           const nl = (d: string) => `${d.slice(8, 10)}-${d.slice(5, 7)}-${d.slice(0, 4)}`;
@@ -613,7 +629,7 @@ export async function importBankFile(ctx: Ctx, input: z.input<typeof importBankF
     const skipped = beforeStart + inLocked;
     const rows = (await withDedupeKeys(tx, ctx, account.id, s.accountIban, s.transactions)).filter((r) => r.t.amountCents !== 0);
     const fresh = rows.filter((r) => !r.isStored);
-    doubtful.push(...rows.filter((r) => r.otherAccount));
+    for (const r of rows) if (r.otherAccount) doubtful.push(r);
     const zero = s.transactions.length - rows.length;
     const importId = ((await tx.execute<{ id: string }>(sql`select uuidv7() as id`)).rows[0]!).id;
     let inserted = 0;
@@ -629,9 +645,9 @@ export async function importBankFile(ctx: Ctx, input: z.input<typeof importBankF
             bookingDate: t.bookingDate,
             valueDate: t.valueDate,
             amountCents: t.amountCents,
-            counterpartyName: t.counterpartyName?.slice(0, 500) ?? null,
+            counterpartyName: t.counterpartyName,
             counterpartyIban: t.counterpartyIban,
-            description: t.description?.slice(0, 2000) ?? null,
+            description: t.description,
             paymentReference: t.paymentReference,
             endToEndId: t.endToEndId,
             mandateId: t.mandateId,
@@ -801,10 +817,10 @@ export async function listBankTransactions(ctx: Ctx, input: z.input<typeof listB
       )
       .orderBy(...(oldestFirst ? [asc(bankTransactions.bookingDate), asc(bankTransactions.id)] : [desc(bankTransactions.bookingDate), desc(bankTransactions.id)]))
       .limit(q.limit + 1);
-    const rules = await activeRules(tx, ctx.administrationId);
+    const ruleOf = await activeRules(tx, ctx.administrationId);
     const pageRows = rows.slice(0, q.limit);
     const last = pageRows.at(-1);
-    return { items: pageRows.map((t) => summaryOf(t, rules)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
+    return { items: pageRows.map((t) => summaryOf(t, ruleOf)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
   });
 }
 
@@ -1034,6 +1050,16 @@ export async function reverseBankBooking(ctx: Ctx, input: { id: string; date?: s
   });
 }
 
+/** Call it in a long loop: every 20 ms it lets the server do something else first. */
+function breather(): () => Promise<void> {
+  let last = performance.now();
+  return async () => {
+    if (performance.now() - last < 20) return;
+    await new Promise((resolve) => setImmediate(resolve));
+    last = performance.now();
+  };
+}
+
 /** Why the bulk action leaves a transaction that fits these open items to the user. */
 function openItemMessage(t: TxRow, items: readonly OpenItem[]): string {
   const nl = (d: string) => `${d.slice(8, 10)}-${d.slice(5, 7)}-${d.slice(0, 4)}`;
@@ -1052,6 +1078,12 @@ export async function confirmRuleProposals(
   ctx: Ctx,
   input: { bankAccountId?: string; ids?: string[]; idempotencyKey?: string } = {},
 ): Promise<ConfirmProposalsResult> {
+  await requireOwner(ctx);
+  // One at a time per user, with few waiting: each run takes the processor for a while, also when the client has gone.
+  return inUserTurn(ctx, 'confirm-proposals', 1, () => confirmProposals(ctx, input), 3);
+}
+
+async function confirmProposals(ctx: Ctx, input: { bankAccountId?: string; ids?: string[]; idempotencyKey?: string }): Promise<ConfirmProposalsResult> {
   const data = parseInput(z.object({ bankAccountId: uuid.optional(), ids: z.array(uuid).max(500).optional(), idempotencyKey }).strict(), input);
   const action = 'bank_transaction.confirm_proposals';
   const request = { bankAccountId: data.bankAccountId, ids: data.ids };
@@ -1062,8 +1094,8 @@ export async function confirmRuleProposals(
     // The same key again gives the earlier answer (mutate below refuses the same key with other input).
     if (prev[0]) return mutate(ctx, { action, entityType: 'bank_transaction', input: request, idempotencyKey: data.idempotencyKey }, async () => ({ result: prev[0]!.response as ConfirmProposalsResult }));
   }
-  const candidates = await read(ctx, async (tx) => {
-    const rules = await activeRules(tx, ctx.administrationId);
+  const { ruleOf, rows, items, ibans } = await read(ctx, async (tx) => {
+    const ruleOf = await activeRules(tx, ctx.administrationId);
     const rows = await tx
       .select()
       .from(bankTransactions)
@@ -1076,19 +1108,22 @@ export async function confirmRuleProposals(
         ),
       )
       .orderBy(asc(bankTransactions.bookingDate), asc(bankTransactions.id));
-    const proposed = rows.flatMap((t) => {
-      const p = proposalFor(t, rules);
-      return p ? [{ t, proposal: p }] : [];
-    });
-    if (proposed.length === 0) return [];
-    const items = await openItems(tx, ctx.administrationId);
-    const byId = new Map(items.map((i) => [i.id, i]));
-    const ibans = await contactIbanMap(tx, ctx.administrationId);
-    return proposed.map(({ t, proposal }) => {
-      const [best] = suggestMatches(t, items, ibans, 1);
-      return { id: t.id, proposal, openItem: best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : null };
-    });
+    return { ruleOf, rows, items: await openItems(tx, ctx.administrationId), ibans: await contactIbanMap(tx, ctx.administrationId) };
   });
+  // Thousands of transactions and invoices are many comparisons: outside the database transaction, and other
+  // requests get their turn in between.
+  const breathe = breather();
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const match = matcher(items, ibans);
+  const candidates: { id: string; proposal: NonNullable<ReturnType<typeof proposalFor>>; openItem: string | null }[] = [];
+  for (const t of rows) {
+    const proposal = proposalFor(t, ruleOf);
+    if (proposal) {
+      const [best] = match(t, 1);
+      candidates.push({ id: t.id, proposal, openItem: best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : null });
+    }
+    await breathe();
+  }
   // Keys of the single bookings share a prefix per bulk key: a run that was cut off and is repeated
   // with the same key also reports what the first run already booked.
   const prefix = data.idempotencyKey ? `confirm:${createHash('sha256').update(data.idempotencyKey).digest('hex')}:` : null;

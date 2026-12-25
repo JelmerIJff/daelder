@@ -57,7 +57,9 @@ RUN ln -s daelder /usr/local/bin/frugalbird
 RUN mkdir -p /data/storage /backups && chown node:node /data/storage /backups
 USER node
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+# An update first makes a backup of the database and every document. That may take minutes, and an app that
+# is called unhealthy meanwhile makes `docker compose up -d` give up on the backup service.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15m --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
 ENTRYPOINT ["daelder"]
 CMD ["serve"]

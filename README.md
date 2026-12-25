@@ -130,9 +130,11 @@ A backup is written to `backups/` at every start and once a day. Copy that folde
 Compose file by the new one: that one belongs to a new, empty database.
 
 **Other devices.** The app listens on `127.0.0.1` only, and passkeys work on `localhost` or over HTTPS, not on
-`http://192.168.x.x`. To reach it from other devices, put a reverse proxy with HTTPS in front and install with
-`curl ... | DAELDER_URL=https://books.example.com sh`. Preferably keep it inside your own network or VPN: the app has not been hardened or
-audited for the open internet.
+`http://192.168.x.x`. From version 0.3.0 you can run it on your own domain: point the domain to your server, open ports 80 and 443,
+and install with `curl ... | DAELDER_DOMAIN=books.example.com sh`. That adds Caddy with an automatic certificate. Do you have a reverse proxy
+already? Use `DAELDER_URL=https://books.example.com` instead, and set `TRUSTED_PROXIES`. Read
+[what you must do yourself](docs/deploy.md#wat-je-zelf-moet-doen) (Dutch) and [SECURITY.md](SECURITY.md) first: nobody outside this project has
+audited the app. For yourself alone, a VPN is safer than a public address.
 
 [docs/deploy.md](docs/deploy.md) (Dutch) covers restoring, reopening a period, building the image yourself and all settings.
 
