@@ -480,6 +480,11 @@ export function usedVatCodes(file: XafFile): Map<string, { lineCount: number; ra
   return new Map([...out].map(([id, u]) => [id, { lineCount: u.lineCount, rates: [...u.rates] }]));
 }
 
+/** Whether a line of the file has VAT on it: a VAT amount, or a VAT code with a rate. */
+export function hasVat(file: XafFile): boolean {
+  return file.transactions.some((t) => t.lines.some((l) => l.vat.some((v) => (v.amountCents ?? 0) !== 0 || (v.rateBps ?? 0) > 0)));
+}
+
 // ===== Mapping suggestions =====
 
 export interface ChartAccount {

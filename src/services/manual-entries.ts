@@ -9,6 +9,7 @@ import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { bookReversal } from './journal';
 import { mutate, parseInput, read } from './run';
+import { checkAccountFits, checkCodeIdsFit, loadVatPeriod } from './vat-period';
 
 /**
  * Memoriaal (manual entries, PLAN.md 5.4, B31): a draft that the user edits freely, then posts as a
@@ -171,6 +172,9 @@ async function loadRefs(tx: Tx, ctx: Ctx, ls: readonly ManualEntryLine[]) {
   const bankLedgers = new Set((await tx.select({ id: bankAccounts.ledgerAccountId }).from(bankAccounts).where(eq(bankAccounts.administrationId, adm))).map((r) => r.id));
   for (const id of accountIds) if (!accounts.some((a) => a.id === id)) throw new ServiceError('validation', 'Een grootboekrekening van de memoriaalboeking bestaat niet in deze administratie.');
   for (const id of codeIds) if (!codes.some((c) => c.id === id)) throw new ServiceError('validation', 'Een btw-code van de memoriaalboeking bestaat niet in deze administratie.');
+  await checkCodeIdsFit(tx, adm, codeIds);
+  const vatPeriod = await loadVatPeriod(tx, adm);
+  for (const a of accounts) checkAccountFits(vatPeriod, a);
   for (const id of salesIds) if (!sales.some((s) => s.id === id)) throw new ServiceError('validation', 'Een verkoopfactuur van de memoriaalboeking bestaat niet in deze administratie.');
   for (const id of purchaseIds) if (!purchases.some((p) => p.id === id)) throw new ServiceError('validation', 'Een inkoopstuk van de memoriaalboeking bestaat niet in deze administratie.');
   for (const id of accountIds) if (bankLedgers.has(id)) throw new ServiceError('validation', 'De grootboekrekening van een bankrekening wordt alleen via de banktransacties geboekt, niet met een memoriaalboeking.');

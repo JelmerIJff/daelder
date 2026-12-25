@@ -2,6 +2,7 @@ import { type JournalLineDraft, assertValidJournalLines } from './journal';
 import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 import { type DocumentKind, buildSalesEntry } from './postings';
 import { type VatCodeDef, type VatTotal, documentVatTotals, vatOnBase } from './vat';
+import { type VatPeriod, belongsInVatReturn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
 
@@ -160,6 +161,8 @@ export interface FinalizationInput {
   buyer: PartyForInvoice;
   lines: readonly Pick<InvoiceLineInput, 'description' | 'quantityMilli' | 'unitPriceCents' | 'vatCode'>[];
   codes: ReadonlyMap<string, VatCodeDef>;
+  /** `none`: the seller files no VAT returns, so the invoice has no VAT and needs no VAT id (B110). */
+  vatPeriod?: VatPeriod;
   /** For a credit note: the invoice it credits. */
   credited?: {
     kind: DocumentKind;
@@ -194,8 +197,9 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
 
   if (blank(seller.name)) add('seller_name', 'Vul bij Instellingen de bedrijfsnaam in.');
   if (blank(seller.addressLine1) || blank(seller.postalCode) || blank(seller.city)) add('seller_address', 'Vul bij Instellingen het volledige adres in (straat, postcode, plaats).');
-  if (blank(seller.vatId)) add('seller_vat_id', 'Vul bij Instellingen het btw-id in.');
-  else if (!/^NL\d{9}B\d{2}$/.test(seller.vatId!)) add('seller_vat_id', 'Het btw-id heeft de vorm NL123456789B01.');
+  if (blank(seller.vatId)) {
+    if (input.vatPeriod !== 'none') add('seller_vat_id', 'Vul bij Instellingen het btw-id in.');
+  } else if (!/^NL\d{9}B\d{2}$/.test(seller.vatId!)) add('seller_vat_id', 'Het btw-id heeft de vorm NL123456789B01.');
   if (blank(seller.kvkNumber)) add('seller_kvk', 'Vul bij Instellingen het KVK-nummer in.');
 
   if (blank(buyer.name)) add('buyer_name', 'De klant heeft geen naam.');
@@ -210,6 +214,7 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   const usedCodes = [...new Set(input.lines.map((l) => l.vatCode))].map((c) => input.codes.get(c));
   if (usedCodes.some((c) => !c)) add('vat_code', 'Een regel heeft een onbekende btw-code.');
   const defs = usedCodes.filter((c): c is VatCodeDef => !!c);
+  if (input.vatPeriod === 'none' && defs.some(belongsInVatReturn)) add('vat_code', 'Deze administratie doet geen btw-aangifte, dus de factuur kan geen btw hebben. Sla het concept opnieuw op.');
   if (defs.some((d) => d.direction !== 'sales')) add('vat_code', 'Gebruik op een verkoopfactuur alleen verkoopcodes.');
   if (defs.some((d) => d.requiresCustomerVatId) && blank(buyer.vatId)) {
     add('buyer_vat_id', 'Bij btw verlegd moet het btw-id van de klant op de factuur. Vul het in bij het contact.');

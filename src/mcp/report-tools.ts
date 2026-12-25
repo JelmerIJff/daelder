@@ -7,9 +7,9 @@ import { EXPORT_KINDS, exportResultSchema, requestExport } from '@/services/expo
 import {
   SOURCE_TYPES,
   balanceSheetSchema,
-  dashboardSchema,
+  dashboardViewSchema,
   getBalanceSheet,
-  getDashboard,
+  getDashboardView,
   getLedgerAccountStatement,
   getPeriodStatus,
   getProfitAndLoss,
@@ -59,7 +59,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
     {
       title: 'Btw-overzicht',
       description:
-        'Btw-overzicht per periode op btw-datum: exacte bedragen per rubriek (1a t/m 5b), 5a, 5b en het totaal (positief is te betalen), plus de lijst per klant voor de ICP-opgave (rubriek 3b). Met drill_down_rubric de onderliggende journaalregels van een rubriek; hun reportedCents tellen op tot het rubriekbedrag.',
+        'Btw-overzicht per periode op btw-datum: exacte bedragen per rubriek (1a t/m 5b), 5a, 5b en het totaal (positief is te betalen), plus de lijst per klant voor de ICP-opgave (rubriek 3b). Met drill_down_rubric de onderliggende journaalregels van een rubriek; hun reportedCents tellen op tot het rubriekbedrag. Niet in een administratie zonder btw-aangifte.',
       inputSchema: z
         .object({
           ...periodArgs,
@@ -171,10 +171,10 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
       title: 'Dashboard',
       description: 'Btw van dit en het vorige kwartaal (positief is te betalen), onverwerkte banktransacties, conceptbonnen, geboekte bonnen die nog openstaan en openstaande verkoopfacturen.',
       inputSchema: z.object({ date: date.optional().describe('Peildatum; standaard vandaag.') }).strict(),
-      outputSchema: dashboardSchema,
+      outputSchema: dashboardViewSchema,
       annotations: readOnly,
     },
-    (a) => run(() => getDashboard(ctx, a)),
+    (a) => run(() => getDashboardView(ctx, a)),
   );
 
   server.registerTool(

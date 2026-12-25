@@ -8,6 +8,7 @@ import { type ActionResult, runAction } from '@/lib/action';
 import { requireSessionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
 import { createCreditNoteDraft, createSalesInvoiceDraft, deleteSalesInvoiceDraft, finalizeSalesInvoice, updateSalesInvoiceDraft } from '@/services/sales-invoices';
+import { getVatPeriod } from '@/services/vat-period';
 
 export interface LineValues {
   productId: string;
@@ -26,7 +27,7 @@ export interface DraftValues {
   lines: LineValues[];
 }
 
-function toLines(lines: LineValues[]) {
+function toLines(lines: LineValues[], withVat: boolean) {
   return lines.map((l, i) => {
     const n = i + 1;
     let quantityMilli: number;
@@ -41,14 +42,15 @@ function toLines(lines: LineValues[]) {
     } catch {
       throw new ServiceError('validation', `Regel ${n}: geen geldige prijs, bijvoorbeeld 100,00.`);
     }
-    if (!l.vatCodeId) throw new ServiceError('validation', `Regel ${n}: kies een btw-code.`);
+    if (withVat && !l.vatCodeId) throw new ServiceError('validation', `Regel ${n}: kies een btw-code.`);
     if (!l.revenueAccountId) throw new ServiceError('validation', `Regel ${n}: kies een omzetrekening.`);
     return {
       productId: l.productId || null,
       description: l.description,
       quantityMilli,
       unitPriceCents,
-      vatCodeId: l.vatCodeId,
+      // Without VAT returns the service sets the code without VAT.
+      ...(withVat ? { vatCodeId: l.vatCodeId } : {}),
       revenueAccountId: l.revenueAccountId,
     };
   });
@@ -80,7 +82,7 @@ export async function saveDraft(id: string, v: DraftValues, version: string): Pr
       deliveryDate: v.deliveryDate === '' ? null : v.deliveryDate,
       reference: v.reference,
       notes: v.notes,
-      lines: toLines(v.lines),
+      lines: toLines(v.lines, (await getVatPeriod(ctx)) !== 'none'),
     });
     return { version: inv.version };
   });

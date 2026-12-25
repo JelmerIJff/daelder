@@ -4,13 +4,15 @@ import { useState, useTransition } from 'react';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Textarea } from '@/components/ui/textarea';
+import type { VatPeriod } from '@/core/vat-period';
 import type { ErrorDetail } from '@/lib/action';
 import type { Administration } from '@/services/administration';
 import { type CompanyValues, saveCompany } from './actions';
 import { SettingsSection } from './section';
 
-export function CompanyForm({ administration: a }: { administration: Administration }) {
+export function CompanyForm({ administration: a, vatPeriodFixed }: { administration: Administration; vatPeriodFixed: boolean }) {
   const [v, setV] = useState<CompanyValues>({
     name: a.name,
     legalName: a.legalName ?? '',
@@ -28,6 +30,7 @@ export function CompanyForm({ administration: a }: { administration: Administrat
     invoiceFooter: a.invoiceFooter ?? '',
     bookkeepingStartDate: a.bookkeepingStartDate ?? '',
   });
+  const [vatPeriod, setVatPeriod] = useState<VatPeriod>(a.vatPeriod);
   const [error, setError] = useState<string | null>(null);
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
   const [saved, setSaved] = useState<string | null>(null);
@@ -39,7 +42,7 @@ export function CompanyForm({ administration: a }: { administration: Administrat
     setError(null);
     setSaved(null);
     start(async () => {
-      const r = await saveCompany(v);
+      const r = await saveCompany({ ...v, ...(vatPeriod === a.vatPeriod ? {} : { vatPeriod }) });
       if (r.ok) setSaved('Bedrijfsgegevens opgeslagen.');
       else {
         setError(r.error);
@@ -65,6 +68,16 @@ export function CompanyForm({ administration: a }: { administration: Administrat
           <Field label="Telefoon" htmlFor="phone"><Input id="phone" value={v.phone} onChange={set('phone')} /></Field>
           <Field label="Betaaltermijn (dagen)" htmlFor="defaultPaymentTermDays"><Input id="defaultPaymentTermDays" value={v.defaultPaymentTermDays} onChange={set('defaultPaymentTermDays')} inputMode="numeric" /></Field>
           <Field label="Start van de boekhouding" htmlFor="bookkeepingStartDate" hint="Geldt voor nieuwe bankrekeningen: eerdere transacties worden bij het importeren overgeslagen."><Input id="bookkeepingStartDate" type="date" value={v.bookkeepingStartDate} onChange={set('bookkeepingStartDate')} className="dark:[color-scheme:dark]" /></Field>
+          <Field
+            label="Btw-aangifte"
+            htmlFor="vatPeriod"
+            hint={vatPeriodFixed ? 'Deze keuze ligt vast, want er is al geboekt of een kwartaal afgesloten.' : 'Na de eerste boeking ligt deze keuze vast.'}
+          >
+            <NativeSelect id="vatPeriod" value={vatPeriod} onChange={(e) => setVatPeriod(e.target.value as VatPeriod)} disabled={vatPeriodFixed}>
+              <option value="quarter">Per kwartaal</option>
+              <option value="none">Geen btw-aangifte</option>
+            </NativeSelect>
+          </Field>
           <Field label="Factuurvoettekst" htmlFor="invoiceFooter" className="@lg:col-span-2"><Textarea id="invoiceFooter" value={v.invoiceFooter} onChange={set('invoiceFooter')} /></Field>
           <div className="flex flex-col gap-3 @lg:col-span-2">
             <FormError error={error} details={details} />

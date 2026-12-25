@@ -9,6 +9,7 @@ import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError } from './context';
 import { loadProfile, missingAccount } from './legal-form';
 import { mutate, parseInput, read } from './run';
+import { loadVatPeriod, requireVatReturns } from './vat-period';
 
 /**
  * Closing a VAT quarter and a fiscal year (PLAN.md 5.6, SPEC 11; B9, B30, B32). Not available via
@@ -298,6 +299,7 @@ export const vatQuarterInput = z.object({ year, quarter: z.number().int().min(1)
 export async function getVatQuarter(ctx: Ctx, input: z.input<typeof vatQuarterInput>): Promise<VatQuarter> {
   const q = parseInput(vatQuarterInput, input);
   return read(ctx, async (tx) => {
+    await requireVatReturns(tx, ctx.administrationId);
     const { start, end } = quarterRange(q.year, q.quarter);
     const [closed] = await tx.select().from(vatReturns).where(and(eq(vatReturns.administrationId, ctx.administrationId), eq(vatReturns.periodStart, start), isNull(vatReturns.reopenedAt)));
     if (closed) return closedView(tx, ctx, closed);
@@ -399,6 +401,7 @@ export async function closeVatQuarter(ctx: Ctx, input: z.input<typeof closeVatQu
   return mutate(ctx, { action: 'vat_quarter.close', entityType: 'vat_return', input: data, idempotencyKey: key, stillHolds: vatReturnCounts }, async (tx) => {
     // First, before any booking or row lock: no booking of this administration runs until commit.
     await lockPeriods(tx);
+    await requireVatReturns(tx, ctx.administrationId);
     const { start, end } = quarterRange(data.year, data.quarter);
     const [existing] = await tx.select({ id: vatReturns.id }).from(vatReturns).where(and(eq(vatReturns.administrationId, ctx.administrationId), eq(vatReturns.periodStart, start), isNull(vatReturns.reopenedAt)));
     if (existing || (await isLocked(tx, ctx, start, ['vat', 'full'])) || (await isLocked(tx, ctx, end, ['vat', 'full']))) {
@@ -475,8 +478,10 @@ export async function closeFiscalYear(ctx: Ctx, input: z.input<typeof closeFisca
     const prevEnd = shiftDate(first, -1);
     if (start !== null && prevEnd >= start && !(await isLocked(tx, ctx, prevEnd, ['full']))) throw new ServiceError('validation', `Sluit eerst boekjaar ${data.year - 1} af.`);
 
+    // Without VAT returns there are no quarters to close first (B82).
     const open: string[] = [];
-    for (const q of quartersToClose(data.year, start)) {
+    const quarters = (await loadVatPeriod(tx, ctx.administrationId)) === 'none' ? [] : quartersToClose(data.year, start);
+    for (const q of quarters) {
       if (!(await isCovered(tx, ctx, q.start, q.end, start))) open.push(`Q${q.quarter}`);
     }
     if (open.length > 0) throw new ServiceError('validation', `Sluit eerst de btw-kwartalen af: ${open.join(', ')} ${data.year}.`, { openQuarters: open });

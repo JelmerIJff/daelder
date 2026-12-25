@@ -40,9 +40,9 @@ const lineInput = z
   .object({
     description: z.string().max(2000).optional(),
     ledger_account_id: uuid.describe('Kosten- of activarekening (list_ledger_accounts).'),
-    vat_code_id: uuid.describe('Btw-code voor inkoop (list_vat_codes, direction purchase).'),
-    amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in eurocent. Verplicht bij valuta EUR.'),
-    foreign_amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in centen van de valuta van het stuk (alleen bij vreemde valuta).'),
+    vat_code_id: uuid.optional().describe('Btw-code voor inkoop (list_vat_codes, direction purchase). Verplicht, behalve in een administratie zonder btw-aangifte: laat hem daar weg en geef bedragen inclusief btw.'),
+    amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in eurocent (zonder btw-aangifte: inclusief btw). Verplicht bij valuta EUR.'),
+    foreign_amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in centen van de valuta van het stuk, alleen bij vreemde valuta (zonder btw-aangifte: inclusief btw).'),
     vat_cents: z.number().int().nullable().optional().describe('Btw zoals op het stuk in eurocent; weglaten om te berekenen. Alleen bij berekende btw.'),
   })
   .strict();

@@ -72,7 +72,7 @@ export function createMcpServer(ctx: Ctx, words: LegalFormWords): McpServer {
     'list_vat_codes',
     {
       title: 'Btw-codes',
-      description: 'Btw-codes met tarief (basispunten), mechanisme en aangifterubrieken.',
+      description: 'Btw-codes met tarief (basispunten), mechanisme en aangifterubrieken. Een administratie zonder btw-aangifte heeft ze niet; de tool geeft dan een melding.',
       inputSchema: pageInput,
       outputSchema: page(vatCodeSchema),
       annotations: readOnly,

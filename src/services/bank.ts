@@ -24,6 +24,7 @@ import { UnbalancedEntryError } from '@/core/journal';
 import { formatEuro } from '@/core/money';
 import { shiftDate } from '@/core/vat-closing';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import { type VatPeriod } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import {
   administrations,
@@ -44,6 +45,7 @@ import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { loadProfile, missingAccount } from './legal-form';
+import { checkAccountFits, checkCodeFits, loadVatPeriod } from './vat-period';
 import { mutate, parseInput, read, requireOwner } from './run';
 import { inUploadTurn, inUserTurn, limitUploads } from './upload-limit';
 
@@ -208,6 +210,7 @@ async function loadBooks(tx: Tx, administrationId: string) {
   const role = (r: string) => accountRows.find((a) => a.systemRole === r)?.id;
   const bankLedgers = new Set((await tx.select({ id: bankAccounts.ledgerAccountId }).from(bankAccounts).where(eq(bankAccounts.administrationId, administrationId))).map((r) => r.id));
   return {
+    vatPeriod: await loadVatPeriod(tx, administrationId),
     codeById: new Map(codeRows.map((c) => [c.id, c])),
     codeIdByCode: new Map(codeRows.map((c) => [c.code, c.id])),
     defs: vatCodeMap(codeRows.map(toDef)),
@@ -289,9 +292,15 @@ function ruleDef(r: typeof bookingRules.$inferSelect): BookingRuleDef {
   return { ...r, matchField: r.matchField as BookingRuleDef['matchField'], matchOperator: r.matchOperator as BookingRuleDef['matchOperator'], direction: r.direction as BookingRuleDef['direction'], action: r.action as BookingRuleDef['action'] };
 }
 
+/** A rule as it counts now: without VAT returns its stored VAT code does not (vatDefaults in vat-period.ts). */
+function ruleView(r: typeof bookingRules.$inferSelect, vatPeriod: VatPeriod): BookingRuleDef {
+  return { ...ruleDef(r), ...(vatPeriod === 'none' ? { vatCodeId: null } : {}) };
+}
+
 async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder> {
   const rows = await tx.select().from(bookingRules).where(and(eq(bookingRules.administrationId, administrationId), eq(bookingRules.isActive, true)));
-  return ruleFinder(rows.map(ruleDef));
+  const vatPeriod = await loadVatPeriod(tx, administrationId);
+  return ruleFinder(rows.map((r) => ruleView(r, vatPeriod)));
 }
 
 type RuleFinder = (t: TxRow) => BookingRuleDef | null;
@@ -934,11 +943,15 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       const code = books.codeById.get(booking.vatCodeId);
       if (!code) throw notFound('Btw-code');
       if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
+      checkCodeFits(books.vatPeriod, code);
       checkAccountVatCode(account, code);
       vatCode = code.code;
     }
     spec = { type: 'direct', accountId: account.id, vatCode };
   } else {
+    if (booking.type === 'vat_payment' && books.vatPeriod === 'none') {
+      throw new ServiceError('validation', 'Deze administratie doet geen btw-aangifte. Betaal je btw op een losse aangifte, boek die dan direct op de kostenrekening van de inkoop waar ze bij hoort.');
+    }
     spec = { type: booking.type };
   }
 
@@ -983,7 +996,8 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       // The latest confirmed booking wins: a wrong link is corrected by booking the next payment right.
       .onConflictDoUpdate({ target: [contactIbans.administrationId, contactIbans.iban], set: { contactId: [...matchedContacts][0]! } });
   }
-  const warnings = bankBookingWarnings({ type: spec.type, vatCode, codes: books.defs, writtenOff });
+  // Every one of these warnings is about VAT.
+  const warnings = books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, codes: books.defs, writtenOff });
   return { entry, warnings, type: spec.type };
 }
 
@@ -997,6 +1011,7 @@ function checkAccountVatCode(account: AccountRow, code: typeof vatCodes.$inferSe
 
 function checkDirectAccount(account: AccountRow, books: Books) {
   if (account.archivedAt) throw new ServiceError('validation', 'Deze grootboekrekening is gearchiveerd.');
+  checkAccountFits(books.vatPeriod, account);
   if (account.systemRole && BLOCKED_ROLES.has(account.systemRole)) {
     throw new ServiceError('validation', 'Op debiteuren, crediteuren en de btw-rekeningen boek je via een factuur of bon, niet direct vanaf de bank.');
   }
@@ -1178,16 +1193,19 @@ export type ConfirmProposalsResult = z.infer<typeof confirmProposalsResultSchema
 
 // ===== Booking rules =====
 
-async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { ledgerAccountId: string | null; vatCodeId: string | null }) {
+/** `given`: the VAT code in the input; without VAT returns the stored one is not looked at. */
+async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { ledgerAccountId: string | null; vatCodeId: string | null }, given: string | null | undefined) {
   const books = await loadBooks(tx, ctx.administrationId);
   const account = r.ledgerAccountId ? books.accountById.get(r.ledgerAccountId) : undefined;
   if (r.ledgerAccountId) {
     if (!account) throw notFound('Grootboekrekening');
     checkDirectAccount(account, books);
   }
+  if (books.vatPeriod === 'none' && !given) return;
   if (r.vatCodeId) {
     const code = books.codeById.get(r.vatCodeId);
     if (!code) throw notFound('Btw-code');
+    checkCodeFits(books.vatPeriod, code);
     if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
     if (account) checkAccountVatCode(account, code);
   }
@@ -1196,7 +1214,8 @@ async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { ledgerAccountId: string | nu
 export async function listBookingRules(ctx: Ctx): Promise<{ items: BookingRule[] }> {
   return read(ctx, async (tx) => {
     const rows = await tx.select().from(bookingRules).where(eq(bookingRules.administrationId, ctx.administrationId));
-    return { items: sortRules(rows.map(ruleDef)).map((r) => bookingRuleSchema.parse(r)) };
+    const vatPeriod = await loadVatPeriod(tx, ctx.administrationId);
+    return { items: sortRules(rows.map((r) => ruleView(r, vatPeriod))).map((r) => bookingRuleSchema.parse(r)) };
   });
 }
 
@@ -1236,9 +1255,9 @@ export async function createBookingRule(ctx: Ctx, input: z.input<typeof createBo
   const { idempotencyKey: key, ...data } = parseInput(createBookingRuleInput, input);
   return mutate(ctx, { action: 'booking_rule.create', entityType: 'booking_rule', input: data, idempotencyKey: key }, async (tx) => {
     assertValidRule(data, await loadProfile(tx, ctx.administrationId));
-    await checkRuleRefs(tx, ctx, data);
+    await checkRuleRefs(tx, ctx, data, data.vatCodeId);
     const [row] = await tx.insert(bookingRules).values({ ...data, administrationId: ctx.administrationId }).returning();
-    return { result: bookingRuleSchema.parse(ruleDef(row!)), entityId: row!.id, summary: { name: data.name } };
+    return { result: bookingRuleSchema.parse(ruleView(row!, await loadVatPeriod(tx, ctx.administrationId))), entityId: row!.id, summary: { name: data.name } };
   });
 }
 
@@ -1267,13 +1286,15 @@ export async function updateBookingRule(ctx: Ctx, input: z.input<typeof updateBo
     const next = { ...ruleDef(current), ...changes };
     if (changes.action === 'private' && changes.ledgerAccountId === undefined) Object.assign(next, { ledgerAccountId: null, vatCodeId: null });
     assertValidRule(next, await loadProfile(tx, ctx.administrationId));
-    await checkRuleRefs(tx, ctx, next);
+    await checkRuleRefs(tx, ctx, next, changes.vatCodeId);
+    const vatPeriod = await loadVatPeriod(tx, ctx.administrationId);
+    if (vatPeriod === 'none' && next.ledgerAccountId !== null) next.vatCodeId = current.vatCodeId;
     const [row] = await tx
       .update(bookingRules)
       .set({ name: next.name, priority: next.priority, matchField: next.matchField, matchOperator: next.matchOperator, matchValue: next.matchValue, direction: next.direction, action: next.action, ledgerAccountId: next.ledgerAccountId, vatCodeId: next.vatCodeId, isActive: next.isActive, updatedAt: new Date() })
       .where(and(eq(bookingRules.administrationId, ctx.administrationId), eq(bookingRules.id, id)))
       .returning();
-    return { result: bookingRuleSchema.parse(ruleDef(row!)), entityId: id, summary: changes };
+    return { result: bookingRuleSchema.parse(ruleView(row!, vatPeriod)), entityId: id, summary: changes };
   });
 }
 

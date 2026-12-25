@@ -33,7 +33,9 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
 - [x] Fase 9: profiel per rechtsvorm (25-12-2026). Afwijkingen staan onder "Fase 9: profiel per rechtsvorm" in paragraaf 9:
   boeken kan pas als de rekening voor het resultaat er is (B107), de rechtsvorm ligt ook vast na de eerste boeking (B108), en
   migratie 0015. De boekhoud-reviewer heeft geen open bevindingen.
-- [ ] Fase 10: administratie zonder btw
+- [x] Fase 10: administratie zonder btw (25-12-2026). Afwijkingen staan onder "Fase 10: administratie zonder btw" in paragraaf 9:
+  zonder btw-aangifte wordt er ook niets op de btw-rekeningen geboekt (B115), concepten worden bij het wisselen omgezet (B113), en
+  migratie 0016. De boekhoud-reviewer heeft geen open bevindingen.
 - [ ] Fase 11: bv en holding
 - [ ] Fase 12: toegang voor de boekhouder
 - [ ] Fase 13: auditfile-export
@@ -1315,6 +1317,24 @@ Op te leveren:
 
 Tests: een tweede vaste testadministratie zonder btw met met de hand uitgerekende uitkomsten; van bon tot jaarafsluiting;
 bestaande administraties met btw veranderen niet.
+
+Uitgevoerd (25-12-2026), met deze afwijkingen en keuzes (B109-B115, migratie 0016):
+- **De btw-rekeningen** worden zonder btw-aangifte niet gebruikt (B115). Het plan noemde alleen de rubriek, maar btw zonder rubriek
+  bleef dan op de balans staan. De database, de bank, boekingsregels, het memoriaal en de import weigeren ze. Een auditfile met btw
+  op de regels kan niet worden geïmporteerd in zo'n administratie.
+- **De keuze** ligt ook vast na een afgesloten btw-kwartaal zonder boekingen (B112). Tot dan kan zij ook bij Instellingen.
+- **Wisselen met concepten** (B113): naar geen aangifte krijgt een conceptinkoop de btw in de bedragen. Terug naar kwartaal kan pas
+  zonder conceptregels en zonder actieve producten die geen btw hebben.
+- **Vaste btw-codes** van producten, contacten, boekingsregels en rekeningen worden genegeerd en niet getoond, maar niet gewist (B114).
+- **Facturen** noemen geen btw. Een tekst over een vrijstelling zet de gebruiker zelf in de voettekst (B110).
+- **De waarschuwing** (B109) houdt niets tegen en telt de grens niet bij. Betaalde btw van een losse aangifte boek je op de
+  kostenrekening. Of een organisatie zonder btw-id ook bij diensten aangifte moet doen, is open vraag O21.
+- **MCP:** geen nieuwe tool. `vat_code_id` is optioneel geworden op inkoopregels en producten; met btw-aangifte geeft weglaten een
+  melding van de service in plaats van een schemafout. In `get_dashboard` is `vat` leeg zonder btw-aangifte.
+- **Voor fase 11 en verder:** `getDashboard` houdt zijn oude type, omdat bestaande tests dat gebruiken; schermen en MCP gebruiken
+  `getDashboardView`. Nieuwe code die een btw-code of rekening aanneemt, gebruikt `checkCodeFits` en `checkAccountFits`.
+- **Vergelijking per release** (`tests/integration/without-vat-migration.test.ts`): een installatie van 0.1.0, 0.2.0 en 0.3.0 geeft
+  voor en na 0016 dezelfde cijfers, en houdt btw-aangifte per kwartaal.
 
 ```text
 /goal Fase 10 uit PLAN.md is af: een administratie zonder btw-aangifte werkt van onboarding tot jaarafsluiting in de UI en via MCP, btw op inkopen gaat naar de kosten, de database weigert daar journaalregels met een btw-rubriek, een inkoop uit de EU geeft de waarschuwing uit het plan, en de uitkomsten kloppen met een met de hand uitgerekende testadministratie in tests/fixtures/verwacht. Administraties met btw geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 10 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 40 beurten en vat samen wat nog open staat.

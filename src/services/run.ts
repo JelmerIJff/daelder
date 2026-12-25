@@ -8,6 +8,9 @@ import { type Tx } from '@/db/types';
 import { type Ctx, NOT_SET_UP, type ResolvedCtx, ServiceError } from './context';
 
 const TRIGGER_MESSAGES: [RegExp, string][] = [
+  // Phase 10 (0016_no_vat_return.sql); before the generic patterns below.
+  [/files no VAT returns/, 'Deze administratie doet geen btw-aangifte: een boeking kan geen btw-rubriek hebben en niet op een btw-rekening staan, en er zijn geen btw-kwartalen. Btw hoort bij de kosten.'],
+  [/choice for VAT returns of administration .* is fixed/, 'Er is al geboekt of een btw-kwartaal afgesloten, dus de keuze voor wel of geen btw-aangifte ligt vast.'],
   // Phase 9 (0015_legal_form_profiles.sql); before the generic patterns below.
   [/is not set up: it has no equity accounts/, NOT_SET_UP],
   [/legal form of administration .* is fixed|setup of administration .* is done/, 'De rechtsvorm ligt vast. Voor een andere rechtsvorm maak je een nieuwe administratie.'],

@@ -7,6 +7,7 @@ import { RUBRICS, type Rubric } from '@/core/vat';
 import { requireSessionCtx } from '@/lib/session';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getVatReport, todayInNetherlands } from '@/services/reports';
+import { getVatPeriod } from '@/services/vat-period';
 import { FilterField, FilterForm, Money, NextPageLink, ReportHeader, SourceLink, YearSelect, formatDateNl, param, parseYear, qs } from '../shared';
 
 export const metadata: Metadata = { title: 'Btw-overzicht' };
@@ -20,6 +21,17 @@ function currentQuarter(): number {
 export default async function BtwPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
+  if ((await getVatPeriod(ctx)) === 'none') {
+    return (
+      <div className="max-w-3xl">
+        <ReportHeader title="Btw-overzicht" />
+        <p className="border-t border-rule pt-4" data-testid="no-vat-returns">
+          Deze administratie doet geen btw-aangifte, dus er is geen btw-overzicht. Btw op inkopen staat bij de kosten, die zie je in{' '}
+          <Link className="underline underline-offset-4" href="/rapporten/winst-verlies">Winst en verlies</Link>.
+        </p>
+      </div>
+    );
+  }
   const year = parseYear(sp);
   const kw = param(sp, 'kwartaal');
   const quarter = kw === 'jaar' ? null : kw && ['1', '2', '3', '4'].includes(kw) ? Number(kw) : currentQuarter();

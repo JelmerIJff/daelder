@@ -10,6 +10,7 @@ export interface YearOverviewView {
   generatedOn: string;
   profitAndLoss: ProfitAndLoss;
   balanceSheet: BalanceSheet;
+  /** Empty when the administration files no VAT returns; then the page about VAT is left out. */
   vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number }[];
   periodStatus: PeriodStatus;
 }
@@ -106,7 +107,7 @@ export function renderYearOverviewHtml(v: YearOverviewView): string {
 </div>
 ${b.balanced ? '' : '<p class="note">Let op: de balans is niet in evenwicht.</p>'}
 
-<div class="vat">
+${v.vatQuarters.length === 0 ? '' : `<div class="vat">
 <h2>Btw per kwartaal (exacte bedragen, op btw-datum)</h2>
 <table>
   <tr><th>Rubriek</th>${vatHead}<th class="num">Jaar</th></tr>
@@ -114,6 +115,6 @@ ${b.balanced ? '' : '<p class="note">Let op: de balans is niet in evenwicht.</p>
   <tr><td class="muted">Status</td>${v.vatQuarters.map((q) => `<td class="num muted">${esc(status(q.quarter))}</td>`).join('')}<td></td></tr>
 </table>
 <p class="note">De aangifte zelf rondt af op hele euro's (B9); dit overzicht toont de exacte bedragen uit de administratie. Rubrieken 1c, 1d, 3a en 3c worden niet ondersteund.</p>
-</div>
+</div>`}
 </body></html>`;
 }

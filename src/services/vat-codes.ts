@@ -6,6 +6,7 @@ import { vatCodes } from '@/db/schema/public';
 import { type Ctx, ServiceError, notFound } from './context';
 import { type ListInput, type Page, listInput } from './pagination';
 import { mutate, parseInput, read } from './run';
+import { requireVatReturns } from './vat-period';
 
 const rubric = z.enum(RUBRICS);
 
@@ -53,6 +54,7 @@ function toDto(r: Row): VatCode {
 export async function listVatCodes(ctx: Ctx, input: ListInput = {}): Promise<Page<VatCode>> {
   const q = parseInput(listInput, input);
   return read(ctx, async (tx) => {
+    await requireVatReturns(tx, ctx.administrationId);
     const rows = await tx
       .select(columns)
       .from(vatCodes)
@@ -86,6 +88,7 @@ export async function createVatCode(ctx: Ctx, input: z.input<typeof createVatCod
   const errors = validateVatCodeDef(data);
   if (errors.length > 0) throw new ServiceError('validation', 'De rubrieken passen niet bij richting en mechanisme van de btw-code.', errors);
   return mutate(ctx, { action: 'vat_code.create', entityType: 'vat_code', input: data, idempotencyKey }, async (tx) => {
+    await requireVatReturns(tx, ctx.administrationId);
     const [row] = await tx.insert(vatCodes).values({ administrationId: ctx.administrationId, ...data }).returning(columns);
     if (!row) throw new Error('insert returned nothing');
     return { result: toDto(row), entityId: row.id, summary: { code: row.code } };
@@ -107,6 +110,7 @@ export const updateVatCodeInput = z
 export async function updateVatCode(ctx: Ctx, input: z.input<typeof updateVatCodeInput>): Promise<VatCode> {
   const { idempotencyKey, id, archived, ...data } = parseInput(updateVatCodeInput, input);
   return mutate(ctx, { action: 'vat_code.update', entityType: 'vat_code', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
+    await requireVatReturns(tx, ctx.administrationId);
     if (data.rateBps !== undefined) {
       const [current] = await tx.select().from(vatCodes).where(and(eq(vatCodes.administrationId, ctx.administrationId), eq(vatCodes.id, id)));
       if (!current) throw notFound('Btw-code');

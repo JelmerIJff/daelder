@@ -33,7 +33,7 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 0. Eerste keer inloggen: rechtsvorm (nu alleen eenmanszaak, de andere staan er als
    "komt later"), bedrijfsgegevens en de start van de boekhouding. Eenmalig, niet via MCP.
 1. Instellingen: bedrijfsgegevens (naam, adres, KVK, btw-id, IBAN), logo,
-   factuurnummerformaat, btw-tijdvak (kwartaal), KOR aan/uit.
+   factuurnummerformaat, btw-tijdvak (kwartaal of geen btw-aangifte), KOR aan/uit.
 2. Grootboekschema: standaard schema per rechtsvorm (nu alleen de eenmanszaak) als seed:
    een gedeeld deel (omzet, kosten per categorie, bank, debiteuren, crediteuren, btw te
    betalen/te vorderen) en het eigen vermogen van de rechtsvorm (bij een eenmanszaak

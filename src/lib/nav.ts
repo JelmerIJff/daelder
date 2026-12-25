@@ -1,5 +1,7 @@
 import { type AppIcon, BankIcon, ContactsIcon, DashboardIcon, JournalIcon, LedgerIcon, ProductsIcon, PurchaseIcon, ReportsIcon, SalesIcon, SettingsIcon } from '@/components/icons';
 
+import type { VatPeriod } from '@/core/vat-period';
+
 export interface NavItem {
   href: string;
   title: string;
@@ -40,6 +42,12 @@ export const REPORT_LINKS = [
   { href: '/rapporten/periodes', title: 'Periodes', text: 'Status per kwartaal: open, btw afgesloten of jaar afgesloten.' },
   { href: '/rapporten/export', title: 'Export', text: 'Alle tabellen als CSV, alle documenten als zip en het jaaroverzicht als pdf.' },
 ];
+
+/** The reports of an administration; without VAT returns there is no VAT report and there are no quarters to close. */
+export function reportLinks(vatPeriod: VatPeriod) {
+  if (vatPeriod === 'quarter') return REPORT_LINKS;
+  return REPORT_LINKS.filter((r) => r.href !== '/rapporten/btw').map((r) => (r.href === '/rapporten/periodes' ? { ...r, text: 'Status per boekjaar: open of afgesloten.' } : r));
+}
 
 export function isActive(item: Pick<NavItem, 'href'>, pathname: string): boolean {
   return item.href === '/' ? pathname === '/' : pathname === item.href || pathname.startsWith(`${item.href}/`);

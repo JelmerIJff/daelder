@@ -35,6 +35,7 @@ import { getStorage } from '@/lib/storage';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { mutate, parseInput, read } from './run';
+import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 
 // ===== Schemas =====
 
@@ -170,6 +171,7 @@ async function loadContact(tx: Tx, administrationId: string, id: string) {
 async function resolveLines(tx: Tx, administrationId: string, contact: typeof contacts.$inferSelect, inputs: z.output<typeof invoiceLineInput>[]) {
   if (inputs.length === 0) return [];
   const codes = await loadVatCodes(tx, administrationId);
+  const vatPeriod = await loadVatPeriod(tx, administrationId);
   const accounts = await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.administrationId, administrationId)).orderBy(asc(ledgerAccounts.code));
   const productIds = [...new Set(inputs.flatMap((l) => (l.productId ? [l.productId] : [])))];
   const prods = productIds.length ? await tx.select().from(products).where(and(eq(products.administrationId, administrationId), inArray(products.id, productIds))) : [];
@@ -177,11 +179,13 @@ async function resolveLines(tx: Tx, administrationId: string, contact: typeof co
     const product = l.productId ? prods.find((p) => p.id === l.productId) : undefined;
     if (l.productId && !product) throw new ServiceError('validation', `Regel ${i + 1}: het product bestaat niet in deze administratie.`);
     const explicitAccount = l.revenueAccountId ?? product?.revenueAccountId;
+    // Without VAT returns every line has the code without VAT; the stored defaults do not count.
     const vatCodeId =
-      l.vatCodeId ?? product?.vatCodeId ?? contact.defaultSalesVatCodeId ?? accounts.find((a) => a.id === explicitAccount)?.defaultVatCodeId ?? codes.find((c) => c.code === 'V21')?.id;
+      vatPeriod === 'none' ? (l.vatCodeId ?? noVatCode(codes, 'sales').id) : l.vatCodeId ?? product?.vatCodeId ?? contact.defaultSalesVatCodeId ?? accounts.find((a) => a.id === explicitAccount)?.defaultVatCodeId ?? codes.find((c) => c.code === 'V21')?.id;
     const code = codes.find((c) => c.id === vatCodeId);
     if (!code) throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code.`);
     if (code.direction !== 'sales') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor verkoop.`);
+    checkCodeFits(vatPeriod, code, `Regel ${i + 1}: `);
     const revenue = accounts.filter((a) => a.type === 'revenue' && !a.archivedAt);
     const revenueAccountId = explicitAccount ?? revenue.find((a) => a.defaultVatCodeId === code.id)?.id ?? revenue[0]?.id;
     const account = accounts.find((a) => a.id === revenueAccountId);
@@ -590,6 +594,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       buyer: { ...buyer, name: buyer.companyName },
       lines: coreLines,
       codes: defs,
+      vatPeriod: adm.vatPeriod,
       credited,
     });
     if (errors.length > 0) throw new FinalizationRefused('validation', errors.map((e) => e.message).join(' '), errors);
@@ -601,6 +606,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
         return { code: d.code, name: d.name, rateBps: d.rateBps, mechanism: d.mechanism, baseCents: t.baseCents, vatCents: t.chargedVatCents, note: d.invoiceNote };
       }),
       credited: creditedRef,
+      ...(adm.vatPeriod === 'none' ? { withoutVat: true as const } : {}),
     };
     const format = adm.invoiceNumberFormat;
     const value = await nextNumber(tx, ctx.administrationId, 'sales_invoice', invoiceSeriesKey(format, inv.invoiceDate));
@@ -776,6 +782,7 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
         return { code: d.code, name: d.name, rateBps: d.rateBps, mechanism: d.mechanism, baseCents: t.baseCents, vatCents: t.chargedVatCents, note: d.invoiceNote };
       }),
       credited,
+      ...(adm.vatPeriod === 'none' ? { withoutVat: true as const } : {}),
     };
   }
   return {

@@ -15,6 +15,7 @@ import {
   purchaseVatDate,
   purchaseWarnings,
   rememberedDefaults,
+  separateReturnWarning,
   toEuroCents,
 } from '@/core/purchase';
 import { duplicateWarning, findPurchaseDuplicates } from '@/core/purchase-duplicates';
@@ -28,6 +29,7 @@ import { signUploadUrl } from '@/lib/upload-url';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
+import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requireOwner } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
 import { consume } from '@/lib/rate-limit';
@@ -154,6 +156,7 @@ async function loadBooks(tx: Tx, administrationId: string) {
   const fallbackExpense = accountRows.find((a) => a.code === '4900' && a.type === 'expense')?.id ?? accountRows.find((a) => a.type === 'expense' && !a.archivedAt)?.id;
   const prepayment = accountRows.find((a) => a.code === '1190' && a.type === 'asset')?.id ?? role('suspense');
   return {
+    vatPeriod: await loadVatPeriod(tx, administrationId),
     codeRows,
     codeById: new Map(codeRows.map((c) => [c.id, c])),
     codeIdByCode: new Map(codeRows.map((c) => [c.code, c.id])),
@@ -246,7 +249,7 @@ function rememberedFor(contact: typeof contacts.$inferSelect | undefined, books:
 
 function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books) {
   if (!books.fallbackExpense || !books.prepayment) throw new ServiceError('validation', 'Er is geen kostenrekening of rekening voor vooruitbetalingen in het grootboekschema.');
-  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment } });
+  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: books.vatPeriod });
 }
 
 /** Creditors balance per document, as owed to the supplier (positive). */
@@ -386,9 +389,14 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     }
   }
   if (d.currency !== 'EUR' && !d.fxRateE6) {
-    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de btw-datum (B24).` });
+    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de ${books.vatPeriod === 'none' ? 'factuurdatum' : 'btw-datum'} (B24).` });
   }
-  warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  if (books.vatPeriod === 'none') {
+    const w = separateReturnWarning({ countries: [contact?.countryCode, parsed?.supplier.countryCode], vatTreatment: parsed?.vatTreatment ?? null, supplyType: parsed?.supplyType ?? 'unknown' });
+    if (w && d.status !== 'reversed' && !d.isImported) warnings.push(w);
+  } else {
+    warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  }
   warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
   if (d.status === 'draft' && d.replacesId && (await reversedFromClosedVatPeriod(tx, ctx, d.replacesId))) {
     warnings.push({
@@ -678,7 +686,8 @@ const lineInput = z
   .object({
     description: z.string().trim().max(2000).default(''),
     ledgerAccountId: z.uuid(),
-    vatCodeId: z.uuid(),
+    /** Required, except in an administration without VAT returns; there the amounts include VAT. */
+    vatCodeId: z.uuid().optional(),
     /** Excl. VAT in euro. Required for a euro document; computed from the rate otherwise. */
     amountCents: cents.optional(),
     /** Excl. VAT in the document currency (foreign currency only). */
@@ -755,19 +764,21 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         if (!account) throw new ServiceError('validation', `Regel ${i + 1}: de rekening bestaat niet in deze administratie.`);
         if (account.systemRole && account.systemRole !== 'suspense') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen systeemrekening.`);
         if (account.type === 'revenue') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen omzetrekening.`);
-        const code = books.codeById.get(l.vatCodeId);
+        const code = l.vatCodeId ? books.codeById.get(l.vatCodeId) : books.vatPeriod === 'none' ? noVatCode(books.codeRows, 'purchase') : null;
+        if (code === null) throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code.`);
         if (!code) throw new ServiceError('validation', `Regel ${i + 1}: de btw-code bestaat niet in deze administratie.`);
         if (code.direction !== 'purchase') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor inkoop.`);
+        checkCodeFits(books.vatPeriod, code, `Regel ${i + 1}: `);
         if (l.vatCents != null && code.mechanism !== 'charged') throw new ServiceError('validation', `Regel ${i + 1}: bij ${code.code} staat geen btw-bedrag op het stuk.`);
         if (currency === 'EUR') {
-          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag exclusief btw in.`);
-          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: l.vatCodeId, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
+          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag ${books.vatPeriod === 'none' ? 'inclusief' : 'exclusief'} btw in.`);
+          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: code.id, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
         }
         if (l.foreignAmountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag in ${currency} in.`);
         return {
           description: l.description,
           ledgerAccountId: l.ledgerAccountId,
-          vatCodeId: l.vatCodeId,
+          vatCodeId: code.id,
           foreignAmountCents: l.foreignAmountCents,
           amountCents: fxRateE6 ? toEuroCents(l.foreignAmountCents, fxRateE6) : (l.amountCents ?? null),
           vatCents: l.vatCents ?? null,

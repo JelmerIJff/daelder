@@ -18,6 +18,7 @@ export default async function StartPage() {
       <Setup
         initial={{
           legalForm: a.legalForm,
+          vatPeriod: a.vatPeriod,
           name: a.name === UNNAMED_ADMINISTRATION ? '' : a.name,
           kvkNumber: a.kvkNumber ?? '',
           vatId: a.vatId ?? '',
