@@ -22,7 +22,7 @@ export function newRequestId(): string {
 
 export class ServiceError extends Error {
   constructor(
-    public readonly code: 'not_found' | 'forbidden' | 'validation' | 'conflict',
+    public readonly code: 'not_found' | 'forbidden' | 'validation' | 'conflict' | 'rate_limited',
     message: string,
     public readonly details?: unknown,
   ) {

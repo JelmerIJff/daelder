@@ -1,5 +1,6 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import pg from 'pg';
 import * as schema from './schema/public';
@@ -30,6 +31,8 @@ export async function bootstrapDatabase(urls: RoleUrls): Promise<void> {
   const su = new pg.Client({ connectionString: urls.superuserUrl });
   await su.connect();
   try {
+    // Two at the same time would change the same role; the lock goes with the connection.
+    await su.query(`select pg_advisory_lock(hashtext('daelder bootstrap'))`);
     const roles: [string, string, string][] = [
       [urls.ownerUrl, 'owner', 'LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS'],
       [urls.appUrl, 'app', 'LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS'],
@@ -63,12 +66,36 @@ export async function dropDatabase(superuserUrl: string, database: string): Prom
   }
 }
 
-export async function runMigrations(ownerUrl: string): Promise<void> {
+const MIGRATIONS_FOLDER = path.resolve(import.meta.dirname, 'migrations');
+
+/** Runs what is pending, all in one transaction: when one migration fails, the database stays as it was. */
+export async function runMigrations(ownerUrl: string, migrationsFolder = MIGRATIONS_FOLDER): Promise<void> {
   const pool = new pg.Pool({ connectionString: ownerUrl, max: 1 });
   try {
-    await migrate(drizzle(pool), { migrationsFolder: path.resolve(import.meta.dirname, 'migrations') });
+    await migrate(drizzle(pool), { migrationsFolder });
   } finally {
     await pool.end();
+  }
+}
+
+/**
+ * The last migration that ran and the newest one there is, or null when there is nothing to do: the
+ * database is empty or up to date. Uses the same rule as drizzle: what is newer than the last one that ran.
+ */
+export async function pendingMigrations(ownerUrl: string, migrationsFolder = MIGRATIONS_FOLDER): Promise<{ from: string; to: string } | null> {
+  const journal = JSON.parse(await readFile(path.join(migrationsFolder, 'meta', '_journal.json'), 'utf8')) as { entries: { when: number; tag: string }[] };
+  const newest = journal.entries.at(-1);
+  const client = new pg.Client({ connectionString: ownerUrl });
+  await client.connect();
+  try {
+    const table = await client.query<{ ok: boolean }>(`select to_regclass('drizzle.__drizzle_migrations') is not null as ok`);
+    if (!table.rows[0]?.ok) return null;
+    const last = await client.query<{ at: string | null }>('select max(created_at)::text as at from drizzle.__drizzle_migrations');
+    const at = last.rows[0]?.at;
+    if (!at || !newest || newest.when <= Number(at)) return null;
+    return { from: journal.entries.find((e) => e.when === Number(at))?.tag ?? at, to: newest.tag };
+  } finally {
+    await client.end();
   }
 }
 

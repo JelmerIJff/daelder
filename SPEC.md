@@ -92,6 +92,7 @@ met het toetsenbord in een paar toetsen te doen zijn; dat is het scherm waar de
 gebruiker de meeste tijd doorbrengt.
 
 ## Kwaliteitseisen
+- De app is geschikt om achter HTTPS op internet te draaien.
 - De boekhoudkern (journaalposten, btw-berekening, rubriek-mapping, rapporten) en de
   bankparsers zijn pure functies zonder framework-afhankelijkheden, met
   tabelgedreven tests. Minimaal: elke btw-code, afronding, creditfactuur,

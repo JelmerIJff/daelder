@@ -88,21 +88,22 @@ export async function insertJournalEntry(
     })
     .returning({ id: journalEntries.id, entryNo: journalEntries.entryNo });
   if (!entry) throw new Error('journal entry insert returned nothing');
-  await tx.insert(journalLines).values(
-    input.lines.map((l, i) => ({
-      administrationId,
-      entryId: entry.id,
-      lineNo: i + 1,
-      ledgerAccountId: l.ledgerAccountId,
-      amountCents: l.amountCents,
-      description: l.description ?? null,
-      vatCodeId: l.vatCodeId ?? null,
-      vatRubric: l.vatRubric ?? null,
-      vatComponent: l.vatComponent ?? null,
-      contactId: l.contactId ?? null,
-      salesInvoiceId: l.salesInvoiceId ?? null,
-      purchaseDocumentId: l.purchaseDocumentId ?? null,
-    })),
-  );
+  const rows = input.lines.map((l, i) => ({
+    administrationId,
+    entryId: entry.id,
+    lineNo: i + 1,
+    ledgerAccountId: l.ledgerAccountId,
+    amountCents: l.amountCents,
+    description: l.description ?? null,
+    vatCodeId: l.vatCodeId ?? null,
+    vatRubric: l.vatRubric ?? null,
+    vatComponent: l.vatComponent ?? null,
+    contactId: l.contactId ?? null,
+    salesInvoiceId: l.salesInvoiceId ?? null,
+    purchaseDocumentId: l.purchaseDocumentId ?? null,
+  }));
+  if (rows.length === 0) throw new Error('journal entry without lines');
+  // Postgres takes 65,535 values in one statement; the balance is checked at the end of the transaction.
+  for (let i = 0; i < rows.length; i += 1000) await tx.insert(journalLines).values(rows.slice(i, i + 1000));
   return entry;
 }

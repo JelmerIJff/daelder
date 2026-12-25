@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { EntryDateError, FIRST_ENTRY_YEAR } from '@/core/journal';
 import { auditLog, idempotencyKeys } from '@/db/schema/public';
 import { NoMembershipError, withAdministration } from '@/db/tenant';
+import { BusyError } from '@/db/turns';
 import { type Tx } from '@/db/types';
 import { type Ctx, type ResolvedCtx, ServiceError } from './context';
 
@@ -62,11 +63,14 @@ export function mapDbError(e: unknown): unknown {
   return e;
 }
 
+const NOT_OWNER = 'Alleen een eigenaar mag wijzigen.';
+
 async function inTenant<T>(ctx: Ctx, fn: (tx: Tx, rctx: ResolvedCtx) => Promise<T>): Promise<T> {
   try {
     return await withAdministration(ctx, (tx, m) => fn(tx, { ...ctx, role: m.role }));
   } catch (e) {
     if (e instanceof NoMembershipError) throw new ServiceError('forbidden', e.message);
+    if (e instanceof BusyError) throw new ServiceError('rate_limited', e.message);
     throw mapDbError(e);
   }
 }
@@ -108,7 +112,7 @@ export function mutate<T>(
   fn: (tx: Tx, rctx: ResolvedCtx) => Promise<MutationResult<T>>,
 ): Promise<T> {
   return inTenant(ctx, async (tx, rctx) => {
-    if (rctx.role !== 'owner') throw new ServiceError('forbidden', 'Alleen een eigenaar mag wijzigen.');
+    if (rctx.role !== 'owner') throw new ServiceError('forbidden', NOT_OWNER);
     const requestHash = createHash('sha256').update(stableStringify(opts.input)).digest('hex');
     if (opts.idempotencyKey) {
       const [prev] = await tx
@@ -148,6 +152,13 @@ export function mutate<T>(
       });
     }
     return out.result;
+  });
+}
+
+/** For work that costs time or money before `mutate` starts: refuses somebody who may not change anything. */
+export function requireOwner(ctx: Ctx): Promise<void> {
+  return inTenant(ctx, async (_tx, rctx) => {
+    if (rctx.role !== 'owner') throw new ServiceError('forbidden', NOT_OWNER);
   });
 }
 

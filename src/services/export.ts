@@ -7,13 +7,14 @@ import { type Tx } from '@/db/types';
 import { toCsv } from '@/lib/csv';
 import { renderPdf } from '@/lib/pdf/render';
 import { renderYearOverviewHtml } from '@/lib/pdf/year-overview-html';
+import { consume } from '@/lib/rate-limit';
 import { signDocumentUrl } from '@/lib/signed-url';
 import { getStorage } from '@/lib/storage';
 import { createZip, type ZipEntry } from '@/lib/zip';
-import { type Ctx } from './context';
+import { type Ctx, ServiceError } from './context';
 import { documentWithUrlSchema, storeDocument } from './documents';
 import { getYearOverview, todayInNetherlands } from './reports';
-import { mutate, parseInput, read } from './run';
+import { mutate, parseInput, read, requireOwner } from './run';
 
 /**
  * Export (SPEC.md 9): every table of schema public as CSV, all documents as a zip, and the year
@@ -133,6 +134,9 @@ export async function renderYearOverviewPdf(ctx: Ctx, year: number): Promise<Uin
  */
 export async function requestExport(ctx: Ctx, input: z.input<typeof requestExportInput>): Promise<ExportResult> {
   const { idempotencyKey: key, ...q } = parseInput(requestExportInput, input);
+  await requireOwner(ctx);
+  const wait = consume('exportUser', ctx.userId);
+  if (wait) throw new ServiceError('rate_limited', `Je hebt veel exports achter elkaar gemaakt. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw.`);
   const today = todayInNetherlands();
   // Work that does not need the transaction is done before it: files from storage, the PDF.
   let prepared: { files?: ZipEntry[]; pdf?: Uint8Array } = {};
@@ -152,6 +156,6 @@ export async function requestExport(ctx: Ctx, input: z.input<typeof requestExpor
     const doc = await storeDocument(tx, ctx, { kind: 'export', filename: file.filename, mimeType: file.mimeType, bytes: file.bytes });
     return { result: { doc, count: file.count }, entityId: doc.id, summary: { exportKind: q.kind, year: q.year ?? null, sizeBytes: doc.sizeBytes, fileCount: file.count } };
   });
-  const signed = signDocumentUrl({ administrationId: ctx.administrationId, userId: ctx.userId, documentId: stored.doc.id });
+  const signed = signDocumentUrl({ administrationId: ctx.administrationId, userId: ctx.userId, documentId: stored.doc.id, clientId: ctx.clientId });
   return { ...stored.doc, downloadUrl: signed.url, downloadUrlExpiresAt: signed.expiresAt, exportKind: q.kind, fileCount: stored.count };
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { LogOutIcon, MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
+import { KeyRoundIcon, LogOutIcon, MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useTheme } from 'next-themes';
@@ -79,10 +79,10 @@ function NavLink({ item, count = 0 }: { item: NavItem; count?: number }) {
   );
 }
 
-/** The administration at the bottom of the menu: switch, theme and sign out. */
+/** The administration at the bottom of the menu: switch, personal access, theme and sign out. */
 function AccountMenu({ administrationName, userName }: { administrationName: string; userName: string }) {
   const router = useRouter();
-  const { isMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const { theme = 'system', setTheme } = useTheme();
 
   async function signOut() {
@@ -99,6 +99,7 @@ function AccountMenu({ administrationName, userName }: { administrationName: str
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="min-w-56">
         <DropdownMenuItem render={<Link href="/administratie-kiezen" />}><SwitchIcon className="size-4" /> Administratie wisselen</DropdownMenuItem>
+        <DropdownMenuItem render={<Link href="/toegang" onClick={() => setOpenMobile(false)} />}><KeyRoundIcon className="size-4" /> Mijn toegang</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup value={theme} onValueChange={setTheme} aria-label="Thema">
           <DropdownMenuRadioItem value="light"><SunIcon /> Licht</DropdownMenuRadioItem>
@@ -156,7 +157,7 @@ export function MobileHeader() {
     <header className="sticky top-0 z-10 flex items-center border-b-2 border-rule bg-background py-1.5 pr-2 pl-4 md:hidden">
       <Link href="/" className="flex h-11 flex-1 items-center gap-2 text-[1.0625rem] font-bold">
         <HeronMark className="size-7" />
-        {!item || item.href === '/' ? 'Daelder' : item.title}
+        {pathname === '/toegang' ? 'Mijn toegang' : !item || item.href === '/' ? 'Daelder' : item.title}
       </Link>
       <Button variant="ghost" size="icon-lg" aria-label="Menu openen" onClick={() => setOpenMobile(true)}><MenuIcon className="size-5.5" /></Button>
     </header>
