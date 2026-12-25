@@ -1,7 +1,7 @@
 import { containsDocumentNumber, namesMatch } from './bank-matching';
 import { normalizeIban } from './bank-statement';
 import { type Cents, formatEuro } from './money';
-import { type PurchaseWarning } from './purchase';
+import { type PurchaseWarning, normalizeCompanyName } from './purchase';
 import { formatDateNl } from './sales-invoice';
 import { shiftDate } from './vat-closing';
 
@@ -124,12 +124,13 @@ export function findDirectPayment(doc: PaidDocument, payments: readonly DirectPa
     lastWithoutNumber: shiftDate(doc.dueDate && doc.dueDate > date ? doc.dueDate : date, DAYS_AFTER_DUE),
   }));
   const ibans = new Set(doc.supplierIbans.map(normalizeIban));
+  const supplierName = normalizeCompanyName(doc.supplierName ?? '');
   const hits = payments.flatMap((p) => {
     if (doc.totalCents !== null && Math.sign(p.amountCents) === Math.sign(doc.totalCents)) return [];
     const number = doc.invoiceNumber !== null && containsDocumentNumber(p.text, doc.invoiceNumber);
     const amount = doc.totalCents !== null && p.amountCents === -doc.totalCents;
     const iban = normalizeIban(p.counterpartyIban);
-    const supplier = (iban !== null && ibans.has(iban)) || namesMatch(p.counterpartyName, doc.supplierName);
+    const supplier = (iban !== null && ibans.has(iban)) || namesMatch(normalizeCompanyName(p.counterpartyName ?? ''), supplierName);
     if (Number(number) + Number(amount) + Number(supplier) < 2) return [];
     if (!windows.some((w) => p.bookingDate >= w.from && p.bookingDate <= (number ? w.to : w.lastWithoutNumber))) return [];
     return [{ p, number }];

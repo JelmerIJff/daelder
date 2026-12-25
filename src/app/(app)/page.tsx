@@ -2,10 +2,12 @@ import { cn } from 'cn';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Money } from '@/components/money';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { requireSessionCtx } from '@/lib/session';
+import { systemNotices } from '@/lib/system-notices';
 import { getDashboard, listOpenItems, type OpenItemView } from '@/services/reports';
 
 export const metadata: Metadata = { title: 'Dashboard' };
@@ -31,7 +33,7 @@ const FIGURE_NOTE = 'col-start-1 row-start-2 text-muted-foreground @2xl/main:row
 
 export default async function DashboardPage() {
   const ctx = await requireSessionCtx();
-  const [d, receivables] = await Promise.all([getDashboard(ctx), listOpenItems(ctx, { kind: 'receivable', limit: 100 })]);
+  const [d, receivables, notices] = await Promise.all([getDashboard(ctx), listOpenItems(ctx, { kind: 'receivable', limit: 100 }), systemNotices()]);
   const invoices = [...receivables.items].sort(byDueDate).slice(0, MAX_ROWS);
   const payable = d.vat.totalCents >= 0;
   const prev = d.previousQuarterVat;
@@ -40,6 +42,18 @@ export default async function DashboardPage() {
   return (
     <div data-testid="dashboard">
       <h1 className="sr-only">Dashboard</h1>
+
+      {notices.length > 0 && (
+        <div className="mb-6 flex flex-col gap-3">
+          {notices.map((n) => (
+            <Alert key={n.code} data-testid="system-notice" data-code={n.code}>
+              <AlertTitle className="min-w-0 wrap-anywhere">{n.title}</AlertTitle>
+              {/* Messages carry addresses and paths, which have to break on a narrow screen. */}
+              <AlertDescription className="min-w-0 wrap-anywhere">{n.message}</AlertDescription>
+            </Alert>
+          ))}
+        </div>
+      )}
 
       <div data-testid="card-vat" className="pt-1 pb-8">
         <h2 className="mb-2 max-w-4xl text-[2.625rem] leading-11 tracking-[-0.02em] text-balance md:text-[3.25rem] md:leading-14">

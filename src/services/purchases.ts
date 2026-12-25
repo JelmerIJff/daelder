@@ -27,7 +27,9 @@ import { heicToJpeg, prepareForExtraction } from '@/lib/images';
 import { signUploadUrl } from '@/lib/upload-url';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
-import { mutate, parseInput, read } from './run';
+import { mutate, parseInput, read, requireOwner } from './run';
+import { inUploadTurn, limitUploads } from './upload-limit';
+import { consume } from '@/lib/rate-limit';
 
 // ===== Schemas =====
 
@@ -571,12 +573,21 @@ export const uploadPurchaseDocumentInput = z
 export async function uploadPurchaseDocument(ctx: Ctx, input: z.input<typeof uploadPurchaseDocumentInput>): Promise<PurchaseDocument & { duplicate: boolean }> {
   const { idempotencyKey: key, extract, ...data } = parseInput(uploadPurchaseDocumentInput, input);
   if (data.bytes.byteLength > MAX_UPLOAD_BYTES) throw new ServiceError('validation', 'Het bestand is groter dan 20 MB.');
+  limitUploads(ctx);
+  const out = await inUploadTurn(ctx, () => storePurchaseFile(ctx, data, key));
+  // Past the limit the file is kept and waits as 'Wordt uitgelezen', to be read later or filled in by hand.
+  if (extract && !out.duplicate && !extractionWait(ctx)) await runExtraction(ctx, out.id);
+  return { ...(await getPurchaseDocument(ctx, out.id)), duplicate: out.duplicate };
+}
+
+async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint8Array }, key: string | undefined): Promise<{ id: string; duplicate: boolean }> {
+  await requireOwner(ctx);
   const type = detectUploadType(data.bytes);
   if (!type) throw new ServiceError('validation', 'Upload een pdf of een foto (jpeg, png, webp of heic).');
   const jpeg = type === 'image/heic' ? await heicToJpeg(data.bytes) : null;
   const sha256 = createHash('sha256').update(data.bytes).digest('hex');
   const extractor = getExtractor();
-  const out = await mutate(ctx, { action: 'purchase_document.upload', entityType: 'purchase_document', input: { sha256, filename: data.filename }, idempotencyKey: key }, async (tx) => {
+  return mutate<{ id: string; duplicate: boolean }>(ctx, { action: 'purchase_document.upload', entityType: 'purchase_document', input: { sha256, filename: data.filename }, idempotencyKey: key }, async (tx) => {
     const base = data.filename.replace(/\.[^.]*$/, '') || 'bon';
     const original = await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.${UPLOAD_EXTENSIONS[type]}`, mimeType: type, bytes: data.bytes });
     let extractDocId = original.id;
@@ -596,8 +607,6 @@ export async function uploadPurchaseDocument(ctx: Ctx, input: z.input<typeof upl
       .returning({ id: purchaseDocuments.id });
     return { result: { id: doc!.id, duplicate: false }, entityId: doc!.id, summary: { documentId: original.id, filename: data.filename } };
   });
-  if (extract && !out.duplicate) await extractPurchaseDocument(ctx, { id: out.id });
-  return { ...(await getPurchaseDocument(ctx, out.id)), duplicate: out.duplicate };
 }
 
 /**
@@ -607,6 +616,32 @@ export async function uploadPurchaseDocument(ctx: Ctx, input: z.input<typeof upl
  */
 export async function extractPurchaseDocument(ctx: Ctx, input: { id: string }): Promise<PurchaseDocument> {
   const { id } = parseInput(z.object({ id: z.uuid() }).strict(), input);
+  await requireOwner(ctx);
+  const wait = extractionWait(ctx);
+  if (wait) throw new ServiceError('rate_limited', `Er zijn te veel bonnen achter elkaar uitgelezen. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw of vul de gegevens zelf in.`);
+  return runExtraction(ctx, id);
+}
+
+/** Counts one extraction. Reading a receipt costs money, so there is a limit per administration. */
+function extractionWait(ctx: Ctx): number {
+  return consume('extractionHour', ctx.administrationId) || consume('extractionDay', ctx.administrationId);
+}
+
+/** Receipts being read at this moment. One process serves the app, so asking twice does not pay twice. */
+const extracting = new Map<string, Promise<void>>();
+
+async function runExtraction(ctx: Ctx, id: string): Promise<PurchaseDocument> {
+  const key = `${ctx.administrationId} ${id}`;
+  let busy = extracting.get(key);
+  if (!busy) {
+    busy = extractOnce(ctx, id).finally(() => extracting.delete(key));
+    extracting.set(key, busy);
+  }
+  await busy;
+  return getPurchaseDocument(ctx, id);
+}
+
+async function extractOnce(ctx: Ctx, id: string): Promise<void> {
   const pending = await read(ctx, async (tx) => {
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
     if (!d) throw notFound('Inkoopstuk');
@@ -614,7 +649,7 @@ export async function extractPurchaseDocument(ctx: Ctx, input: { id: string }): 
     const [e] = await tx.select().from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId)));
     return e?.status === 'pending' ? e : null;
   });
-  if (!pending) return getPurchaseDocument(ctx, id);
+  if (!pending) return;
 
   const extractor = getExtractor();
   let outcome: { ok: true; raw: unknown; parsed: ParsedExtraction } | { ok: false; error: string };
@@ -679,7 +714,6 @@ export async function extractPurchaseDocument(ctx: Ctx, input: { id: string }): 
     await writeLines(tx, ctx, id, proposalRows(proposal.lines, e.currency, null, books), books);
     return { result: null, entityId: id, summary: { status: 'succeeded', applied: true, matchedOn: match?.matchedOn ?? null } };
   });
-  return getPurchaseDocument(ctx, id);
 }
 
 /**
