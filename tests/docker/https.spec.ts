@@ -1,5 +1,5 @@
 import { X509Certificate, createHash, randomBytes, randomUUID } from 'node:crypto';
-import { cp, readFile, writeFile } from 'node:fs/promises';
+import { cp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Page, chromium, expect, test } from '@playwright/test';
 import { SoftBrowser, createSoftPasskey } from '../helpers/authenticator';
@@ -121,7 +121,8 @@ test('install.sh on a domain: register, sign in, upload and an MCP connection ov
 });
 
 test('install.sh and the Compose file also work with the last released image', async () => {
-  const { version } = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8')) as { version: string };
+  // Not the version in package.json: that one has no image yet in the pull request that raises it.
+  const version = 'latest';
   const i = await Installation.create();
   try {
     const url = `http://localhost:${i.port}`;
