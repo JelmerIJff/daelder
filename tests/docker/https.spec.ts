@@ -5,7 +5,7 @@ import { type Page, chromium, expect, test } from '@playwright/test';
 import { SoftBrowser, createSoftPasskey } from '../helpers/authenticator';
 import { clientSql } from '../helpers/oauth';
 import { addVirtualAuthenticator } from '../e2e/helpers';
-import { Installation, NEW, ROOT, exec, freePort, mcpClient, trustCaddy } from './installation';
+import { Installation, NEW, ROOT, exec, freePort, mcpClient, networkSettled, trustCaddy } from './installation';
 
 // A new installation on a domain, made by install.sh with deploy/docker-compose.yml: Caddy in front with
 // HTTPS. The domain is localhost, for which Caddy makes a certificate of its own.
@@ -63,6 +63,7 @@ test('install.sh on a domain: register, sign in, upload and an MCP connection ov
   // Chromium has no list of extra authorities, and passkeys do not work on a page with a certificate error.
   const { stdout: ca } = await exec('docker', ['exec', `${i.project}-caddy-1`, 'cat', '/data/caddy/pki/authorities/local/intermediate.crt']);
   const spki = createHash('sha256').update(new X509Certificate(ca).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+  await networkSettled();
   const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP localhost:443 127.0.0.1:${https}`, `--ignore-certificate-errors-spki-list=${spki}`] });
   try {
     expect(await i.read('.env')).toMatch(/^APP_URL=https:\/\/localhost$/m);

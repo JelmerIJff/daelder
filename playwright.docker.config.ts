@@ -6,9 +6,10 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: 'tests/docker',
   fullyParallel: true,
-  // One at a time on Linux: a network that another test makes or removes there breaks off a page that is loading in
-  // Chromium (ERR_NETWORK_CHANGED).
+  // On Linux a Docker network that comes or goes breaks off a page that is loading in Chromium (ERR_NETWORK_CHANGED).
+  // So one test at a time there, and a second try; a real fault fails twice. See also networkSettled.
   workers: process.env.CI ? 1 : 4,
+  retries: process.env.CI ? 1 : 0,
   forbidOnly: !!process.env.CI,
   timeout: 150_000,
   reporter: process.env.CI ? 'github' : 'list',
