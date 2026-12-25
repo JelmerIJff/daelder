@@ -17,6 +17,7 @@ interface Props {
   vatCodes: { id: string; code: string; name: string }[];
   privateLabel: string;
   canBookPrivate: boolean;
+  withVat: boolean;
 }
 
 const FIELD_LABELS: Record<BookingRule['matchField'], string> = {
@@ -40,7 +41,7 @@ const EMPTY: RuleValues = {
   isActive: true,
 };
 
-export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, canBookPrivate }: Props) {
+export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, canBookPrivate, withVat }: Props) {
   const actionLabels: Record<BookingRule['action'], string> = { book: 'Boeken op rekening', private: privateLabel };
   const router = useRouter();
   const [editing, setEditing] = useState<string | null>(null);
@@ -171,12 +172,14 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, ca
                   {ledgerAccounts.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
                 </NativeSelect>
               </Field>
-              <Field label="Btw-code" htmlFor="rule-vat">
-                <NativeSelect id="rule-vat" value={values.vatCodeId ?? ''} onChange={(e) => set('vatCodeId', e.target.value || null)}>
-                  <option value="">Geen btw</option>
-                  {vatCodes.map((v) => <option key={v.id} value={v.id}>{v.code} - {v.name}</option>)}
-                </NativeSelect>
-              </Field>
+              {withVat && (
+                <Field label="Btw-code" htmlFor="rule-vat">
+                  <NativeSelect id="rule-vat" value={values.vatCodeId ?? ''} onChange={(e) => set('vatCodeId', e.target.value || null)}>
+                    <option value="">Geen btw</option>
+                    {vatCodes.map((v) => <option key={v.id} value={v.id}>{v.code} - {v.name}</option>)}
+                  </NativeSelect>
+                </Field>
+              )}
             </>
           )}
           <label className="flex min-h-10 items-center gap-2 self-end text-sm">

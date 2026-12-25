@@ -1,13 +1,16 @@
 'use server';
 
 import type { LegalForm } from '@/core/legal-forms';
+import type { VatPeriod } from '@/core/vat-period';
 import { type ActionResult, runAction } from '@/lib/action';
 import { blank, parseCompanyIdentifiers } from '@/lib/company-input';
 import { requireSessionCtx } from '@/lib/session';
 import { completeOnboarding } from '@/services/administration';
+import { getVatPeriod } from '@/services/vat-period';
 
 export interface SetupValues {
   legalForm: string;
+  vatPeriod: VatPeriod;
   name: string;
   kvkNumber: string;
   vatId: string;
@@ -24,8 +27,12 @@ export type SetupResult = ActionResult & { step?: 1 | 2 | 3 };
 
 export async function completeSetup(values: SetupValues): Promise<SetupResult> {
   const ctx = await requireSessionCtx();
-  const parsed = parseCompanyIdentifiers(values);
+  // Without VAT returns the btw-id is not asked; leaving it out keeps a stored one.
+  const withoutVat = values.vatPeriod === 'none';
+  const parsed = parseCompanyIdentifiers(withoutVat ? { ...values, vatId: '' } : values);
   if (!parsed.ok) return { ok: false, error: parsed.error, step: 2 };
+  const { vatId, ...identifiers } = parsed.data;
+  const changesVatPeriod = values.vatPeriod !== (await getVatPeriod(ctx));
   const result = await runAction(async () => {
     await completeOnboarding(ctx, {
       // The service refuses a legal form that is not supported.
@@ -34,12 +41,16 @@ export async function completeSetup(values: SetupValues): Promise<SetupResult> {
       addressLine1: blank(values.addressLine1),
       postalCode: blank(values.postalCode),
       city: blank(values.city),
-      ...parsed.data,
+      ...identifiers,
+      ...(withoutVat ? {} : { vatId }),
+      vatPeriod: values.vatPeriod,
       bookkeepingStartDate: blank(values.bookkeepingStartDate),
     });
     return undefined;
   });
   if (result.ok || result.code !== 'validation') return result;
   const about = (field: string) => result.details?.some((d) => d.message.startsWith(`${field}:`));
-  return { ...result, step: about('legalForm') ? 1 : about('bookkeepingStartDate') ? 3 : 2 };
+  // A refused change of the choice for VAT returns has no field in its details.
+  const aboutVatPeriod = about('vatPeriod') || (changesVatPeriod && !result.details?.length);
+  return { ...result, step: about('legalForm') || aboutVatPeriod ? 1 : about('bookkeepingStartDate') ? 3 : 2 };
 }

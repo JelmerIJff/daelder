@@ -20,12 +20,13 @@ import {
   updatePurchaseDocumentDraft,
   uploadPurchaseDocument,
 } from '@/services/purchases';
+import { getVatPeriod } from '@/services/vat-period';
 
 export interface PurchaseLineValues {
   description: string;
   ledgerAccountId: string;
   vatCodeId: string;
-  /** Excl. VAT, in the document currency. */
+  /** Excl. VAT (including VAT without VAT returns), in the document currency. */
   amount: string;
   /** VAT as stated on the document in euro; empty computes it. */
   vat: string;
@@ -68,7 +69,7 @@ export async function uploadDocument(formData: FormData): Promise<ActionResult> 
   return result;
 }
 
-function toUpdate(id: string, v: PurchaseDraftValues) {
+function toUpdate(id: string, v: PurchaseDraftValues, withVat: boolean) {
   const foreign = v.currency !== 'EUR';
   if (!/^[A-Z]{3}$/.test(v.currency)) throw new ServiceError('validation', 'De valuta is een code van drie letters, bijvoorbeeld EUR of USD.');
   let fxRateE6: number | null = null;
@@ -79,7 +80,7 @@ function toUpdate(id: string, v: PurchaseDraftValues) {
   const lines = v.lines.map((l, i) => {
     const n = i + 1;
     if (!l.ledgerAccountId) throw new ServiceError('validation', `Regel ${n}: kies een kostenrekening.`);
-    if (!l.vatCodeId) throw new ServiceError('validation', `Regel ${n}: kies een btw-code.`);
+    if (withVat && !l.vatCodeId) throw new ServiceError('validation', `Regel ${n}: kies een btw-code.`);
     let amount: number;
     try {
       amount = parseEuro(l.amount);
@@ -97,8 +98,8 @@ function toUpdate(id: string, v: PurchaseDraftValues) {
     return {
       description: l.description,
       ledgerAccountId: l.ledgerAccountId,
-      vatCodeId: l.vatCodeId,
-      vatCents,
+      // Without VAT returns the service sets the code without VAT.
+      ...(withVat ? { vatCodeId: l.vatCodeId, vatCents } : {}),
       ...(foreign ? { foreignAmountCents: amount } : { amountCents: amount }),
     };
   });
@@ -122,7 +123,7 @@ function toUpdate(id: string, v: PurchaseDraftValues) {
 export async function saveDraft(id: string, v: PurchaseDraftValues): Promise<SaveResult> {
   const ctx = await requireSessionCtx();
   const result = await runAction(async () => {
-    const doc = await updatePurchaseDocumentDraft(ctx, toUpdate(id, v));
+    const doc = await updatePurchaseDocumentDraft(ctx, toUpdate(id, v, (await getVatPeriod(ctx)) !== 'none'));
     return { contactId: doc.contactId, contactName: doc.contactName };
   });
   if (result.ok) revalidatePath(`/inkoop/${id}`);

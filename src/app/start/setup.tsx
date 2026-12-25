@@ -21,6 +21,11 @@ const TITLES: Record<Step, string> = {
 
 const PRIMARY = 'h-14 px-7 text-lg';
 
+const VAT_CHOICES = [
+  { value: 'quarter', label: 'Ja, per kwartaal' },
+  { value: 'none', label: 'Nee' },
+] as const;
+
 export function Setup({ initial }: { initial: SetupValues }) {
   const router = useRouter();
   const [v, setV] = useState(initial);
@@ -62,7 +67,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
 
   function submitDetails() {
     if (v.name.trim() === '') return refuse('name', 'Vul een naam in.');
-    const parsed = parseCompanyIdentifiers(v);
+    const parsed = parseCompanyIdentifiers(v.vatPeriod === 'none' ? { ...v, vatId: '' } : v);
     if (!parsed.ok) return refuse(parsed.field, parsed.error);
     goTo(3);
   }
@@ -144,7 +149,31 @@ export function Setup({ initial }: { initial: SetupValues }) {
                 );
               })}
             </fieldset>
-            <p className="text-sm">Daelder werkt nu voor de eenmanszaak met btw-aangifte per kwartaal. De kleineondernemersregeling (KOR) wordt niet ondersteund.</p>
+            <fieldset className="w-full border-t border-rule dark:[color-scheme:dark]">
+              <legend className="float-left w-full px-2 py-3 font-semibold">Doet deze onderneming btw-aangifte?</legend>
+              {VAT_CHOICES.map((choice) => (
+                <label key={choice.value} className="clear-left flex cursor-pointer items-center gap-3 border-b px-2 py-3 has-checked:bg-mark has-checked:text-mark-foreground">
+                  <input
+                    type="radio"
+                    name="vatPeriod"
+                    value={choice.value}
+                    checked={v.vatPeriod === choice.value}
+                    onChange={() => setV((p) => ({ ...p, vatPeriod: choice.value }))}
+                    aria-describedby={choice.value === 'none' && v.vatPeriod === 'none' ? 'without-vat-hint' : undefined}
+                    className="size-4 shrink-0 has-checked:accent-mark-foreground"
+                  />
+                  {choice.label}
+                </label>
+              ))}
+            </fieldset>
+            {v.vatPeriod === 'none' && (
+              <p id="without-vat-hint" className="text-sm">
+                Btw op je inkopen hoort dan bij de kosten en je facturen hebben geen btw. Deze keuze ligt vast na de eerste boeking. Daelder beoordeelt niet of je btw-plichtig bent.
+              </p>
+            )}
+            <p className="text-sm">
+              Daelder werkt nu voor de eenmanszaak. De kleineondernemersregeling (KOR) wordt niet ondersteund; gebruik je die, dan is &quot;Nee&quot; daarvoor geen oplossing.
+            </p>
           </>
         )}
 
@@ -154,7 +183,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
             <div className="flex flex-col gap-4 text-sm">
               <Field label="Naam" htmlFor="name"><Input {...input('name')} required maxLength={200} autoComplete="organization" /></Field>
               <Field label="KVK-nummer" htmlFor="kvkNumber"><Input {...input('kvkNumber')} inputMode="numeric" /></Field>
-              <Field label="Btw-id" htmlFor="vatId"><Input {...input('vatId')} /></Field>
+              {v.vatPeriod !== 'none' && <Field label="Btw-id" htmlFor="vatId"><Input {...input('vatId')} /></Field>}
               <Field label="Adres" htmlFor="addressLine1"><Input {...input('addressLine1')} maxLength={200} autoComplete="street-address" /></Field>
               <Field label="Postcode" htmlFor="postalCode"><Input {...input('postalCode')} maxLength={20} autoComplete="postal-code" /></Field>
               <Field label="Plaats" htmlFor="city"><Input {...input('city')} maxLength={100} autoComplete="address-level2" /></Field>

@@ -77,6 +77,7 @@ const isEmpty = (l: LineState) => !l.accountId && !l.debit.trim() && !l.credit.t
 export function EntryForm({ entry, options }: { entry: ManualEntry | null; options: FormOptions }) {
   const router = useRouter();
   const posted = entry?.status === 'posted';
+  const { withVat } = options;
   const [date, setDate] = useState(entry?.date ?? new Date().toISOString().slice(0, 10));
   const [description, setDescription] = useState(entry?.description ?? '');
   const [lines, setLines] = useState<LineState[]>(() => toState(entry));
@@ -194,7 +195,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
           </AlertDescription>
         </Alert>
       )}
-      {!posted && (
+      {withVat && !posted && (
         <p className="text-sm text-muted-foreground" data-testid="vat-transfer-hint">
           Tip: een memoriaalboeking met alleen regels zonder btw-code op 1400, 1500 en 1550 is een btw-overboeking. Daarmee boek je een meegenomen btw-saldo over naar Btw-afdracht.
         </p>
@@ -216,7 +217,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
             <TableHead className="w-[12%] px-2 text-right">Debet (EUR)</TableHead>
             <TableHead className="w-[12%] px-2 text-right">Credit (EUR)</TableHead>
             <TableHead className="px-2">Omschrijving</TableHead>
-            <TableHead className="w-[14%] px-0">Btw-code</TableHead>
+            {withVat && <TableHead className="w-[14%] px-0">Btw-code</TableHead>}
             <TableHead className="w-[17%] px-0">Verwijzing</TableHead>
             {!posted && <TableHead className="w-10 px-0"><span className="sr-only">Verwijderen</span></TableHead>}
           </TableRow>
@@ -252,18 +253,20 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
                   <LineLabel>Omschrijving</LineLabel>
                   <Input className={CELL_FIELD} aria-label={`Omschrijving regel ${n}`} value={l.description} onChange={(e) => patch(l.key, { description: e.target.value })} disabled={posted} />
                 </TableCell>
-                <TableCell className={LINE_CELL}>
-                  <LineLabel>Btw-code</LineLabel>
-                  <NativeSelect className={CELL_FIELD} aria-label={`Btw-code regel ${n}`} value={l.vatCodeId} onChange={(e) => patch(l.key, { vatCodeId: e.target.value })} disabled={posted}>
-                    <option value="">Geen</option>
-                    {options.vatCodes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                </TableCell>
-                <TableCell className={LINE_CELL}>
+                {withVat && (
+                  <TableCell className={LINE_CELL}>
+                    <LineLabel>Btw-code</LineLabel>
+                    <NativeSelect className={CELL_FIELD} aria-label={`Btw-code regel ${n}`} value={l.vatCodeId} onChange={(e) => patch(l.key, { vatCodeId: e.target.value })} disabled={posted}>
+                      <option value="">Geen</option>
+                      {options.vatCodes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </TableCell>
+                )}
+                <TableCell className={withVat ? LINE_CELL : `${LINE_CELL} col-span-2`}>
                   <LineLabel>Verwijzing</LineLabel>
                   <NativeSelect className={CELL_FIELD} aria-label={`Verwijzing regel ${n}`} value={l.ref} onChange={(e) => patch(l.key, { ref: e.target.value })} disabled={posted}>
                     <option value="">{needsSales ? 'Kies een factuur (verplicht)' : needsPurchase ? 'Kies een bon (verplicht)' : 'Geen'}</option>

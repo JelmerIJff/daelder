@@ -64,12 +64,12 @@ const bookingInput = (words: LegalFormWords) => z
       .object({
         type: z.literal('direct'),
         ledger_account_id: uuid.describe('Kosten-, omzet- of balansrekening (list_ledger_accounts); niet debiteuren, crediteuren of btw.'),
-        vat_code_id: uuid.nullable().default(null).describe('Btw-code (list_vat_codes); de btw wordt uit het bedrag gehaald. Zonder factuur geeft btw een waarschuwing.'),
+        vat_code_id: uuid.nullable().default(null).describe('Btw-code (list_vat_codes); de btw wordt uit het bedrag gehaald. Zonder factuur geeft btw een waarschuwing. Weglaten in een administratie zonder btw-aangifte.'),
       })
       .strict(),
     z.object({ type: z.literal('private') }).strict().describe(words.mcp.privateBooking),
     z.object({ type: z.literal('transfer') }).strict().describe('Overboeking tussen eigen rekeningen, via Kruisposten.'),
-    z.object({ type: z.literal('vat_payment') }).strict().describe('Betaling of teruggaaf van btw, op Btw-afdracht.'),
+    z.object({ type: z.literal('vat_payment') }).strict().describe('Betaling of teruggaaf van btw, op Btw-afdracht. Niet in een administratie zonder btw-aangifte.'),
   ])
   .describe('Hoe de transactie wordt geboekt.');
 

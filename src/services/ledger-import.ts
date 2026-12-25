@@ -5,6 +5,7 @@ import { formatEuro } from '@/core/money';
 import { addDays } from '@/core/sales-invoice';
 import { type AccountType, type SystemRole } from '@/core/seed-data';
 import { type VatCodeDef } from '@/core/vat';
+import { VAT_ACCOUNT_ROLES, belongsInVatReturn } from '@/core/vat-period';
 import {
   type ImportEntry,
   type ImportMapping,
@@ -25,6 +26,7 @@ import {
   usedAccountIds,
   usedVatCodes,
   validateMapping,
+  hasVat,
   vatNotes,
 } from '@/core/xaf';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -36,6 +38,7 @@ import { storeDocument } from './documents';
 import { loadProfile } from './legal-form';
 import { todayInNetherlands } from './reports';
 import { mutate, parseInput, read, requireOwner } from './run';
+import { loadVatPeriod, noVatCode } from './vat-period';
 import { inUploadTurn, limitUploads } from './upload-limit';
 
 /**
@@ -314,6 +317,9 @@ async function blockersFor(tx: Tx, ctx: Ctx, file: XafFile): Promise<{ code: 'co
     .from(journalEntries)
     .where(and(eq(journalEntries.administrationId, ctx.administrationId), or(lte(journalEntries.date, file.header.endDate), lte(journalEntries.vatDate, file.header.endDate))))
     .limit(1);
+  if (hasVat(file) && (await loadVatPeriod(tx, ctx.administrationId)) === 'none') {
+    out.push({ code: 'validation', message: 'Deze auditfile heeft boekingen met btw, en deze administratie doet geen btw-aangifte. Zo\'n jaar kan Daelder hier niet overnemen.' });
+  }
   if (entry) out.push({ code: 'validation', message: `Er staan al boekingen op of voor ${file.header.endDate}. Een auditfile kan alleen worden geïmporteerd vóór de eerste eigen boeking in of na dat jaar.` });
   // The imported period is read-only for good, so it may not hold days that still need bookings (B76).
   if (file.header.endDate >= todayInNetherlands()) {
@@ -348,7 +354,11 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const activeCodes = books.codes.filter((c) => !c.archivedAt);
   const codeByCode = new Map(activeCodes.map((c) => [c.code, c]));
   const suggestion = suggestAccountMapping(file, chart, await loadProfile(tx, ctx.administrationId));
-  const vatSuggestion = suggestVatCodeMapping(file, activeCodes.map(toDef));
+  // Without VAT returns every code of the file becomes the code without VAT; a line with VAT is refused after that.
+  const withoutVat = (await loadVatPeriod(tx, ctx.administrationId)) === 'none' ? noVatCode(activeCodes, 'purchase').code : null;
+  const vatSuggestion = withoutVat ? new Map([...usedVatCodes(file).keys()].map((id) => [id, withoutVat])) : suggestVatCodeMapping(file, activeCodes.map(toDef));
+  // The VAT accounts are not used then (B115): which account it must be is up to the user.
+  if (withoutVat) for (const [id, s] of suggestion) if (VAT_ACCOUNT_ROLES.has(accountByCode.get(s.code)?.systemRole ?? null)) suggestion.delete(id);
   const balances = accountBalances(file);
   const used = usedAccountIds(file);
   const usedVat = usedVatCodes(file);
@@ -516,10 +526,19 @@ async function resolveMapping(tx: Tx, ctx: Ctx, file: XafFile, books: Books, inp
     }
   }
   const codeById = new Map(books.codes.map((c) => [c.id, c]));
+  const vatPeriod = await loadVatPeriod(tx, ctx.administrationId);
+  if (vatPeriod === 'none') {
+    for (const id of usedAccountIds(file)) {
+      const t = input.accountMapping[id];
+      const a = t?.kind === 'existing' ? byId.get(t.ledgerAccountId) : undefined;
+      if (a && VAT_ACCOUNT_ROLES.has(a.systemRole)) problems.push(`Deze administratie doet geen btw-aangifte, dus ${id} kan niet aan ${a.code} ${a.name} worden gekoppeld. Kies een andere balansrekening. Staat daar btw op die bij de kosten hoort, boek die na de import met een memoriaalboeking naar de kosten.`);
+    }
+  }
   for (const [id, vatCodeId] of Object.entries(input.vatCodeMapping)) {
     const c = codeById.get(vatCodeId);
     if (!c) problems.push(`De btw-code voor ${id} bestaat niet in deze administratie.`);
     else if (c.archivedAt) problems.push(`De btw-code ${c.code} voor ${id} is gearchiveerd.`);
+    else if (vatPeriod === 'none' && belongsInVatReturn(c)) problems.push(`Deze administratie doet geen btw-aangifte, dus ${id} kan niet aan btw-code ${c.code} worden gekoppeld.`);
   }
   if (problems.length) throw new ServiceError('validation', problems.join(' '), problems);
 

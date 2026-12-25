@@ -52,6 +52,8 @@ export interface BuyerSnapshot {
 export interface VatSnapshot {
   perCode: { code: string; name: string; rateBps: number; mechanism: 'charged' | 'reverse_charge' | 'none'; baseCents: number; vatCents: number; note: string | null }[];
   credited: { number: string; invoiceDate: string } | null;
+  /** The seller files no VAT returns: nothing about VAT is printed (B110). Absent on every other invoice. */
+  withoutVat?: true;
 }
 
 const esc = (s: string | null | undefined) =>
@@ -69,6 +71,7 @@ const pct = (bps: number) => `${(bps / 100).toLocaleString('nl-NL', { maximumFra
 
 /** A self-contained HTML page (no external resources) that Chromium prints to A4. */
 export function renderInvoiceHtml(v: InvoiceView): string {
+  const withVat = !v.vat.withoutVat;
   const money = (cents: number) => esc(formatEuro(signedAmount(v.kind, cents)));
   const title = v.kind === 'credit_note' ? 'Creditfactuur' : 'Factuur';
   const reverse = v.vat.perCode.filter((c) => c.note);
@@ -79,7 +82,7 @@ export function renderInvoiceHtml(v: InvoiceView): string {
         <td>${esc(l.description).replace(/\n/g, '<br>')}</td>
         <td class="num">${esc(formatQuantity(l.quantityMilli))}${l.unit ? ` ${esc(l.unit)}` : ''}</td>
         <td class="num">${esc(formatEuro(l.unitPriceCents))}</td>
-        <td class="num">${esc(pct(l.vatRateBps))}${v.vat.perCode.find((c) => c.code === l.vatCode)?.note ? ' verlegd' : ''}</td>
+        ${withVat ? `<td class="num">${esc(pct(l.vatRateBps))}${v.vat.perCode.find((c) => c.code === l.vatCode)?.note ? ' verlegd' : ''}</td>` : ''}
         <td class="num">${money(l.lineTotalCents)}</td>
       </tr>`,
     )
@@ -124,7 +127,7 @@ ${v.status === 'draft' ? '<div class="draft">CONCEPT</div>' : ''}
 <header>
   <div>${v.logoDataUri ? `<img src="${esc(v.logoDataUri)}" alt="">` : ''}</div>
   <div class="seller"><strong>${esc(s.name)}</strong><br>${address(s, 'NL')}${s.email ? `<br>${esc(s.email)}` : ''}${s.phone ? `<br>${esc(s.phone)}` : ''}<br>
-    KVK: ${esc(s.kvkNumber)}<br>Btw-id: ${esc(s.vatId)}${s.iban ? `<br>IBAN: ${esc(s.iban)}` : ''}</div>
+    KVK: ${esc(s.kvkNumber)}${withVat || s.vatId ? `<br>Btw-id: ${esc(s.vatId)}` : ''}${s.iban ? `<br>IBAN: ${esc(s.iban)}` : ''}</div>
 </header>
 <h1>${esc(title)}</h1>
 <div class="parties">
@@ -139,12 +142,12 @@ ${v.status === 'draft' ? '<div class="draft">CONCEPT</div>' : ''}
 </div>
 ${v.vat.credited ? `<p>Creditering van factuur ${esc(v.vat.credited.number)} van ${esc(formatDateNl(v.vat.credited.invoiceDate))}.</p>` : ''}
 <table>
-  <thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Prijs per eenheid</th><th class="num">Btw</th><th class="num">Bedrag excl. btw</th></tr></thead>
+  <thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Prijs per eenheid</th>${withVat ? '<th class="num">Btw</th><th class="num">Bedrag excl. btw</th>' : '<th class="num">Bedrag</th>'}</tr></thead>
   <tbody>${rows}</tbody>
 </table>
 <table class="totals">
-  <tr><td>Totaal excl. btw</td><td class="num">${money(v.subtotalCents)}</td></tr>
-  ${vatRows}
+  ${withVat ? `<tr><td>Totaal excl. btw</td><td class="num">${money(v.subtotalCents)}</td></tr>
+  ${vatRows}` : ''}
   <tr class="total"><td>Totaal${v.kind === 'credit_note' ? ' te crediteren' : ''}</td><td class="num">${money(v.totalCents)}</td></tr>
 </table>
 ${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}<br>Btw-id afnemer: ${esc(b.vatId)}<br>Btw-id leverancier: ${esc(s.vatId)}</div>` : ''}

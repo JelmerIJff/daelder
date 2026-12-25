@@ -48,6 +48,7 @@ import {
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { parseInput, read } from './run';
+import { getVatPeriod, loadVatPeriod, requireVatReturns } from './vat-period';
 
 export { RUBRIC_LABELS, UNSUPPORTED_RUBRICS };
 
@@ -345,6 +346,7 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
   const q = parseInput(vatReportInput, input);
   const p = period(q);
   return read(ctx, async (tx) => {
+    await requireVatReturns(tx, ctx.administrationId);
     const books = await loadBooks(tx, ctx.administrationId);
     const report = vatReport(await loadLines(tx, ctx.administrationId, { vatDateFrom: p.from, vatDateTo: p.to, withRubric: true }), p);
     const icp: IcpList = icpList(await loadIcpLines(tx, ctx.administrationId, p), p);
@@ -412,7 +414,10 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
 /** ICP list on its own (rubric 3b per customer VAT id). */
 export async function getIcpList(ctx: Ctx, input: PeriodInput): Promise<IcpList> {
   const p = period(parseInput(periodInput, input));
-  return read(ctx, async (tx) => icpList(await loadIcpLines(tx, ctx.administrationId, p), p));
+  return read(ctx, async (tx) => {
+    await requireVatReturns(tx, ctx.administrationId);
+    return icpList(await loadIcpLines(tx, ctx.administrationId, p), p);
+  });
 }
 
 // ===== Open items =====
@@ -784,7 +789,7 @@ export const periodStatusSchema = z.object({
       vatReturn: z.object({ id: z.uuid(), periodStart: z.string(), periodEnd: z.string(), payableCents: z.number().int(), filedOn: z.string().nullable() }).nullable(),
       returnDueDate: z.string().describe('Uiterste aangiftedatum (laatste dag van de maand na het kwartaal, O9).'),
     }),
-  ),
+  ).describe('Leeg in een administratie zonder btw-aangifte.'),
   reopenings: z
     .array(
       z.object({
@@ -855,7 +860,8 @@ async function loadPeriodStatus(tx: Tx, ctx: Ctx, year: number): Promise<PeriodS
     returns,
     closings.map((c) => ({ year: c.year, closedAt: c.closedAt.toISOString() })),
   );
-  return { ...status, reopenings: await loadReopenings(tx, ctx, year) };
+  const withoutQuarters = (await loadVatPeriod(tx, ctx.administrationId)) === 'none';
+  return { ...status, ...(withoutQuarters ? { quarters: [] } : {}), reopenings: await loadReopenings(tx, ctx, year) };
 }
 
 /** Per quarter of a year: VAT lock, full lock and the VAT return; and whether the year is closed. */
@@ -899,6 +905,13 @@ export const dashboardSchema = z.object({
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;
 
+/** The dashboard as the screen and get_dashboard show it: no VAT part without VAT returns. */
+export const dashboardViewSchema = dashboardSchema.extend({
+  vat: quarterVatSchema.nullable().describe('Btw van dit kwartaal (exact, op btw-datum); null in een administratie zonder btw-aangifte.'),
+  previousQuarterVat: quarterVatSchema.nullable().describe('Btw van het vorige kwartaal, met of het al is afgesloten; null in een administratie zonder btw-aangifte.'),
+});
+export type DashboardView = z.infer<typeof dashboardViewSchema>;
+
 export interface WorkCounts {
   unprocessedCount: number;
   unprocessedOnArchivedAccounts: number;
@@ -939,7 +952,7 @@ export async function getDashboard(ctx: Ctx, input: z.input<typeof dashboardInpu
       const p = quarterPeriod(y, quarter);
       const r = vatReport(vatLines, p);
       const status = await loadPeriodStatus(tx, ctx, y);
-      return { year: y, quarter, from: p.from, to: p.to, returnDueDate: vatReturnDueDate(y, quarter), vatLocked: status.quarters[quarter - 1]!.vatLocked, due5aCents: r.due5aCents, input5bCents: r.input5bCents, totalCents: r.totalCents };
+      return { year: y, quarter, from: p.from, to: p.to, returnDueDate: vatReturnDueDate(y, quarter), vatLocked: status.quarters[quarter - 1]?.vatLocked ?? false, due5aCents: r.due5aCents, input5bCents: r.input5bCents, totalCents: r.totalCents };
     };
     const work = await loadWorkCounts(tx, ctx);
     const { views } = await openItemViews(tx, ctx, books, undefined);
@@ -958,6 +971,12 @@ export async function getDashboard(ctx: Ctx, input: z.input<typeof dashboardInpu
   });
 }
 
+/** getDashboard without the VAT part for an administration without VAT returns. */
+export async function getDashboardView(ctx: Ctx, input: z.input<typeof dashboardInput> = {}): Promise<DashboardView> {
+  const dashboard = await getDashboard(ctx, input);
+  return (await getVatPeriod(ctx)) === 'none' ? { ...dashboard, vat: null, previousQuarterVat: null } : dashboard;
+}
+
 // ===== Year overview (for the PDF) =====
 
 export interface YearOverview {
@@ -965,6 +984,7 @@ export interface YearOverview {
   administrationName: string;
   profitAndLoss: ProfitAndLoss;
   balanceSheet: BalanceSheet;
+  /** Empty for an administration without VAT returns. */
   vatQuarters: { quarter: number; period: Period; rubrics: VatReportView['rubrics']; due5aCents: number; input5bCents: number; totalCents: number }[];
   periodStatus: PeriodStatus;
 }
@@ -977,13 +997,14 @@ export async function getYearOverview(ctx: Ctx, input: { year: number }): Promis
     const [adm] = await tx.select({ name: administrations.name }).from(administrations).where(eq(administrations.id, ctx.administrationId));
     const books = await loadBooks(tx, ctx.administrationId);
     const lines = await loadLines(tx, ctx.administrationId, { dateTo: y.to });
+    const quarters = (await loadVatPeriod(tx, ctx.administrationId)) === 'quarter' ? [1, 2, 3, 4] : [];
     const vatLines = await loadLines(tx, ctx.administrationId, { vatDateFrom: y.from, vatDateTo: y.to, withRubric: true });
     return {
       year,
       administrationName: adm?.name ?? '',
       profitAndLoss: profitAndLoss(books.accounts, lines, y),
       balanceSheet: balanceSheet(books.accounts, lines, y.to),
-      vatQuarters: [1, 2, 3, 4].map((quarter) => {
+      vatQuarters: quarters.map((quarter) => {
         const r = vatReport(vatLines, quarterPeriod(year, quarter));
         return { quarter, period: r.period, rubrics: r.rubrics, due5aCents: r.due5aCents, input5bCents: r.input5bCents, totalCents: r.totalCents };
       }),

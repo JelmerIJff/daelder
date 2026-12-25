@@ -13,7 +13,7 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { formatEuro, parseEuro } from '@/core/money';
+import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { formatQuantity, invoiceTotals, lineTotalCents, parseQuantityMilli, signedAmount } from '@/core/sales-invoice';
 import { vatCodeMap } from '@/core/vat';
 import type { ErrorDetail } from '@/lib/action';
@@ -36,7 +36,7 @@ const hairline = 'border-x-transparent border-t-transparent px-1';
 const lineLabel = 'mb-1 @4xl/main:sr-only';
 const head = 'px-1';
 
-export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice: SalesInvoice; vatCodes: VatCode[]; accounts: LedgerAccount[]; products: Product[] }) {
+export function DraftEditor({ invoice, vatCodes, withVat, accounts, products }: { invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; accounts: LedgerAccount[]; products: Product[] }) {
   const router = useRouter();
   const salesCodes = vatCodes.filter((c) => c.direction === 'sales');
   const [invoiceDate, setInvoiceDate] = useState(invoice.invoiceDate);
@@ -74,19 +74,25 @@ export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice
         const code = codeById.get(l.vatCodeId);
         const quantityMilli = parseQuantityMilli(l.quantity);
         const unitPriceCents = parseEuro(l.price);
-        if (!code) return null;
-        priced.push({ quantityMilli, unitPriceCents, vatCode: code.code });
+        if (withVat) {
+          if (!code) return null;
+          priced.push({ quantityMilli, unitPriceCents, vatCode: code.code });
+        }
         return lineTotalCents(quantityMilli, unitPriceCents);
       } catch {
         return null;
       }
     });
+    if (!withVat) {
+      const total = sumCents(amounts.filter((a) => a !== null));
+      return { totals: { subtotalCents: total, vatCents: 0, totalCents: total }, lineAmounts: amounts };
+    }
     try {
       return { totals: invoiceTotals(priced, defs, invoice.creditedBefore), lineAmounts: amounts };
     } catch {
       return { totals: null, lineAmounts: amounts };
     }
-  }, [lines, defs, codeById, invoice.creditedBefore]);
+  }, [lines, defs, codeById, invoice.creditedBefore, withVat]);
 
   const values = (): DraftValues => ({ invoiceDate, deliveryDate, reference, notes, lines });
   const setLine = (i: number, patch: Partial<LineValues>) => setLines((p) => p.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -177,17 +183,17 @@ export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice
           <TableHeader className="hidden @4xl/main:table-header-group">
             <TableRow>
               <TableHead className={`${head} w-[14%]`}>Product</TableHead>
-              <TableHead className={`${head} w-[20%]`}>Omschrijving</TableHead>
+              <TableHead className={`${head} ${withVat ? 'w-[20%]' : 'w-[38%]'}`}>Omschrijving</TableHead>
               <TableHead className={`${head} w-[7%] text-end`}>Aantal</TableHead>
               <TableHead className={`${head} w-[11%] text-end`}>Prijs (EUR)</TableHead>
-              <TableHead className={`${head} w-[18%]`}>Btw-code</TableHead>
+              {withVat && <TableHead className={`${head} w-[18%]`}>Btw-code</TableHead>}
               <TableHead className={`${head} w-[15%]`}>Omzetrekening</TableHead>
               <TableHead className={`${head} w-[11%] text-end`}>Bedrag (EUR)</TableHead>
               <TableHead className="w-[4%] px-0"><span className="sr-only">Verwijderen</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody className="block @4xl/main:table-row-group">
-            {lines.length === 0 && <TableRow className="block @4xl/main:table-row"><TableCell colSpan={8} className={`${cell} py-3 text-muted-foreground`}>Nog geen regels.</TableCell></TableRow>}
+            {lines.length === 0 && <TableRow className="block @4xl/main:table-row"><TableCell colSpan={withVat ? 8 : 7} className={`${cell} py-3 text-muted-foreground`}>Nog geen regels.</TableCell></TableRow>}
             {lines.map((l, i) => {
               const n = i + 1;
               const amount = lineAmounts[i];
@@ -212,14 +218,16 @@ export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice
                     <Label htmlFor={`line-${i}-price`} className={lineLabel}>Prijs<span className="sr-only"> regel {n}</span></Label>
                     <Input id={`line-${i}-price`} className={`${hairline} text-right`} value={l.price} onChange={(e) => setLine(i, { price: e.target.value })} inputMode="decimal" placeholder="0,00" />
                   </TableCell>
-                  <TableCell className={`${cell} col-span-6 @xl/main:col-span-3`}>
-                    <Label htmlFor={`line-${i}-vat`} className={lineLabel}>Btw-code<span className="sr-only"> regel {n}</span></Label>
-                    <NativeSelect id={`line-${i}-vat`} className={hairline} value={l.vatCodeId} onChange={(e) => setLine(i, { vatCodeId: e.target.value })}>
-                      {!salesCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>{codeById.get(l.vatCodeId)?.code ?? 'Kies een btw-code'}</option>}
-                      {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
-                    </NativeSelect>
-                  </TableCell>
-                  <TableCell className={`${cell} col-span-6 @xl/main:col-span-3`}>
+                  {withVat && (
+                    <TableCell className={`${cell} col-span-6 @xl/main:col-span-3`}>
+                      <Label htmlFor={`line-${i}-vat`} className={lineLabel}>Btw-code<span className="sr-only"> regel {n}</span></Label>
+                      <NativeSelect id={`line-${i}-vat`} className={hairline} value={l.vatCodeId} onChange={(e) => setLine(i, { vatCodeId: e.target.value })}>
+                        {!salesCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>{codeById.get(l.vatCodeId)?.code ?? 'Kies een btw-code'}</option>}
+                        {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+                      </NativeSelect>
+                    </TableCell>
+                  )}
+                  <TableCell className={`${cell} col-span-6 ${withVat ? '@xl/main:col-span-3' : ''}`}>
                     <Label htmlFor={`line-${i}-account`} className={lineLabel}>Omzetrekening<span className="sr-only"> regel {n}</span></Label>
                     <NativeSelect id={`line-${i}-account`} className={hairline} value={l.revenueAccountId} onChange={(e) => setLine(i, { revenueAccountId: e.target.value })}>
                       {!accounts.some((a) => a.id === l.revenueAccountId) && <option value={l.revenueAccountId}>Kies een rekening</option>}
@@ -241,8 +249,8 @@ export function DraftEditor({ invoice, vatCodes, accounts, products }: { invoice
         <div className="flex flex-wrap items-start justify-between gap-x-10 gap-y-4">
           <Button type="button" variant="link" className="px-0 no-underline hover:underline" onClick={addLine}><PlusIcon /> Regel toevoegen</Button>
           <Totals data-testid="invoice-totals">
-            <TotalRow label="Subtotaal" testId="total-subtotal">{totals ? amountOf(totals.subtotalCents) : ''}</TotalRow>
-            <TotalRow label="Btw" testId="total-vat">{totals ? amountOf(totals.vatCents) : ''}</TotalRow>
+            {withVat && <TotalRow label="Subtotaal" testId="total-subtotal">{totals ? amountOf(totals.subtotalCents) : ''}</TotalRow>}
+            {withVat && <TotalRow label="Btw" testId="total-vat">{totals ? amountOf(totals.vatCents) : ''}</TotalRow>}
             <TotalRow label="Totaal" total testId="total-total">{totals ? amountOf(totals.totalCents) : ''}</TotalRow>
           </Totals>
         </div>

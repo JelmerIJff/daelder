@@ -4,6 +4,7 @@ import { insertJournalEntry } from '@/db/journal-store';
 import { auditLog, fiscalYearClosings, journalEntries, journalLines, periodLocks, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { ServiceError, newRequestId } from './context';
+import { loadVatPeriod } from './vat-period';
 
 /**
  * Reopening a closed fiscal year or VAT quarter (docs/voorstel-heropenen.md, B65-B68). Runs under the owner
@@ -222,6 +223,7 @@ export async function reopenInTransaction(tx: Tx, input: ReopenInput): Promise<O
            group by e.id, e.entry_no, e.date, e.description
            order by e.date, e.entry_no`)
       ).rows;
+  const withoutVat = (await loadVatPeriod(tx, administrationId)) === 'none';
   return {
     label: closed.label,
     closedAt: closed.closedAt.toISOString(),
@@ -230,7 +232,7 @@ export async function reopenInTransaction(tx: Tx, input: ReopenInput): Promise<O
     settlementEntries: settlement.map((s) => ({ entryNo: Number(s.entry_no), date: s.date, description: s.description, amountCents: Number(s.cents) })),
     notes: isYear
       ? [
-          'De btw-kwartalen blijven afgesloten: boekingen met btw in dit jaar worden nog steeds geweigerd.',
+          ...(withoutVat ? [] : ['De btw-kwartalen blijven afgesloten: boekingen met btw in dit jaar worden nog steeds geweigerd.']),
           `Verandert de winst en is de aangifte inkomstenbelasting over ${target.year} al gedaan, wijzig dan ook die aangifte (kan tot vijf jaar na het belastingjaar).`,
           'Sluit het jaar na de correctie opnieuw af in de app.',
         ]

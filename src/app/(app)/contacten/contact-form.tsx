@@ -20,7 +20,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-export function ContactForm({ contact, vatCodes }: { contact?: Contact; vatCodes: VatCode[] }) {
+export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact; vatCodes: VatCode[]; withVat: boolean }) {
   const [v, setV] = useState<ContactValues>({
     companyName: contact?.companyName ?? '',
     isCustomer: contact?.isCustomer ?? true,
@@ -100,12 +100,14 @@ export function ContactForm({ contact, vatCodes }: { contact?: Contact; vatCodes
         <Field label="Btw-id" htmlFor="vatId" className="w-56 max-w-full"><Input id="vatId" value={v.vatId} onChange={set('vatId')} /></Field>
         <Field label="Eigen referentie" htmlFor="externalRef" className="w-48 max-w-full"><Input id="externalRef" value={v.externalRef} onChange={set('externalRef')} /></Field>
         <Field label="Betaaltermijn (dagen)" htmlFor="paymentTermDays" className="w-64 max-w-full" hint="Leeg: de betaaltermijn uit de instellingen."><Input id="paymentTermDays" value={v.paymentTermDays} onChange={set('paymentTermDays')} className="w-24" inputMode="numeric" /></Field>
-        <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId" className="w-64 max-w-full">
-          <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>
-            <option value="">Geen</option>
-            {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
-          </NativeSelect>
-        </Field>
+        {withVat && (
+          <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId" className="w-64 max-w-full">
+            <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>
+              <option value="">Geen</option>
+              {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+            </NativeSelect>
+          </Field>
+        )}
       </Section>
       <div className="flex flex-col gap-3 border-t border-rule pt-5">
         <FormError error={error} details={details} />

@@ -32,6 +32,8 @@ export interface FlowProps {
   vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase' }[];
   words: LegalFormWords;
   canBookPrivate: boolean;
+  /** False without VAT returns: no VAT codes and no VAT payment. */
+  withVat: boolean;
 }
 
 const REASONS: Record<Suggestion['reasons'][number], string> = {
@@ -90,7 +92,7 @@ const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
 const UNDERLINE = 'underline-offset-4 group-hover/button:decoration-2 md:underline';
 const ACTION = 'max-md:h-12 max-md:border-input max-md:px-2 max-md:whitespace-normal no-underline md:px-0';
 
-export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookPrivate }: FlowProps) {
+export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookPrivate, withVat }: FlowProps) {
   const [tab, setTab] = useState<Tab>('unprocessed');
   const [lists, setLists] = useState<Record<Tab, ListState>>({ unprocessed: initial, processed: { items: [], nextCursor: null } });
   const [selected, setSelected] = useState<Record<Tab, string | null>>({ unprocessed: initial.items[0]?.id ?? null, processed: null });
@@ -317,12 +319,12 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
         if (chosenSuggestion) bookChosen();
         else if (suggestions.length === 0 && proposal) bookProposal();
         else if (suggestions.length > 0) toast.info('Kies eerst een suggestie met de toetsen 1 tot en met 5.');
-        else toast.info(`Er is geen voorstel. Boek met ${canBookPrivate ? 'p, ' : ''}t, b of d.`);
+        else toast.info(`Er is geen voorstel. Boek met ${canBookPrivate ? 'p, ' : ''}t${withVat ? ', b' : ''} of d.`);
         return;
       }
       if (canBookPrivate && key === 'p') return handled(), void book({ type: 'private' }, words.private);
       if (key === 't') return handled(), void book({ type: 'transfer' }, 'Tussen eigen rekeningen');
-      if (key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
+      if (withVat && key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
       if (key === 'd') return handled(), openDirect();
       if (needsDifference && key === 'r') return handled(), setDifference('leave_open');
       if (needsDifference && key === 'v') return handled(), setDifference('payment_difference');
@@ -502,9 +504,9 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                       const def = ledgerAccounts.find((a) => a.id === v)?.defaultVatCodeId;
                       setDirectVat(def && vatOptions.some((o) => o.value === def) ? def : '');
                     }}
-                    onCommit={() => setTimeout(() => document.getElementById('direct-vat')?.focus(), 0)}
+                    onCommit={(v) => (withVat ? setTimeout(() => document.getElementById('direct-vat')?.focus(), 0) : submitDirect(v, ''))}
                   />
-                  <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat} onChange={setDirectVat} onCommit={(v) => submitDirect(directAccount, v)} />
+                  {withVat && <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat} onChange={setDirectVat} onCommit={(v) => submitDirect(directAccount, v)} />}
                 </form>
               )}
 
@@ -519,7 +521,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                 </Button>
                 {canBookPrivate && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'private' }, words.private)}><span className={UNDERLINE}>{words.private}</span> <Key>P</Key></Button>}
                 <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}><span className={UNDERLINE}>Tussen eigen rekeningen</span> <Key>T</Key></Button>
-                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}><span className={UNDERLINE}>Btw-betaling</span> <Key>B</Key></Button>
+                {withVat && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}><span className={UNDERLINE}>Btw-betaling</span> <Key>B</Key></Button>}
                 <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={openDirect}><span className={UNDERLINE}>Direct boeken</span> <Key>D</Key></Button>
               </div>
             </>
