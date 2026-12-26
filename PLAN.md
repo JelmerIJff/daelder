@@ -43,7 +43,9 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   paragraaf 9: wie uitnodigt, een rol wijzigt of accepteert, moet net hebben ingelogd (B124, B126), een uitnodiging geeft
   hooguit Volledig (B127), en migratie 0018. De beveiligingsreview heeft geen open bevindingen van hoog of middel niveau.
 - [x] Fase 13: auditfile-export
-- [ ] Fase 14: vof en maatschap
+- [x] Fase 14: vof en maatschap (26-12-2026). Afwijkingen staan onder "Fase 14: vof en maatschap" in paragraaf 9: een vennoot kan
+  niet weg maar krijgt 0% (B144), een heropend jaar houdt zijn eigen percentages, de database controleert ook later toegevoegde
+  regels van een jaarafsluiting (voor elke rechtsvorm), en migraties 0019 en 0020. De boekhoud-reviewer heeft geen open bevindingen.
 - [ ] Fase 15: stichting en vereniging
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
@@ -251,6 +253,13 @@ Trigger: `type`, `system_role` en `closes_at_year_end` wijzigen niet zodra er
 journaalregels zijn; verwijderen kan alleen zonder regels (foreign key). Zonder
 rekening met de rol `equity` weigert de database elke journaalpost.
 
+Een rekening van een vennoot heeft ook `partner_id` en `partner_role` (`capital`, `deposits`, `withdrawals`, `income_tax`),
+uniek per vennoot. Die liggen vast, en zo'n rekening kan niet weg.
+
+**partners** (alleen bij een vof of maatschap): `name` (uniek per administratie, hoofdletters tellen niet), `position` (1 t/m 9,
+ligt vast), `profit_share_ppm` (miljoensten). Bij het vastleggen van de transactie: twee tot negen vennoten, samen precies
+1.000.000, elk met vier rekeningen. Verwijderen kan niet.
+
 **vat_codes**: `code` (uniek per administratie), `name`, `direction` (`sales`,
 `purchase`), `rate_bps`, `mechanism` (`charged`, `reverse_charge`, `none`),
 `base_rubric`, `vat_rubric`, `deduction_rubric` (alle drie nullable),
@@ -393,7 +402,7 @@ later `psd2`), `period_start`, `period_end`, `opening_balance_cents`,
 **booking_rules**: `name`, `priority`, `match_field` (`counterparty_name`,
 `counterparty_iban`, `description`), `match_operator` (`contains`, `equals`),
 `match_value`, `direction` (`in`, `out`, `any`), `action` (`book`, `private`),
-`ledger_account_id`, `vat_code_id`, `is_active`.
+`ledger_account_id`, `vat_code_id`, `partner_id` (alleen bij `private`), `is_active`.
 
 **Ontdubbeling.** `dedupe_key` is de hash van rekening, boekdatum, bedrag met teken
 en tegenrekening. Een tegenrekening die geen IBAN is, telt niet mee: de CSV geeft
@@ -425,6 +434,10 @@ Btw-afdracht en het afrondingsverschil naar Afrondingsverschillen btw-aangifte
 **fiscal_year_closings**: `year` (uniek per administratie), `closed_at`. De
 afsluitpost per 31-12 brengt het resultaat en de priverekeningen naar het eigen
 vermogen; daarna volgt het volledige slot.
+
+**profit_distributions** (alleen bij een vof of maatschap): `fiscal_year_closing_id`, `partner_id`, `amount_cents`,
+`profit_share_ppm` (het percentage van dat moment). Ontstaat in de transactie van de afsluiting en verandert nooit. Bij het
+vastleggen is de som precies het resultaat en krijgt elke vennoot in de afsluitpost precies dat deel (B141).
 
 **ledger_imports**: `document_id`, `format` (`xaf_3_2`, `xaf_4_0`), `fiscal_year`,
 `period_start`, `period_end`, `account_mapping`, `vat_code_mapping` (jsonb),
@@ -506,6 +519,16 @@ Een bv krijgt in plaats van 0500 t/m 0530 (B116):
 | 8700 | Resultaat deelnemingen | omzet | |
 | 8800 | Rentebaten | omzet | |
 | 9000 | Vennootschapsbelasting | kosten | corporate_income_tax |
+
+Een vof of maatschap krijgt in plaats van 0500 t/m 0530 (B141, B142), met `n` het nummer van de vennoot (1 t/m 9):
+
+| Code | Naam | Type | Rol |
+|---|---|---|---|
+| 0900 | Onverdeeld resultaat | eigen vermogen | equity |
+| 09n0 | Kapitaal (naam) | eigen vermogen | capital, van de vennoot |
+| 09n1 | Privéstortingen (naam) | eigen vermogen | deposits, van de vennoot |
+| 09n2 | Privé-opnamen (naam) | eigen vermogen | withdrawals, van de vennoot |
+| 09n3 | Privé: inkomstenbelasting en Zvw (naam) | eigen vermogen | income_tax, van de vennoot |
 
 Het resultaat van een niet afgesloten jaar staat niet op een rekening; de balans
 berekent het als "Resultaat lopend boekjaar".
@@ -595,6 +618,7 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 7 | | |
 | 11 | | `create_result_appropriation_draft`, `reverse_private_payment` |
 | 12 | `list_audit_log` | |
+| 14 | `list_partners`, `get_partner_capital` | |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, alles wat verwijdert, instellingen, grootboekschema en
@@ -1559,6 +1583,24 @@ heropenen en opnieuw afsluiten met een andere verdeling.
 ```text
 /goal Fase 14 uit PLAN.md is af: een vof met twee en met drie vennoten werkt van onboarding tot jaarafsluiting in de UI en via MCP, elke privéboeking hoort bij een vennoot, de winstverdeling is bij het afsluiten aan te passen en de database weigert een verdeling die niet exact het resultaat is, en kapitaal per vennoot klopt met een met de hand uitgerekende testadministratie in tests/fixtures/verwacht. Heropenen en opnieuw afsluiten met een andere verdeling werkt. Andere rechtsvormen geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 14 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 14 noemt. Of stop na 50 beurten en vat samen wat nog open staat.
 ```
+
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B138-B144, open vragen O26 en O27, migraties 0019 en 0020):
+- **Een keuze "Vof of maatschap"** (B138): schema, afsluiting en schermen zijn gelijk. De app zegt overal "vennoot".
+- **Percentages** hebben vier cijfers achter de komma en zijn samen precies 100% (B139). Een vennoot kan niet weg; wie uittreedt
+  krijgt 0% (B144, O26).
+- **Alleen de eigenaar** wijzigt vennoten, en alleen in de app. MCP leest ze met `list_partners` en `get_partner_capital`. Afsluiten
+  en dus verdelen blijft buiten MCP, zoals bij elke rechtsvorm; het voorstel en de vastgelegde verdeling zijn er wel te lezen.
+- **`partner_id`** staat bij andere rechtsvormen niet in het schema van de MCP-tools, zodat die tools daar precies gelijk blijven.
+- **Heropenen** (B141, B144): de oude verdeling blijft bewaard en het jaar houdt zijn eigen percentages, ook als er later een vennoot
+  bij kwam.
+- **Alle rechtsvormen, na de review:** de database controleert nu ook regels die binnen dezelfde transactie later aan een
+  jaarafsluiting worden toegevoegd (0020). De app deed dat nooit; er verandert geen boeking en geen cijfer.
+- **Import** (B143): een rekening van een vennoot wordt herkend op naam en anders op het nummer in de RGS-code. De import vraagt
+  altijd om te controleren of de juiste vennoot is gekozen.
+- **Tests:** van de bestaande tests zijn de asserties over een geweigerde vof aangepast, ook in `tests/mcp/legal-form.test.ts`. In de
+  drie rollentests (`tests/integration/roles.test.ts`, `tests/mcp/roles.test.ts`, `tests/helpers/roles.ts`) kwamen regels bij.
+- **Het punt bij fase 11 over `planEquityAccounts`** speelt hier niet: een administratie kiest haar rechtsvorm een keer, vanaf het
+  gewone schema, dus een vof heeft nooit de rekeningen van een bv.
 
 ### Fase 15: stichting en vereniging
 

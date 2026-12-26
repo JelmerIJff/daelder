@@ -11,6 +11,7 @@ import { sessionCan } from '@/lib/session';
 import type { Ctx } from '@/services/context';
 import { getJournalEntry } from '@/services/journal';
 import { getLegalFormProfile } from '@/services/legal-form';
+import { listPartners } from '@/services/partners';
 import type { PurchaseDocument } from '@/services/purchases';
 import { getVatPeriod } from '@/services/vat-period';
 import { ImportedBadge } from '@/components/imported-badge';
@@ -23,11 +24,12 @@ import { BookedActions } from './booked-actions';
 import { formatFxRateE6 } from '@/lib/fx-rate';
 
 export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: PurchaseDocument; preview: React.ReactNode }) {
-  const [entry, accounts, profile, vatPeriod] = await Promise.all([
+  const [entry, accounts, profile, vatPeriod, partners] = await Promise.all([
     doc.journalEntryId ? getJournalEntry(ctx, doc.journalEntryId) : Promise.resolve(null),
     allLedgerAccounts(ctx, true),
     getLegalFormProfile(ctx),
     getVatPeriod(ctx),
+    listPartners(ctx),
   ]);
   const withVat = vatPeriod !== 'none';
   const accountById = new Map(accounts.map((a) => [a.id, a]));
@@ -101,7 +103,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
 
           <WarningList warnings={doc.warnings} />
 
-          <BookedActions id={doc.id} canPay={mayPay && ownerBooking(profile) !== null && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} canUndoPayment={mayUndoPayment && doc.privatePaymentEntryIds.length > 0} canReverse={mayReverse && doc.status === 'booked'} defaultDate={today()} />
+          <BookedActions id={doc.id} canPay={mayPay && (profile.hasPartners || ownerBooking(profile) !== null) && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} partners={partners.items.map((p) => ({ id: p.id, name: p.name }))} canUndoPayment={mayUndoPayment && doc.privatePaymentEntryIds.length > 0} canReverse={mayReverse && doc.status === 'booked'} defaultDate={today()} />
           <div><Link className="inline-flex min-h-10 items-center underline underline-offset-4" href="/inkoop">Terug naar inkoop</Link></div>
         </div>
       </div>

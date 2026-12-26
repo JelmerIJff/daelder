@@ -19,7 +19,7 @@ import {
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
 import { type BookingRuleDef, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
-import { type LegalFormProfile, ownerBooking } from '@/core/legal-form-profiles';
+import { type LegalFormProfile } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
 import { formatEuro } from '@/core/money';
 import { shiftDate } from '@/core/vat-closing';
@@ -45,6 +45,7 @@ import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { loadProfile, missingAccount } from './legal-form';
+import { ownerAccounts, requirePartner } from './partners';
 import { checkAccountFits, checkCodeFits, loadVatPeriod } from './vat-period';
 import { can, refusal } from './permissions';
 import { mutate, parseInput, read, requirePermission } from './run';
@@ -101,6 +102,7 @@ const ruleProposalSchema = z.object({
   action: z.enum(['book', 'private']),
   ledgerAccountId: z.uuid().nullable(),
   vatCodeId: z.uuid().nullable(),
+  partnerId: z.uuid().optional().describe('Alleen bij een privéregel van een vof of maatschap: de vennoot.'),
 });
 
 export const bankTransactionSummarySchema = z.object({
@@ -180,6 +182,7 @@ export const bookingRuleSchema = z.object({
   action: z.enum(['book', 'private']),
   ledgerAccountId: z.uuid().nullable(),
   vatCodeId: z.uuid().nullable(),
+  partnerId: z.uuid().optional().describe('Alleen bij een privéregel van een vof of maatschap: de vennoot.'),
   isActive: z.boolean(),
 });
 export type BookingRule = z.infer<typeof bookingRuleSchema>;
@@ -226,15 +229,6 @@ function requireRole(books: Books, role: string, name: string): string {
   const id = books.role(role);
   if (!id) throw missingAccount(name, !!books.role('equity'));
   return id;
-}
-
-/** Where a private booking goes, from the profile of the legal form. */
-async function privateAccounts(tx: Tx, ctx: Ctx, books: Books) {
-  const profile = await loadProfile(tx, ctx.administrationId);
-  const { words } = profile;
-  const privateBooking = ownerBooking(profile);
-  if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');
-  return { privateDeposits: requireRole(books, privateBooking.deposits, `voor ${words.privateInline} (storting)`), privateWithdrawals: requireRole(books, privateBooking.withdrawals, `voor ${words.privateInline} (opname)`) };
 }
 
 const dedupeHash = (material: string) => createHash('sha256').update(material).digest('hex');
@@ -291,8 +285,8 @@ async function withDedupeKeys(tx: Tx, ctx: Ctx, bankAccountId: string, accountIb
   });
 }
 
-function ruleDef(r: typeof bookingRules.$inferSelect): BookingRuleDef {
-  return { ...r, matchField: r.matchField as BookingRuleDef['matchField'], matchOperator: r.matchOperator as BookingRuleDef['matchOperator'], direction: r.direction as BookingRuleDef['direction'], action: r.action as BookingRuleDef['action'] };
+function ruleDef({ partnerId, ...r }: typeof bookingRules.$inferSelect): BookingRuleDef {
+  return { ...r, matchField: r.matchField as BookingRuleDef['matchField'], matchOperator: r.matchOperator as BookingRuleDef['matchOperator'], direction: r.direction as BookingRuleDef['direction'], action: r.action as BookingRuleDef['action'], ...(partnerId ? { partnerId } : {}) };
 }
 
 /** A rule as it counts now: without VAT returns its stored VAT code does not (vatDefaults in vat-period.ts). */
@@ -311,7 +305,7 @@ type RuleFinder = (t: TxRow) => BookingRuleDef | null;
 function proposalFor(t: TxRow, ruleOf: RuleFinder) {
   if (t.journalEntryId) return null;
   const r = ruleOf(t);
-  return r ? { ruleId: r.id, ruleName: r.name, action: r.action, ledgerAccountId: r.ledgerAccountId, vatCodeId: r.vatCodeId } : null;
+  return r ? { ruleId: r.id, ruleName: r.name, action: r.action, ledgerAccountId: r.ledgerAccountId, vatCodeId: r.vatCodeId, ...(r.partnerId ? { partnerId: r.partnerId } : {}) } : null;
 }
 
 /** Text of transactions imported before there was a limit (bank-file.ts). */
@@ -867,7 +861,8 @@ export const bankBookingInput = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('direct'), ledgerAccountId: uuid, vatCodeId: uuid.nullable().default(null) }).strict(),
-  z.object({ type: z.literal('private') }).strict(),
+  /** The partner is required in a vof or maatschap, and refused elsewhere. */
+  z.object({ type: z.literal('private'), partnerId: uuid.optional() }).strict(),
   z.object({ type: z.literal('transfer') }).strict(),
   z.object({ type: z.literal('vat_payment') }).strict(),
 ]);
@@ -886,12 +881,13 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
   if (t.journalEntryId) throw new ServiceError('conflict', 'Deze transactie is al geboekt. Boek eerst tegen om haar anders te boeken.');
   const [bank] = await tx.select().from(bankAccounts).where(and(eq(bankAccounts.administrationId, ctx.administrationId), eq(bankAccounts.id, t.bankAccountId)));
   const books = await loadBooks(tx, ctx.administrationId);
+  const owner = booking.type === 'private' ? await ownerAccounts(tx, ctx, booking.partnerId) : null;
   const accounts = {
     vatPayable: requireRole(books, 'vat_payable', 'Te betalen btw'),
     vatReceivable: requireRole(books, 'vat_receivable', 'Te vorderen btw'),
     vatSettlement: requireRole(books, 'vat_settlement', 'Btw-afdracht'),
     transfers: requireRole(books, 'transfers', 'Kruisposten'),
-    ...(booking.type === 'private' ? await privateAccounts(tx, ctx, books) : {}),
+    ...(owner ? { privateDeposits: owner.deposits, privateWithdrawals: owner.withdrawals } : {}),
   };
   let spec: BankBookingSpec;
   let vatCode: string | null = null;
@@ -1005,7 +1001,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
   }
   // Every one of these warnings is about VAT.
   const warnings = books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, codes: books.defs, writtenOff });
-  return { entry, warnings, type: spec.type };
+  return { entry, warnings, type: spec.type, partner: owner?.partner ?? null };
 }
 
 /** A sales code belongs on a revenue account, a purchase code on an expense or asset account. */
@@ -1176,7 +1172,7 @@ async function confirmProposals(ctx: Ctx, input: { bankAccountId?: string; ids?:
       failed.push({ id: c.id, message: c.openItem });
       continue;
     }
-    const booking: BankBookingInput = c.proposal.action === 'private' ? { type: 'private' } : { type: 'direct', ledgerAccountId: c.proposal.ledgerAccountId!, vatCodeId: c.proposal.vatCodeId };
+    const booking: BankBookingInput = c.proposal.action === 'private' ? { type: 'private', partnerId: c.proposal.partnerId } : { type: 'direct', ledgerAccountId: c.proposal.ledgerAccountId!, vatCodeId: c.proposal.vatCodeId };
     try {
       const key = prefix ? `${prefix}${c.id}` : undefined;
       const r = await bookBankTransaction(ctx, { id: c.id, booking, idempotencyKey: key });
@@ -1201,7 +1197,8 @@ export type ConfirmProposalsResult = z.infer<typeof confirmProposalsResultSchema
 // ===== Booking rules =====
 
 /** `given`: the VAT code in the input; without VAT returns the stored one is not looked at. */
-async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { ledgerAccountId: string | null; vatCodeId: string | null }, given: string | null | undefined) {
+async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { ledgerAccountId: string | null; vatCodeId: string | null; partnerId?: string | null }, given: string | null | undefined) {
+  if (r.partnerId) await requirePartner(tx, ctx.administrationId, true, r.partnerId);
   const books = await loadBooks(tx, ctx.administrationId);
   const account = r.ledgerAccountId ? books.accountById.get(r.ledgerAccountId) : undefined;
   if (r.ledgerAccountId) {
@@ -1236,6 +1233,7 @@ const ruleFields = {
   action: z.enum(['book', 'private']),
   ledgerAccountId: uuid.nullable(),
   vatCodeId: uuid.nullable(),
+  partnerId: uuid.nullable(),
   isActive: z.boolean(),
 };
 
@@ -1248,13 +1246,15 @@ export const createBookingRuleInput = z
     action: ruleFields.action.default('book'),
     ledgerAccountId: ruleFields.ledgerAccountId.default(null),
     vatCodeId: ruleFields.vatCodeId.default(null),
+    /** Required for a private rule in a vof or maatschap, refused elsewhere. No default: it would change stored idempotency keys. */
+    partnerId: ruleFields.partnerId.optional(),
     isActive: ruleFields.isActive.default(true),
     idempotencyKey,
   })
   .strict();
 
 function assertValidRule(r: Parameters<typeof validateBookingRule>[0], profile: LegalFormProfile) {
-  const errors = validateBookingRule(r, profile.words);
+  const errors = validateBookingRule(r, profile.words, profile.hasPartners);
   if (errors.length) throw new ServiceError('validation', errors.join(' '));
 }
 
@@ -1280,6 +1280,7 @@ export const updateBookingRuleInput = z
     action: ruleFields.action.optional(),
     ledgerAccountId: ruleFields.ledgerAccountId.optional(),
     vatCodeId: ruleFields.vatCodeId.optional(),
+    partnerId: ruleFields.partnerId.optional(),
     isActive: ruleFields.isActive.optional(),
     idempotencyKey,
   })
@@ -1292,13 +1293,14 @@ export async function updateBookingRule(ctx: Ctx, input: z.input<typeof updateBo
     if (!current) throw notFound('Boekingsregel');
     const next = { ...ruleDef(current), ...changes };
     if (changes.action === 'private' && changes.ledgerAccountId === undefined) Object.assign(next, { ledgerAccountId: null, vatCodeId: null });
+    if (changes.action === 'book' && changes.partnerId === undefined) next.partnerId = null;
     assertValidRule(next, await loadProfile(tx, ctx.administrationId));
     await checkRuleRefs(tx, ctx, next, changes.vatCodeId);
     const vatPeriod = await loadVatPeriod(tx, ctx.administrationId);
     if (vatPeriod === 'none' && next.ledgerAccountId !== null) next.vatCodeId = current.vatCodeId;
     const [row] = await tx
       .update(bookingRules)
-      .set({ name: next.name, priority: next.priority, matchField: next.matchField, matchOperator: next.matchOperator, matchValue: next.matchValue, direction: next.direction, action: next.action, ledgerAccountId: next.ledgerAccountId, vatCodeId: next.vatCodeId, isActive: next.isActive, updatedAt: new Date() })
+      .set({ name: next.name, priority: next.priority, matchField: next.matchField, matchOperator: next.matchOperator, matchValue: next.matchValue, direction: next.direction, action: next.action, ledgerAccountId: next.ledgerAccountId, vatCodeId: next.vatCodeId, partnerId: next.partnerId ?? null, isActive: next.isActive, updatedAt: new Date() })
       .where(and(eq(bookingRules.administrationId, ctx.administrationId), eq(bookingRules.id, id)))
       .returning();
     return { result: bookingRuleSchema.parse(ruleView(row!, vatPeriod)), entityId: id, summary: changes };

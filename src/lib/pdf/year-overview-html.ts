@@ -3,6 +3,14 @@ import { type AccountAmount, type BalanceSheet, type PeriodStatus, type ProfitAn
 import { formatDateNl } from '@/core/sales-invoice';
 import { type Rubric } from '@/core/vat';
 
+type CapitalAmounts = Record<'openingCents' | 'depositsCents' | 'withdrawalsCents' | 'incomeTaxCents' | 'otherCents' | 'profitShareCents' | 'closingCents', number>;
+interface PartnerCapitalPrint {
+  yearClosed: boolean;
+  partners: (CapitalAmounts & { name: string; profitSharePercentage: string; proposedShareCents: number | null })[];
+  totals: CapitalAmounts;
+  undividedResultCents: number;
+}
+
 /** Everything printed on the year overview (SPEC.md 9): profit and loss, balance sheet, VAT per quarter. */
 export interface YearOverviewView {
   year: number;
@@ -13,6 +21,8 @@ export interface YearOverviewView {
   /** Empty when the administration files no VAT returns; then the page about VAT is left out. */
   vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number }[];
   periodStatus: PeriodStatus;
+  /** Only in a vof or maatschap. */
+  partnerCapital?: PartnerCapitalPrint;
 }
 
 const esc = (s: string | null | undefined) =>
@@ -32,6 +42,28 @@ function resultTable(pl: ProfitAndLoss): string {
   <tr><td>Vennootschapsbelasting</td><td class="num">${eur(pl.corporateIncomeTaxCents ?? 0)}</td></tr>
   <tr class="total"><td>Resultaat na belasting</td><td class="num">${eur(pl.resultCents)}</td></tr>
 </table>`;
+}
+
+/** A row per partner: with nine partners the columns stay readable. */
+function capitalTable(c: PartnerCapitalPrint, year: number): string {
+  const columns: [string, keyof CapitalAmounts][] = [
+    ['1 januari', 'openingCents'],
+    ['Gestort', 'depositsCents'],
+    ['Opgenomen', 'withdrawalsCents'],
+    ['Inkomsten&shy;belasting', 'incomeTaxCents'],
+    ...(c.partners.some((p) => p.otherCents !== 0) ? [['Overig', 'otherCents'] as [string, keyof CapitalAmounts]] : []),
+    ['Aandeel resultaat', 'profitShareCents'],
+    ['31 december', 'closingCents'],
+  ];
+  const row = (label: string, a: CapitalAmounts, total = false) => `<tr${total ? ' class="total"' : ''}><td>${label}</td>${columns.map(([, key]) => `<td class="num">${eur(a[key])}</td>`).join('')}</tr>`;
+  const proposal = c.partners.map((p) => `${esc(p.name)} ${eur(p.proposedShareCents ?? 0)}`).join(', ');
+  return `<h2>Kapitaal per vennoot ${year}</h2>
+<table class="capital">
+  <tr><th>Vennoot</th>${columns.map(([label]) => `<th class="num">${label}</th>`).join('')}</tr>
+  ${c.partners.map((p) => row(`${esc(p.name)} (${esc(p.profitSharePercentage)}%)`, p)).join('')}
+  ${row('Totaal', c.totals, true)}
+</table>
+${c.yearClosed ? '' : `<p class="note">Het resultaat van ${eur(c.undividedResultCents)} is nog niet verdeeld. Voorstel op percentage: ${proposal}.</p>`}`;
 }
 
 /** VAT rows of the return: [label, picker] in the order of the form. */
@@ -78,6 +110,8 @@ export function renderYearOverviewHtml(v: YearOverviewView): string {
   .muted { color: #777; }
   .cols { display: flex; gap: 8mm; }
   .cols > div { flex: 1; }
+  .capital { font-size: 8.5pt; page-break-inside: avoid; }
+  .capital th.num { white-space: normal; }
   .vat { page-break-before: always; }
   .note { margin-top: 4mm; color: #555; font-size: 8.5pt; }
 </style></head>
@@ -117,6 +151,7 @@ ${b.beforeAppropriation ? '<p>Deze balans is van voor de resultaatbestemming.</p
   </div>
 </div>
 ${b.balanced ? '' : '<p class="note">Let op: de balans is niet in evenwicht.</p>'}
+${v.partnerCapital ? capitalTable(v.partnerCapital, v.year) : ''}
 
 ${v.vatQuarters.length === 0 ? '' : `<div class="vat">
 <h2>Btw per kwartaal (exacte bedragen, op btw-datum)</h2>

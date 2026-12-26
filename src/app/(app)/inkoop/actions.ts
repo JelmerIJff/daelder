@@ -204,10 +204,10 @@ export async function retryExtraction(id: string): Promise<ActionResult> {
   return result;
 }
 
-export async function privatePayment(id: string): Promise<ActionResult> {
+export async function privatePayment(id: string, partnerId?: string): Promise<ActionResult> {
   const ctx = await requireActionCtx();
   const result = await runAction(async () => {
-    await registerPrivatePayment(ctx, { id });
+    await registerPrivatePayment(ctx, { id, ...(partnerId ? { partnerId } : {}) });
     return undefined;
   });
   if (result.ok) {

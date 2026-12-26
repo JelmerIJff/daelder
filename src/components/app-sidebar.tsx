@@ -29,7 +29,7 @@ const collapsedHidden = 'group-data-[collapsible=icon]:hidden';
 // A collapsed link shows only its icon, but keeps its name for screen readers.
 const collapsedName = 'group-data-[collapsible=icon]:sr-only';
 
-function NavLink({ item, count = 0, vatPeriod = 'quarter' }: { item: NavItem; count?: number; vatPeriod?: VatPeriod }) {
+function NavLink({ item, count = 0, vatPeriod = 'quarter', hasPartners = false }: { item: NavItem; count?: number; vatPeriod?: VatPeriod; hasPartners?: boolean }) {
   const pathname = usePathname();
   const { isMobile, setOpenMobile } = useSidebar();
   const active = isActive(item, pathname);
@@ -60,7 +60,7 @@ function NavLink({ item, count = 0, vatPeriod = 'quarter' }: { item: NavItem; co
       </SidebarMenuButton>
       {reports && (
         <ul className={collapsedHidden}>
-          {reportLinks(vatPeriod).map((r) => {
+          {reportLinks(vatPeriod, hasPartners).map((r) => {
             const here = isActive(r, pathname);
             return (
               <li key={r.href}>
@@ -118,7 +118,7 @@ function AccountMenu({ administrationName, userName, role }: { administrationNam
   );
 }
 
-export function AppSidebar({ administrationName, userName, role, counts, vatPeriod }: { administrationName: string; userName: string; role: MembershipRole; counts: MenuCounts; vatPeriod: VatPeriod }) {
+export function AppSidebar({ administrationName, userName, role, counts, vatPeriod, hasPartners }: { administrationName: string; userName: string; role: MembershipRole; counts: MenuCounts; vatPeriod: VatPeriod; hasPartners: boolean }) {
   const { isMobile, setOpenMobile } = useSidebar();
   return (
     <Sidebar collapsible="icon">
@@ -136,7 +136,7 @@ export function AppSidebar({ administrationName, userName, role, counts, vatPeri
       <SidebarContent render={<nav aria-label="Hoofdmenu" />} className="gap-3 py-2 md:px-3 group-data-[collapsible=icon]:px-2">
         {NAV_GROUPS.map((group) => (
           <SidebarMenu key={group[0]!.href} className="max-md:border-b max-md:pb-2 max-md:last:border-b-0">
-            {group.map((item) => <NavLink key={item.href} item={item} count={item.count ? counts[item.count] : 0} vatPeriod={vatPeriod} />)}
+            {group.map((item) => <NavLink key={item.href} item={item} count={item.count ? counts[item.count] : 0} vatPeriod={vatPeriod} hasPartners={hasPartners} />)}
           </SidebarMenu>
         ))}
       </SidebarContent>

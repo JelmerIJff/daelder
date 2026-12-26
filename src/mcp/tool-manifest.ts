@@ -65,6 +65,9 @@ export const TOOL_MANIFEST = {
   reverse_private_payment: { phase: 11, access: 'write' },
   // Phase 12
   list_audit_log: { phase: 12, access: 'read' },
+  // Phase 14
+  list_partners: { phase: 14, access: 'read' },
+  get_partner_capital: { phase: 14, access: 'read' },
 } as const satisfies Record<string, { phase: number; access: ToolAccess }>;
 
 export type ToolName = keyof typeof TOOL_MANIFEST;

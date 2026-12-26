@@ -99,11 +99,12 @@ export function LedgerTable({ accounts }: { accounts: LedgerAccount[] }) {
               </TableCell>
               <TableCell className="@max-2xl/main:hidden">{typeLabel(a.type)}</TableCell>
               {(canUpdate || canDelete) && <TableCell className="@max-2xl/main:w-full @max-2xl/main:px-0 @max-2xl/main:py-0">
-                <div className="flex flex-wrap items-center gap-x-4 @2xl/main:flex-nowrap @2xl/main:justify-end">
+                {/* The accounts of a partner follow the partner and stay. */}
+                {!a.partnerId && <div className="flex flex-wrap items-center gap-x-4 @2xl/main:flex-nowrap @2xl/main:justify-end">
                   {canUpdate && <Button variant="link" className="px-0" disabled={pending} onClick={() => { setEditing(a.id); setEditName(a.name); }}>Naam wijzigen</Button>}
                   {canUpdate && <Button variant="link" className="px-0" disabled={pending} onClick={() => run(() => setAccountArchived(a.id, !a.archived))}>{a.archived ? 'Herstellen' : 'Archiveren'}</Button>}
                   {canDelete && <Button variant="link" className="px-0 text-destructive" disabled={pending} onClick={() => run(() => removeAccount(a.id))}>Verwijderen</Button>}
-                </div>
+                </div>}
               </TableCell>}
             </TableRow>
           ))}

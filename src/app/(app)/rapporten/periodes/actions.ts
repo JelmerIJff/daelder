@@ -19,10 +19,11 @@ export async function closeQuarterAction(year: number, quarter: number, filedOn:
   return r;
 }
 
-export async function closeYearAction(year: number): Promise<ActionResult<void>> {
+/** `distribution`: only in a vof or maatschap, the result per partner. */
+export async function closeYearAction(year: number, distribution?: { partnerId: string; amountCents: number }[]): Promise<ActionResult<void>> {
   const ctx = await requireActionCtx();
   const r = await runAction(async () => {
-    await closeFiscalYear(ctx, { year });
+    await closeFiscalYear(ctx, { year, ...(distribution ? { distribution } : {}) });
   });
   if (r.ok) refresh();
   return r;

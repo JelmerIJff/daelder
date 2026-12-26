@@ -2,6 +2,7 @@ import { type JournalLineDraft, validateJournalLines } from './journal';
 import { DEFAULT_LEGAL_FORM, type LegalFormProfile, equityCodes, otherCodes, legalFormProfile } from './legal-form-profiles';
 import { type Cents, formatEuro } from './money';
 import { SHARED_CHART } from './ledger-chart';
+import { type PartnerRole, type PartnerTarget, describedRole, partnerRoleOfName, partnerTarget, rgsPartnerPosition } from './partners';
 import { type AccountType, type SystemRole } from './seed-data';
 import { type Rubric, type VatCodeDef, vatOnBase } from './vat';
 import { type XmlElement, XmlError, child, children, parseXml, textAt } from './xml';
@@ -140,7 +141,8 @@ export interface XafFile {
 
 // ===== Reading =====
 
-const RGS_SHAPE = /^[BW][A-Z][a-z]{2}[A-Za-z]*$/;
+/** Letters only, except for the capital of the second to the fifth partner in a vof (BEivKa2Ond). */
+const RGS_SHAPE = /^(?:[BW][A-Z][a-z]{2}[A-Za-z]*|BEivKa[2-5][A-Za-z]*)$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Far more than an administration has. Every one of them is compared with the books and shown on the screen. */
@@ -504,6 +506,8 @@ export interface ChartAccount {
   systemRole: SystemRole | null;
   /** Already the ledger account of a bank account here: not suggested for a bank account of the file (B64). */
   bankAccount?: boolean;
+  /** Set on the accounts of a partner of a vof or maatschap. */
+  partner?: { position: number; name: string; role: PartnerRole };
 }
 
 export type AccountSuggestion = { kind: 'existing'; code: string } | { kind: 'new'; code: string; name: string; type: AccountType };
@@ -569,8 +573,16 @@ function ruleFor(rules: readonly (readonly [string, string])[], rgs: string | nu
  * chart does not have the code. Null when the code means something else here, such as equity of another legal form.
  */
 function ownAccount(a: XafLedgerAccount, chart: readonly ChartAccount[], byCode: ReadonlyMap<string, ChartAccount>, balance: () => bigint): AccountSuggestion | null {
-  const here = byCode.get(a.id);
   const isResult = a.kind === 'profit_loss';
+  // The accounts of a partner go by their name: another partner can have the same position here (B143).
+  const here = byCode.get(a.id);
+  const name = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const isOwnExtra = here && !here.partner && name(here.name) === name(a.description);
+  if (!isResult && !isOwnExtra && partnerRoleOfName(a.description) && chart.some((c) => c.partner)) {
+    const same = chart.find((c) => c.partner && name(c.name) === name(a.description));
+    if (same) return { kind: 'existing', code: same.code };
+    if (a.id.startsWith('09')) return { kind: 'new', code: a.id, name: a.description.slice(0, 200), type: 'equity' };
+  }
   const sameKind = (type: AccountType) => (type === 'revenue' || type === 'expense') === isResult;
   if (!here) {
     // XAF only tells balance sheet from result. The numbering of our chart tells equity (05), revenue (8) and
@@ -587,6 +599,12 @@ function ownAccount(a: XafLedgerAccount, chart: readonly ChartAccount[], byCode:
 
 /** Accounts with a role that every legal form has: the code says enough, also after renaming. */
 const FIXED_CODES: ReadonlySet<string> = new Set(SHARED_CHART.filter((a) => a.systemRole).map((a) => a.code));
+
+/** An account without an RGS code that is equity by its description; capital only with a credit balance. */
+function describesEquity(description: string, closingCents: Cents): boolean {
+  const role = describedRole(description);
+  return role !== null && (role !== 'capital' || closingCents < 0);
+}
 
 /** The balance of an account without the year closings, which make every result account zero. */
 function balanceBeforeClosing(file: XafFile, accountId: string): bigint {
@@ -624,8 +642,12 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
     takenCodes.add(code);
     return code;
   };
+  const partnerTargets = chart.flatMap((c): PartnerTarget[] => (c.partner ? [{ code: c.code, position: c.partner.position, partnerName: c.partner.name, role: c.partner.role }] : []));
+  const numberedPartners = new Set(file.accounts.filter((a) => used.has(a.id)).map((a) => rgsPartnerPosition(a.rgsCode)).filter((n) => n !== null)).size > 1;
   let bankUsed = false;
-  for (const a of file.accounts) {
+  for (const read of file.accounts) {
+    // Without partners here the number of a partner says nothing.
+    const a = partnerTargets.length === 0 && (rgsPartnerPosition(read.rgsCode) ?? 1) > 1 ? { ...read, rgsCode: null } : read;
     const nameRules = [...inChart(profile.xafEquity.names), ...otherNames.filter(([, code]) => isResult(code) === (a.kind === 'profit_loss')), ...NAME_RULES];
     if (!used.has(a.id)) continue;
     if (isOwnFile(file)) {
@@ -649,6 +671,11 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
       out.set(a.id, { kind: 'new', code, name: a.description.slice(0, 200), type: 'asset' });
       continue;
     }
+    const ofPartner = a.kind === 'balance' ? partnerTarget(a, partnerTargets, numberedPartners) : null;
+    if (ofPartner) {
+      out.set(a.id, { kind: 'existing', code: ofPartner.code });
+      continue;
+    }
     // A specific name ("Kruisposten", "Te rubriceren ...") says more than a broad RGS group.
     const target = nameRules.find(([re, code]) => re.test(a.description) && byCode.has(code))?.[1] ?? ruleFor(rgsRules, a.rgsCode, (code) => byCode.has(code));
     if (target) {
@@ -661,7 +688,7 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
         ? a.rgsCode?.startsWith('WOmz') || a.rgsCode?.startsWith('WOvb') || /omzet|opbrengst/i.test(a.description) || (profile.xafOther.creditIsRevenue && !a.rgsCode && closing < 0)
           ? 'revenue'
           : 'expense'
-        : a.rgsCode?.startsWith('BEiv')
+        : a.rgsCode?.startsWith('BEiv') || (partnerTargets.length > 0 && !a.rgsCode && describesEquity(a.description, closing))
           ? 'equity'
           : liabilities.some((prefix) => a.rgsCode?.startsWith(prefix)) || (!a.rgsCode && closing < 0)
             ? 'liability'

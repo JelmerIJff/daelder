@@ -66,6 +66,7 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'administration.remove_logo': 'Logo verwijderd',
   'administration.invoice_numbering': 'Factuurnummering gewijzigd',
   'administration.onboard': 'Administratie ingericht',
+  'partner.update': 'Vennoten gewijzigd',
   'member.invite': 'Iemand uitgenodigd',
   'member.revoke_invitation': 'Uitnodiging ingetrokken',
   'member.change_role': 'Rol gewijzigd',

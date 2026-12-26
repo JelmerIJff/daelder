@@ -7,6 +7,7 @@ import { allLedgerAccounts, allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { listBookingRules } from '@/services/bank';
 import { getLegalFormProfile } from '@/services/legal-form';
+import { listPartners } from '@/services/partners';
 import { getVatPeriod } from '@/services/vat-period';
 import { RulesManager } from './rules-manager';
 
@@ -14,7 +15,7 @@ export const metadata: Metadata = { title: 'Boekingsregels' };
 
 export default async function RegelsPage() {
   const ctx = await requireSessionCtx();
-  const [rules, ledger, vatCodes, profile, vatPeriod] = await Promise.all([listBookingRules(ctx), allLedgerAccounts(ctx), allVatCodes(ctx), getLegalFormProfile(ctx), getVatPeriod(ctx)]);
+  const [rules, ledger, vatCodes, profile, vatPeriod, partners] = await Promise.all([listBookingRules(ctx), allLedgerAccounts(ctx), allVatCodes(ctx), getLegalFormProfile(ctx), getVatPeriod(ctx), listPartners(ctx)]);
   const canConfirm = await sessionCan('bank_transaction.confirm_proposals');
   return (
     <div className="flex max-w-5xl flex-col">
@@ -27,7 +28,8 @@ export default async function RegelsPage() {
         rules={rules.items}
         privateLabel={profile.words.private}
         withVat={vatPeriod !== 'none'}
-        canBookPrivate={ownerBooking(profile) !== null}
+        canBookPrivate={profile.hasPartners || ownerBooking(profile) !== null}
+        partners={partners.items.map((p) => ({ id: p.id, name: p.name }))}
         ledgerAccounts={ledger.filter((a) => !a.archived && !(a.systemRole && ['debtors', 'creditors', 'vat_payable', 'vat_receivable'].includes(a.systemRole))).map((a) => ({ id: a.id, code: a.code, name: a.name }))}
         vatCodes={vatCodes.filter((v) => !v.archived).map((v) => ({ id: v.id, code: v.code, name: v.name }))}
       />
