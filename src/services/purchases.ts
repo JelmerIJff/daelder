@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
+import { ownerBooking } from '@/core/legal-form-profiles';
 import { StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
 import {
   type ParsedExtraction,
@@ -909,8 +910,10 @@ export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date
   return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
     if (!d) throw notFound('Inkoopstuk');
-    const { privateBooking, words } = await loadProfile(tx, ctx.administrationId);
-    if (d.status !== 'booked') throw new ServiceError('validation', `Alleen een geboekt inkoopstuk kan ${words.privateInline} betaald zijn.`);
+    const profile = await loadProfile(tx, ctx.administrationId);
+    const { words } = profile;
+    const privateBooking = ownerBooking(profile);
+    if (d.status !== 'booked') throw new ServiceError('validation', `Alleen een geboekt inkoopstuk kan ${words.privatePaidBy} betaald zijn.`);
     const books = await loadBooks(tx, ctx.administrationId);
     const { creditors } = books.roles;
     if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');

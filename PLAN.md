@@ -36,7 +36,9 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
 - [x] Fase 10: administratie zonder btw (25-12-2026). Afwijkingen staan onder "Fase 10: administratie zonder btw" in paragraaf 9:
   zonder btw-aangifte wordt er ook niets op de btw-rekeningen geboekt (B115), concepten worden bij het wisselen omgezet (B113), en
   migratie 0016. De boekhoud-reviewer heeft geen open bevindingen.
-- [ ] Fase 11: bv en holding
+- [x] Fase 11: bv en holding (26-12-2026). Afwijkingen staan onder "Fase 11: bv en holding" in paragraaf 9: de app weigert een
+  resultaat twee keer te verdelen (B117), de grens voor excessief lenen loopt tot en met 2027 (O15), de afronding van
+  dividendbelasting is een open vraag (O22), en migratie 0017. De boekhoud-reviewer heeft geen open bevindingen.
 - [ ] Fase 12: toegang voor de boekhouder
 - [ ] Fase 13: auditfile-export
 - [ ] Fase 14: vof en maatschap
@@ -469,6 +471,34 @@ rekeningen met een systeemrol kun je hernoemen maar niet verwijderen.
 | 8100 | Omzet EU (btw verlegd) | omzet | |
 | 8900 | Overige opbrengsten | omzet | |
 
+Een bv krijgt in plaats van 0500 t/m 0530 (B116):
+
+| Code | Naam | Type | Systeemrol |
+|---|---|---|---|
+| 0300 | Deelnemingen | activa | |
+| 0310 | Verstrekte leningen | activa | |
+| 0600 | Geplaatst kapitaal | eigen vermogen | |
+| 0610 | Agioreserve | eigen vermogen | |
+| 0620 | Herwaarderingsreserve | eigen vermogen | |
+| 0630 | Wettelijke reserves | eigen vermogen | |
+| 0640 | Statutaire reserves | eigen vermogen | |
+| 0650 | Overige reserves | eigen vermogen | other_reserves |
+| 0660 | Onverdeeld resultaat | eigen vermogen | equity |
+| 0700 | Ontvangen leningen | passiva | |
+| 1200 | Rekening-courant aandeelhouder | passiva | shareholder_current_account |
+| 1210 | Rekening-courant groepsmaatschappijen | passiva | group_current_account |
+| 1700 | Vennootschapsbelasting (te betalen of te vorderen) | passiva | corporate_tax_payable |
+| 1710 | Te betalen loonheffingen | passiva | |
+| 1720 | Te betalen nettolonen | passiva | |
+| 1730 | Te betalen dividend | passiva | dividend_payable |
+| 1740 | Te betalen dividendbelasting | passiva | dividend_tax_payable |
+| 4000 | Lonen en salarissen | kosten | |
+| 4010 | Sociale lasten | kosten | |
+| 4530 | Rentelasten | kosten | |
+| 8700 | Resultaat deelnemingen | omzet | |
+| 8800 | Rentebaten | omzet | |
+| 9000 | Vennootschapsbelasting | kosten | corporate_income_tax |
+
 Het resultaat van een niet afgesloten jaar staat niet op een rekening; de balans
 berekent het als "Resultaat lopend boekjaar".
 
@@ -555,6 +585,7 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 5 | `list_bank_accounts`, `list_bank_transactions`, `get_bank_transaction` (met match-suggesties), `list_booking_rules` | `import_bank_file`, `book_bank_transaction`, `reverse_bank_booking`, `create_booking_rule`, `update_booking_rule`, `confirm_booking_proposals` |
 | 6 | `get_vat_report`, `get_profit_and_loss`, `get_balance_sheet`, `list_open_items`, `get_ledger_account_statement`, `list_journal_entries`, `get_dashboard`, `get_period_status`, `get_trial_balance`, `list_manual_entries`, `get_manual_entry`, `get_vat_quarter` | `create_manual_entry_draft`, `update_manual_entry_draft`, `request_export` |
 | 7 | | |
+| 11 | | `create_result_appropriation_draft` |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, alles wat verwijdert, instellingen, grootboekschema en
@@ -1372,6 +1403,24 @@ paragraaf 8 als een cijfer; vanaf fase 10 moet dat `\d+` worden, verder niets.
 
 Tests: twee vaste testadministraties, een werkmaatschappij en een holding zonder btw, over twee boekjaren, met winst, verlies,
 dividend met en zonder inhouding, en een rekening-courant die van schuld naar vordering gaat.
+
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B116-B120, migratie 0017):
+- **Schema** (paragraaf 6): eigen codes naast die van de eenmanszaak (B116). Rekening-courant aandeelhouder, rekening-courant
+  groepsmaatschappijen en vennootschapsbelasting staan op de balans aan de kant van hun saldo (B118).
+- **Resultaatbestemming** (B117): verdeelt wat op Onverdeeld resultaat staat; de rest gaat naar Overige reserves. De app weigert als
+  hetzelfde resultaat daardoor twee keer verdeeld zou worden, en waarschuwt als een memoriaalconcept niet meer klopt met de rekening
+  of als het jaar is heropend. Dividend boven de reserves geeft een waarschuwing, geen weigering.
+- **Signalen** (B119, B120): de termijnen staan bij Periodes en op het dashboard, tot het resultaat is bestemd. De grens voor
+  excessief lenen staat in een tabel tot en met 2027; voor latere jaren zwijgt de app tot de wettekst is bevestigd (O15).
+- **Afronding van dividendbelasting** is nergens gevonden: open vraag O22. De app rondt af op de dichtstbijzijnde cent.
+- **Import:** de RGS-codes zijn vergeleken met RGS 3.9. Vermogen zonder herkende code of naam wordt een eigen rekening.
+- **MCP:** `create_result_appropriation_draft` staat ook bij een eenmanszaak in de lijst en geeft daar een melding, omdat de
+  bestaande catalogustest de lijst exact met het manifest vergelijkt. Nieuwe uitvoervelden zijn optioneel en ontbreken bij een
+  eenmanszaak.
+- **Bestaande tests:** naast de genoemde regels is in `tests/mcp/legal-form.test.ts` een regel aangepast (de geweigerde rechtsvorm is
+  nu `partnership`), met akkoord vooraf, en is 0.3.0 toegevoegd aan `tests/docker/update.spec.ts`, zoals in de opdracht stond.
+- **Voor fase 14 en 15:** `planEquityAccounts` archiveert bij een andere keuze alleen vermogensrekeningen, niet de andere
+  rekeningen van een bv. Dat kan nu niet voorkomen, want een schema wordt alleen voor een eenmanszaak vooraf geladen.
 
 ```text
 /goal Fase 11 uit PLAN.md is af: een bv en een holding werken van onboarding tot en met jaarafsluiting en resultaatbestemming in de UI en via de MCP-tools uit het plan, aandelenkapitaal en reserves blijven na de jaarafsluiting staan, het resultaat na belasting staat op onverdeeld resultaat, privé boekt op rekening-courant aandeelhouder, en balans en winst-en-verliesrekening van twee met de hand uitgerekende testadministraties (werkmaatschappij en holding, elk twee boekjaren) kloppen exact met tests/fixtures/verwacht. De eenmanszaak geeft dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 11 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 11 noemt. Bij een fiscale regel zonder bron: niet gokken, vastleggen als open vraag. Of stop na 60 beurten en vat samen wat nog open staat.

@@ -145,7 +145,7 @@ async function isCovered(tx: Tx, ctx: Ctx, from: string, to: string, start: stri
  * moves the setting past the imported year, but that year is still part of the books). Null: nothing
  * booked and no setting.
  */
-async function bookkeepingStart(tx: Tx, ctx: Ctx): Promise<string | null> {
+export async function bookkeepingStart(tx: Tx, ctx: Ctx): Promise<string | null> {
   const r = await tx.execute<{ d: string | null }>(sql`
     select least((select bookkeeping_start_date from administrations where id = ${ctx.administrationId}),
                  (select least(min(date), min(vat_date)) from journal_entries where administration_id = ${ctx.administrationId}))::text as d`);

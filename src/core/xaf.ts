@@ -1,5 +1,5 @@
 import { type JournalLineDraft, validateJournalLines } from './journal';
-import { DEFAULT_LEGAL_FORM, type LegalFormProfile, equityCodes, legalFormProfile } from './legal-form-profiles';
+import { DEFAULT_LEGAL_FORM, type LegalFormProfile, equityCodes, otherCodes, legalFormProfile } from './legal-form-profiles';
 import { type Cents, formatEuro } from './money';
 import { type AccountType, type SystemRole } from './seed-data';
 import { type Rubric, type VatCodeDef, vatOnBase } from './vat';
@@ -561,10 +561,14 @@ function ruleFor(rules: readonly (readonly [string, string])[], rgs: string | nu
  */
 export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccount[], profile: LegalFormProfile = legalFormProfile(DEFAULT_LEGAL_FORM)): Map<string, AccountSuggestion> {
   const equity = equityCodes(profile, chart);
+  const others = otherCodes(profile, chart);
   // An equity account that is not in the chart gives no rule; a wider one may still fit.
   const inChart = <T>(rules: readonly (readonly [T, string])[]) => rules.flatMap(([key, code]): [T, string][] => (equity.has(code) ? [[key, equity.get(code)!]] : []));
-  const rgsRules = [...inChart(profile.xafEquity.rgs), ...RGS_RULES];
-  const nameRules = [...inChart(profile.xafEquity.names), ...NAME_RULES];
+  const otherInChart = <T>(rules: readonly (readonly [T, string])[]) => rules.flatMap(([key, code]): [T, string][] => (others.has(code) ? [[key, others.get(code)!]] : []));
+  const rgsRules = [...inChart(profile.xafEquity.rgs), ...otherInChart(profile.xafOther.rgs), ...RGS_RULES];
+  const isResult = (code: string) => ['revenue', 'expense'].includes(byCode.get(code)!.type);
+  const otherNames = otherInChart(profile.xafOther.names);
+  const liabilities = ['BSch', ...profile.xafOther.liabilities];
   const used = usedAccountIds(file);
   const balances = accountBalances(file);
   const byCode = new Map(chart.map((a) => [a.code, a]));
@@ -580,6 +584,7 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
   };
   let bankUsed = false;
   for (const a of file.accounts) {
+    const nameRules = [...inChart(profile.xafEquity.names), ...otherNames.filter(([, code]) => isResult(code) === (a.kind === 'profit_loss')), ...NAME_RULES];
     if (!used.has(a.id)) continue;
     if (a.rgsCode?.startsWith('BLimBan')) {
       const bank = byCode.get('1000');
@@ -604,12 +609,12 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
     const closing = balances.get(a.id)!.closingCents;
     const type: AccountType =
       a.kind === 'profit_loss'
-        ? a.rgsCode?.startsWith('WOmz') || a.rgsCode?.startsWith('WOvb') || /omzet|opbrengst/i.test(a.description)
+        ? a.rgsCode?.startsWith('WOmz') || a.rgsCode?.startsWith('WOvb') || /omzet|opbrengst/i.test(a.description) || (profile.xafOther.creditIsRevenue && !a.rgsCode && closing < 0)
           ? 'revenue'
           : 'expense'
         : a.rgsCode?.startsWith('BEiv')
           ? 'equity'
-          : a.rgsCode?.startsWith('BSch') || (!a.rgsCode && closing < 0)
+          : liabilities.some((prefix) => a.rgsCode?.startsWith(prefix)) || (!a.rgsCode && closing < 0)
             ? 'liability'
             : 'asset';
     out.set(a.id, { kind: 'new', code: newCode(a.id), name: a.description.slice(0, 200), type });

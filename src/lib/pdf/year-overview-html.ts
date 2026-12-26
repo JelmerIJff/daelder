@@ -24,6 +24,16 @@ function accountRows(rows: readonly AccountAmount[]): string {
   return rows.map((r) => `<tr><td>${esc(r.code)} ${esc(r.name)}</td><td class="num">${eur(r.amountCents)}</td></tr>`).join('');
 }
 
+/** One result line; for a bv the result before tax, the corporate income tax and the result after it. */
+function resultTable(pl: ProfitAndLoss): string {
+  if (pl.resultBeforeTaxCents === undefined) return `<table><tr class="total"><td>Resultaat</td><td class="num">${eur(pl.resultCents)}</td></tr></table>`;
+  return `<table>
+  <tr class="total"><td>Resultaat voor belasting</td><td class="num">${eur(pl.resultBeforeTaxCents)}</td></tr>
+  <tr><td>Vennootschapsbelasting</td><td class="num">${eur(pl.corporateIncomeTaxCents ?? 0)}</td></tr>
+  <tr class="total"><td>Resultaat na belasting</td><td class="num">${eur(pl.resultCents)}</td></tr>
+</table>`;
+}
+
 /** VAT rows of the return: [label, picker] in the order of the form. */
 const VAT_ROWS: [string, (q: YearOverviewView['vatQuarters'][number]) => number][] = [
   ...(['1a', '1b', '1e', '2a', '3b', '4a', '4b'] as const).flatMap((r): [string, (q: YearOverviewView['vatQuarters'][number]) => number][] => {
@@ -86,9 +96,10 @@ export function renderYearOverviewHtml(v: YearOverviewView): string {
   ${accountRows(pl.expenses)}
   <tr class="total"><td>Totaal kosten</td><td class="num">${eur(pl.expenseTotalCents)}</td></tr>
 </table>
-<table><tr class="total"><td>Resultaat</td><td class="num">${eur(pl.resultCents)}</td></tr></table>
+${resultTable(pl)}
 
 <h2>Balans per ${esc(formatDateNl(b.date))}</h2>
+${b.beforeAppropriation ? '<p>Deze balans is van voor de resultaatbestemming.</p>' : ''}
 <div class="cols">
   <div>
     <h3>Activa</h3>

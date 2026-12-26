@@ -8,6 +8,7 @@ import { listVatCodes, vatCodeSchema } from '@/services/vat-codes';
 import { registerBankTools } from './bank-tools';
 import { registerPurchaseTools } from './purchase-tools';
 import { registerManualEntryTools } from './manual-entry-tools';
+import { registerResultAppropriationTools } from './result-appropriation-tools';
 import { registerReportTools } from './report-tools';
 import { registerSalesTools } from './sales-tools';
 
@@ -85,6 +86,7 @@ export function createMcpServer(ctx: Ctx, words: LegalFormWords): McpServer {
   registerBankTools(server, ctx, words);
   registerReportTools(server, ctx, words);
   registerManualEntryTools(server, ctx);
+  registerResultAppropriationTools(server, ctx);
 
   return server;
 }

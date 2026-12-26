@@ -13,7 +13,21 @@ export type SystemRole =
   | 'suspense'
   | 'payment_differences'
   | 'fx_differences'
-  | 'vat_rounding';
+  | 'vat_rounding'
+  // Only for a bv (legal-form-profiles.ts).
+  | 'other_reserves'
+  | 'shareholder_current_account'
+  | 'group_current_account'
+  | 'corporate_tax_payable'
+  | 'dividend_payable'
+  | 'dividend_tax_payable'
+  | 'corporate_income_tax';
+
+/**
+ * Accounts that are a debt or a claim depending on their balance, like a current account. The balance sheet
+ * shows them on the side of their balance (B118).
+ */
+export const EITHER_SIDE_ROLES: ReadonlySet<string> = new Set<SystemRole>(['shareholder_current_account', 'group_current_account', 'corporate_tax_payable']);
 
 export interface LedgerAccountDef {
   code: string;

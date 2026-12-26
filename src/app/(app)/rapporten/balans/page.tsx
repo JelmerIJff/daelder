@@ -97,6 +97,11 @@ export default async function BalansPage({ searchParams }: { searchParams: Promi
           </AlertDescription>
         </Alert>
       )}
+      {b.beforeAppropriation && (
+        <p className="mb-4 text-sm" data-testid="balance-before-appropriation">
+          Deze balans is van voor de resultaatbestemming.
+        </p>
+      )}
       <div className="grid items-start gap-x-10 gap-y-8 @2xl/main:grid-cols-2">
         <Side title="Activa" rows={b.assets} total={b.assetsCents} testId="balance-assets" closes />
         <div className="flex flex-col gap-6">

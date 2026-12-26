@@ -9,6 +9,7 @@ import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { bookReversal } from './journal';
 import { mutate, parseInput, read } from './run';
+import { appropriationWarning } from './unappropriated-result';
 import { checkAccountFits, checkCodeIdsFit, loadVatPeriod } from './vat-period';
 
 /**
@@ -107,7 +108,7 @@ function normalizeLines(input: readonly z.output<typeof manualEntryLineInput>[])
   }));
 }
 
-async function view(tx: Tx, ctx: Ctx, row: Row, warnings: { code: string; message: string }[] = []): Promise<ManualEntry> {
+export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { code: string; message: string }[] = []): Promise<ManualEntry> {
   const ls = z.array(manualEntryLineSchema).parse(row.lines);
   const [entry] = await tx
     .select({ id: journalEntries.id, entryNo: journalEntries.entryNo })
@@ -217,8 +218,16 @@ export async function getManualEntry(ctx: Ctx, id: string): Promise<ManualEntry>
   const mid = parseInput(uuid, id);
   return read(ctx, async (tx) => {
     const row = await load(tx, ctx, mid);
-    return view(tx, ctx, row, await suppletionWarnings(tx, ctx, row));
+    const warnings = await suppletionWarnings(tx, ctx, row);
+    if (row.status === 'draft') warnings.push(...(await resultWarnings(tx, ctx, row)));
+    return manualEntryView(tx, ctx, row, warnings);
   });
+}
+
+/** For a bv: whether the entry takes from Onverdeeld resultaat what is there (B117). */
+async function resultWarnings(tx: Tx, ctx: Ctx, row: Row): Promise<{ code: string; message: string }[]> {
+  const w = await appropriationWarning(tx, ctx, row.date, z.array(manualEntryLineSchema).parse(row.lines));
+  return w ? [w] : [];
 }
 
 export const listManualEntriesInput = z
@@ -242,7 +251,7 @@ export async function listManualEntries(ctx: Ctx, input: z.input<typeof listManu
       .limit(q.limit + 1);
     const page = rows.slice(0, q.limit);
     const items: ManualEntry[] = [];
-    for (const r of page) items.push(await view(tx, ctx, r));
+    for (const r of page) items.push(await manualEntryView(tx, ctx, r));
     return { items, nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null };
   });
 }
@@ -259,7 +268,7 @@ export async function createManualEntryDraft(ctx: Ctx, input: z.input<typeof cre
       .values({ administrationId: ctx.administrationId, date: data.date, description: data.description, lines: ls, createdByUserId: ctx.userId, createdVia: ctx.source })
       .returning();
     if (!row) throw new Error('manual entry insert returned nothing');
-    return { result: await view(tx, ctx, row), entityId: row.id, summary: { lines: ls.length } };
+    return { result: await manualEntryView(tx, ctx, row), entityId: row.id, summary: { lines: ls.length } };
   });
 }
 
@@ -275,7 +284,7 @@ export async function updateManualEntryDraft(ctx: Ctx, input: z.input<typeof upd
       .where(and(eq(manualEntries.administrationId, ctx.administrationId), eq(manualEntries.id, id)))
       .returning();
     if (!row) throw notFound('Memoriaalboeking');
-    return { result: await view(tx, ctx, row), entityId: id, summary: { lines: ls?.length ?? null } };
+    return { result: await manualEntryView(tx, ctx, row), entityId: id, summary: { lines: ls?.length ?? null } };
   });
 }
 
@@ -330,6 +339,8 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
       }
       throw e;
     }
+    // Before the booking: what is on the account now, against what this takes from it.
+    const resultWarning = await resultWarnings(tx, ctx, row);
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
       date: row.date,
       vatDate: row.date,
@@ -356,8 +367,8 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
       .where(and(eq(manualEntries.administrationId, ctx.administrationId), eq(manualEntries.id, row.id)))
       .returning();
     const warnings = await overpaidWarnings(tx, ctx, refs);
-    warnings.push(...(await suppletionWarnings(tx, ctx, posted!)));
-    return { result: await view(tx, ctx, posted!, warnings), entityId: row.id, summary: { entryNo: entry.entryNo, lines: built.length } };
+    warnings.push(...(await suppletionWarnings(tx, ctx, posted!)), ...resultWarning);
+    return { result: await manualEntryView(tx, ctx, posted!, warnings), entityId: row.id, summary: { entryNo: entry.entryNo, lines: built.length } };
   });
 }
 
@@ -428,7 +439,7 @@ export async function reverseManualEntry(ctx: Ctx, input: z.input<typeof reverse
       .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.manualEntryId, row.id), sql`${journalEntries.reversesEntryId} is null`));
     if (!original) throw new Error(`posted manual entry ${row.id} has no journal entry`);
     const entry = await bookReversal(tx, ctx, original, data.date, `Tegenboeking memoriaal: ${row.description}`.slice(0, 500));
-    return { result: await view(tx, ctx, row, await suppletionWarnings(tx, ctx, row)), entityId: row.id, summary: { reverses: original.entryNo, entryNo: entry.entryNo } };
+    return { result: await manualEntryView(tx, ctx, row, await suppletionWarnings(tx, ctx, row)), entityId: row.id, summary: { reverses: original.entryNo, entryNo: entry.entryNo } };
   });
 }
 

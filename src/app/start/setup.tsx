@@ -171,8 +171,22 @@ export function Setup({ initial }: { initial: SetupValues }) {
                 Btw op je inkopen hoort dan bij de kosten en je facturen hebben geen btw. Deze keuze ligt vast na de eerste boeking. Daelder beoordeelt niet of je btw-plichtig bent.
               </p>
             )}
+            {v.legalForm === 'private_limited' && (
+              <div className="flex flex-col gap-2 text-sm" data-testid="private-limited-limits">
+                <p className="font-semibold">Dit kan niet met een bv in Daelder:</p>
+                <ul className="list-disc pl-5">
+                  <li>een fiscale eenheid voor de btw</li>
+                  <li>een gebroken of verlengd boekjaar; het boekjaar is het kalenderjaar</li>
+                  <li>btw-aangifte per maand</li>
+                </ul>
+                <p>
+                  Buiten Daelder doe je de salarisadministratie, de aangiften vennootschapsbelasting, dividendbelasting en loonheffingen, en het opstellen en deponeren van de jaarrekening.
+                </p>
+                <p>Elke bv is een eigen administratie. Een holding en een werkmaatschappij zijn er dus twee.</p>
+              </div>
+            )}
             <p className="text-sm">
-              Daelder werkt nu voor de eenmanszaak. De kleineondernemersregeling (KOR) wordt niet ondersteund; gebruik je die, dan is &quot;Nee&quot; daarvoor geen oplossing.
+              Daelder werkt voor de eenmanszaak en de bv. De kleineondernemersregeling (KOR) wordt niet ondersteund; gebruik je die, dan is &quot;Nee&quot; daarvoor geen oplossing.
             </p>
           </>
         )}

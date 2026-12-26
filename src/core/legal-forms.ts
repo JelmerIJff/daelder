@@ -3,7 +3,7 @@
  * and everything of its phase works. The others are listed so that people know before they start; the
  * database refuses them too (administrations_legal_form_check).
  */
-export const SUPPORTED_LEGAL_FORMS = ['sole_proprietorship'] as const;
+export const SUPPORTED_LEGAL_FORMS = ['sole_proprietorship', 'private_limited'] as const;
 export type LegalForm = (typeof SUPPORTED_LEGAL_FORMS)[number];
 
 export const LEGAL_FORMS: { id: string; name: string; description: string }[] = [

@@ -14,6 +14,7 @@ import {
   ReportError,
   UNSUPPORTED_RUBRICS,
   balanceSheet,
+  hasUnappropriatedResult,
   daysOverdue,
   drillDown,
   icpList,
@@ -28,6 +29,9 @@ import {
   vatReturnDueDate,
   yearPeriod,
 } from '@/core/reports';
+import { type AnnualAccountsDates, annualAccountsDates, excessiveLoan } from '@/core/company-notices';
+import { appropriatesResult } from '@/core/legal-form-profiles';
+import { formatEuro } from '@/core/money';
 import { type AccountType } from '@/core/seed-data';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
 import {
@@ -47,6 +51,7 @@ import {
 } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
+import { loadProfile } from './legal-form';
 import { parseInput, read } from './run';
 import { getVatPeriod, loadVatPeriod, requireVatReturns } from './vat-period';
 
@@ -178,7 +183,9 @@ export const profitAndLossSchema = z.object({
   expenses: z.array(accountAmountSchema).describe('Kosten per rekening, positief.'),
   revenueTotalCents: z.number().int(),
   expenseTotalCents: z.number().int(),
-  resultCents: z.number().int().describe('Omzet min kosten; positief is winst.'),
+  resultCents: z.number().int().describe('Omzet min kosten (bij een bv na vennootschapsbelasting); positief is winst.'),
+  resultBeforeTaxCents: z.number().int().optional().describe('Alleen bij een bv: resultaat voor belasting.'),
+  corporateIncomeTaxCents: z.number().int().optional().describe('Alleen bij een bv: vennootschapsbelasting, zoals zelf geboekt; negatief is een bate. Zit niet in expenses.'),
 });
 
 /** Winst-en-verliesrekening over a period, by entry date (the year-end closing entry left out). */
@@ -209,6 +216,7 @@ export const balanceSheetSchema = z.object({
   priorYearsResultCents: z.number().int().describe('Resultaat van eerdere jaren die nog niet zijn afgesloten.'),
   liabilitiesAndEquityCents: z.number().int(),
   balanced: z.boolean(),
+  beforeAppropriation: z.boolean().optional().describe('Alleen bij een bv: of deze balans van voor de resultaatbestemming is. Dan staat er nog resultaat van een afgelopen boekjaar op.'),
 });
 
 /** Balans per date (inclusive), with "Resultaat lopend boekjaar" computed from revenue and expenses not yet closed. */
@@ -802,6 +810,16 @@ export const periodStatusSchema = z.object({
       }),
     )
     .describe('Eerdere afsluitingen van dit jaar die zijn heropend, oudste eerst. Ze blijven zichtbaar nadat de periode opnieuw is afgesloten.'),
+  annualAccounts: z
+    .object({
+      prepareBy: z.string().describe('Jaarrekening opmaken, zonder uitstel.'),
+      adoptBy: z.string().describe('Vaststellen door de aandeelhouders, zonder uitstel.'),
+      fileBy: z.string().describe('Deponeren bij KVK bij vaststelling op de laatste dag: acht dagen na de vaststelling.'),
+      fileByAllDirectors: z.string().describe('Uiterlijk deponeren als alle aandeelhouders ook bestuurder zijn, met het langste uitstel.'),
+      latestFileBy: z.string().describe('Uiterlijk deponeren, met het langste uitstel.'),
+    })
+    .optional()
+    .describe('Alleen bij een bv: de wettelijke termijnen voor de jaarrekening van dit boekjaar. De statuten kunnen anders bepalen.'),
 });
 
 export interface Reopening {
@@ -815,6 +833,7 @@ export interface Reopening {
 
 export interface PeriodStatusView extends PeriodStatus {
   reopenings: Reopening[];
+  annualAccounts?: AnnualAccountsDates;
 }
 
 /** Closings of the year that were reopened (reopen.ts), oldest first. */
@@ -861,7 +880,8 @@ async function loadPeriodStatus(tx: Tx, ctx: Ctx, year: number): Promise<PeriodS
     closings.map((c) => ({ year: c.year, closedAt: c.closedAt.toISOString() })),
   );
   const withoutQuarters = (await loadVatPeriod(tx, ctx.administrationId)) === 'none';
-  return { ...status, ...(withoutQuarters ? { quarters: [] } : {}), reopenings: await loadReopenings(tx, ctx, year) };
+  const annualAccounts = appropriatesResult(await loadProfile(tx, ctx.administrationId)) ? { annualAccounts: annualAccountsDates(year) } : {};
+  return { ...status, ...(withoutQuarters ? { quarters: [] } : {}), reopenings: await loadReopenings(tx, ctx, year), ...annualAccounts };
 }
 
 /** Per quarter of a year: VAT lock, full lock and the VAT return; and whether the year is closed. */
@@ -909,6 +929,7 @@ export type Dashboard = z.infer<typeof dashboardSchema>;
 export const dashboardViewSchema = dashboardSchema.extend({
   vat: quarterVatSchema.nullable().describe('Btw van dit kwartaal (exact, op btw-datum); null in een administratie zonder btw-aangifte.'),
   previousQuarterVat: quarterVatSchema.nullable().describe('Btw van het vorige kwartaal, met of het al is afgesloten; null in een administratie zonder btw-aangifte.'),
+  notices: z.array(z.object({ code: z.string(), message: z.string() })).optional().describe('Alleen bij een bv: signalen over de jaarrekening en de schuld van de aandeelhouder. Geen advies.'),
 });
 export type DashboardView = z.infer<typeof dashboardViewSchema>;
 
@@ -974,7 +995,39 @@ export async function getDashboard(ctx: Ctx, input: z.input<typeof dashboardInpu
 /** getDashboard without the VAT part for an administration without VAT returns. */
 export async function getDashboardView(ctx: Ctx, input: z.input<typeof dashboardInput> = {}): Promise<DashboardView> {
   const dashboard = await getDashboard(ctx, input);
-  return (await getVatPeriod(ctx)) === 'none' ? { ...dashboard, vat: null, previousQuarterVat: null } : dashboard;
+  const notices = await getCompanyNotices(ctx, dashboard.date);
+  return { ...dashboard, ...((await getVatPeriod(ctx)) === 'none' ? { vat: null, previousQuarterVat: null } : {}), ...(notices ? { notices } : {}) };
+}
+
+const longDate = (iso: string) => new Intl.DateTimeFormat('nl-NL', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${iso}T00:00:00Z`));
+
+/** Signals for a bv, no advice (B87, B119, B120); null for a legal form that has none. */
+async function getCompanyNotices(ctx: Ctx, date: string): Promise<{ code: string; message: string }[] | null> {
+  return read(ctx, async (tx) => {
+    if (!appropriatesResult(await loadProfile(tx, ctx.administrationId))) return null;
+    const books = await loadBooks(tx, ctx.administrationId);
+    const lines = await loadLines(tx, ctx.administrationId, { dateTo: date });
+    const sheet = balanceSheet(books.accounts, lines, date);
+    const notices: { code: string; message: string }[] = [];
+    const year = Number(date.slice(0, 4)) - 1;
+    // The appropriation stands for the adoption: after it, only filing is left (B119).
+    if (hasUnappropriatedResult(books.accounts, lines, date)) {
+      const d = annualAccountsDates(year);
+      notices.push({
+        code: 'annual_accounts',
+        message: `Het resultaat van ${year} is nog niet bestemd. Zonder uitstel moet de jaarrekening uiterlijk ${longDate(d.adoptBy)} zijn vastgesteld en binnen acht dagen daarna zijn gedeponeerd bij KVK. Zijn alle aandeelhouders ook bestuurder, dan is deponeren met uitstel uiterlijk ${longDate(d.fileByAllDirectors)}; in andere gevallen uiterlijk ${longDate(d.latestFileBy)}. Je statuten kunnen anders bepalen.`,
+      });
+    }
+    const current = books.accounts.find((a) => a.systemRole === 'shareholder_current_account');
+    const loan = current ? excessiveLoan(date, sheet.balances[current.code] ?? 0) : null;
+    if (loan) {
+      notices.push({
+        code: 'excessive_loan',
+        message: `De aandeelhouder is de bv ${formatEuro(loan.debtCents)} schuldig. ${loan.above ? 'Dat is boven' : 'Dat komt in de buurt van'} de grens voor excessief lenen op 31 december ${loan.year}: ${formatEuro(loan.limitCents)}. Schulden van een partner en andere leningen van de eigen bv tellen ook mee; een eigenwoningschuld meestal niet. Overleg met je boekhouder.`,
+      });
+    }
+    return notices;
+  });
 }
 
 // ===== Year overview (for the PDF) =====
