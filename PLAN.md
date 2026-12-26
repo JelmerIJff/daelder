@@ -595,6 +595,7 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 7 | | |
 | 11 | | `create_result_appropriation_draft`, `reverse_private_payment` |
 | 12 | `list_audit_log` | |
+| 14 | `list_partners`, `get_partner_capital` | |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, alles wat verwijdert, instellingen, grootboekschema en

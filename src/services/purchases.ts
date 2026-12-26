@@ -3,7 +3,6 @@ import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
-import { ownerBooking } from '@/core/legal-form-profiles';
 import { StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
 import {
   type ParsedExtraction,
@@ -31,6 +30,7 @@ import { signUploadUrl } from '@/lib/upload-url';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
+import { ownerAccounts } from './partners';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
@@ -937,28 +937,25 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
   });
 }
 
-/** A booked document paid with private money: D Creditors; C Private deposits, for what is still open. */
-export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date?: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
-  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date().optional(), idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+/** A booked document paid with private money: D Creditors; C Private deposits (of the partner, in a vof or maatschap), for what is still open. */
+export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date?: string; partnerId?: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date().optional(), partnerId: z.uuid().optional(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date, partnerId: data.partnerId }, idempotencyKey: data.idempotencyKey }, async (tx) => {
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
     if (!d) throw notFound('Inkoopstuk');
-    const profile = await loadProfile(tx, ctx.administrationId);
-    const { words } = profile;
-    const privateBooking = ownerBooking(profile);
+    const { words } = await loadProfile(tx, ctx.administrationId);
     if (d.status !== 'booked') throw new ServiceError('validation', `Alleen een geboekt inkoopstuk kan ${words.privatePaidBy} betaald zijn.`);
     const books = await loadBooks(tx, ctx.administrationId);
     const { creditors } = books.roles;
-    if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');
-    const privateDeposits = books.accountRows.find((a) => a.systemRole === privateBooking.deposits)?.id;
-    if (!creditors || !privateDeposits) throw missingAccount(`Crediteuren of die voor ${words.privateInline}`, books.accountRows.some((a) => a.systemRole === 'equity'));
+    if (!creditors) throw missingAccount('Crediteuren', books.accountRows.some((a) => a.systemRole === 'equity'));
+    const { deposits: privateDeposits, partner } = await ownerAccounts(tx, ctx, data.partnerId);
     const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
     if (open <= 0) throw new ServiceError('validation', 'Er staat niets meer open op dit inkoopstuk.');
     const date = data.date ?? d.invoiceDate!;
     const lines = buildPrivatePaymentEntry({ amountCents: open, accounts: { creditors, privateDeposits } });
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
       date,
-      description: `${words.privatePaid}: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
+      description: `${words.privatePaid}${partner ? ` door ${partner.name}` : ''}: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
       sourceType: 'private_payment',
       purchaseDocumentId: d.id,
       createdByUserId: ctx.userId,
@@ -970,7 +967,7 @@ export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date
         purchaseDocumentId: l.accountId === creditors ? d.id : null,
       })),
     });
-    return { result: await loadView(tx, ctx, d.id), entityId: d.id, summary: { amountCents: open, entryNo: entry.entryNo } };
+    return { result: await loadView(tx, ctx, d.id), entityId: d.id, summary: { amountCents: open, entryNo: entry.entryNo, ...(partner ? { partnerId: partner.id } : {}) } };
   });
 }
 

@@ -2,6 +2,7 @@ import { type JournalLineDraft, validateJournalLines } from './journal';
 import { DEFAULT_LEGAL_FORM, type LegalFormProfile, equityCodes, otherCodes, legalFormProfile } from './legal-form-profiles';
 import { type Cents, formatEuro } from './money';
 import { SHARED_CHART } from './ledger-chart';
+import { type PartnerRole, type PartnerTarget, partnerRoleOfName, partnerTarget, rgsPartnerPosition } from './partners';
 import { type AccountType, type SystemRole } from './seed-data';
 import { type Rubric, type VatCodeDef, vatOnBase } from './vat';
 import { type XmlElement, XmlError, child, children, parseXml, textAt } from './xml';
@@ -504,6 +505,8 @@ export interface ChartAccount {
   systemRole: SystemRole | null;
   /** Already the ledger account of a bank account here: not suggested for a bank account of the file (B64). */
   bankAccount?: boolean;
+  /** Set on the accounts of a partner of a vof or maatschap. */
+  partner?: { position: number; name: string; role: PartnerRole };
 }
 
 export type AccountSuggestion = { kind: 'existing'; code: string } | { kind: 'new'; code: string; name: string; type: AccountType };
@@ -569,8 +572,14 @@ function ruleFor(rules: readonly (readonly [string, string])[], rgs: string | nu
  * chart does not have the code. Null when the code means something else here, such as equity of another legal form.
  */
 function ownAccount(a: XafLedgerAccount, chart: readonly ChartAccount[], byCode: ReadonlyMap<string, ChartAccount>, balance: () => bigint): AccountSuggestion | null {
-  const here = byCode.get(a.id);
   const isResult = a.kind === 'profit_loss';
+  // The accounts of a partner go by their name: another partner can have the same position here (B143).
+  if (!isResult && partnerRoleOfName(a.description) && a.id.startsWith('09')) {
+    const name = (s: string) => s.replace(/\s+/g, ' ').trim();
+    const same = chart.find((c) => c.partner && name(c.name) === name(a.description));
+    return same ? { kind: 'existing', code: same.code } : { kind: 'new', code: a.id, name: a.description.slice(0, 200), type: 'equity' };
+  }
+  const here = byCode.get(a.id);
   const sameKind = (type: AccountType) => (type === 'revenue' || type === 'expense') === isResult;
   if (!here) {
     // XAF only tells balance sheet from result. The numbering of our chart tells equity (05), revenue (8) and
@@ -624,6 +633,8 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
     takenCodes.add(code);
     return code;
   };
+  const partnerTargets = chart.flatMap((c): PartnerTarget[] => (c.partner ? [{ code: c.code, position: c.partner.position, partnerName: c.partner.name, role: c.partner.role }] : []));
+  const numberedPartners = new Set(file.accounts.filter((a) => used.has(a.id)).map((a) => rgsPartnerPosition(a.rgsCode)).filter((n) => n !== null)).size > 1;
   let bankUsed = false;
   for (const a of file.accounts) {
     const nameRules = [...inChart(profile.xafEquity.names), ...otherNames.filter(([, code]) => isResult(code) === (a.kind === 'profit_loss')), ...NAME_RULES];
@@ -647,6 +658,11 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
       const code = n < 1090 ? String(n) : newCode(a.id);
       takenCodes.add(code);
       out.set(a.id, { kind: 'new', code, name: a.description.slice(0, 200), type: 'asset' });
+      continue;
+    }
+    const ofPartner = a.kind === 'balance' ? partnerTarget(a, partnerTargets, numberedPartners) : null;
+    if (ofPartner) {
+      out.set(a.id, { kind: 'existing', code: ofPartner.code });
       continue;
     }
     // A specific name ("Kruisposten", "Te rubriceren ...") says more than a broad RGS group.

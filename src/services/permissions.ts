@@ -76,6 +76,8 @@ export const PERMISSIONS = {
   'administration.remove_logo': 'owner',
   'administration.invoice_numbering': 'owner',
   'administration.onboard': 'owner',
+  // The partners of a vof or maatschap and their percentages; dividing a result is part of fiscal_year.close
+  'partner.update': 'owner',
   // Who has access
   'member.invite': 'owner',
   'member.revoke_invitation': 'owner',

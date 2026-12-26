@@ -36,6 +36,7 @@ import { getStorage } from '@/lib/storage';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { loadProfile } from './legal-form';
+import { loadPartners } from './partners';
 import { todayInNetherlands } from './reports';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { loadVatPeriod, noVatCode } from './vat-period';
@@ -349,7 +350,12 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const books = await loadBooks(tx, ctx.administrationId);
   const activeAccounts = books.accounts.filter((a) => !a.archivedAt);
   const bankLedgers = new Set((await tx.select({ id: bankAccounts.ledgerAccountId }).from(bankAccounts).where(eq(bankAccounts.administrationId, ctx.administrationId))).map((b) => b.id));
-  const chart = activeAccounts.map((a) => ({ code: a.code, name: a.name, type: a.type as AccountType, systemRole: a.systemRole as SystemRole | null, bankAccount: bankLedgers.has(a.id) }));
+  const partners = await loadPartners(tx, ctx.administrationId);
+  const partnerOf = (a: (typeof activeAccounts)[number]) => {
+    const p = partners.find((x) => x.id === a.partnerId);
+    return p ? { partner: { position: p.position, name: p.name, role: a.partnerRole! } } : {};
+  };
+  const chart = activeAccounts.map((a) => ({ code: a.code, name: a.name, type: a.type as AccountType, systemRole: a.systemRole as SystemRole | null, bankAccount: bankLedgers.has(a.id), ...partnerOf(a) }));
   const accountByCode = new Map(activeAccounts.map((a) => [a.code, a]));
   const activeCodes = books.codes.filter((c) => !c.archivedAt);
   const codeByCode = new Map(activeCodes.map((c) => [c.code, c]));
@@ -363,6 +369,15 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const used = usedAccountIds(file);
   const usedVat = usedVatCodes(file);
   const warnings: string[] = closingWarnings(file);
+  if (partners.length > 0) {
+    // Whose capital it is decides what each partner gets out of the books, so the user checks it (B143).
+    warnings.push('Controleer bij elke rekening van het eigen vermogen of de juiste vennoot is gekozen.');
+    for (const a of file.accounts) {
+      const s = suggestion.get(a.id);
+      const type = s?.kind === 'new' ? s.type : s && accountByCode.get(s.code)?.partnerId === null ? accountByCode.get(s.code)!.type : null;
+      if (type === 'equity') warnings.push(`Rekening ${a.id} ${a.description} is eigen vermogen, maar van geen vennoot. Hoort ze bij een vennoot, kies dan de rekening van die vennoot.`);
+    }
+  }
 
   // Open items and relation use with the suggested mapping.
   const targetRoles = new Map<string, SystemRole | null>(activeAccounts.map((a) => [a.code, a.systemRole as SystemRole | null]));

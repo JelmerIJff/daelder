@@ -53,6 +53,7 @@ import {
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { loadProfile } from './legal-form';
+import { type PartnerCapitalView, loadPartnerCapital } from './partners';
 import { parseInput, read } from './run';
 import { userNames } from './user-names';
 import { getVatPeriod, loadVatPeriod, requireVatReturns } from './vat-period';
@@ -1044,6 +1045,8 @@ export interface YearOverview {
   /** Empty for an administration without VAT returns. */
   vatQuarters: { quarter: number; period: Period; rubrics: VatReportView['rubrics']; due5aCents: number; input5bCents: number; totalCents: number }[];
   periodStatus: PeriodStatus;
+  /** Only in a vof or maatschap. */
+  partnerCapital?: PartnerCapitalView;
 }
 
 /** Profit and loss, balance sheet per 31-12 and the VAT return per quarter of a year. */
@@ -1056,6 +1059,7 @@ export async function getYearOverview(ctx: Ctx, input: { year: number }): Promis
     const lines = await loadLines(tx, ctx.administrationId, { dateTo: y.to });
     const quarters = (await loadVatPeriod(tx, ctx.administrationId)) === 'quarter' ? [1, 2, 3, 4] : [];
     const vatLines = await loadLines(tx, ctx.administrationId, { vatDateFrom: y.from, vatDateTo: y.to, withRubric: true });
+    const partnerCapital = await loadPartnerCapital(tx, ctx.administrationId, year);
     return {
       year,
       administrationName: adm?.name ?? '',
@@ -1066,6 +1070,7 @@ export async function getYearOverview(ctx: Ctx, input: { year: number }): Promis
         return { quarter, period: r.period, rubrics: r.rubrics, due5aCents: r.due5aCents, input5bCents: r.input5bCents, totalCents: r.totalCents };
       }),
       periodStatus: await loadPeriodStatus(tx, ctx, year),
+      ...(partnerCapital.partners.length > 0 ? { partnerCapital } : {}),
     };
   });
 }
