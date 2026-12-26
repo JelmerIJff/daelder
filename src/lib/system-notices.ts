@@ -8,7 +8,7 @@ import { parseGateway } from './client-ip';
  * about an update without a backup goes through a file next to the documents, which survives a new container.
  */
 export interface SystemNotice {
-  code: 'update_without_backup' | 'untrusted_proxy' | 'insecure_address';
+  code: 'update_without_backup' | 'backup_incomplete' | 'untrusted_proxy' | 'insecure_address';
   title: string;
   message: string;
 }
@@ -47,6 +47,43 @@ export async function writeUpdateNotice(storageDir: string, reason: string | nul
 
 const BACKUP = /^(?:daelder|frugalbird)-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z$/;
 
+export interface LastBackup {
+  name: string;
+  at: Date;
+  /** Documents that are missing or damaged, so not in this backup; null when its manifest cannot be read. */
+  missing: number | null;
+}
+
+/** The newest backup in the folder; null without a folder or without a backup. */
+export async function lastBackup(backupDir: string | undefined = process.env.BACKUP_DIR): Promise<LastBackup | null> {
+  const names = backupDir ? await readdir(backupDir).catch(() => []) : [];
+  const newest = names
+    .flatMap((name) => {
+      const m = BACKUP.exec(name);
+      return m ? [{ name, at: new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}Z`) }] : [];
+    })
+    .sort((a, b) => b.at.getTime() - a.at.getTime())[0];
+  if (!newest) return null;
+  const missing = await readFile(path.join(backupDir!, newest.name, 'manifest.json'), 'utf8').then(
+    (s) => (JSON.parse(s) as { missing?: unknown[] }).missing?.length ?? 0,
+  ).catch(() => null);
+  return { ...newest, missing };
+}
+
+const MOMENT = new Intl.DateTimeFormat('nl-NL', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' });
+
+/** Everyone who signs in sees this, also from another administration: so a number and the name of the backup, no file names. */
+async function incompleteBackupNotice(backupDir: string | undefined): Promise<SystemNotice | null> {
+  const last = await lastBackup(backupDir);
+  if (!last?.missing) return null;
+  const one = last.missing === 1;
+  return {
+    code: 'backup_incomplete',
+    title: 'In de laatste backup ontbreken documenten',
+    message: `In de backup van ${MOMENT.format(last.at)} ${one ? 'ontbreekt 1 document' : `ontbreken ${last.missing} documenten`}: het bestand is weg of beschadigd. Welke dat ${one ? 'is' : 'zijn'}, staat onder "missing" in ${last.name}/manifest.json in de backupmap. Zet ${one ? 'het' : 'ze'} terug in de opslag, bijvoorbeeld uit een oudere backup; hoe dat moet staat in docs/deploy.md.`,
+  };
+}
+
 /** The notice about the last update, until a later backup exists. */
 async function updateNotice(storageDir: string, backupDir: string | undefined): Promise<SystemNotice | null> {
   let notice: { at: string; reason: string };
@@ -79,6 +116,8 @@ export async function systemNotices(env: { APP_URL?: string; STORAGE_DIR?: strin
   const out: SystemNotice[] = [];
   const update = await updateNotice(path.resolve(env.STORAGE_DIR ?? './storage'), env.BACKUP_DIR);
   if (update) out.push(update);
+  const incomplete = await incompleteBackupNotice(env.BACKUP_DIR);
+  if (incomplete) out.push(incomplete);
   if (g.__daelderUntrustedProxy) {
     // A proxy on the computer itself comes in through the gateway of the container network. That address can
     // change when the network is made again, the word `gateway` keeps working.
