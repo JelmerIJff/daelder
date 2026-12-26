@@ -152,6 +152,12 @@ export function ReviewEditor({
   });
   const setLine = (i: number, patch: Partial<PurchaseLineValues>) => editLines((p) => p.map((l, j) => (j === i ? { ...l, ...patch } : l)));
 
+  /** A code without VAT on the document disables the VAT field, so what was in it goes too. */
+  function pickVatCode(i: number, id: string) {
+    const code = codeById.get(id);
+    setLine(i, code && code.mechanism !== 'charged' ? { vatCodeId: id, vat: '' } : { vatCodeId: id });
+  }
+
   function addLine() {
     const last = lines.at(-1);
     editLines((p) => [
@@ -370,7 +376,7 @@ export function ReviewEditor({
                       {withVat && (
                         <TableCell className={`${cell} col-span-3 @md/form:col-span-2`}>
                           <Label htmlFor={`line-${i}-vat`} className={lineLabel}>Btw-code<span className="sr-only"> regel {n}</span></Label>
-                          <NativeSelect id={`line-${i}-vat`} className={hairline} value={l.vatCodeId} onChange={(e) => setLine(i, { vatCodeId: e.target.value })}>
+                          <NativeSelect id={`line-${i}-vat`} className={hairline} value={l.vatCodeId} onChange={(e) => pickVatCode(i, e.target.value)}>
                             {!vatCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>Kies een btw-code</option>}
                             {vatCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
                           </NativeSelect>

@@ -88,6 +88,9 @@ function bookLabel(s: Suggestion | undefined): string {
 
 // Column that gives way when the content area is narrow (display: none would break the colSpan of the details row).
 const DESCRIPTION_CELL = '@max-3xl/main:w-0 @max-3xl/main:overflow-hidden @max-3xl/main:px-0';
+// A narrow column (a tablet with the menu open): the proposal moves under the counterparty, or the name has no room.
+const PROPOSAL_CELL = '@max-2xl/main:w-0 @max-2xl/main:overflow-hidden @max-2xl/main:px-0';
+const AMOUNT_HEAD = 'w-28 text-right @max-2xl/main:w-24 @max-2xl/main:px-2';
 const CELL = 'px-3 py-2.5 align-top max-md:hidden first:pl-3';
 const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
 const UNDERLINE = 'underline-offset-4 group-hover/button:decoration-2 md:underline';
@@ -594,12 +597,16 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
       >
         <TableHeader className="max-md:hidden">
           <TableRow>
-            <TableHead className={cn(HEAD, 'w-29')}>Datum</TableHead>
+            <TableHead className={cn(HEAD, 'w-29 @max-2xl/main:w-24')}>Datum</TableHead>
             <TableHead className={cn(HEAD, 'w-[24%] @max-3xl/main:w-auto')}>Tegenpartij</TableHead>
             <TableHead className={cn(HEAD, DESCRIPTION_CELL)}><span className="@max-3xl/main:sr-only">Omschrijving</span></TableHead>
-            {tab === 'unprocessed' && <TableHead className={cn(HEAD, 'w-[14%] @max-3xl/main:w-28')}>Voorstel</TableHead>}
-            <TableHead className={cn(HEAD, 'w-28 text-right')}>Af</TableHead>
-            <TableHead className={cn(HEAD, 'w-28 text-right')}>Bij</TableHead>
+            {tab === 'unprocessed' && (
+              <TableHead className={cn(HEAD, 'w-[14%] @max-3xl/main:w-28', PROPOSAL_CELL)}>
+                <span className="@max-2xl/main:sr-only">Voorstel</span>
+              </TableHead>
+            )}
+            <TableHead className={cn(HEAD, AMOUNT_HEAD)}>Af</TableHead>
+            <TableHead className={cn(HEAD, AMOUNT_HEAD)}>Bij</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody className={cn('max-md:block', !phoneOpen && 'max-md:border-t max-md:border-rule')}>
@@ -619,7 +626,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
             const isSelected = t.id === selectedId;
             const description = t.description ?? '';
             // The selected row shows the whole description; the others stay on one line.
-            const clamp = isSelected ? 'break-words' : 'truncate';
+            const clamp = isSelected ? 'break-words whitespace-normal' : 'truncate';
             return (
               <Fragment key={t.id}>
                 <TableRow
@@ -653,17 +660,18 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                   <TableCell className={CELL}>
                     <div className={cn('font-semibold', clamp)}>{counterpartyOf(t)}</div>
                     <div className={cn('@3xl/main:hidden', clamp, !isSelected && 'text-muted-foreground')}>{description}</div>
+                    {tab === 'unprocessed' && t.ruleProposal && <div className={cn('@2xl/main:hidden', clamp, !isSelected && 'text-muted-foreground')}>Voorstel: {t.ruleProposal.ruleName}</div>}
                   </TableCell>
                   <TableCell className={cn(CELL, DESCRIPTION_CELL)}>
                     <div className={cn('@max-3xl/main:hidden', clamp)}>{description}</div>
                   </TableCell>
                   {tab === 'unprocessed' && (
-                    <TableCell className={CELL}>
-                      <div className={clamp}>{t.ruleProposal?.ruleName}</div>
+                    <TableCell className={cn(CELL, PROPOSAL_CELL)}>
+                      <div className={cn('@max-2xl/main:hidden', clamp)}>{t.ruleProposal?.ruleName}</div>
                     </TableCell>
                   )}
-                  <TableCell className={cn(CELL, 'text-right')}>{t.amountCents < 0 && <Money bare cents={-t.amountCents} />}</TableCell>
-                  <TableCell className={cn(CELL, 'text-right')}>{t.amountCents >= 0 && <Money bare cents={t.amountCents} />}</TableCell>
+                  <TableCell className={cn(CELL, 'text-right @max-2xl/main:px-2')}>{t.amountCents < 0 && <Money bare cents={-t.amountCents} />}</TableCell>
+                  <TableCell className={cn(CELL, 'text-right @max-2xl/main:px-2')}>{t.amountCents >= 0 && <Money bare cents={t.amountCents} />}</TableCell>
                 </TableRow>
                 {isSelected && (
                   <TableRow className={cn('border-0 hover:bg-transparent has-aria-expanded:bg-transparent max-md:block', !phoneOpen && 'max-md:hidden')}>
