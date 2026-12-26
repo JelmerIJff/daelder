@@ -1,9 +1,9 @@
 /**
  * The legal forms the onboarding shows. A form is supported when it has a profile in legal-form-profiles.ts
- * and everything of its phase works. The others are listed so that people know before they start; the
- * database refuses them too (administrations_legal_form_check).
+ * and everything of its phase works. One that is only listed below shows as coming later; the database
+ * refuses it too (administrations_legal_form_check).
  */
-export const SUPPORTED_LEGAL_FORMS = ['sole_proprietorship', 'private_limited'] as const;
+export const SUPPORTED_LEGAL_FORMS = ['sole_proprietorship', 'partnership', 'private_limited', 'foundation_or_association'] as const;
 export type LegalForm = (typeof SUPPORTED_LEGAL_FORMS)[number];
 
 export const LEGAL_FORMS: { id: string; name: string; description: string }[] = [

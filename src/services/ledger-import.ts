@@ -1,6 +1,6 @@
 import { and, asc, eq, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { closesAtYearEnd } from '@/core/legal-form-profiles';
+import { type ResultWords, closesAtYearEnd } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { addDays } from '@/core/sales-invoice';
 import { type AccountType, type SystemRole } from '@/core/seed-data';
@@ -34,9 +34,12 @@ import { insertJournalEntry } from '@/db/journal-store';
 import { administrations, bankAccounts, contacts, documents, journalEntries, ledgerAccounts, ledgerImports, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { getStorage } from '@/lib/storage';
+import { importedAdvancesWarnings } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { loadProfile } from './legal-form';
+import { isPrivateAccount } from './ledger-accounts';
+import { loadPartners } from './partners';
 import { todayInNetherlands } from './reports';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { loadVatPeriod, noVatCode } from './vat-period';
@@ -296,17 +299,19 @@ function firstOf(messages: string[]): string[] {
 }
 
 /** Said in the preview and after the import: the imported year will show no result, or a wrong one (B79). */
-function closingWarnings(file: XafFile, mapping: ImportMapping): string[] {
+function closingWarnings(file: XafFile, mapping: ImportMapping, result: ResultWords): string[] {
   const year = file.header.fiscalYear;
   const closed = hasYearEndClosing(file);
+  const statement = result.statement.toLowerCase();
+  const profit = result.profit === 'Winst' ? 'de winst' : 'het saldo';
   if (movesResultOfEarlierYears(file, (id) => mapping.targetTypes.get(mapping.accounts.get(id) ?? '') === 'equity')) {
     return [
-      `De winst-en-verliesrekening van ${year} kan na deze import een verkeerde winst tonen. In de beginbalans staat nog resultaat van eerdere jaren, en ${closed ? `de afsluiting van ${year} in de auditfile` : 'een boeking in de auditfile'} haalt dat van de omzet- en kostenrekeningen af. De saldi op de balans kloppen wel. Neem de winst van ${year} over uit je vorige pakket, of importeer een auditfile van vóór die ${closed ? 'afsluiting' : 'boeking'}.`,
+      `De ${statement} van ${year} kan na deze import ${result.profit === 'Winst' ? 'een verkeerde winst' : 'een verkeerd saldo'} tonen. In de beginbalans staat nog resultaat van eerdere jaren, en ${closed ? `de afsluiting van ${year} in de auditfile` : 'een boeking in de auditfile'} haalt dat van de omzet- en kostenrekeningen af. De saldi op de balans kloppen wel. Neem ${profit} van ${year} over uit je vorige pakket, of importeer een auditfile van vóór die ${closed ? 'afsluiting' : 'boeking'}.`,
     ];
   }
   if (!closed) return [];
   return [
-    `In deze auditfile is boekjaar ${year} al afgesloten: alle omzet- en kostenrekeningen eindigen op nul. De winst-en-verliesrekening van ${year} toont daarom EUR 0 resultaat; de balans klopt wel. Wil je de winst van dat jaar in Daelder zien, importeer dan een auditfile van vóór de jaarafsluiting.`,
+    `In deze auditfile is boekjaar ${year} al afgesloten: alle omzet- en kostenrekeningen eindigen op nul. De ${statement} van ${year} toont daarom EUR 0 resultaat; de balans klopt wel. Wil je ${profit} van dat jaar in Daelder zien, importeer dan een auditfile van vóór de jaarafsluiting.`,
   ];
 }
 
@@ -357,11 +362,17 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const books = await loadBooks(tx, ctx.administrationId);
   const activeAccounts = books.accounts.filter((a) => !a.archivedAt);
   const bankLedgers = new Set((await tx.select({ id: bankAccounts.ledgerAccountId }).from(bankAccounts).where(eq(bankAccounts.administrationId, ctx.administrationId))).map((b) => b.id));
-  const chart = activeAccounts.map((a) => ({ code: a.code, name: a.name, type: a.type as AccountType, systemRole: a.systemRole as SystemRole | null, bankAccount: bankLedgers.has(a.id) }));
+  const partners = await loadPartners(tx, ctx.administrationId);
+  const partnerOf = (a: (typeof activeAccounts)[number]) => {
+    const p = partners.find((x) => x.id === a.partnerId);
+    return p ? { partner: { position: p.position, name: p.name, role: a.partnerRole! } } : {};
+  };
+  const chart = activeAccounts.map((a) => ({ code: a.code, name: a.name, type: a.type as AccountType, systemRole: a.systemRole as SystemRole | null, bankAccount: bankLedgers.has(a.id), ...partnerOf(a) }));
   const accountByCode = new Map(activeAccounts.map((a) => [a.code, a]));
   const activeCodes = books.codes.filter((c) => !c.archivedAt);
   const codeByCode = new Map(activeCodes.map((c) => [c.code, c]));
-  const suggestion = suggestAccountMapping(file, chart, await loadProfile(tx, ctx.administrationId));
+  const profile = await loadProfile(tx, ctx.administrationId);
+  const suggestion = suggestAccountMapping(file, chart, profile);
   // Without VAT returns every code of the file becomes the code without VAT; a line with VAT is refused after that.
   const withoutVat = (await loadVatPeriod(tx, ctx.administrationId)) === 'none' ? noVatCode(activeCodes, 'purchase').code : null;
   const vatSuggestion = withoutVat ? new Map([...usedVatCodes(file).keys()].map((id) => [id, withoutVat])) : suggestVatCodeMapping(file, activeCodes.map(toDef));
@@ -371,6 +382,19 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const used = usedAccountIds(file);
   const usedVat = usedVatCodes(file);
   const warnings: string[] = [];
+  if (partners.length > 0) {
+    // Whose capital it is decides what each partner gets out of the books, so the user checks it (B143).
+    warnings.push('Controleer bij elke rekening van het eigen vermogen of de juiste vennoot is gekozen.');
+    for (const a of file.accounts) {
+      const s = suggestion.get(a.id);
+      const type = s?.kind === 'new' ? s.type : s && accountByCode.get(s.code)?.partnerId === null ? accountByCode.get(s.code)!.type : null;
+      if (type === 'equity') warnings.push(`Rekening ${a.id} ${a.description} is eigen vermogen, maar van geen vennoot. Hoort ze bij een vennoot, kies dan de rekening van die vennoot.`);
+    }
+  }
+
+  if (profile.advancesAccount) {
+    warnings.push('Wat bestuursleden en vrijwilligers voorschoten, staat in een auditfile vaak zonder naam. Koppel je een rekening daarvan aan de rekening voor voorgeschoten bedragen, dan zie je na de import welk bedrag je nog over personen moet verdelen.');
+  }
 
   // Open items and relation use with the suggested mapping.
   const targetRoles = new Map<string, SystemRole | null>(activeAccounts.map((a) => [a.code, a.systemRole as SystemRole | null]));
@@ -388,7 +412,7 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const mapping: ImportMapping = { accounts, targetRoles, targetTypes, vatCodes: vatDefs };
   const roleOf = (xafAccountId: string) => targetRoles.get(accounts.get(xafAccountId) ?? '') ?? null;
   const problems = validateMapping(file, mapping);
-  warnings.push(...closingWarnings(file, mapping));
+  warnings.unshift(...closingWarnings(file, mapping, profile.words.result));
   warnings.push(...firstOf(problems.map((p) => `Voorstel: ${p.message}`)));
   let openItems: LedgerImportPreview['openItems'] = [];
   if (problems.length === 0) {
@@ -553,6 +577,8 @@ async function resolveMapping(tx: Tx, ctx: Ctx, file: XafFile, books: Books, inp
 
   const newIds = new Map<string, string>();
   const profile = await loadProfile(tx, ctx.administrationId);
+  const own = [...newAccounts].filter(([, a]) => isPrivateAccount(profile, a)).map(([code, a]) => `Een stichting of vereniging heeft geen privé, dus rekening ${code} ${a.name} wordt niet aangemaakt. Koppel die aan een andere rekening, bijvoorbeeld het vrije vermogen.`);
+  if (own.length) throw new ServiceError('validation', own.join(' '), own);
   for (const [code, a] of newAccounts) {
     const [row] = await tx.insert(ledgerAccounts).values({ administrationId: ctx.administrationId, code, name: a.name, type: a.type, closesAtYearEnd: closesAtYearEnd(profile, a.type) }).returning({ id: ledgerAccounts.id });
     newIds.set(code, row!.id);
@@ -866,10 +892,11 @@ export async function confirmLedgerImport(ctx: Ctx, input: z.input<typeof confir
     if (bookkeepingStartDate !== adm?.start) await tx.update(administrations).set({ bookkeepingStartDate }).where(eq(administrations.id, ctx.administrationId));
 
     const warnings = [
-      ...closingWarnings(file, mapping),
+      ...closingWarnings(file, mapping, (await loadProfile(tx, ctx.administrationId)).words.result),
       ...firstOf(vatNotes(file, mapping)),
       ...firstOf(open.unallocated.map(unallocatedWarning)),
       ...skippedBanks,
+      ...(await importedAdvancesWarnings(tx, ctx.administrationId)),
     ];
     const result: LedgerImportResult = {
       ledgerImportId,

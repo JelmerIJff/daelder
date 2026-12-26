@@ -4,10 +4,12 @@ import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines } fr
 import { type VatCodeDef } from '@/core/vat';
 import { quarterOf } from '@/core/vat-closing';
 import { insertJournalEntry } from '@/db/journal-store';
-import { bankAccounts, journalEntries, ledgerAccounts, manualEntries, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
+import { bankAccounts, contacts, journalEntries, ledgerAccounts, manualEntries, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
+import { checkAdvanceLines, refusePerson } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
 import { bookReversal } from './journal';
+import { loadProfile } from './legal-form';
 import { mutate, parseInput, read } from './run';
 import { appropriationWarning } from './unappropriated-result';
 import { checkAccountFits, checkCodeIdsFit, loadVatPeriod } from './vat-period';
@@ -36,6 +38,8 @@ export const manualEntryLineInput = z
     salesInvoiceId: uuid.nullable().optional(),
     /** Required on a Crediteuren line: the purchase document the amount belongs to. */
     purchaseDocumentId: uuid.nullable().optional(),
+    /** Only in a stichting or vereniging, on the account for advances: the person who is owed the amount (B147). */
+    contactId: uuid.nullable().optional(),
   })
   .strict();
 export type ManualEntryLineInput = z.input<typeof manualEntryLineInput>;
@@ -72,7 +76,9 @@ export const manualEntryLineSchema = z.object({
   salesInvoiceId: z.uuid().nullable(),
   purchaseDocumentId: z.uuid().nullable(),
 });
-export type ManualEntryLine = z.infer<typeof manualEntryLineSchema>;
+/** In a stichting or vereniging a line can name a person; the MCP tools of other legal forms do not know the field. */
+const lineWithPersonSchema = manualEntryLineSchema.extend({ contactId: z.uuid().optional().describe('Alleen op de rekening voor voorgeschoten bedragen: de persoon.') });
+export type ManualEntryLine = z.infer<typeof lineWithPersonSchema>;
 
 const warningSchema = z.object({ code: z.string(), message: z.string() });
 
@@ -98,7 +104,8 @@ export const manualEntrySchema = z.object({
   version: z.string(),
   warnings: z.array(warningSchema),
 });
-export type ManualEntry = z.infer<typeof manualEntrySchema>;
+export const manualEntryWithPersonSchema = manualEntrySchema.extend({ lines: z.array(lineWithPersonSchema) });
+export type ManualEntry = z.infer<typeof manualEntryWithPersonSchema>;
 
 type Row = typeof manualEntries.$inferSelect;
 
@@ -113,11 +120,13 @@ function normalizeLines(input: readonly z.output<typeof manualEntryLineInput>[])
     vatCodeId: l.vatCodeId ?? null,
     salesInvoiceId: l.salesInvoiceId ?? null,
     purchaseDocumentId: l.purchaseDocumentId ?? null,
+    // Only when given, so what is stored and compared for other legal forms stays the same.
+    ...(l.contactId ? { contactId: l.contactId } : {}),
   }));
 }
 
 export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { code: string; message: string }[] = []): Promise<ManualEntry> {
-  const ls = z.array(manualEntryLineSchema).parse(row.lines);
+  const ls = z.array(lineWithPersonSchema).parse(row.lines);
   const [entry] = await tx
     .select({ id: journalEntries.id, entryNo: journalEntries.entryNo })
     .from(journalEntries)
@@ -174,6 +183,7 @@ async function loadRefs(tx: Tx, ctx: Ctx, ls: readonly ManualEntryLine[]) {
   const codeIds = ids((l) => l.vatCodeId);
   const salesIds = ids((l) => l.salesInvoiceId);
   const purchaseIds = ids((l) => l.purchaseDocumentId);
+  const contactIds = ids((l) => l.contactId ?? null);
   const adm = ctx.administrationId;
   const accounts = accountIds.length ? await tx.select().from(ledgerAccounts).where(and(eq(ledgerAccounts.administrationId, adm), inArray(ledgerAccounts.id, accountIds))) : [];
   const codes = codeIds.length ? await tx.select().from(vatCodes).where(and(eq(vatCodes.administrationId, adm), inArray(vatCodes.id, codeIds))) : [];
@@ -183,6 +193,9 @@ async function loadRefs(tx: Tx, ctx: Ctx, ls: readonly ManualEntryLine[]) {
   const purchases = purchaseIds.length
     ? await tx.select({ id: purchaseDocuments.id, status: purchaseDocuments.status, invoiceNumber: purchaseDocuments.invoiceNumber, contactId: purchaseDocuments.contactId, totalCents: purchaseDocuments.totalCents }).from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, adm), inArray(purchaseDocuments.id, purchaseIds)))
     : [];
+  const people = contactIds.length ? await tx.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.administrationId, adm), inArray(contacts.id, contactIds))) : [];
+  if (contactIds.length > 0) refusePerson(await loadProfile(tx, adm), { contactId: contactIds[0]! });
+  for (const id of contactIds) if (!people.some((p) => p.id === id)) throw new ServiceError('validation', 'Een persoon van de memoriaalboeking bestaat niet in deze administratie.');
   const bankLedgers = new Set((await tx.select({ id: bankAccounts.ledgerAccountId }).from(bankAccounts).where(eq(bankAccounts.administrationId, adm))).map((r) => r.id));
   for (const id of accountIds) if (!accounts.some((a) => a.id === id)) throw new ServiceError('validation', 'Een grootboekrekening van de memoriaalboeking bestaat niet in deze administratie.');
   for (const id of codeIds) if (!codes.some((c) => c.id === id)) throw new ServiceError('validation', 'Een btw-code van de memoriaalboeking bestaat niet in deze administratie.');
@@ -223,6 +236,7 @@ const ERROR_MESSAGES: Record<ManualEntryErrorCode, string> = {
   debtors_needs_sales_invoice: 'Een regel op Debiteuren verwijst naar een verkoopfactuur.',
   creditors_needs_purchase_document: 'Een regel op Crediteuren verwijst naar een inkoopstuk.',
   reference_on_wrong_account: 'Alleen een regel op Debiteuren verwijst naar een verkoopfactuur, en alleen een regel op Crediteuren naar een inkoopstuk.',
+  contact_on_wrong_account: 'Alleen een regel op de rekening voor voorgeschoten bedragen noemt een persoon.',
 };
 
 // ===== Read =====
@@ -239,7 +253,7 @@ export async function getManualEntry(ctx: Ctx, id: string): Promise<ManualEntry>
 
 /** For a bv: whether the entry takes from Onverdeeld resultaat what is there (B117). */
 async function resultWarnings(tx: Tx, ctx: Ctx, row: Row): Promise<{ code: string; message: string }[]> {
-  const w = await appropriationWarning(tx, ctx, row.date, z.array(manualEntryLineSchema).parse(row.lines));
+  const w = await appropriationWarning(tx, ctx, row.date, z.array(lineWithPersonSchema).parse(row.lines));
   return w ? [w] : [];
 }
 
@@ -326,7 +340,7 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
     // Period guard before any row lock, as everywhere else, so posting and closing cannot deadlock.
     await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
     const row = await lockDraft(tx, ctx, id, version);
-    const ls = z.array(manualEntryLineSchema).parse(row.lines);
+    const ls = z.array(lineWithPersonSchema).parse(row.lines);
     const refs = await loadRefs(tx, ctx, ls);
     for (const s of refs.sales) if (s.status !== 'final') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een definitieve verkoopfactuur.');
     for (const p of refs.purchases) if (p.status !== 'booked') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een geboekt inkoopstuk, niet naar een concept of een tegengeboekt stuk.');
@@ -342,6 +356,7 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
             vatCode: code ? toDef(code) : null,
             salesInvoiceId: l.salesInvoiceId,
             purchaseDocumentId: l.purchaseDocumentId,
+            contactId: l.contactId,
           };
         }),
       );
@@ -352,6 +367,7 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
       }
       throw e;
     }
+    await checkAdvanceLines(tx, ctx, row.date, ls);
     // Before the booking: what is on the account now, against what this takes from it.
     const resultWarning = await resultWarnings(tx, ctx, row);
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
@@ -369,7 +385,7 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
         vatCodeId: ls[i]!.vatCodeId,
         vatRubric: l.vatRubric ?? null,
         vatComponent: l.vatComponent ?? null,
-        contactId: l.salesInvoiceId ? refs.sales.find((s) => s.id === l.salesInvoiceId)!.contactId : l.purchaseDocumentId ? (refs.purchases.find((p) => p.id === l.purchaseDocumentId)!.contactId ?? null) : null,
+        contactId: l.salesInvoiceId ? refs.sales.find((s) => s.id === l.salesInvoiceId)!.contactId : l.purchaseDocumentId ? (refs.purchases.find((p) => p.id === l.purchaseDocumentId)!.contactId ?? null) : (l.contactId ?? null),
         salesInvoiceId: l.salesInvoiceId,
         purchaseDocumentId: l.purchaseDocumentId,
       })),

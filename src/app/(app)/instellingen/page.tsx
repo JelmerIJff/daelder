@@ -4,6 +4,7 @@ import { PageHeader } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { getAdministration } from '@/services/administration';
+import { listPartners } from '@/services/partners';
 import { getInvoiceNumbering } from '@/services/sales-invoices';
 import { getLogoDocumentId } from '@/services/settings';
 import { isVatPeriodFixed } from '@/services/vat-period';
@@ -11,14 +12,15 @@ import { BackupStatus } from './backup-status';
 import { CompanyForm } from './company-form';
 import { LogoForm } from './logo-form';
 import { NumberingForm } from './numbering-form';
-import { ReadOnlySettings } from './read-only-settings';
+import { PartnersForm } from './partners-form';
+import { ReadOnlyPartners, ReadOnlySettings } from './read-only-settings';
 
 export const metadata: Metadata = { title: 'Instellingen' };
 
 export default async function InstellingenPage() {
   const ctx = await requireSessionCtx();
   const [administration, numbering, logoId, vatPeriodFixed] = await Promise.all([getAdministration(ctx), getInvoiceNumbering(ctx), getLogoDocumentId(ctx), isVatPeriodFixed(ctx)]);
-  const [owner, mayImport] = await Promise.all([sessionCan('administration.update'), sessionCan('ledger_file.upload')]);
+  const [owner, mayImport, mayChangePartners, partners] = await Promise.all([sessionCan('administration.update'), sessionCan('ledger_file.upload'), sessionCan('partner.update'), listPartners(ctx)]);
   return (
     <div className="flex max-w-4xl flex-col">
       <PageHeader
@@ -54,6 +56,8 @@ export default async function InstellingenPage() {
       ) : (
         <ReadOnlySettings administration={administration} hasLogo={logoId !== null} nextNumber={numbering.nextNumber} />
       )}
+      {/* Only a vof or maatschap has partners. */}
+      {partners.items.length > 0 && (mayChangePartners ? <PartnersForm partners={partners.items} /> : <ReadOnlyPartners partners={partners.items} />)}
       <BackupStatus />
     </div>
   );

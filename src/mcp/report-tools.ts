@@ -1,6 +1,6 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { type LegalFormWords } from '@/core/legal-form-profiles';
+import { type LegalFormProfile } from '@/core/legal-form-profiles';
 import { RUBRICS } from '@/core/vat';
 import { type Ctx, ServiceError } from '@/services/context';
 import { auditLogItemSchema, listAuditLog } from '@/services/audit-log';
@@ -20,7 +20,9 @@ import {
   ledgerStatementSchema,
   listOpenItems,
   openItemsSchema,
+  openItemsWithAdvancesSchema,
   periodStatusSchema,
+  periodStatusWithDocumentsSchema,
   profitAndLossSchema,
   searchJournalEntries,
   trialBalanceSchema,
@@ -54,7 +56,16 @@ function requireWrite(ctx: Ctx) {
   if (!ctx.scopes?.includes('write')) throw new ServiceError('forbidden', 'insufficient_scope: deze tool vereist de scope write.');
 }
 
-export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFormWords): void {
+/** The same fields in the words of a stichting or vereniging. */
+const { resultBeforeTaxCents: _before, corporateIncomeTaxCents: _tax, ...incomeAndCosts } = profitAndLossSchema.shape;
+const incomeAndCostsSchema = z.object({
+  ...incomeAndCosts,
+  revenue: incomeAndCosts.revenue.describe('Baten per rekening, positief.'),
+  expenses: incomeAndCosts.expenses.describe('Lasten per rekening, positief.'),
+  resultCents: incomeAndCosts.resultCents.describe('Baten min lasten; positief is een overschot.'),
+});
+
+export function registerReportTools(server: McpServer, ctx: Ctx, { words, advancesAccount }: LegalFormProfile): void {
   server.registerTool(
     'get_vat_report',
     {
@@ -88,10 +99,10 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
   server.registerTool(
     'get_profit_and_loss',
     {
-      title: 'Winst-en-verliesrekening',
-      description: 'Omzet en kosten per grootboekrekening over een periode (op boekdatum), met totalen en resultaat. Omzet en kosten zijn positief.',
+      title: words.result.statement,
+      description: words.result.mcp,
       inputSchema: z.object(periodArgs).strict(),
-      outputSchema: profitAndLossSchema,
+      outputSchema: advancesAccount ? incomeAndCostsSchema : profitAndLossSchema,
       annotations: readOnly,
     },
     (a) => run(() => getProfitAndLoss(ctx, a)),
@@ -115,7 +126,8 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
     {
       title: 'Openstaande posten',
       description:
-        'Openstaande posten per verkoopfactuur (debiteuren, nog te ontvangen) en per inkoopstuk (crediteuren, nog te betalen) op een peildatum, met dagen over de vervaldatum. De totalen omvatten ook saldo zonder stuk (unallocatedCents).',
+        'Openstaande posten per verkoopfactuur (debiteuren, nog te ontvangen) en per inkoopstuk (crediteuren, nog te betalen) op een peildatum, met dagen over de vervaldatum. De totalen omvatten ook saldo zonder stuk (unallocatedCents).' +
+        (advancesAccount ? ' advances is per persoon wat bestuursleden en vrijwilligers voorschoten en nog terugkrijgen.' : ''),
       inputSchema: z
         .object({
           date: date.optional().describe('Peildatum; standaard alles tot nu.'),
@@ -124,7 +136,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
           cursor,
         })
         .strict(),
-      outputSchema: openItemsSchema,
+      outputSchema: advancesAccount ? openItemsWithAdvancesSchema : openItemsSchema,
       annotations: readOnly,
     },
     (a) => run(() => listOpenItems(ctx, a)),
@@ -184,7 +196,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
       title: 'Dashboard',
       description: 'Btw van dit en het vorige kwartaal (positief is te betalen), onverwerkte banktransacties, conceptbonnen, geboekte bonnen die nog openstaan en openstaande verkoopfacturen.',
       inputSchema: z.object({ date: date.optional().describe('Peildatum; standaard vandaag.') }).strict(),
-      outputSchema: dashboardViewSchema,
+      outputSchema: advancesAccount ? dashboardViewSchema.extend({ notices: dashboardViewSchema.shape.notices.describe('Signaal over de jaarstukken. Geen advies.') }) : dashboardViewSchema,
       annotations: readOnly,
     },
     (a) => run(() => getDashboardView(ctx, a)),
@@ -196,7 +208,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
       title: 'Periodestatus',
       description: 'Per kwartaal van een jaar: btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten; en welke afsluitingen zijn heropend. Afsluiten kan alleen in de app, heropenen alleen met een script.',
       inputSchema: z.object({ year: z.number().int().min(1900).max(9999) }).strict(),
-      outputSchema: periodStatusSchema,
+      outputSchema: advancesAccount ? periodStatusWithDocumentsSchema : periodStatusSchema,
       annotations: readOnly,
     },
     (a) => run(() => getPeriodStatus(ctx, a)),
@@ -219,11 +231,13 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
     {
       title: 'Export aanvragen',
       description:
-        'Maakt een export en geeft een download-URL die vijf minuten geldig is. tables_csv: elke tabel van de administratie als CSV in een zip (tabellen.csv legt het formaat uit). documents_zip: alle documenten (bonnen, facturen, bankbestanden) in een zip. year_overview_pdf: jaaroverzicht (winst-en-verlies, balans, btw per kwartaal) voor year. Wijzigt geen boekhoudgegevens, maar bewaart de export als document; daarom de scope write.',
+        `Maakt een export en geeft een download-URL die vijf minuten geldig is. tables_csv: elke tabel van de administratie als CSV in een zip (tabellen.csv legt het formaat uit). documents_zip: alle documenten (bonnen, facturen, bankbestanden) in een zip. year_overview_pdf: jaaroverzicht (${words.result.inline}, balans, btw per kwartaal) voor year. Er is ook een bestand met de hele boekhouding van een boekjaar voor een accountant, de Belastingdienst of een ander pakket: zie kind. Wijzigt geen boekhoudgegevens, maar bewaart de export als document; daarom de scope write.`,
       inputSchema: z
         .object({
-          kind: z.enum(EXPORT_KINDS),
-          year: z.number().int().min(1900).max(9999).optional().describe('Verplicht bij year_overview_pdf.'),
+          kind: z
+            .enum(EXPORT_KINDS)
+            .describe('auditfile_xaf is de auditfile (XAF 4.0) van boekjaar year: beginbalans, alle boekingen, relaties, btw-codes en rekeningen. Een jaar dat nog niet is afgesloten mag ook; notices zegt dan dat het nog kan veranderen.'),
+          year: z.number().int().min(1900).max(9999).optional().describe('Verplicht bij year_overview_pdf en auditfile_xaf.'),
           idempotency_key: z.string().min(1).max(200).describe('Unieke sleutel per bedoelde export; dezelfde sleutel geeft dezelfde export.'),
         })
         .strict(),

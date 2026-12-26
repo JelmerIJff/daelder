@@ -16,6 +16,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import type { LegalForm } from '../../core/legal-forms';
+import type { PartnerRole } from '../../core/partners';
 import type { VatPeriod } from '../../core/vat-period';
 import { users } from './auth';
 
@@ -64,7 +65,7 @@ export const administrations = pgTable(
     // B22: KOR is not supported in v1.
     check('administrations_kor_check', sql`${t.korEnabled} = false`),
     // Another legal form needs its own ledger schema and year closing first (B70). The same list as SUPPORTED_LEGAL_FORMS.
-    check('administrations_legal_form_check', sql`${t.legalForm} in ('sole_proprietorship', 'private_limited')`),
+    check('administrations_legal_form_check', sql`${t.legalForm} in ('sole_proprietorship', 'partnership', 'private_limited', 'foundation_or_association')`),
     check('administrations_payment_term_check', sql`${t.defaultPaymentTermDays} between 0 and 365`),
     check('administrations_country_check', sql`${t.countryCode} ~ '^[A-Z]{2}$'`),
   ],
@@ -162,6 +163,29 @@ export const vatCodes = pgTable(
   ],
 );
 
+/** The partners of a vof or maatschap (0019): at commit two to nine, together 100%, each with four ledger accounts. */
+export const partners = pgTable(
+  'partners',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    name: text('name').notNull(),
+    /** 1 to 9, fixed: the key after P when processing bank transactions, and part of the account codes. */
+    position: integer('position').notNull(),
+    /** Parts per million: 1,000,000 is 100%. */
+    profitSharePpm: integer('profit_share_ppm').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('partners_administration_id_id_key').on(t.administrationId, t.id),
+    unique('partners_administration_id_position_key').on(t.administrationId, t.position),
+    uniqueIndex('partners_name_key').on(t.administrationId, sql`lower(btrim(${t.name}))`),
+    check('partners_name_check', sql`length(btrim(${t.name})) between 1 and 100 and ${t.name} !~ '[[:cntrl:]]'`),
+    check('partners_position_check', sql`${t.position} between 1 and 9`),
+    check('partners_profit_share_check', sql`${t.profitSharePpm} between 0 and 1000000`),
+  ],
+);
+
 export const ledgerAccounts = pgTable(
   'ledger_accounts',
   {
@@ -173,6 +197,9 @@ export const ledgerAccounts = pgTable(
     systemRole: text('system_role'),
     /** Whether closing a fiscal year brings the account to 0. Fixed once it has journal lines (0015). */
     closesAtYearEnd: boolean('closes_at_year_end').notNull(),
+    /** The partner the account belongs to, and what it is for them. Fixed (0019). */
+    partnerId: uuid('partner_id'),
+    partnerRole: text('partner_role').$type<PartnerRole>(),
     defaultVatCodeId: uuid('default_vat_code_id'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -186,10 +213,18 @@ export const ledgerAccounts = pgTable(
       columns: [t.administrationId, t.defaultVatCodeId],
       foreignColumns: [vatCodes.administrationId, vatCodes.id],
     }),
+    unique('ledger_accounts_partner_role_key').on(t.administrationId, t.partnerId, t.partnerRole),
+    foreignKey({ name: 'ledger_accounts_partner_fk', columns: [t.administrationId, t.partnerId], foreignColumns: [partners.administrationId, partners.id] }),
+    check(
+      'ledger_accounts_partner_check',
+      sql`case when ${t.partnerId} is null then ${t.partnerRole} is null
+            else ${t.partnerRole} is not null and ${t.partnerRole} in ('capital', 'deposits', 'withdrawals', 'income_tax')
+              and ${t.type} = 'equity' and ${t.systemRole} is null and ${t.archivedAt} is null and ${t.closesAtYearEnd} = (${t.partnerRole} <> 'capital') end`,
+    ),
     check('ledger_accounts_type_check', sql`${t.type} in ('asset', 'liability', 'equity', 'revenue', 'expense')`),
     check(
       'ledger_accounts_system_role_check',
-      sql`${t.systemRole} is null or ${t.systemRole} in ('debtors','creditors','vat_receivable','vat_payable','vat_settlement','equity','private_deposits','private_withdrawals','transfers','suspense','payment_differences','fx_differences','vat_rounding','other_reserves','shareholder_current_account','group_current_account','corporate_tax_payable','dividend_payable','dividend_tax_payable','corporate_income_tax')`,
+      sql`${t.systemRole} is null or ${t.systemRole} in ('debtors','creditors','vat_receivable','vat_payable','vat_settlement','equity','private_deposits','private_withdrawals','transfers','suspense','payment_differences','fx_differences','vat_rounding','other_reserves','shareholder_current_account','group_current_account','corporate_tax_payable','dividend_payable','dividend_tax_payable','corporate_income_tax','advances_payable')`,
     ),
     check(
       'ledger_accounts_closes_at_year_end_check',
@@ -205,6 +240,7 @@ export const ledgerAccounts = pgTable(
             when ${t.systemRole} = 'corporate_income_tax' then ${t.type} = 'expense'
             else true end`,
     ),
+    check('ledger_accounts_advances_role_check', sql`${t.systemRole} is distinct from 'advances_payable' or ${t.type} = 'liability'`),
     check('ledger_accounts_code_check', sql`${t.code} ~ '^[0-9A-Za-z.-]{1,10}$'`),
     check('ledger_accounts_system_role_not_archived', sql`${t.systemRole} is null or ${t.archivedAt} is null`),
   ],
@@ -736,6 +772,8 @@ export const bookingRules = pgTable(
     action: text('action').notNull(),
     ledgerAccountId: uuid('ledger_account_id'),
     vatCodeId: uuid('vat_code_id'),
+    /** Whose private booking, in a vof or maatschap. */
+    partnerId: uuid('partner_id'),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -743,6 +781,8 @@ export const bookingRules = pgTable(
   (t) => [
     unique('booking_rules_administration_id_id_key').on(t.administrationId, t.id),
     foreignKey({ name: 'booking_rules_ledger_account_fk', columns: [t.administrationId, t.ledgerAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
+    foreignKey({ name: 'booking_rules_partner_fk', columns: [t.administrationId, t.partnerId], foreignColumns: [partners.administrationId, partners.id] }),
+    check('booking_rules_partner_check', sql`${t.partnerId} is null or ${t.action} = 'private'`),
     foreignKey({ name: 'booking_rules_vat_code_fk', columns: [t.administrationId, t.vatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
   ],
 );
@@ -809,6 +849,26 @@ export const fiscalYearClosings = pgTable(
   (t) => [
     unique('fiscal_year_closings_administration_id_id_key').on(t.administrationId, t.id),
     uniqueIndex('fiscal_year_closings_year_key').on(t.administrationId, t.year).where(sql`${t.reopenedAt} is null`),
+  ],
+);
+
+/** The result of a closed year per partner of a vof or maatschap: exactly the result, checked at commit (0019). */
+export const profitDistributions = pgTable(
+  'profit_distributions',
+  {
+    administrationId: administrationId(),
+    fiscalYearClosingId: uuid('fiscal_year_closing_id').notNull(),
+    partnerId: uuid('partner_id').notNull(),
+    /** Positive is profit. */
+    amountCents: money('amount_cents').notNull(),
+    /** The percentage of the partner at that moment. */
+    profitSharePpm: integer('profit_share_ppm').notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'profit_distributions_pkey', columns: [t.administrationId, t.fiscalYearClosingId, t.partnerId] }),
+    foreignKey({ name: 'profit_distributions_closing_fk', columns: [t.administrationId, t.fiscalYearClosingId], foreignColumns: [fiscalYearClosings.administrationId, fiscalYearClosings.id] }),
+    foreignKey({ name: 'profit_distributions_partner_fk', columns: [t.administrationId, t.partnerId], foreignColumns: [partners.administrationId, partners.id] }),
+    check('profit_distributions_profit_share_check', sql`${t.profitSharePpm} between 0 and 1000000`),
   ],
 );
 

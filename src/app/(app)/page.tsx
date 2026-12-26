@@ -14,7 +14,7 @@ export const metadata: Metadata = { title: 'Dashboard' };
 
 const MAX_ROWS = 8;
 
-const NOTICE_TITLES: Record<string, string> = { annual_accounts: 'Jaarrekening', excessive_loan: 'Schuld van de aandeelhouder' };
+const NOTICE_TITLES: Record<string, string> = { annual_accounts: 'Jaarrekening', excessive_loan: 'Schuld van de aandeelhouder', annual_documents: 'Jaarstukken' };
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;

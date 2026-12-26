@@ -3,7 +3,6 @@ import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
-import { ownerBooking } from '@/core/legal-form-profiles';
 import { StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
 import {
   type ParsedExtraction,
@@ -28,9 +27,11 @@ import { type Tx } from '@/db/types';
 import { getExtractor } from '@/lib/extraction';
 import { heicToJpeg, prepareForExtraction } from '@/lib/images';
 import { signUploadUrl } from '@/lib/upload-url';
+import { type PersonInput, advancesAccount, checkAdvanceLines, newPersonNameField, refusePerson, requirePerson } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
+import { ownerAccounts, requirePartner } from './partners';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
@@ -937,28 +938,34 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
   });
 }
 
-/** A booked document paid with private money: D Creditors; C Private deposits, for what is still open. */
-export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date?: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
-  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date().optional(), idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+/**
+ * A booked document paid with private money: D Creditors; C Private deposits (of the partner, in a vof or maatschap), for
+ * what is still open. In a stichting or vereniging somebody paid it in advance: C the debt to that person (B147).
+ */
+export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date?: string; partnerId?: string; idempotencyKey?: string } & PersonInput): Promise<PurchaseDocument> {
+  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date().optional(), partnerId: z.uuid().optional(), contactId: z.uuid().optional(), newPersonName: newPersonNameField.optional(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date, partnerId: data.partnerId, contactId: data.contactId, newPersonName: data.newPersonName }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
     if (!d) throw notFound('Inkoopstuk');
     const profile = await loadProfile(tx, ctx.administrationId);
     const { words } = profile;
-    const privateBooking = ownerBooking(profile);
     if (d.status !== 'booked') throw new ServiceError('validation', `Alleen een geboekt inkoopstuk kan ${words.privatePaidBy} betaald zijn.`);
     const books = await loadBooks(tx, ctx.administrationId);
     const { creditors } = books.roles;
-    if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');
-    const privateDeposits = books.accountRows.find((a) => a.systemRole === privateBooking.deposits)?.id;
-    if (!creditors || !privateDeposits) throw missingAccount(`Crediteuren of die voor ${words.privateInline}`, books.accountRows.some((a) => a.systemRole === 'equity'));
+    if (!creditors) throw missingAccount('Crediteuren', books.accountRows.some((a) => a.systemRole === 'equity'));
+    refusePerson(profile, data);
+    const advances = profile.advancesAccount ? await advancesAccount(tx, ctx.administrationId, profile) : null;
+    if (advances) await requirePartner(tx, ctx.administrationId, false, data.partnerId);
+    const person = advances ? await requirePerson(tx, ctx, data) : null;
+    const { deposits: privateDeposits, partner } = advances ? { deposits: advances, partner: null } : await ownerAccounts(tx, ctx, data.partnerId);
     const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
     if (open <= 0) throw new ServiceError('validation', 'Er staat niets meer open op dit inkoopstuk.');
     const date = data.date ?? d.invoiceDate!;
     const lines = buildPrivatePaymentEntry({ amountCents: open, accounts: { creditors, privateDeposits } });
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
       date,
-      description: `${words.privatePaid}: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
+      description: `${words.privatePaid}${partner || person ? ` door ${(partner ?? person)!.name}` : ''}: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
       sourceType: 'private_payment',
       purchaseDocumentId: d.id,
       createdByUserId: ctx.userId,
@@ -966,11 +973,11 @@ export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date
       lines: lines.map((l) => ({
         ledgerAccountId: l.accountId,
         amountCents: l.amountCents,
-        contactId: l.accountId === creditors ? d.contactId : null,
+        contactId: l.accountId === creditors ? d.contactId : (person?.id ?? null),
         purchaseDocumentId: l.accountId === creditors ? d.id : null,
       })),
     });
-    return { result: await loadView(tx, ctx, d.id), entityId: d.id, summary: { amountCents: open, entryNo: entry.entryNo } };
+    return { result: await loadView(tx, ctx, d.id), entityId: d.id, summary: { amountCents: open, entryNo: entry.entryNo, ...(partner ? { partnerId: partner.id } : {}), ...(person ? { contactId: person.id } : {}) } };
   });
 }
 
@@ -990,6 +997,8 @@ export async function reversePrivatePayment(ctx: Ctx, input: { id: string; date:
       throw new ServiceError('validation', `Dit inkoopstuk heeft geen boeking '${words.privatePaid}' om terug te draaien.`);
     }
     if (payments.some((p) => data.date < p.date)) throw new ServiceError('validation', 'Een tegenboeking kan niet eerder gedateerd zijn dan de oorspronkelijke boeking.');
+    const paid = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), inArray(journalLines.entryId, payments.map((p) => p.id))));
+    await checkAdvanceLines(tx, ctx, data.date, paid.map((l) => ({ ...l, amountCents: -l.amountCents })), { reversal: true });
     for (const p of payments) {
       const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, p.id))).orderBy(asc(journalLines.lineNo));
       await insertJournalEntry(tx, ctx.administrationId, {
