@@ -46,7 +46,8 @@ import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { loadProfile, missingAccount } from './legal-form';
 import { checkAccountFits, checkCodeFits, loadVatPeriod } from './vat-period';
-import { mutate, parseInput, read, requireOwner } from './run';
+import { can, refusal } from './permissions';
+import { mutate, parseInput, read, requirePermission } from './run';
 import { inUploadTurn, inUserTurn, limitUploads } from './upload-limit';
 
 /**
@@ -585,7 +586,7 @@ export async function importBankFile(ctx: Ctx, input: z.input<typeof importBankF
 }
 
 async function storeBankFile(ctx: Ctx, data: Omit<z.output<typeof importBankFileInput>, 'idempotencyKey'>, key: string | undefined): Promise<BankImportResult> {
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'bank_file.import');
   let statement: ParsedStatement;
   try {
     statement = parseBankFile(data.bytes);
@@ -594,7 +595,7 @@ async function storeBankFile(ctx: Ctx, data: Omit<z.output<typeof importBankFile
     throw e;
   }
   const sha256 = createHash('sha256').update(data.bytes).digest('hex');
-  return mutate(ctx, { action: 'bank_file.import', entityType: 'bank_import', input: { filename: data.filename, sha256, bankAccountId: data.bankAccountId }, idempotencyKey: key }, async (tx) => {
+  return mutate(ctx, { action: 'bank_file.import', entityType: 'bank_import', input: { filename: data.filename, sha256, bankAccountId: data.bankAccountId }, idempotencyKey: key }, async (tx, rctx) => {
     // The shared period guard first, as for every booking: no transaction lands in a period while it is
     // being closed (B40).
     await takePeriodGuard(tx, ctx);
@@ -610,6 +611,10 @@ async function storeBankFile(ctx: Ctx, data: Omit<z.output<typeof importBankFile
       if (!account && ctx.source === 'mcp') {
         // Adding a bank account (and its ledger account) is a setting: not via MCP (PLAN.md 8).
         throw new ServiceError('validation', `Er is geen bankrekening met IBAN ${statement.accountIban}. Voeg de rekening eerst toe in de app (Bank).`);
+      }
+      // It comes with a ledger account, which not everybody who may upload a file may add (B125).
+      if (!account && !can(rctx.role, 'bank_account.create')) {
+        throw new ServiceError('forbidden', `Rekening ${statement.accountIban} is nog niet bekend. ${refusal('bank_account.create')}`);
       }
       if (!account) {
         const [adm] = await tx.select({ start: administrations.bookkeepingStartDate }).from(administrations).where(eq(administrations.id, ctx.administrationId));
@@ -1103,7 +1108,7 @@ export async function confirmRuleProposals(
   ctx: Ctx,
   input: { bankAccountId?: string; ids?: string[]; idempotencyKey?: string } = {},
 ): Promise<ConfirmProposalsResult> {
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'bank_transaction.confirm_proposals');
   // One at a time per user, with few waiting: each run takes the processor for a while, also when the client has gone.
   return inUserTurn(ctx, 'confirm-proposals', 1, () => confirmProposals(ctx, input), 3);
 }

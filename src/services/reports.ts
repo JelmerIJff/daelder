@@ -54,6 +54,7 @@ import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { loadProfile } from './legal-form';
 import { parseInput, read } from './run';
+import { userNames } from './user-names';
 import { getVatPeriod, loadVatPeriod, requireVatReturns } from './vat-period';
 
 export { RUBRIC_LABELS, UNSUPPORTED_RUBRICS };
@@ -680,6 +681,8 @@ export const journalEntryViewSchema = z.object({
   fiscalYearClosingId: z.uuid().nullable(),
   ledgerImportId: z.uuid().nullable(),
   createdVia: z.string(),
+  /** Who booked it; null for a booking without a user, such as one of a script. */
+  createdByName: z.string().nullable().optional(),
   createdAt: z.string(),
   lines: z.array(
     z.object({
@@ -739,6 +742,7 @@ export async function searchJournalEntries(ctx: Ctx, input: z.input<typeof searc
           .from(journalEntries)
           .where(and(eq(journalEntries.administrationId, ctx.administrationId), inArray(journalEntries.reversesEntryId, ids)))
       : [];
+    const names = await userNames(tx, page.map((e) => e.createdByUserId));
     const items = page.map((e) => ({
       id: e.id,
       entryNo: e.entryNo,
@@ -756,6 +760,7 @@ export async function searchJournalEntries(ctx: Ctx, input: z.input<typeof searc
       fiscalYearClosingId: e.fiscalYearClosingId,
       ledgerImportId: e.ledgerImportId,
       createdVia: e.createdVia,
+      createdByName: e.createdByUserId ? (names.get(e.createdByUserId) ?? null) : null,
       createdAt: e.createdAt.toISOString(),
       lines: lines
         .filter((l) => l.entryId === e.id)

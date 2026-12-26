@@ -11,6 +11,7 @@ import { authPool } from '@/db/pools';
 import * as authSchema from '@/db/schema/auth';
 import { env } from '@/env';
 import { administrationClaims, listUserAdministrations, userHasMembership } from '@/lib/auth-memberships';
+import { newInvitedUserId, registerInvitedUser, resolveInvitation } from '@/lib/invitations';
 import { consumeRegistrationToken, resolveRegistrationToken } from '@/lib/registration-tokens';
 import { MAX_CLIENT_ID_LENGTH, MAX_REMEMBERED_CLIENTS, METADATA_FETCH_POLICY, allowClientLookup, removeUnusedClients } from '@/lib/mcp-clients';
 import { CONNECT_SIGN_IN_SECONDS, signedInRecently } from '@/lib/recent-sign-in';
@@ -24,8 +25,8 @@ export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 type HookContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
 
 /**
- * Who may start registering a passkey: someone with a registration link, for the user of that link only, or a
- * signed-in user who used their passkey a moment ago. A session that was left open or stolen is not enough.
+ * Who may start registering a passkey: someone with a registration link, for the user of that link only,
+ * someone with an invitation who has no account yet, or a signed-in user who used their passkey a moment ago. A session that was left open or stolen is not enough.
  */
 async function guardPasskeyRegistration(ctx: HookContext): Promise<void> {
   if (ctx.path !== '/passkey/generate-register-options') return;
@@ -33,6 +34,11 @@ async function guardPasskeyRegistration(ctx: HookContext): Promise<void> {
   const context = (ctx.query as { context?: unknown } | undefined)?.context;
   if (context !== undefined) {
     const user = typeof context === 'string' ? await resolveRegistrationToken(context) : null;
+    if (!user && typeof context === 'string' && (await invitedWithoutAccount(context))) {
+      // An invitation is for a new user, so never for the one who is signed in.
+      if (session) throw new APIError('CONFLICT', { code: 'OTHER_USER', message: 'Je bent ingelogd als iemand anders. Log eerst uit en open de link opnieuw.' });
+      return;
+    }
     if (!user) throw new APIError('BAD_REQUEST', { message: 'Deze registratielink is ongeldig of verlopen.' });
     // Better Auth would put the new passkey on the account that is signed in, and use up the link.
     if (session && session.user.id !== user.id) throw new APIError('CONFLICT', { code: 'OTHER_USER', message: 'Je bent ingelogd als iemand anders. Log eerst uit en open de link opnieuw.' });
@@ -40,6 +46,12 @@ async function guardPasskeyRegistration(ctx: HookContext): Promise<void> {
   }
   if (!session) throw new APIError('UNAUTHORIZED', { message: 'Log eerst in.' });
   if (!signedInRecently({ createdAt: new Date(session.session.createdAt) })) throw new APIError('FORBIDDEN', { code: 'RECENT_SIGN_IN_REQUIRED', message: 'Bevestig eerst met je passkey dat jij het bent.' });
+}
+
+/** The invitation of somebody who makes their first passkey with it. With an account they sign in instead. */
+async function invitedWithoutAccount(token: string) {
+  const invitation = await resolveInvitation(token);
+  return invitation && !invitation.hasAccount ? invitation : null;
 }
 
 /** Better Auth remembers every client_id it was asked about for a while, so an address has a normal length. */
@@ -106,18 +118,30 @@ function createAuth() {
     plugins: [
       passkey({
         rpName: 'Daelder',
-        // No public sign-up: a passkey is registered with a one-time link from scripts/create-user,
-        // passed as the WebAuthn `context`, or by a signed-in user.
+        // No public sign-up: a passkey is registered with a one-time link from scripts/create-user or an
+        // invitation, passed as the WebAuthn `context`, or by a signed-in user.
         registration: {
           requireSession: false,
           resolveUser: async ({ context }) => {
             const user = context ? await resolveRegistrationToken(context) : null;
-            if (!user) throw new Error('Deze registratielink is ongeldig of verlopen.');
+            if (!user) {
+              const invitation = context ? await invitedWithoutAccount(context) : null;
+              if (!invitation) throw new Error('Deze registratielink is ongeldig of verlopen.');
+              // The user does not exist until the passkey is verified (afterVerification).
+              return { id: newInvitedUserId(), name: invitation.email, displayName: invitation.name };
+            }
             return { id: user.id, name: user.email, displayName: user.name };
           },
-          afterVerification: async ({ context }) => {
+          afterVerification: async ({ context, user }) => {
             // Two registrations may have started with the same link: only the first to finish counts.
-            if (context && !(await consumeRegistrationToken(context))) throw new APIError('BAD_REQUEST', { message: 'Deze registratielink is al gebruikt.' });
+            if (!context || (await consumeRegistrationToken(context))) return;
+            const used = new APIError('BAD_REQUEST', { message: 'Deze registratielink is al gebruikt.' });
+            if (!(await invitedWithoutAccount(context))) throw used;
+            const userId = await registerInvitedUser(context, user.id).catch((e: unknown) => {
+              if ((e as { code?: string }).code === '23514' || (e as { code?: string }).code === '23505') throw used;
+              throw e;
+            });
+            return { userId };
           },
         },
       }),
