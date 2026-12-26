@@ -60,6 +60,10 @@ BEGIN
   IF v_administration_id IS NULL THEN
     RAISE EXCEPTION 'No active administration' USING ERRCODE = 'insufficient_privilege';
   END IF;
+  -- With an older snapshot the checks after the lock would not see what the other owner just did.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'Changing access needs read committed' USING ERRCODE = 'insufficient_privilege';
+  END IF;
   PERFORM 1 FROM public.administrations a WHERE a.id = v_administration_id FOR NO KEY UPDATE;
   v_user_id := app.session_user_id(p_session_token, false);
   IF v_user_id IS NULL OR v_user_id IS DISTINCT FROM app.current_user_id() OR NOT EXISTS (
@@ -168,6 +172,7 @@ CREATE FUNCTION app.remove_member(p_session_token text, p_user_id text) RETURNS 
 DECLARE
   v_administration_id uuid := app.current_administration_id();
   v_role text;
+  v_clients text[];
 BEGIN
   PERFORM app.assert_owner_session(p_session_token, false);
   SELECT m.role INTO v_role FROM public.memberships m WHERE m.administration_id = v_administration_id AND m.user_id = p_user_id;
@@ -181,12 +186,14 @@ BEGIN
   UPDATE public.invitations i SET revoked_at = now()
    WHERE i.administration_id = v_administration_id AND i.accepted_at IS NULL AND i.revoked_at IS NULL
      AND (i.created_by_user_id = p_user_id OR i.email = (SELECT lower(btrim(u.email)) FROM auth.users u WHERE u.id = p_user_id));
-  -- As revokeClient: a client stays known for as long as a token it still has could be valid.
-  UPDATE auth.oauth_clients c SET updated_at = now() AT TIME ZONE 'UTC'
-   WHERE c.client_id IN (SELECT k.client_id FROM auth.oauth_consents k WHERE k.user_id = p_user_id AND k.reference_id = v_administration_id::text);
-  DELETE FROM auth.oauth_consents k WHERE k.user_id = p_user_id AND k.reference_id = v_administration_id::text;
+  -- As revokeClient (src/services/access.ts), in the same order, or the two could wait for each other.
+  WITH gone AS (DELETE FROM auth.oauth_consents k WHERE k.user_id = p_user_id AND k.reference_id = v_administration_id::text RETURNING k.client_id)
+  SELECT array_agg(gone.client_id) INTO v_clients FROM gone;
   DELETE FROM auth.oauth_access_tokens t WHERE t.user_id = p_user_id AND t.reference_id = v_administration_id::text;
   DELETE FROM auth.oauth_refresh_tokens t WHERE t.user_id = p_user_id AND t.reference_id = v_administration_id::text;
+  -- A client stays known for as long as a token it still has could be valid.
+  PERFORM 1 FROM auth.oauth_clients c WHERE c.client_id = ANY (v_clients) ORDER BY c.client_id FOR NO KEY UPDATE;
+  UPDATE auth.oauth_clients c SET updated_at = now() AT TIME ZONE 'UTC' WHERE c.client_id = ANY (v_clients);
   DELETE FROM auth.verifications v
    WHERE CASE WHEN v.value LIKE '{"type":"authorization_code"%'
               THEN v.value::jsonb ->> 'userId' = p_user_id AND v.value::jsonb ->> 'referenceId' = v_administration_id::text
@@ -232,6 +239,7 @@ BEGIN
     VALUES (p_new_user_id, v_invitation.name, v_invitation.email, false, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')
     RETURNING id INTO v_user_id;
   END IF;
+  DELETE FROM auth.sessions s WHERE s.user_id = v_user_id;
   PERFORM app.join_administration(v_invitation, v_user_id);
   RETURN v_user_id;
 END $$;
@@ -247,6 +255,8 @@ BEGIN
     RAISE EXCEPTION 'This invitation is for somebody else' USING ERRCODE = 'insufficient_privilege';
   END IF;
   PERFORM app.join_administration(v_invitation, v_user_id);
+  -- Whoever was in before may have a session left on a device they lost: only the one that accepts goes on.
+  DELETE FROM auth.sessions s WHERE s.user_id = v_user_id AND s.token <> p_session_token;
   RETURN v_invitation.administration_id;
 END $$;
 --> statement-breakpoint

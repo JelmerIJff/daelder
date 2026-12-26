@@ -50,6 +50,12 @@ const CSV_NOTE =
   'UTF-8 met BOM, komma, CRLF. Een leeg veld is NULL, "" is lege tekst. Bedragen (*_cents) in centen, positief is debet. ' +
   'Tekst die als formule zou beginnen (=, +, -, @, tab) en geen getal is, kreeg een apostrof ervoor.';
 
+/**
+ * Left out: the hash of an invitation link, and stored answers, which hold links that work for a few minutes for
+ * whoever has them. Neither is bookkeeping.
+ */
+const NOT_EXPORTED: Record<string, readonly string[]> = { invitations: ['token_hash'], idempotency_keys: ['response'] };
+
 /** One CSV per table, rows of the active administration only (RLS plus an explicit filter). */
 async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
   const counts: [string, number][] = [];
@@ -57,8 +63,7 @@ async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
   for (const table of EXPORT_TABLES) {
     const column = table === 'administrations' ? 'id' : 'administration_id';
     const r = await tx.execute(sql`select * from ${sql.identifier(table)} where ${sql.identifier(column)} = app.current_administration_id() order by 1, 2`);
-    // The hash of an invitation link is no bookkeeping and of no use to anybody.
-    const fields = (r as unknown as { fields: { name: string }[] }).fields.map((f) => f.name).filter((f) => f !== 'token_hash');
+    const fields = (r as unknown as { fields: { name: string }[] }).fields.map((f) => f.name).filter((f) => !NOT_EXPORTED[table]?.includes(f));
     files.push({ name: `${table}.csv`, data: Buffer.from(toCsv(fields, r.rows.map((row) => fields.map((f) => (row as Record<string, unknown>)[f]))), 'utf8') });
     counts.push([table, r.rows.length]);
   }

@@ -54,6 +54,14 @@ async function invitedWithoutAccount(token: string) {
   return invitation && !invitation.hasAccount ? invitation : null;
 }
 
+/** Before the passkey is stored an invitation is used up, so a name the database refuses must stop here. */
+function guardPasskeyName(ctx: HookContext): void {
+  if (ctx.path !== '/passkey/verify-registration') return;
+  const name = (ctx.body as { name?: unknown } | undefined)?.name;
+  // eslint-disable-next-line no-control-regex
+  if (name !== undefined && (typeof name !== 'string' || name.length > 100 || /[\u0000-\u001f]/.test(name))) throw new APIError('BAD_REQUEST', { message: 'Deze naam voor de passkey kan niet.' });
+}
+
 /** Better Auth remembers every client_id it was asked about for a while, so an address has a normal length. */
 function guardClientId(ctx: HookContext): void {
   for (const source of [ctx.query, ctx.body] as ({ client_id?: unknown } | undefined)[]) {
@@ -104,6 +112,7 @@ function createAuth() {
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         guardClientId(ctx);
+        guardPasskeyName(ctx);
         await guardPasskeyRegistration(ctx);
         return guardConnecting(ctx);
       }),

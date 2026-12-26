@@ -184,6 +184,14 @@ via MCP koppelde. Een tweede eigenaar maak je door iemand uit te nodigen en daar
 weg. Onder **Instellingen**, **Wie deed wat** staat elke wijziging met naam en tijd. Wie alles mag bekijken kan het ook exporteren: wat
 iemand al heeft gedownload, haal je met intrekken niet terug.
 
+Is iemand een apparaat kwijt, trek dan de toegang in en laat die persoon onder **Mijn toegang** de passkey van dat apparaat
+verwijderen. Accepteert die persoon later een nieuwe uitnodiging, dan stoppen alle andere sessies.
+
+Staan er administraties van meer eigenaren op een installatie, dan deelt iedereen dezelfde accounts. De app controleert niet of een
+e-mailadres echt van degene is die de link opent. Vraagt iemand om een nieuwe registratielink voor een account dat met een
+uitnodiging is gemaakt, dan laat `create-user` je kiezen: met `--remove-passkeys` werkt alleen de nieuwe link nog, met
+`--keep-passkeys` blijven de bestaande passkeys geldig. Weet je niet zeker van wie die zijn, kies dan verwijderen.
+
 Een passkey hoort bij een adres. Een boekhouder met klanten die elk zelf een Daelder draaien, maakt dus bij elke klant een eigen
 passkey. Staan er meer administraties op dezelfde installatie, dan is een passkey genoeg en wissel je onderin het menu.
 
@@ -362,6 +370,9 @@ pnpm prod up -d
 `restore` maakt de rollen en de database aan, laadt de dump als owner (de rechten van de andere
 rollen komen uit de dump), controleert elk bestand op sha256 en zet de documenten terug. De documenten
 gaan eerst en de database als laatste. Stopt het halverwege, los dan de oorzaak op en voer `restore` opnieuw uit.
+
+Ook wie toegang had komt terug zoals het was op het moment van de backup, met sessies, gekoppelde apps en open uitnodigingen. Heb je
+daarna iemand de toegang ontnomen, doe dat dan meteen opnieuw onder **Instellingen**, **Mensen met toegang**.
 
 ## Een afgesloten periode heropenen
 
