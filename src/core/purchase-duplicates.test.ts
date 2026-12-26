@@ -134,6 +134,13 @@ describe('a payment that was booked as costs before its document', () => {
     const advice = (booked: boolean, documentPeriodClosed: boolean, vatCents: number) => directPaymentWarning(payment({ vatCents }), { booked, periodClosed: true, documentPeriodClosed }).message;
     expect([advice(false, false, 100000), advice(false, false, 100001), advice(true, true, 100001)].map((m) => /suppletie.*geldt hier niet/.test(m))).toEqual([false, true, false]);
   });
+  it('without VAT returns it mentions no VAT and no quarter', () => {
+    for (const booked of [false, true]) for (const periodClosed of [false, true]) for (const documentPeriodClosed of [false, true]) {
+      const { message } = directPaymentWarning(payment({ vatCents: 0 }), { booked, periodClosed, documentPeriodClosed, withVat: false });
+      expect(message).not.toMatch(/btw|kwartaal|suppletie/);
+      if (booked) expect(message).toContain('De kosten tellen nu dubbel.');
+    }
+  });
   it('the warning names the transaction', () => {
     expect(directPaymentWarning(payment(), { booked: false, periodClosed: false, documentPeriodClosed: false })).toMatchObject({ code: 'payment_booked_directly', bankTransactionId: 'p', message: expect.stringMatching(/10-03-2026.*EUR 121,00.*Voorbeeld Hosting/) });
   });

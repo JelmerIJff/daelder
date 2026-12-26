@@ -21,6 +21,7 @@ import {
 } from '@/core/purchase';
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import type { VatPeriod } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { bankTransactions, contactIbans, contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, periodLocks, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -325,7 +326,7 @@ async function duplicatesOf(tx: Tx, ctx: Ctx, d: DocRow) {
  * A payment of this document that is already booked as costs, by a booking rule or directly (B71). A payment
  * matched to a document, or booked as private, transfer or VAT payment, is not one of these.
  */
-async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status' | 'extractionId'>, supplierName: string | null, hasVat: boolean): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
+async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status' | 'extractionId'>, supplierName: string | null, vatPeriod: VatPeriod, hasVat: boolean): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
   if (!d.invoiceDate) return null;
   const locks = await tx
     .select({ kind: periodLocks.kind, startDate: periodLocks.startDate, endDate: periodLocks.endDate })
@@ -377,7 +378,7 @@ async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | '
   const periodClosed = isClosed(payment.bookingDate, paymentHasVat);
   // The same goes for the document, unless a manual entry on its date must take out VAT.
   const documentPeriodClosed = isClosed(d.invoiceDate, hasVat || (periodClosed && paymentHasVat));
-  return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed, documentPeriodClosed }) };
+  return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed, documentPeriodClosed, withVat: vatPeriod !== 'none' }) };
 }
 
 /** Booking refused because this supplier's invoice number is already booked, or its payment is already booked as costs; `confirmDuplicate` books anyway. */
@@ -460,7 +461,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
   }
   if (d.status === 'draft' || (d.status === 'booked' && (open.get(id) ?? 0) !== 0)) {
-    const paid = await directPaymentOf(tx, ctx, d, contact?.companyName ?? parsed?.supplier.name ?? null, lineRows.length === 0 || lineRows.some((l) => books.codeById.get(l.vatCodeId)?.mechanism !== 'none'));
+    const paid = await directPaymentOf(tx, ctx, d, contact?.companyName ?? parsed?.supplier.name ?? null, books.vatPeriod, lineRows.length === 0 || lineRows.some((l) => books.codeById.get(l.vatCodeId)?.mechanism !== 'none'));
     if (paid) warnings.push(paid.warning);
   }
   warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
@@ -934,7 +935,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');
-    const paid = await directPaymentOf(tx, ctx, { ...d, totalCents: totals.totalCents }, contact.companyName, lines.some((l) => books.defs.get(l.vatCode)?.mechanism !== 'none'));
+    const paid = await directPaymentOf(tx, ctx, { ...d, totalCents: totals.totalCents }, contact.companyName, books.vatPeriod, lines.some((l) => books.defs.get(l.vatCode)?.mechanism !== 'none'));
     const doubles = [...duplicates.map(duplicateWarning), ...(paid ? [paid.warning] : [])];
     if (doubles.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(doubles);
 
