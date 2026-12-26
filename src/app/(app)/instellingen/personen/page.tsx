@@ -4,6 +4,7 @@ import { PageHeader } from '@/components/form-bits';
 import { RoleNotice } from '@/components/role-notice';
 import { Button } from '@/components/ui/button';
 import { requireAccessSession, requireSessionCtx, sessionCan } from '@/lib/session';
+import { getAdministration } from '@/services/administration';
 import { listMembers } from '@/services/members';
 import { InviteSection } from './invite-section';
 import { MembersSection } from './members-section';
@@ -30,12 +31,13 @@ export default async function PersonenPage() {
       </div>
     );
   }
-  const [{ members, invitations }, session] = await Promise.all([listMembers(ctx), requireAccessSession()]);
+  const [{ members, invitations }, session, { name }] = await Promise.all([listMembers(ctx), requireAccessSession(), getAdministration(ctx)]);
+  const administration = { id: ctx.administrationId, name };
   return (
     <div className="flex max-w-4xl flex-col">
       {header}
-      <MembersSection sessionId={session.id} members={members.map((m) => ({ userId: m.userId, name: m.name, email: m.email, role: m.role, since: date(m.since), isYou: m.isYou }))} />
-      <InviteSection sessionId={session.id} invitations={invitations.map((i) => ({ id: i.id, name: i.name, email: i.email, role: i.role, expiresOn: date(i.expiresAt), expired: i.expired }))} />
+      <MembersSection key={`members-${administration.id}`} administration={administration} sessionId={session.id} members={members.map((m) => ({ userId: m.userId, name: m.name, email: m.email, role: m.role, since: date(m.since), isYou: m.isYou }))} />
+      <InviteSection key={`invite-${administration.id}`} administration={administration} sessionId={session.id} invitations={invitations.map((i) => ({ id: i.id, name: i.name, email: i.email, role: i.role, expiresOn: date(i.expiresAt), expired: i.expired }))} />
     </div>
   );
 }

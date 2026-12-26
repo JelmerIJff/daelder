@@ -21,6 +21,7 @@ test('an owner invites a bookkeeper, who closes a VAT quarter, and sees that the
   const person = invitedPerson('Bea Boekhouder');
   await fillInvitation(page, person);
   await expect(page.getByTestId('invite-result')).toContainText('De app verstuurt geen e-mail');
+  await expect(page.getByTestId('invite-result')).toContainText(administration);
   const path = await shownLink(page);
   await expect(page.getByTestId('invitation-row')).toContainText(person.email);
   await expect(page.getByTestId('invitation-row')).toContainText('Geldig tot en met');
@@ -147,6 +148,17 @@ test('somebody with an administration of their own accepts an invitation and swi
   await other.getByRole('button', { name: second.administration }).click({ timeout: 20_000 });
   await expect(other.getByTestId('administration-name')).toHaveText(second.administration, { timeout: 20_000 });
   await expect(other.getByTestId('my-role')).toHaveText('Eigenaar');
+
+  // The active administration belongs to the session: a page about the other one must not act on this one.
+  await other.goto('/instellingen/personen');
+  await expect(other.getByTestId('member-row')).toHaveCount(1);
+  const tab = await other.context().newPage();
+  await tab.goto('/administratie-kiezen');
+  await tab.getByRole('button', { name: first.administration }).click();
+  await expect(tab.getByTestId('administration-name')).toHaveText(first.administration, { timeout: 20_000 });
+  await fillInvitation(other, invitedPerson('Verkeerde plek'));
+  await expect(other.getByText('Je hebt intussen een andere administratie gekozen.')).toBeVisible({ timeout: 20_000 });
+  await expect(other.getByTestId('invite-result')).toHaveCount(0);
   await other.context().close();
 });
 

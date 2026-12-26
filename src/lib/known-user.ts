@@ -37,8 +37,7 @@ export const vouchFor = (db: Queryable, userId: string) => db.query('update auth
 /** For a terminal: shows characters that would do something there, or hide something, as their code. */
 export const printable = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 
-/** Ends every way in to the account: passkeys, sessions, connected apps and links. The access itself stays. */
-export async function removeWaysIn(db: Queryable, userId: string): Promise<void> {
+async function deleteWaysIn(db: Queryable, userId: string): Promise<void> {
   await db.query('begin');
   try {
     await db.query('delete from auth.passkeys where user_id = $1', [userId]);
@@ -52,11 +51,18 @@ export async function removeWaysIn(db: Queryable, userId: string): Promise<void>
     await db.query(`delete from auth.verifications where value = $1 or case when value like '{"type":"authorization_code"%' then value::jsonb ->> 'userId' = $1 else false end`, [userId]);
     await vouchFor(db, userId);
     await db.query('commit');
-    // A sign-in that had just looked for the passkey may still have stored its session (auth.ts refuses later ones).
-    await new Promise((r) => setTimeout(r, 1000));
-    await db.query('delete from auth.sessions where user_id = $1', [userId]);
   } catch (e) {
     await db.query('rollback').catch(() => undefined);
     throw e;
   }
+}
+
+/**
+ * Ends every way in to the account: passkeys, sessions, connected apps and links. The access itself stays. Twice,
+ * because a request that had just been let in may still store a passkey or session after the first time.
+ */
+export async function removeWaysIn(db: Queryable, userId: string): Promise<void> {
+  await deleteWaysIn(db, userId);
+  await new Promise((r) => setTimeout(r, 1000));
+  await deleteWaysIn(db, userId);
 }

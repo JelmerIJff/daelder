@@ -24,7 +24,7 @@ export interface MemberRow {
 /** The change that waits for a yes, one at a time. */
 type Asked = { kind: 'role'; userId: string; role: MembershipRole } | { kind: 'remove'; userId: string };
 
-export function MembersSection({ members, sessionId }: { members: MemberRow[]; sessionId: string }) {
+export function MembersSection({ administration, members, sessionId }: { administration: { id: string; name: string }; members: MemberRow[]; sessionId: string }) {
   const [asked, setAsked] = useState<Asked | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export function MembersSection({ members, sessionId }: { members: MemberRow[]; s
     setPending(true);
     setError(null);
     try {
-      const r = change.kind === 'role' ? await changeMemberRoleAction(change.userId, change.role) : await removeMemberAction(change.userId);
+      const r = change.kind === 'role' ? await changeMemberRoleAction(administration.id, change.userId, change.role) : await removeMemberAction(administration.id, change.userId);
       if (!r.ok) {
         if (needsRecentSignIn(r)) return identity.ask(() => run(change, name));
         setAsked(null);
@@ -106,7 +106,7 @@ export function MembersSection({ members, sessionId }: { members: MemberRow[]; s
                 {change?.kind === 'role' && (
                   <ConfirmBox
                     testId="confirm-role"
-                    question={`${m.isYou ? 'Jouw rol' : `De rol van ${m.name}`} wijzigen van ${ROLE_NAMES[m.role]} naar ${ROLE_NAMES[change.role]}? ${ROLE_DESCRIPTIONS[change.role]}${m.isYou && change.role !== 'owner' ? ' Je kunt daarna zelf de toegang niet meer beheren.' : ''}`}
+                    question={`${m.isYou ? 'Jouw rol' : `De rol van ${m.name}`} voor ${administration.name} wijzigen van ${ROLE_NAMES[m.role]} naar ${ROLE_NAMES[change.role]}? ${ROLE_DESCRIPTIONS[change.role]}${m.isYou && change.role !== 'owner' ? ' Je kunt daarna zelf de toegang niet meer beheren.' : ''}`}
                     confirmLabel="Ja, rol wijzigen"
                     pending={pending}
                     onConfirm={() => void run(change, m.name)}
@@ -116,7 +116,7 @@ export function MembersSection({ members, sessionId }: { members: MemberRow[]; s
                 {change?.kind === 'remove' && (
                   <ConfirmBox
                     testId="confirm-remove-member"
-                    question={`${m.isYou ? 'Je eigen toegang' : `De toegang van ${m.name}`} intrekken? Dat werkt direct, ook voor wie nu is ingelogd en voor gekoppelde apps. Wat al is geboekt, blijft staan.`}
+                    question={`${m.isYou ? 'Je eigen toegang' : `De toegang van ${m.name}`} tot ${administration.name} intrekken? Dat werkt direct, ook voor wie nu is ingelogd en voor gekoppelde apps. Wat al is geboekt, blijft staan.`}
                     confirmLabel="Ja, toegang intrekken"
                     pending={pending}
                     onConfirm={() => void run(change, m.name)}

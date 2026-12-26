@@ -647,6 +647,33 @@ describe('after the review', () => {
     }
   });
 
+  it('a passkey added during the removal does not stay', async () => {
+    const p = await join((await invite(await ownerOf('Net op tijd een passkey'))).token);
+    const db = new pg.Client({ connectionString: ownerUrl() });
+    await db.connect();
+    let busy = true;
+    let added = 0;
+    const loops = [1, 2, 3, 4].map(async () => {
+      while (busy) {
+        const options = await p.web.fetch('/api/auth/passkey/generate-register-options');
+        if (options.status !== 200) return;
+        const response = registrationResponse(createSoftPasskey(), (await options.json()) as never, p.web.origin);
+        if ((await p.web.post('/api/auth/passkey/verify-registration', { response, name: 'Extra' })).status === 200) added++;
+      }
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 200));
+      await removeWaysIn(db, p.userId);
+      busy = false;
+      await Promise.all(loops);
+      expect(added).toBeGreaterThan(0);
+      expect((await db.query('select 1 from auth.passkeys where user_id = $1', [p.userId])).rowCount).toBe(0);
+    } finally {
+      busy = false;
+      await db.end();
+    }
+  });
+
   it('shows names in a terminal without what they could do there', () => {
     expect(printable('Jan\u001b[2J\u009b\u202e é')).toBe('"Jan\\u001b[2J\\u{9b}\\u{202e} é"');
   });
