@@ -139,7 +139,28 @@
       "idx": 19,
       "version": "7",
       "when": 1794430493000,
-      "tag": "0019_answered_model",
+      "tag": "0019_partnerships",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1794430494000,
+      "tag": "0020_year_closing_lines",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1794434094000,
+      "tag": "0021_foundation_or_association",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1794434095000,
+      "tag": "0022_answered_model",
       "breakpoints": true
     }
   ]

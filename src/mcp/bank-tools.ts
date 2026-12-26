@@ -1,6 +1,6 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { type LegalFormWords } from '@/core/legal-form-profiles';
+import { type LegalFormProfile, hasPrivateBooking } from '@/core/legal-form-profiles';
 import {
   bankAccountSchema,
   bankImportResultSchema,
@@ -39,7 +39,13 @@ function requireWrite(ctx: Ctx) {
   if (!ctx.scopes?.includes('write')) throw new ServiceError('forbidden', 'insufficient_scope: deze tool vereist de scope write.');
 }
 
-const bookingInput = (words: LegalFormWords) => z
+/** A stichting or vereniging has no private, and pays people back instead (B146, B147). */
+const personBooking = (profile: LegalFormProfile) =>
+  hasPrivateBooking(profile)
+    ? z.object({ type: z.literal('private'), ...(profile.hasPartners ? { partner_id: uuid.describe('De vennoot (list_partners).') } : {}) }).strict().describe(profile.words.mcp.privateBooking)
+    : z.object({ type: z.literal('repay_advance'), contact_id: uuid.describe('Aan wie (advances in list_open_items).') }).strict().describe('Terugbetaling van wat een bestuurslid of vrijwilliger voorschoot; niet meer dan er nog open staat.');
+
+const bookingInput = (profile: LegalFormProfile) => z
   .discriminatedUnion('type', [
     z
       .object({
@@ -67,13 +73,15 @@ const bookingInput = (words: LegalFormWords) => z
         vat_code_id: uuid.nullable().default(null).describe('Btw-code (list_vat_codes); de btw wordt uit het bedrag gehaald. Zonder factuur geeft btw een waarschuwing. Weglaten in een administratie zonder btw-aangifte.'),
       })
       .strict(),
-    z.object({ type: z.literal('private') }).strict().describe(words.mcp.privateBooking),
+    personBooking(profile),
     z.object({ type: z.literal('transfer') }).strict().describe('Overboeking tussen eigen rekeningen, via Kruisposten.'),
     z.object({ type: z.literal('vat_payment') }).strict().describe('Betaling of teruggaaf van btw, op Btw-afdracht. Niet in een administratie zonder btw-aangifte.'),
   ])
   .describe('Hoe de transactie wordt geboekt.');
 
-export function registerBankTools(server: McpServer, ctx: Ctx, words: LegalFormWords): void {
+export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFormProfile): void {
+  const { words, hasPartners } = profile;
+  const withPrivate = hasPrivateBooking(profile);
   // ===== Read =====
   server.registerTool(
     'list_bank_accounts',
@@ -164,8 +172,8 @@ export function registerBankTools(server: McpServer, ctx: Ctx, words: LegalFormW
     {
       title: 'Banktransactie boeken',
       description:
-        `Boekt een onverwerkte transactie: koppelen aan facturen of bonnen (match), direct op een rekening met btw-code (direct), ${words.privateInline}, tussen eigen rekeningen (transfer) of als btw-betaling (vat_payment). Geeft de transactie met journaalpost en eventuele waarschuwingen terug.`,
-      inputSchema: z.object({ id: uuid, booking: bookingInput(words), idempotency_key: idempotencyKey }).strict(),
+        `Boekt een onverwerkte transactie: koppelen aan facturen of bonnen (match), direct op een rekening met btw-code (direct), ${withPrivate ? words.privateInline : 'terugbetaling van een voorgeschoten bedrag (repay_advance)'}, tussen eigen rekeningen (transfer) of als btw-betaling (vat_payment). Geeft de transactie met journaalpost en eventuele waarschuwingen terug.`,
+      inputSchema: z.object({ id: uuid, booking: bookingInput(profile), idempotency_key: idempotencyKey }).strict(),
       outputSchema: bankTransactionSchema,
       annotations: write,
     },
@@ -178,7 +186,11 @@ export function registerBankTools(server: McpServer, ctx: Ctx, words: LegalFormW
             ? { type: 'match' as const, items: b.items, difference: b.difference, differenceCents: b.difference_cents }
             : b.type === 'direct'
               ? { type: 'direct' as const, ledgerAccountId: b.ledger_account_id, vatCodeId: b.vat_code_id }
-              : { type: b.type };
+              : b.type === 'private'
+                ? { type: 'private' as const, partnerId: (b as { partner_id?: string }).partner_id }
+                : b.type === 'repay_advance'
+                  ? { type: 'repay_advance' as const, contactId: b.contact_id }
+                  : { type: b.type };
         return bookBankTransaction(ctx, { id: a.id, booking: mapped, idempotencyKey: a.idempotency_key });
       }),
   );
@@ -206,12 +218,13 @@ export function registerBankTools(server: McpServer, ctx: Ctx, words: LegalFormW
     match_operator: z.enum(['contains', 'equals']),
     match_value: z.string().min(1).max(200).describe('Hoofdletters en spaties tellen niet mee.'),
     direction: z.enum(['in', 'out', 'any']).describe('in: ontvangsten, out: betalingen.'),
-    action: z.enum(['book', 'private']),
-    ledger_account_id: uuid.nullable().describe('Verplicht bij book, leeg bij private.'),
+    action: withPrivate ? z.enum(['book', 'private']) : z.enum(['book']),
+    ledger_account_id: uuid.nullable().describe(withPrivate ? 'Verplicht bij book, leeg bij private.' : 'Verplicht.'),
     vat_code_id: uuid.nullable(),
     is_active: z.boolean(),
   };
-  const toService = (a: Partial<Record<keyof typeof ruleInput, unknown>>) => ({
+  const partnerField = hasPartners ? { partner_id: uuid.nullable().optional().describe('De vennoot (list_partners): verplicht bij private, leeg bij book.') } : {};
+  const toService = (a: Partial<Record<keyof typeof ruleInput | 'partner_id', unknown>>) => ({
     name: a.name,
     priority: a.priority,
     matchField: a.match_field,
@@ -221,6 +234,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, words: LegalFormW
     action: a.action,
     ledgerAccountId: a.ledger_account_id,
     vatCodeId: a.vat_code_id,
+    partnerId: a.partner_id,
     isActive: a.is_active,
   });
 
@@ -240,6 +254,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, words: LegalFormW
           action: ruleInput.action.default('book'),
           ledger_account_id: ruleInput.ledger_account_id.default(null),
           vat_code_id: ruleInput.vat_code_id.default(null),
+          ...partnerField,
           is_active: ruleInput.is_active.default(true),
           idempotency_key: idempotencyKey,
         })
@@ -271,6 +286,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, words: LegalFormW
           action: ruleInput.action.optional(),
           ledger_account_id: ruleInput.ledger_account_id.optional(),
           vat_code_id: ruleInput.vat_code_id.optional(),
+          ...partnerField,
           is_active: ruleInput.is_active.optional(),
           idempotency_key: idempotencyKey,
         })

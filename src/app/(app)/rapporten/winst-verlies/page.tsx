@@ -3,10 +3,14 @@ import Link from 'next/link';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { requireSessionCtx } from '@/lib/session';
+import { getLegalFormProfile } from '@/services/legal-form';
 import { getProfitAndLoss } from '@/services/reports';
 import { FilterField, FilterForm, Money, ReportHeader, YearSelect, formatDateNl, param, parseYear } from '../shared';
 
-export const metadata: Metadata = { title: 'Winst en verlies' };
+export async function generateMetadata(): Promise<Metadata> {
+  const { words } = await getLegalFormProfile(await requireSessionCtx());
+  return { title: words.result.title };
+}
 
 export default async function WinstVerliesPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
@@ -14,7 +18,8 @@ export default async function WinstVerliesPage({ searchParams }: { searchParams:
   const year = parseYear(sp);
   const kw = param(sp, 'kwartaal');
   const quarter = kw && ['1', '2', '3', '4'].includes(kw) ? Number(kw) : null;
-  const pl = await getProfitAndLoss(ctx, { year, ...(quarter ? { quarter } : {}) });
+  const [pl, { words }] = await Promise.all([getProfitAndLoss(ctx, { year, ...(quarter ? { quarter } : {}) }), getLegalFormProfile(ctx)]);
+  const { result } = words;
   const section = (title: string, rows: typeof pl.revenue, total: number, testId: string) => (
     <>
       <TableRow className="border-rule hover:bg-transparent">
@@ -50,7 +55,7 @@ export default async function WinstVerliesPage({ searchParams }: { searchParams:
   return (
     <div className="max-w-3xl">
       <ReportHeader
-        title={`Winst en verlies, ${quarter ? `kwartaal ${quarter} ` : ''}${year}`}
+        title={`${result.title}, ${quarter ? `kwartaal ${quarter} ` : ''}${year}`}
         description={`Van ${formatDateNl(pl.period.from)} tot en met ${formatDateNl(pl.period.to)}, op boekingsdatum. Bedragen in EUR.`}
       >
         <FilterForm>
@@ -74,13 +79,13 @@ export default async function WinstVerliesPage({ searchParams }: { searchParams:
           </TableRow>
         </TableHeader>
         <TableBody>
-          {section('Omzet', pl.revenue, pl.revenueTotalCents, 'pl-revenue')}
-          {section('Kosten', pl.expenses, pl.expenseTotalCents, 'pl-expenses')}
+          {section(result.revenue, pl.revenue, pl.revenueTotalCents, 'pl-revenue')}
+          {section(result.expenses, pl.expenses, pl.expenseTotalCents, 'pl-expenses')}
         </TableBody>
         <TableFooter>
           {pl.resultBeforeTaxCents === undefined ? (
             <TableRow>
-              <TableCell>{pl.resultCents < 0 ? 'Verlies' : 'Winst'}</TableCell>
+              <TableCell>{pl.resultCents < 0 ? result.loss : result.profit}</TableCell>
               <TableCell className="text-right" data-testid="pl-result">
                 <Money cents={pl.resultCents} bare />
               </TableCell>

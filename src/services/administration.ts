@@ -7,6 +7,7 @@ import { administrations } from '@/db/schema/public';
 import { withUser } from '@/db/tenant';
 import { type Ctx, notFound, ServiceError } from './context';
 import { applyLegalForm, hasBookings } from './legal-form';
+import { applyPartners, newPartnersInput } from './partners';
 import { mutate, parseInput, read } from './run';
 import { changeVatPeriod } from './vat-period';
 
@@ -114,15 +115,21 @@ export async function needsOnboarding(ctx: Ctx): Promise<boolean> {
   });
 }
 
-export const completeOnboardingInput = updateAdministrationInput.extend({ legalForm: z.enum(SUPPORTED_LEGAL_FORMS) }).strict();
+export const completeOnboardingInput = updateAdministrationInput
+  .extend({
+    legalForm: z.enum(SUPPORTED_LEGAL_FORMS),
+    /** Required for a vof or maatschap, refused for another legal form. */
+    partners: newPartnersInput.optional(),
+  })
+  .strict();
 
 /**
  * Saves the first setup, once per administration: the legal form with its equity accounts, and the company
  * details. The legal form is fixed after this; the other details change through updateAdministration.
  */
 export async function completeOnboarding(ctx: Ctx, input: z.input<typeof completeOnboardingInput>): Promise<Administration> {
-  const data = parseInput(completeOnboardingInput, input);
-  return mutate(ctx, { action: 'administration.onboard', entityType: 'administration', input: data }, async (tx) => {
+  const { partners, ...data } = parseInput(completeOnboardingInput, input);
+  return mutate(ctx, { action: 'administration.onboard', entityType: 'administration', input: { ...data, partners } }, async (tx) => {
     // No booking until commit: whether something is booked decides what may still change.
     await tx.execute(sql`select app.lock_periods_for_closing()`);
     const [current] = await tx.select({ legalForm: administrations.legalForm, onboardedAt: administrations.onboardedAt }).from(administrations).where(eq(administrations.id, ctx.administrationId)).for('update');
@@ -132,14 +139,16 @@ export async function completeOnboarding(ctx: Ctx, input: z.input<typeof complet
       throw new ServiceError('validation', 'In deze administratie is al geboekt, dus de rechtsvorm ligt vast. Voor een andere rechtsvorm maak je een nieuwe administratie.');
     }
     if (data.vatPeriod) await changeVatPeriod(tx, ctx.administrationId, data.vatPeriod);
-    const accounts = await applyLegalForm(tx, ctx.administrationId, legalFormProfile(data.legalForm), legalFormProfile(current.legalForm));
+    const profile = legalFormProfile(data.legalForm);
+    const accounts = await applyLegalForm(tx, ctx.administrationId, profile, legalFormProfile(current.legalForm));
+    const ofPartners = await applyPartners(tx, ctx.administrationId, profile.hasPartners, partners);
     const [row] = await tx
       .update(administrations)
       .set({ ...data, onboardedAt: new Date() })
       .where(eq(administrations.id, ctx.administrationId))
       .returning(columns);
     if (!row) throw notFound('Administratie');
-    return { result: row, entityId: row.id, summary: { fields: Object.keys(data), accountsAdded: accounts.added.map((a) => a.code), accountsArchived: accounts.archived } };
+    return { result: row, entityId: row.id, summary: { fields: Object.keys(data), accountsAdded: [...accounts.added.map((a) => a.code), ...ofPartners], accountsArchived: accounts.archived } };
   });
 }
 

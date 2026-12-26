@@ -19,9 +19,10 @@ const TYPES = [
   { value: 'revenue', label: 'Opbrengsten' },
   { value: 'expense', label: 'Kosten' },
 ] as const;
-const typeLabel = (t: string) => TYPES.find((x) => x.value === t)?.label ?? t;
 
-export function LedgerTable({ accounts }: { accounts: LedgerAccount[] }) {
+/** `labels` replaces the names of types that the legal form calls differently. */
+export function LedgerTable({ accounts, labels = {} }: { accounts: LedgerAccount[]; labels?: Partial<Record<(typeof TYPES)[number]['value'], string>> }) {
+  const typeLabel = (t: string) => labels[t as keyof typeof labels] ?? TYPES.find((x) => x.value === t)?.label ?? t;
   const may = useCan();
   const canCreate = may('ledger_account.create');
   const canUpdate = may('ledger_account.update');
@@ -58,7 +59,7 @@ export function LedgerTable({ accounts }: { accounts: LedgerAccount[] }) {
           <Field label="Naam" htmlFor="account-name"><Input id="account-name" value={name} onChange={(e) => setName(e.target.value)} required /></Field>
           <Field label="Type" htmlFor="account-type">
             <NativeSelect id="account-type" value={type} onChange={(e) => setType(e.target.value as typeof type)}>
-              {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+              {TYPES.map((t) => <option key={t.value} value={t.value}>{typeLabel(t.value)}</option>)}
             </NativeSelect>
           </Field>
           <Button type="submit" disabled={pending}>Rekening toevoegen</Button>
@@ -99,11 +100,12 @@ export function LedgerTable({ accounts }: { accounts: LedgerAccount[] }) {
               </TableCell>
               <TableCell className="@max-2xl/main:hidden">{typeLabel(a.type)}</TableCell>
               {(canUpdate || canDelete) && <TableCell className="@max-2xl/main:w-full @max-2xl/main:px-0 @max-2xl/main:py-0">
-                <div className="flex flex-wrap items-center gap-x-4 @2xl/main:flex-nowrap @2xl/main:justify-end">
+                {/* The accounts of a partner follow the partner and stay. */}
+                {!a.partnerId && <div className="flex flex-wrap items-center gap-x-4 @2xl/main:flex-nowrap @2xl/main:justify-end">
                   {canUpdate && <Button variant="link" className="px-0" disabled={pending} onClick={() => { setEditing(a.id); setEditName(a.name); }}>Naam wijzigen</Button>}
                   {canUpdate && <Button variant="link" className="px-0" disabled={pending} onClick={() => run(() => setAccountArchived(a.id, !a.archived))}>{a.archived ? 'Herstellen' : 'Archiveren'}</Button>}
                   {canDelete && <Button variant="link" className="px-0 text-destructive" disabled={pending} onClick={() => run(() => removeAccount(a.id))}>Verwijderen</Button>}
-                </div>
+                </div>}
               </TableCell>}
             </TableRow>
           ))}

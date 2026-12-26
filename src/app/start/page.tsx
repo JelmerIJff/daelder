@@ -30,6 +30,10 @@ export default async function StartPage() {
             iban: a.iban ?? '',
             email: a.email ?? '',
             bookkeepingStartDate: a.bookkeepingStartDate ?? `${year}-01-01`,
+            partners: [
+              { name: '', percentage: '50' },
+              { name: '', percentage: '50' },
+            ],
           }}
         />
       </div>

@@ -58,6 +58,7 @@ const READ_ARGS: Partial<Record<ToolName, () => Record<string, unknown>>> = {
   get_vat_report: () => ({ year: 2026, quarter: 2 }),
   get_period_status: () => ({ year: 2026 }),
   get_vat_quarter: () => ({ year: 2026, quarter: 2 }),
+  get_partner_capital: () => ({ year: 2026 }),
   get_profit_and_loss: () => ({ from: '2026-01-01', to: '2026-12-31' }),
   get_balance_sheet: () => ({ date: '2026-12-31' }),
   get_trial_balance: () => ({ from: '2026-01-01', to: '2026-12-31' }),

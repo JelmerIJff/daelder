@@ -24,9 +24,12 @@ export interface ManualLineSpec {
   vatCode?: VatCodeDef | null;
   salesInvoiceId?: string | null;
   purchaseDocumentId?: string | null;
+  /** The person who is owed the amount, only on the account for advances (B147). */
+  contactId?: string | null;
 }
 
 export interface ManualJournalLine extends JournalLineDraft {
+  contactId?: string;
   salesInvoiceId: string | null;
   purchaseDocumentId: string | null;
 }
@@ -39,7 +42,8 @@ export type ManualEntryErrorCode =
   | 'purchase_code_needs_cost_account'
   | 'debtors_needs_sales_invoice'
   | 'creditors_needs_purchase_document'
-  | 'reference_on_wrong_account';
+  | 'reference_on_wrong_account'
+  | 'contact_on_wrong_account';
 
 export class ManualEntryError extends Error {
   constructor(
@@ -82,6 +86,8 @@ export function buildManualEntryLines(specs: readonly ManualLineSpec[]): ManualJ
       throw fail('reference_on_wrong_account', 'Only debtors and creditors lines refer to a document');
     }
 
+    const contactId = s.contactId ?? null;
+    if (contactId && role !== 'advances_payable') throw fail('contact_on_wrong_account', 'Only a line on the account for advances names a person');
     const code = s.vatCode ?? null;
     let vatRubric: JournalLineDraft['vatRubric'] = null;
     let vatComponent: JournalLineDraft['vatComponent'] = null;
@@ -108,6 +114,7 @@ export function buildManualEntryLines(specs: readonly ManualLineSpec[]): ManualJ
       vatCode: code?.code ?? null,
       vatRubric,
       vatComponent,
+      ...(contactId ? { contactId } : {}),
       salesInvoiceId,
       purchaseDocumentId,
     };

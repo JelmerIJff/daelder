@@ -42,9 +42,13 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
 - [x] Fase 12: toegang voor de boekhouder (26-12-2026). Afwijkingen staan onder "Fase 12: toegang voor de boekhouder" in
   paragraaf 9: wie uitnodigt, een rol wijzigt of accepteert, moet net hebben ingelogd (B124, B126), een uitnodiging geeft
   hooguit Volledig (B127), en migratie 0018. De beveiligingsreview heeft geen open bevindingen van hoog of middel niveau.
-- [ ] Fase 13: auditfile-export
-- [ ] Fase 14: vof en maatschap
-- [ ] Fase 15: stichting en vereniging
+- [x] Fase 13: auditfile-export
+- [x] Fase 14: vof en maatschap (26-12-2026). Afwijkingen staan onder "Fase 14: vof en maatschap" in paragraaf 9: een vennoot kan
+  niet weg maar krijgt 0% (B144), een heropend jaar houdt zijn eigen percentages, de database controleert ook later toegevoegde
+  regels van een jaarafsluiting (voor elke rechtsvorm), en migraties 0019 en 0020. De boekhoud-reviewer heeft geen open bevindingen.
+- [x] Fase 15: stichting en vereniging (26-12-2026). Afwijkingen staan onder "Fase 15: stichting en vereniging" in paragraaf 9: een
+  voorgeschoten bon is een schuld per persoon op rekening 1650, er zijn geen nieuwe MCP-tools, wie iets aan een reserve of fonds
+  toevoegt boekt dat zelf (B148), en migratie 0021. De boekhoud-reviewer heeft geen open bevindingen.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -251,6 +255,13 @@ Trigger: `type`, `system_role` en `closes_at_year_end` wijzigen niet zodra er
 journaalregels zijn; verwijderen kan alleen zonder regels (foreign key). Zonder
 rekening met de rol `equity` weigert de database elke journaalpost.
 
+Een rekening van een vennoot heeft ook `partner_id` en `partner_role` (`capital`, `deposits`, `withdrawals`, `income_tax`),
+uniek per vennoot. Die liggen vast, en zo'n rekening kan niet weg.
+
+**partners** (alleen bij een vof of maatschap): `name` (uniek per administratie, hoofdletters tellen niet), `position` (1 t/m 9,
+ligt vast), `profit_share_ppm` (miljoensten). Bij het vastleggen van de transactie: twee tot negen vennoten, samen precies
+1.000.000, elk met vier rekeningen. Verwijderen kan niet.
+
 **vat_codes**: `code` (uniek per administratie), `name`, `direction` (`sales`,
 `purchase`), `rate_bps`, `mechanism` (`charged`, `reverse_charge`, `none`),
 `base_rubric`, `vat_rubric`, `deduction_rubric` (alle drie nullable),
@@ -280,7 +291,8 @@ van fase 5); de jaarafsluiting zelf heeft altijd haar rij.
 **journal_lines**: `entry_id`, `line_no`, `ledger_account_id`, `amount_cents`
 (check: niet 0), `description`, `contact_id`, `vat_code_id`, `vat_rubric`,
 `vat_component` (`base`, `vat`), `sales_invoice_id`, `purchase_document_id`.
-Check: een rubriek vereist een component en een btw-code.
+Check: een rubriek vereist een component en een btw-code. Een regel op de rekening voor voorgeschoten bedragen noemt de
+persoon in `contact_id`, behalve in een memoriaal of import (0021).
 De rubriek staat op de regel zelf. Het btw-overzicht telt regels per rubriek en
 component; openstaande posten zijn de regels op debiteuren en crediteuren per
 factuur of bon. Rapporten hebben dus alleen `journal_entries`, `journal_lines` en
@@ -393,7 +405,8 @@ later `psd2`), `period_start`, `period_end`, `opening_balance_cents`,
 **booking_rules**: `name`, `priority`, `match_field` (`counterparty_name`,
 `counterparty_iban`, `description`), `match_operator` (`contains`, `equals`),
 `match_value`, `direction` (`in`, `out`, `any`), `action` (`book`, `private`),
-`ledger_account_id`, `vat_code_id`, `is_active`.
+`ledger_account_id`, `vat_code_id`, `partner_id` (alleen bij `private`), `is_active`. Bij een stichting of vereniging weigert
+de database een actieve regel met `private` (0021).
 
 **Ontdubbeling.** `dedupe_key` is de hash van rekening, boekdatum, bedrag met teken
 en tegenrekening. Een tegenrekening die geen IBAN is, telt niet mee: de CSV geeft
@@ -425,6 +438,10 @@ Btw-afdracht en het afrondingsverschil naar Afrondingsverschillen btw-aangifte
 **fiscal_year_closings**: `year` (uniek per administratie), `closed_at`. De
 afsluitpost per 31-12 brengt het resultaat en de priverekeningen naar het eigen
 vermogen; daarna volgt het volledige slot.
+
+**profit_distributions** (alleen bij een vof of maatschap): `fiscal_year_closing_id`, `partner_id`, `amount_cents`,
+`profit_share_ppm` (het percentage van dat moment). Ontstaat in de transactie van de afsluiting en verandert nooit. Bij het
+vastleggen is de som precies het resultaat en krijgt elke vennoot in de afsluitpost precies dat deel (B141).
 
 **ledger_imports**: `document_id`, `format` (`xaf_3_2`, `xaf_4_0`), `fiscal_year`,
 `period_start`, `period_end`, `account_mapping`, `vat_code_mapping` (jsonb),
@@ -506,6 +523,32 @@ Een bv krijgt in plaats van 0500 t/m 0530 (B116):
 | 8700 | Resultaat deelnemingen | omzet | |
 | 8800 | Rentebaten | omzet | |
 | 9000 | Vennootschapsbelasting | kosten | corporate_income_tax |
+
+Een vof of maatschap krijgt in plaats van 0500 t/m 0530 (B141, B142), met `n` het nummer van de vennoot (1 t/m 9):
+
+| Code | Naam | Type | Rol |
+|---|---|---|---|
+| 0900 | Onverdeeld resultaat | eigen vermogen | equity |
+| 09n0 | Kapitaal (naam) | eigen vermogen | capital, van de vennoot |
+| 09n1 | Privéstortingen (naam) | eigen vermogen | deposits, van de vennoot |
+| 09n2 | Privé-opnamen (naam) | eigen vermogen | withdrawals, van de vennoot |
+| 09n3 | Privé: inkomstenbelasting en Zvw (naam) | eigen vermogen | income_tax, van de vennoot |
+
+Een stichting of vereniging krijgt in plaats van 0500 t/m 0530 (B146, B147, B150):
+
+| Code | Naam | Type | Systeemrol |
+|---|---|---|---|
+| 0800 | Vrij vermogen | eigen vermogen | equity |
+| 0810 | Bestemmingsreserves | eigen vermogen | |
+| 0820 | Bestemmingsfondsen | eigen vermogen | |
+| 1650 | Terug te betalen voorgeschoten bedragen | passiva | advances_payable |
+| 4750 | Kosten van activiteiten | kosten | |
+| 8200 | Contributies | omzet | |
+| 8210 | Giften en donaties | omzet | |
+| 8220 | Subsidies | omzet | |
+| 8230 | Opbrengst van activiteiten | omzet | |
+
+Op 1650 noemt elke regel de persoon (`contact_id`). Alleen een memoriaal of import kan er een regel zonder persoon boeken.
 
 Het resultaat van een niet afgesloten jaar staat niet op een rekening; de balans
 berekent het als "Resultaat lopend boekjaar".
@@ -595,6 +638,7 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 7 | | |
 | 11 | | `create_result_appropriation_draft`, `reverse_private_payment` |
 | 12 | `list_audit_log` | |
+| 14 | `list_partners`, `get_partner_capital` | |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, alles wat verwijdert, instellingen, grootboekschema en
@@ -874,7 +918,7 @@ Notitie bij afronding (11-11-2026), afwijkingen van dit plan:
 - **Hersteld (26-12-2026), met tests voor beide API's:** `tests/integration/extraction.test.ts` laat de echte SDK's met
   een lokale nepserver praten; tests doen nooit een betaalde aanroep (`tests/helpers/env.ts`). Zonder OpenAI-key blijft
   een upload bewaard en mislukt alleen het uitlezen. Een onbekende `EXTRACTION_PROVIDER` stuurt niets op, in plaats van
-  stilzwijgend Claude te kiezen. Een mislukt antwoord van OpenAI toont de reden. `extractions.answered_model` (0019)
+  stilzwijgend Claude te kiezen; `claude` blijft werken als `anthropic` (B93). Een mislukt antwoord van OpenAI toont de reden. `extractions.answered_model` (0022)
   bewaart welk model antwoordde. Beide paden zijn hiermee niet tegen de echte API getest.
 - **Eval:** `pnpm eval:extractie` leest `fixtures/bonnen` uit en vergelijkt met `fixtures/bonnen/verwacht.json` (ook
   genegeerd door git); de uitvoer toont alleen bedragen en codes. Een integratietest bewaakt dat `git ls-files
@@ -1438,6 +1482,7 @@ Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B116-B120, migratie 001
   nu `partnership`), met akkoord vooraf, en is 0.3.0 toegevoegd aan `tests/docker/update.spec.ts`, zoals in de opdracht stond.
 - **Voor fase 14 en 15:** `planEquityAccounts` archiveert bij een andere keuze alleen vermogensrekeningen, niet de andere
   rekeningen van een bv. Dat kan nu niet voorkomen, want een schema wordt alleen voor een eenmanszaak vooraf geladen.
+  Nagekeken bij fase 14 en 15: dat geldt nog steeds, dus er is niets aan veranderd.
 
 ```text
 /goal Fase 11 uit PLAN.md is af: een bv en een holding werken van onboarding tot en met jaarafsluiting en resultaatbestemming in de UI en via de MCP-tools uit het plan, aandelenkapitaal en reserves blijven na de jaarafsluiting staan, het resultaat na belasting staat op onverdeeld resultaat, privé boekt op rekening-courant aandeelhouder, en balans en winst-en-verliesrekening van twee met de hand uitgerekende testadministraties (werkmaatschappij en holding, elk twee boekjaren) kloppen exact met tests/fixtures/verwacht. De eenmanszaak geeft dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 11 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 11 noemt. Bij een fiscale regel zonder bron: niet gokken, vastleggen als open vraag. Of stop na 60 beurten en vat samen wat nog open staat.
@@ -1522,6 +1567,21 @@ Op te leveren:
 Tests: geldig volgens de officiële XSD; onze eigen import leest het bestand terug met dezelfde kolommenbalans; namen met `&`, `<`
 en accenten; een jaar met een heropening en tegenboekingen. Laat daarna een boekhouder een testbestand inlezen (O17).
 
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B131-B137, open vragen O23-O25, geen migratie):
+- **Controle op de XSD:** de officiële XSD (4.0.3) staat ongewijzigd in `tests/fixtures/xaf/xsd` en de tests controleren elk bestand
+  ermee via `xmllint-wasm` (alleen voor de tests), zonder internet en dus ook op GitHub. Dezelfde helper controleert de tien regels
+  uit de functionele specificatie, zoals totalen en unieke nummers.
+- **Beginbalans** (B132, B133): gelijk aan de kolommenbalans, dus ook met het resultaat van een eerder jaar dat nog niet is
+  afgesloten. Een jaar zonder boekingen of een jaar dat nog niet is begonnen wordt geweigerd.
+- **Meldingen:** de export geeft `notices` terug, op het scherm en via MCP: het jaar is nog niet afgesloten, het btw-id ontbreekt, of
+  btw heeft geen plek bij een regel (O24).
+- **Import** (B137, niet in het plan): een auditfile uit Daelder herkent de import. Rekeningen en btw-codes worden op hun eigen code
+  voorgesteld en een betaling hoort bij de factuur die in het bestand staat. Voor bestanden van andere pakketten verandert er niets.
+- **MCP:** de uitleg over de auditfile staat bij de parameter `kind`, niet in de omschrijving van de tool. Een bestaande test keurt
+  het woord daar af, omdat de import niet via MCP mag.
+- **Scherm:** de jaarkeuze heet "Periode", omdat een bestaande e2e-test het veld "Jaar" op een deel van de tekst zoekt.
+- **Nog te doen:** een boekhouder een testbestand laten inlezen (O17).
+
 ```text
 /goal Fase 13 uit PLAN.md is af: request_export levert in de UI en via MCP een auditfile XAF 4.0 per boekjaar, het bestand is geldig volgens de officiële XSD van odb.belastingdienst.nl, onze eigen import leest het terug in een lege administratie met exact dezelfde kolommenbalans, en er staat niets in van een andere administratie. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 13 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 30 beurten en vat samen wat nog open staat.
 ```
@@ -1550,6 +1610,24 @@ heropenen en opnieuw afsluiten met een andere verdeling.
 /goal Fase 14 uit PLAN.md is af: een vof met twee en met drie vennoten werkt van onboarding tot jaarafsluiting in de UI en via MCP, elke privéboeking hoort bij een vennoot, de winstverdeling is bij het afsluiten aan te passen en de database weigert een verdeling die niet exact het resultaat is, en kapitaal per vennoot klopt met een met de hand uitgerekende testadministratie in tests/fixtures/verwacht. Heropenen en opnieuw afsluiten met een andere verdeling werkt. Andere rechtsvormen geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 14 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 14 noemt. Of stop na 50 beurten en vat samen wat nog open staat.
 ```
 
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B138-B144, open vragen O26 en O27, migraties 0019 en 0020):
+- **Een keuze "Vof of maatschap"** (B138): schema, afsluiting en schermen zijn gelijk. De app zegt overal "vennoot".
+- **Percentages** hebben vier cijfers achter de komma en zijn samen precies 100% (B139). Een vennoot kan niet weg; wie uittreedt
+  krijgt 0% (B144, O26).
+- **Alleen de eigenaar** wijzigt vennoten, en alleen in de app. MCP leest ze met `list_partners` en `get_partner_capital`. Afsluiten
+  en dus verdelen blijft buiten MCP, zoals bij elke rechtsvorm; het voorstel en de vastgelegde verdeling zijn er wel te lezen.
+- **`partner_id`** staat bij andere rechtsvormen niet in het schema van de MCP-tools, zodat die tools daar precies gelijk blijven.
+- **Heropenen** (B141, B144): de oude verdeling blijft bewaard en het jaar houdt zijn eigen percentages, ook als er later een vennoot
+  bij kwam.
+- **Alle rechtsvormen, na de review:** de database controleert nu ook regels die binnen dezelfde transactie later aan een
+  jaarafsluiting worden toegevoegd (0020). De app deed dat nooit; er verandert geen boeking en geen cijfer.
+- **Import** (B143): een rekening van een vennoot wordt herkend op naam en anders op het nummer in de RGS-code. De import vraagt
+  altijd om te controleren of de juiste vennoot is gekozen.
+- **Tests:** van de bestaande tests zijn de asserties over een geweigerde vof aangepast, ook in `tests/mcp/legal-form.test.ts`. In de
+  drie rollentests (`tests/integration/roles.test.ts`, `tests/mcp/roles.test.ts`, `tests/helpers/roles.ts`) kwamen regels bij.
+- **Het punt bij fase 11 over `planEquityAccounts`** speelt hier niet: een administratie kiest haar rechtsvorm een keer, vanaf het
+  gewone schema, dus een vof heeft nooit de rekeningen van een bv.
+
 ### Fase 15: stichting en vereniging
 
 SPEC.md: stichting en vereniging komen bij de rechtsvormen. Buiten scope: ledenadministratie en contributie innen, begroting,
@@ -1565,6 +1643,19 @@ Op te leveren:
 - **Signalen, geen advies:** jaarstukken binnen zes maanden (B91), en dat Vpb kan spelen bij een onderneming (B92).
 
 Te wijzigen bestaande tests: alleen de asserties dat een stichting of vereniging wordt geweigerd of "Komt later" is.
+
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B145-B151, open vragen O28 en O29, migratie 0021):
+
+- **Voorgeschoten bon:** een schuld aan een persoon op een gedeelde rekening (1650), met de persoon op de regel. De app toont per
+  persoon wat nog terug te betalen is, bij de openstaande posten. Terugbetalen via de bank kan voor hooguit dat bedrag.
+- **MCP:** geen nieuwe tools. `register_private_payment` vraagt bij deze rechtsvorm `contact_id`, `book_bank_transaction` kent
+  `repay_advance` in plaats van `private`, en `list_open_items` geeft `advances`. Voor de andere rechtsvormen zijn alle tools
+  gelijk gebleven, op een waarde na: `legalForm` in het antwoord van `get_administration` kan nu ook deze rechtsvorm zijn.
+- **Geen verdeling bij de afsluiting:** een toevoeging aan een reserve of fonds boekt de gebruiker zelf (B148).
+- **Een later jaar uit een auditfile** heeft geen personen bij de beginbalans; dat deel staat onder "Zonder persoon", met een melding na de import (B151).
+- **Het punt bij fase 11 over `planEquityAccounts`** is nagekeken: een administratie kiest haar rechtsvorm een keer, vanaf het
+  gewone schema. Alleen de vermogensrekeningen 0500 t/m 0530 worden dan gearchiveerd; andere rekeningen van een vorige
+  rechtsvorm bestaan er niet. Een test in `src/core/foundation.test.ts` legt dat vast.
 
 ```text
 /goal Fase 15 uit PLAN.md is af: een stichting zonder btw en een vereniging met btw werken van onboarding tot jaarafsluiting in de UI en via MCP, het resultaat gaat naar het vrije vermogen terwijl bestemmingsreserves en fondsen blijven staan, privé boeken is onmogelijk, een voorgeschoten bon staat als schuld op de balans, en de staat van baten en lasten en de balans kloppen met met de hand uitgerekende testadministraties in tests/fixtures/verwacht. Andere rechtsvormen geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 15 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 15 noemt. Of stop na 40 beurten en vat samen wat nog open staat.

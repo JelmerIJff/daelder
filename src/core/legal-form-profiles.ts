@@ -15,6 +15,16 @@ export interface LegalFormProfile {
   privateBooking: { deposits: SystemRole; withdrawals: SystemRole } | null;
   /** The current account that takes the place of the private accounts (a bv has no private); null when there is none. */
   ownerCurrentAccount: SystemRole | null;
+  /**
+   * Whether the equity belongs to partners (partners.ts): each has accounts of their own, a private booking names
+   * the partner, and closing a year divides the result over them. equityAccounts is then only what is not divided.
+   */
+  hasPartners: boolean;
+  /**
+   * The debt to people who paid something for the organisation (B147), by role; null when the legal form has an owner
+   * who does that. Every line on it names the person (journal_lines.contact_id).
+   */
+  advancesAccount: SystemRole | null;
   /** The accounts besides the shared chart and the equity, added with the legal form. */
   otherAccounts: readonly LedgerAccountDef[];
   /** Where the equity of an audit file goes: RGS prefixes (longest wins) and names, to codes of equityAccounts. */
@@ -46,9 +56,40 @@ export interface LegalFormWords {
   /** What closing a year does, as a sentence, and the description of that journal line. */
   closingExplanation: string;
   closingLine: string;
+  /** The report of income and costs. */
+  result: ResultWords;
   /** For the descriptions of the MCP tools. */
   mcp: { privateBooking: string; privatePayment: string; equityAccounts: string };
 }
+
+/** What the report of income and costs is called, and its parts (B145). */
+export interface ResultWords {
+  /** Short, in the menu and as page title. */
+  title: string;
+  /** In full, as heading in the PDF and as title of the MCP tool. */
+  statement: string;
+  /** Inside a sentence. */
+  inline: string;
+  revenue: string;
+  expenses: string;
+  profit: string;
+  loss: string;
+  /** The line in the menu of reports, and the description of the MCP tool. */
+  summary: string;
+  mcp: string;
+}
+
+const PROFIT_AND_LOSS: ResultWords = {
+  title: 'Winst en verlies',
+  statement: 'Winst-en-verliesrekening',
+  inline: 'winst-en-verlies',
+  revenue: 'Omzet',
+  expenses: 'Kosten',
+  profit: 'Winst',
+  loss: 'Verlies',
+  summary: 'Omzet en kosten per rekening over een periode.',
+  mcp: 'Omzet en kosten per grootboekrekening over een periode (op boekdatum), met totalen en resultaat. Omzet en kosten zijn positief.',
+};
 
 const SOLE_PROPRIETORSHIP: LegalFormProfile = {
   equityAccounts: [
@@ -61,6 +102,8 @@ const SOLE_PROPRIETORSHIP: LegalFormProfile = {
   ownEquityClosesAtYearEnd: true,
   privateBooking: { deposits: 'private_deposits', withdrawals: 'private_withdrawals' },
   ownerCurrentAccount: null,
+  hasPartners: false,
+  advancesAccount: null,
   otherAccounts: [],
   xafEquity: {
     rgs: [
@@ -86,6 +129,7 @@ const SOLE_PROPRIETORSHIP: LegalFormProfile = {
     equityInline: 'eigen vermogen',
     closingExplanation: 'Het resultaat en de privérekeningen worden naar eigen vermogen geboekt',
     closingLine: 'Resultaat en privé naar eigen vermogen',
+    result: PROFIT_AND_LOSS,
     mcp: {
       privateBooking: 'Privé-opname (betaling) of privéstorting (ontvangst).',
       privatePayment: 'Legt vast dat een geboekt inkoopstuk met privégeld is betaald: het openstaande bedrag gaat van crediteuren naar privéstortingen.',
@@ -113,6 +157,8 @@ const PRIVATE_LIMITED: LegalFormProfile = {
   ownEquityClosesAtYearEnd: false,
   privateBooking: null,
   ownerCurrentAccount: 'shareholder_current_account',
+  hasPartners: false,
+  advancesAccount: null,
   otherAccounts: other([
     { code: '0300', name: 'Deelnemingen', type: 'asset', systemRole: null },
     { code: '0310', name: 'Verstrekte leningen', type: 'asset', systemRole: null },
@@ -206,6 +252,7 @@ const PRIVATE_LIMITED: LegalFormProfile = {
     equityInline: 'eigen vermogen',
     closingExplanation: 'Het resultaat na belasting wordt naar onverdeeld resultaat geboekt; kapitaal en reserves blijven staan',
     closingLine: 'Resultaat na belasting naar onverdeeld resultaat',
+    result: PROFIT_AND_LOSS,
     mcp: {
       privateBooking: 'Rekening-courant aandeelhouder: geld naar (betaling) of van (ontvangst) de aandeelhouder. Niet voor loon, dividend of een kapitaalstorting; boek die direct op hun eigen rekening.',
       privatePayment: 'Legt vast dat de aandeelhouder een geboekt inkoopstuk zelf heeft betaald: het openstaande bedrag gaat van crediteuren naar rekening-courant aandeelhouder.',
@@ -214,7 +261,144 @@ const PRIVATE_LIMITED: LegalFormProfile = {
   },
 };
 
-const PROFILES: Record<LegalForm, LegalFormProfile> = { sole_proprietorship: SOLE_PROPRIETORSHIP, private_limited: PRIVATE_LIMITED };
+/**
+ * A vof or maatschap (B138-B142): the books are the same, and the law calls the people in both "vennoot". The
+ * accounts of the partners come from partners.ts; this one account is for a result that an older package left undivided.
+ */
+const PARTNERSHIP: LegalFormProfile = {
+  equityAccounts: [capital('0900', 'Onverdeeld resultaat', 'equity')],
+  ownEquityClosesAtYearEnd: false,
+  privateBooking: null,
+  ownerCurrentAccount: null,
+  hasPartners: true,
+  advancesAccount: null,
+  otherAccounts: [],
+  // The accounts per partner are matched in xaf.ts; other equity becomes an account of its own.
+  xafEquity: {
+    rgs: [['BEivOre', '0900']],
+    names: [
+      [/^(onverdeelde?|niet[- ]verdeelde?) (winst|resultaat)$/i, '0900'],
+      [/resultaat (openstaande|vorige|voorgaande) boekja/i, '0900'],
+    ],
+  },
+  xafOther: { rgs: [], names: [], liabilities: [], creditIsRevenue: false },
+  words: {
+    buyer: 'een Nederlandse vof of maatschap',
+    private: 'Privé',
+    privateInline: 'privé',
+    privatePaid: 'Privé betaald',
+    privatePaidBy: 'privé door een vennoot',
+    privatePayment: 'Privébetaling',
+    privateRuleHint: 'Een privéregel boekt op de rekeningen van de gekozen vennoot; laat rekening en btw-code leeg.',
+    equity: 'Eigen vermogen',
+    equityInline: 'eigen vermogen',
+    closingExplanation: 'Het resultaat wordt over de vennoten verdeeld en privé gaat naar het kapitaal van elke vennoot',
+    closingLine: 'Resultaat naar kapitaal van de vennoten',
+    result: PROFIT_AND_LOSS,
+    mcp: {
+      privateBooking: 'Privé-opname (betaling) of privéstorting (ontvangst) van een vennoot; partner_id is verplicht (zie list_partners).',
+      privatePayment: 'Legt vast dat een vennoot een geboekt inkoopstuk met privégeld heeft betaald: het openstaande bedrag gaat van crediteuren naar de privéstortingen van die vennoot. partner_id is verplicht (zie list_partners).',
+      equityAccounts: 'Per vennoot kapitaal en privérekeningen, credit positief.',
+    },
+  },
+};
+
+/**
+ * A stichting or vereniging (B145-B150): no owner, so nothing private. The result goes to the free equity; reserves and
+ * funds only change with a memoriaal. The books of both are the same, so it is one choice.
+ */
+const FOUNDATION_OR_ASSOCIATION: LegalFormProfile = {
+  equityAccounts: [capital('0800', 'Vrij vermogen', 'equity'), capital('0810', 'Bestemmingsreserves'), capital('0820', 'Bestemmingsfondsen')],
+  ownEquityClosesAtYearEnd: false,
+  privateBooking: null,
+  ownerCurrentAccount: null,
+  hasPartners: false,
+  advancesAccount: 'advances_payable',
+  otherAccounts: other([
+    { code: '1650', name: 'Terug te betalen voorgeschoten bedragen', type: 'liability', systemRole: 'advances_payable' },
+    { code: '4750', name: 'Kosten van activiteiten', type: 'expense', systemRole: null },
+    { code: '8200', name: 'Contributies', type: 'revenue', systemRole: null },
+    { code: '8210', name: 'Giften en donaties', type: 'revenue', systemRole: null },
+    { code: '8220', name: 'Subsidies', type: 'revenue', systemRole: null },
+    { code: '8230', name: 'Opbrengst van activiteiten', type: 'revenue', systemRole: null },
+  ]),
+  // Founding capital and a continuity reserve have no account here and become one of their own.
+  xafEquity: {
+    rgs: [
+      ['BEivOvrAlr', '0800'],
+      ['BEivOvrOrs', '0800'],
+      ['BEivOre', '0800'],
+      ['BEivBer', '0810'],
+      ['BEivBef', '0820'],
+    ],
+    names: [
+      [/^vrij (besteedbaar )?vermogen$/i, '0800'],
+      [/^(algemene|overige) reserves?$/i, '0800'],
+      [/resultaat (openstaande|vorige?|voorgaande) boekja/i, '0800'],
+      [/^bestemmingsreserves?$/i, '0810'],
+      [/^bestemmingsfonds(en)?$/i, '0820'],
+    ],
+  },
+  // Only names that cannot be a cost: "Contributies" and "Giften" are also what an organisation pays.
+  xafOther: {
+    rgs: [
+      ['WOvbBueCtb', '8200'],
+      ['WOvbBuaCtb', '8200'],
+      ['WOvbBugCtb', '8200'],
+      ['WOvbBueDeg', '8210'],
+      ['WOvbBuaDeg', '8210'],
+      ['WOvbBugDeg', '8210'],
+      ['WOvbEsu', '8220'],
+      ['WOvbOrs', '8220'],
+      ['WOvbSgbBso', '8220'],
+    ],
+    names: [
+      [/^ontvangen contributies?$/i, '8200'],
+      [/^ontvangen (giften|donaties|giften en donaties)$/i, '8210'],
+      [/^ontvangen subsidies?$/i, '8220'],
+      [/^opbrengst(en)? (van |uit )?activiteiten$/i, '8230'],
+      [/^kosten (van )?activiteiten$/i, '4750'],
+    ],
+    liabilities: [],
+    creditIsRevenue: true,
+  },
+  words: {
+    buyer: 'een Nederlandse stichting of vereniging',
+    private: 'Voorgeschoten',
+    privateInline: 'voorgeschoten',
+    privatePaid: 'Voorgeschoten',
+    privatePaidBy: 'door een bestuurslid of vrijwilliger',
+    privatePayment: 'Voorgeschoten bedrag',
+    privateRuleHint: 'Een stichting of vereniging heeft geen privé. Kies een grootboekrekening.',
+    equity: 'Eigen vermogen',
+    equityInline: 'eigen vermogen',
+    closingExplanation: 'Het saldo van baten en lasten wordt naar het vrije vermogen geboekt; bestemmingsreserves en bestemmingsfondsen blijven staan',
+    closingLine: 'Saldo van baten en lasten naar vrij vermogen',
+    result: {
+      title: 'Staat van baten en lasten',
+      statement: 'Staat van baten en lasten',
+      inline: 'staat van baten en lasten',
+      revenue: 'Baten',
+      expenses: 'Lasten',
+      profit: 'Saldo van baten en lasten',
+      loss: 'Saldo van baten en lasten',
+      summary: 'Baten en lasten per rekening over een periode.',
+      mcp: 'Staat van baten en lasten: baten en lasten per grootboekrekening over een periode (op boekdatum), met totalen en saldo. Baten en lasten zijn positief.',
+    },
+    mcp: {
+      privateBooking: '',
+      privatePayment: 'Legt vast dat een bestuurslid of vrijwilliger een geboekt inkoopstuk heeft voorgeschoten: het openstaande bedrag gaat van crediteuren naar de schuld aan die persoon. contact_id is verplicht (zie list_contacts). Terugbetalen gaat met book_bank_transaction, type repay_advance; list_open_items toont per persoon wat nog open staat.',
+      equityAccounts: 'Vrij vermogen, bestemmingsreserves en bestemmingsfondsen, credit positief.',
+    },
+  },
+};
+
+const PROFILES: Record<LegalForm, LegalFormProfile> = {
+  sole_proprietorship: SOLE_PROPRIETORSHIP,
+  partnership: PARTNERSHIP,
+  private_limited: PRIVATE_LIMITED,
+  foundation_or_association: FOUNDATION_OR_ASSOCIATION,
+};
 
 /** The profile of an administration that did not choose a legal form (yet), and of everything from before the choice existed. */
 export const DEFAULT_LEGAL_FORM: LegalForm = 'sole_proprietorship';
@@ -227,6 +411,11 @@ export function legalFormProfile(legalForm: LegalForm): LegalFormProfile {
 export function ownerBooking(profile: LegalFormProfile): { deposits: SystemRole; withdrawals: SystemRole } | null {
   if (profile.privateBooking) return profile.privateBooking;
   return profile.ownerCurrentAccount ? { deposits: profile.ownerCurrentAccount, withdrawals: profile.ownerCurrentAccount } : null;
+}
+
+/** Whether a bank transaction or a booking rule can be private (or on the current account of the owner). */
+export function hasPrivateBooking(profile: LegalFormProfile): boolean {
+  return profile.hasPartners || ownerBooking(profile) !== null;
 }
 
 /** Whether the result is appropriated in a step of its own after the year closing (B85, B117). */

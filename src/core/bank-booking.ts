@@ -1,5 +1,5 @@
 import { type JournalLineDraft, assertValidJournalLines, mergeLines } from './journal';
-import { type Cents, assertCents } from './money';
+import { type Cents, assertCents, formatEuro } from './money';
 import { buildBankDirectEntry, buildPrivateBankEntry, buildSettlementEntry } from './postings';
 import { type VatCodeDef } from './vat';
 
@@ -81,6 +81,8 @@ export type BankBookingSpec =
   | { type: 'match'; allocations: readonly { key: string; accountId: string; amountCents: Cents }[]; difference?: { accountId: string; amountCents: Cents } }
   | { type: 'direct'; accountId: string; vatCode: string | null }
   | { type: 'private' }
+  /** Paying back what a person paid in advance (B147); openCents is what is still owed from the day of the payment on, positive. */
+  | { type: 'repay_advance'; accountId: string; openCents: Cents }
   | { type: 'transfer' }
   | { type: 'vat_payment' };
 
@@ -119,6 +121,13 @@ export function buildBankBookingEntry(input: {
       const { privateDeposits, privateWithdrawals } = accounts;
       if (!privateDeposits || !privateWithdrawals) throw new BankBookingError('Er zijn geen rekeningen voor een privéboeking.');
       return buildPrivateBankEntry({ amountCents, bankAccountId, accounts: { privateDeposits, privateWithdrawals } });
+    }
+    case 'repay_advance': {
+      assertCents(booking.openCents);
+      if (amountCents > 0) throw new BankBookingError('Terugbetalen kan alleen met een betaling, niet met een ontvangst.');
+      if (booking.openCents <= 0) throw new BankBookingError('Op of na de datum van deze betaling staat er voor deze persoon niets meer open. Is de bon later gedateerd, zet de voorgeschoten bon dan op een eerdere datum.');
+      if (-amountCents > booking.openCents) throw new BankBookingError(`Dit is meer dan er aan deze persoon nog terug te betalen is (${formatEuro(booking.openCents)}).`);
+      return buildSettlementEntry({ amountCents, bankAccountId, counterAccountId: booking.accountId });
     }
     case 'transfer':
       return buildSettlementEntry({ amountCents, bankAccountId, counterAccountId: accounts.transfers });

@@ -47,3 +47,8 @@ export function excessiveLoan(date: string, debtCents: Cents): ExcessiveLoan | n
   if (limitCents === undefined || BigInt(debtCents) * 5n < BigInt(limitCents) * 4n) return null;
   return { year, limitCents, debtCents, above: debtCents > limitCents };
 }
+
+/** For a stichting or vereniging: the balance sheet and the staat van baten en lasten, six months after the year (B91, B149). */
+export function foundationAccountsDates(year: number): { prepareBy: string } {
+  return { prepareBy: `${String(year + 1).padStart(4, '0')}-06-30` };
+}

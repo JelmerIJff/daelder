@@ -35,6 +35,10 @@ export interface FlowProps {
   vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase' }[];
   words: LegalFormWords;
   canBookPrivate: boolean;
+  /** The partners of a vof or maatschap, where a private booking names one; empty elsewhere. */
+  partners: { id: string; position: number; name: string }[];
+  /** In a stichting or vereniging: the people and what is still owed to each. Null elsewhere. */
+  people: { id: string; name: string; openCents: number }[] | null;
   /** False without VAT returns: no VAT codes and no VAT payment. */
   withVat: boolean;
 }
@@ -59,10 +63,12 @@ interface UiState {
   difference: Difference;
   directOpen: boolean;
   reversing: boolean;
+  /** Asking which partner a private booking is for, or which person is paid back. */
+  choosing: boolean;
   error: string | null;
 }
 
-const blank = (id: string | null): UiState => ({ id, chosen: null, difference: 'leave_open', directOpen: false, reversing: false, error: null });
+const blank = (id: string | null): UiState => ({ id, chosen: null, difference: 'leave_open', directOpen: false, reversing: false, choosing: false, error: null });
 
 function isEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -98,7 +104,7 @@ const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
 const UNDERLINE = 'underline-offset-4 group-hover/button:decoration-2 md:underline';
 const ACTION = 'max-md:h-12 max-md:border-input max-md:px-2 max-md:whitespace-normal no-underline md:px-0';
 
-export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookPrivate, withVat }: FlowProps) {
+export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat }: FlowProps) {
   const may = useCan();
   // Without these the transactions can still be looked at, with nothing to click or press that books.
   const canBook = may('bank_transaction.book');
@@ -122,13 +128,15 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
   const selectedId = selected[tab];
   const detail = detailState && detailState.id === selectedId ? detailState : null;
   const ui = uiState.id === selectedId ? uiState : blank(selectedId);
-  const { chosen, difference, directOpen, reversing, error } = ui;
+  const { chosen, difference, directOpen, reversing, choosing, error } = ui;
   const patch = (p: Partial<UiState>) => setUiState((u) => ({ ...(u.id === selectedId ? u : blank(selectedId)), ...p }));
   const setChosen = (v: number | null) => patch({ chosen: v });
   const setDifference = (v: Difference) => patch({ difference: v });
   const setDirectOpen = (v: boolean) => patch({ directOpen: v });
   const setReversing = (v: boolean) => patch({ reversing: v });
   const setError = (v: string | null) => patch({ error: v });
+  const setChoosing = (v: boolean) => patch({ choosing: v });
+  const choiceBox = useRef<HTMLDivElement>(null);
 
   const focusRoot = useCallback(() => {
     root.current?.focus({ preventScroll: true });
@@ -268,16 +276,65 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
     );
   }
 
+  const partnerName = (id: string | undefined) => partners.find((p) => p.id === id)?.name;
+
+  /** Books as private, or asks which partner first. */
+  function bookPrivate() {
+    if (partners.length === 0) return void book({ type: 'private' }, words.private);
+    patch({ choosing: true, directOpen: false });
+  }
+
+  function bookForPartner(partner: FlowProps['partners'][number]) {
+    setChoosing(false);
+    void book({ type: 'private', partnerId: partner.id }, `${words.private} ${partner.name}`);
+  }
+
+  // Paying back an advance: only a payment, and only to a person who is still owed something.
+  const canRepay = people !== null && !!detail && detail.amountCents < 0;
+  const owed = people?.filter((p) => p.openCents > 0) ?? [];
+
+  function repay(person: { id: string; name: string }) {
+    setChoosing(false);
+    void book({ type: 'repay_advance', contactId: person.id }, `Terugbetaald aan ${person.name}`);
+  }
+
+  /** What is asked before booking; the digit keys pick an option. */
+  const choice = !choosing
+    ? null
+    : people
+      ? {
+          testId: 'advance-choice',
+          title: 'Terugbetaling voorschot aan wie?',
+          hint: owed.length > 0 ? 'Typ het cijfer van de persoon, Esc annuleert.' : 'Aan niemand staat nog een bedrag open. Leg eerst een voorgeschoten bon vast bij het inkoopstuk.',
+          options: owed.map((p, i) => ({ id: p.id, digit: i < 9 ? String(i + 1) : undefined, name: p.name, note: `nog ${formatEuro(p.openCents)}`, pick: () => repay(p) })),
+        }
+      : {
+          testId: 'partner-choice',
+          title: `${words.private} van welke vennoot?`,
+          hint: 'Typ het cijfer van de vennoot, Esc annuleert.',
+          options: partners.map((p) => ({ id: p.id, digit: String(p.position), name: p.name, note: undefined, pick: () => bookForPartner(p) })),
+        };
+
+  function closeChoice() {
+    setChoosing(false);
+    focusRoot();
+  }
+
+  // Focus goes to the choice, not to a button in it: Enter right after P must not pick a partner.
+  useEffect(() => {
+    if (choosing) choiceBox.current?.focus();
+  }, [choosing]);
+
   function bookProposal() {
     if (!proposal) return;
-    if (proposal.action === 'private') void book({ type: 'private' }, `Regel ${proposal.ruleName}`);
+    if (proposal.action === 'private') void book({ type: 'private', partnerId: proposal.partnerId }, `Regel ${proposal.ruleName}`);
     else if (proposal.ledgerAccountId) void book({ type: 'direct', ledgerAccountId: proposal.ledgerAccountId, vatCodeId: proposal.vatCodeId }, `Regel ${proposal.ruleName}`);
   }
 
   function openDirect() {
     setDirectAccount(proposal?.action === 'book' && proposal.ledgerAccountId ? proposal.ledgerAccountId : '');
     setDirectVat(proposal?.action === 'book' ? (proposal.vatCodeId ?? '') : '');
-    setDirectOpen(true);
+    patch({ directOpen: true, choosing: false });
   }
 
   const vatOptions = useMemo(() => {
@@ -306,10 +363,26 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
         focusRoot();
         return;
       }
+      if (e.key === 'Escape' && choosing) {
+        e.preventDefault();
+        closeChoice();
+        return;
+      }
       if (isEditable(e.target) || directOpen || busy) return;
       const onButton = e.target instanceof HTMLElement && !!e.target.closest('button, a, [role="button"]');
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       const handled = () => e.preventDefault();
+
+      // While asking for the partner or person only their digits count; Tab, Enter and Space keep working on the buttons.
+      if (choice) {
+        const option = choice.options.find((o) => o.digit === key);
+        // On a narrow screen the list hides the details; never book what is not on screen.
+        if (option && root.current?.querySelector(`[data-testid="${choice.testId}"]`)?.checkVisibility()) {
+          handled();
+          option.pick();
+        }
+        return;
+      }
 
       if (key === 'ArrowDown' || key === 'j') return handled(), move(1);
       if (key === 'ArrowUp' || key === 'k') return handled(), move(-1);
@@ -330,10 +403,11 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
         if (chosenSuggestion) bookChosen();
         else if (suggestions.length === 0 && proposal) bookProposal();
         else if (suggestions.length > 0) toast.info('Kies eerst een suggestie met de toetsen 1 tot en met 5.');
-        else toast.info(`Er is geen voorstel. Boek met ${canBookPrivate ? 'p, ' : ''}t${withVat ? ', b' : ''} of d.`);
+        else toast.info(`Er is geen voorstel. Boek met ${canBookPrivate ? 'p, ' : ''}${canRepay ? 's, ' : ''}t${withVat ? ', b' : ''} of d.`);
         return;
       }
-      if (canBookPrivate && key === 'p') return handled(), void book({ type: 'private' }, words.private);
+      if (canBookPrivate && key === 'p') return handled(), bookPrivate();
+      if (canRepay && key === 's') return handled(), patch({ choosing: true, directOpen: false });
       if (key === 't') return handled(), void book({ type: 'transfer' }, 'Tussen eigen rekeningen');
       if (withVat && key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
       if (key === 'd') return handled(), openDirect();
@@ -483,7 +557,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                   <Badge variant="outline">Regelvoorstel</Badge>
                   <span>
                     Regel &quot;{proposal.ruleName}&quot;:{' '}
-                    {proposal.action === 'private' ? words.privateInline : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
+                    {proposal.action === 'private' ? `${words.privateInline}${proposal.partnerId ? ` van ${partnerName(proposal.partnerId) ?? 'een vennoot'}` : ''}` : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
                     {suggestions.length === 0 && canBook && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
                   </span>
                 </section>
@@ -522,6 +596,30 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                 </form>
               )}
 
+              {canBook && choice && (
+                <div
+                  ref={choiceBox}
+                  role="group"
+                  tabIndex={-1}
+                  aria-labelledby="choice-title"
+                  aria-describedby="choice-hint"
+                  className="flex flex-col gap-2 border-t border-rule px-2 pt-3 pb-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                  data-testid={choice.testId}
+                >
+                  <h2 id="choice-title" className="text-sm font-bold [font-stretch:normal]">{choice.title}</h2>
+                  <p id="choice-hint" className={cn('text-muted-foreground', choice.options.length > 0 && 'max-md:sr-only')}>{choice.hint}</p>
+                  <div className="flex flex-wrap gap-2 max-md:flex-col">
+                    {choice.options.map((o) => (
+                      <Button key={o.id} type="button" variant="outline" className="h-auto min-h-10 justify-start whitespace-normal max-md:min-h-12" disabled={busy} aria-keyshortcuts={o.digit} onClick={o.pick}>
+                        {o.digit && <span className="font-bold">{o.digit}</span>} {o.name}
+                        {o.note && <span className="text-muted-foreground tabular-nums">{o.note}</span>}
+                      </Button>
+                    ))}
+                    <Button type="button" variant="link" className="px-0" onClick={closeChoice}>Annuleren</Button>
+                  </div>
+                </div>
+              )}
+
               {canBook && (
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2 max-md:mt-auto max-md:grid max-md:grid-cols-2 max-md:gap-2">
                   <Button
@@ -532,7 +630,8 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                   >
                     {bookLabel(chosenSuggestion)} <Key className="text-sm font-normal text-primary-foreground">Enter</Key>
                   </Button>
-                  {canBookPrivate && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'private' }, words.private)}><span className={UNDERLINE}>{words.private}</span> <Key>P</Key></Button>}
+                  {canBookPrivate && <Button type="button" variant="link" className={ACTION} disabled={busy} aria-expanded={partners.length > 0 ? choosing : undefined} onClick={bookPrivate}><span className={UNDERLINE}>{words.private}</span> <Key>P</Key></Button>}
+                  {canRepay && <Button type="button" variant="link" className={ACTION} disabled={busy} aria-expanded={choosing} onClick={() => patch({ choosing: true, directOpen: false })}><span className={UNDERLINE}>Terugbetaling voorschot</span> <Key>S</Key></Button>}
                   <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}><span className={UNDERLINE}>Tussen eigen rekeningen</span> <Key>T</Key></Button>
                   {withVat && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}><span className={UNDERLINE}>Btw-betaling</span> <Key>B</Key></Button>}
                   <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={openDirect}><span className={UNDERLINE}>Direct boeken</span> <Key>D</Key></Button>
@@ -708,6 +807,8 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
           {canBook && (
             <>
               <span>1 t/m 5 kies suggestie</span>
+              {partners.length > 0 && <span>P en dan het cijfer: privé van die vennoot</span>}
+              {people && <span>S en dan het cijfer: voorschot terugbetalen</span>}
               <span>Enter boek</span>
               <span>R V F bij een verschil</span>
               <span>Esc sluit formulier</span>

@@ -9,6 +9,16 @@ import { type Ctx, NOT_SET_UP, RECENT_SIGN_IN_NEEDED, type ResolvedCtx, ServiceE
 import { type Action, can, refusal } from './permissions';
 
 const TRIGGER_MESSAGES: [RegExp, string][] = [
+  // Phase 15 (0021_foundation_or_association.sql); before the generic patterns below.
+  [/foundation or association has no private booking/, 'Een stichting of vereniging heeft geen privé.'],
+  [/account for advances needs a person/, 'Geef op wie dit heeft voorgeschoten.'],
+  // Phase 14 (0019_partnerships.sql); before the generic patterns below.
+  [/profit shares of the partners add up to/, 'De winstpercentages van de vennoten zijn samen niet precies 100%.'],
+  [/partnership has two to nine partners/, 'Een vof of maatschap heeft 2 tot 9 vennoten.'],
+  [/Only a partnership has partners/, 'Alleen een vof of maatschap heeft vennoten.'],
+  [/A partner cannot be deleted|identity and position of a partner|A partner misses a ledger account/, 'Een vennoot en de rekeningen van een vennoot blijven bestaan.'],
+  [/belongs to a partner and cannot be deleted|The partner of account .* is fixed|ledger_accounts_partner_check/, 'Deze rekening hoort bij een vennoot en kan niet zo worden gewijzigd. Pas de vennoot aan bij Instellingen.'],
+  [/division of the result|part of the result for every partner/, 'De verdeling over de vennoten is niet precies het resultaat van het jaar.'],
   // Phase 12 (0018_access.sql); before the generic patterns below.
   [/last owner of an administration must stay/, 'Een administratie heeft altijd minstens één eigenaar. Maak eerst iemand anders eigenaar.'],
   [/user already has access/, 'Deze persoon heeft al toegang tot de administratie.'],
