@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { DrizzleQueryError, and, eq } from 'drizzle-orm';
 import { EntryDateError, FIRST_ENTRY_YEAR } from '@/core/journal';
 import { auditLog, idempotencyKeys } from '@/db/schema/public';
 import { NoMembershipError, withAdministration } from '@/db/tenant';
@@ -84,6 +84,8 @@ export function mapDbError(e: unknown): unknown {
     const known = TRIGGER_MESSAGES.find(([re]) => re.test(detail));
     return new ServiceError('validation', known?.[1] ?? 'Ongeldige waarde.', detail);
   }
+  // Drizzle puts the values of the query in its message, among them the token of a session (members.ts).
+  if (e instanceof DrizzleQueryError) return new Error(`Database query failed: ${detail}`, { cause: err });
   return e;
 }
 

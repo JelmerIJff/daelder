@@ -1,6 +1,9 @@
 import '../helpers/storage';
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { inspect, promisify } from 'node:util';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { DrizzleQueryError } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GET as download } from '../../src/app/api/documenten/[id]/route';
 import { closePools } from '../../src/db/pools';
@@ -8,6 +11,7 @@ import { resolveInvitation } from '../../src/lib/invitations';
 import { signDocumentUrl } from '../../src/lib/signed-url';
 import { getStorage } from '../../src/lib/storage';
 import { signUploadUrl } from '../../src/lib/upload-url';
+import { revokeClient } from '../../src/services/access';
 import { getAdministration, updateAdministration } from '../../src/services/administration';
 import { listAuditLog } from '../../src/services/audit-log';
 import { createContact } from '../../src/services/contacts';
@@ -16,13 +20,15 @@ import { requestExport } from '../../src/services/export';
 import { postJournalEntry } from '../../src/services/journal';
 import { type OwnerSession, acceptInvitation, changeMemberRole, getMyRole, inviteMember, listMembers, removeMember, revokeInvitation } from '../../src/services/members';
 import { type MembershipRole, ROLES } from '../../src/services/permissions';
-import { uploadPurchaseDocument } from '../../src/services/purchases';
+import { requestDocumentUpload, uploadPurchaseDocument } from '../../src/services/purchases';
 import { searchJournalEntries } from '../../src/services/reports';
+import { mapDbError } from '../../src/services/run';
 import { SoftBrowser, type SoftPasskey, createSoftPasskey, registrationResponse } from '../helpers/authenticator';
-import { accountId, appClient, asOwner, createTenant, createUser, inAppTransaction } from '../helpers/db';
+import { accountId, appClient, asOwner, createTenant, createUser, inAppTransaction, ownerUrl } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { startGuardedServer } from '../helpers/guarded-server';
 import { addPerson, createSession, roleOf, tenantWithRoles, tokenOf } from '../helpers/members';
+import { clientSql } from '../helpers/oauth';
 import { pdfBytes } from '../helpers/purchases';
 import { readZip } from '../helpers/zip';
 
@@ -480,6 +486,106 @@ describe('the export', () => {
     expect(csv).toContain('Bo Boekhouder');
     expect(csv).not.toContain('token_hash');
     expect(csv).not.toMatch(/[0-9a-f]{64}/);
+  });
+});
+
+// What the security review of phase 12 found.
+describe('after the review', () => {
+  it('an export has no link that works for whoever has it', async () => {
+    const o = await ownerOf('Export links');
+    const p = await addPerson(o.administrationId, 'preparer');
+    const v = await addPerson(o.administrationId, 'viewer');
+    const { uploadUrl } = await requestDocumentUpload({ ...p.ctx, source: 'mcp' }, { idempotencyKey: 'link' });
+    const made = await requestExport(v.ctx, { kind: 'tables_csv' });
+    const row = await asOwner<{ storage_key: string }>('select storage_key from documents where id = $1', [made.id]);
+    const text = [...readZip(await getStorage().get(row.rows[0]!.storage_key)).values()].map((b) => b.toString('utf8')).join('\n');
+    expect(text).toContain('purchase_document.request_upload');
+    for (const part of ['/api/uploads', new URL(uploadUrl).searchParams.get('s') ?? 'geen handtekening', '/api/documenten/']) expect(text).not.toContain(part);
+  });
+
+  it('a new invitation gives no access to a session from before', async () => {
+    const o = await ownerOf('Gestolen laptop');
+    const i = await invite(o);
+    const p = await join(i.token);
+    const phone = browser();
+    await phone.signIn(p.passkey);
+    await removeMember(o.ctx, o.session, { userId: p.userId });
+    const again = await invite(o, { email: i.email });
+    await acceptInvitation(await sessionOf(phone), { token: again.token });
+    expect((await phone.session())?.user.id).toBe(p.userId);
+    expect(await p.web.session()).toBeNull();
+  });
+
+  it('removing somebody goes together with that person disconnecting an app', async () => {
+    const o = await ownerOf('Tegelijk ontkoppelen');
+    for (let n = 0; n < 12; n++) {
+      const p = await addPerson(o.administrationId, 'viewer');
+      const clientId = `https://assistent.example/${randomUUID()}.json`;
+      await asOwner(clientSql(clientId, `${process.env.APP_URL}/mcp`));
+      await asOwner(`insert into auth.oauth_consents (id, client_id, user_id, reference_id, scopes, created_at, updated_at) values ($1, $2, $3, $4, '{read}', now(), now())`, [randomUUID(), clientId, p.userId, o.administrationId]);
+      const [removed, disconnected] = await Promise.allSettled([
+        removeMember(o.ctx, o.session, { userId: p.userId }),
+        revokeClient({ id: p.session.id, userId: p.userId, createdAt: new Date() }, { clientId, administrationId: o.administrationId }),
+      ]);
+      expect(removed).toMatchObject({ status: 'fulfilled' });
+      // Too late is fine, a deadlock is not.
+      if (disconnected.status === 'rejected') expect(disconnected.reason).toMatchObject({ code: 'not_found' });
+    }
+  });
+
+  it('the last owner also stays with an old snapshot', async () => {
+    const o = await ownerOf('Oude momentopname');
+    const p = await addPerson(o.administrationId, 'owner');
+    const c = await appClient();
+    try {
+      await c.query('begin isolation level repeatable read');
+      await c.query(`select set_config('app.user_id', $1, true), set_config('app.administration_id', $2, true)`, [o.userId, o.administrationId]);
+      await expect(c.query('select app.remove_member($1, $2)', [o.session.token, p.userId])).rejects.toMatchObject({ code: '42501' });
+      await c.query('rollback');
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('a name of a passkey that cannot be stored does not use up the link', async () => {
+    const o = await ownerOf('Rare naam');
+    const i = await invite(o);
+    for (const name of ['x\u0000y', 'x'.repeat(101), 5]) {
+      const web = browser();
+      const options = await web.fetch(`/api/auth/passkey/generate-register-options?context=${i.token}`);
+      const response = registrationResponse(createSoftPasskey(), (await options.json()) as never, web.origin);
+      expect((await web.post('/api/auth/passkey/verify-registration', { response, name })).status).toBe(400);
+    }
+    await join(i.token);
+  });
+
+  it('an error of the database does not repeat the values of the query', () => {
+    const e = mapDbError(new DrizzleQueryError('select app.create_invitation($1)', ['geheim-token'], new Error('canceling statement'))) as Error;
+    expect(e.message).toBe('Database query failed: canceling statement');
+    expect(inspect(e, { depth: 5 })).not.toContain('geheim-token');
+  });
+
+  it('create-user asks what to do with an account from an invitation', async () => {
+    const o = await ownerOf('Adres van een ander');
+    const i = await invite(o);
+    const p = await join(i.token);
+    const run = (...extra: string[]) =>
+      promisify(execFile)('pnpm', ['exec', 'tsx', 'scripts/create-user.ts', '--email', i.email.toUpperCase(), '--name', 'Echte Persoon', ...extra], { env: { ...process.env, DATABASE_OWNER_URL: ownerUrl() } }).then((r) => ({ code: 0, out: r.stdout }), (e: { code: number; stderr: string }) => ({ code: e.code, out: e.stderr }));
+    const asked = await run();
+    expect(asked).toMatchObject({ code: 1, out: expect.stringContaining('--remove-passkeys') });
+    expect(asked.out).toContain('Adres van een ander');
+    expect(await p.web.session()).not.toBeNull();
+    const made = await run('--remove-passkeys');
+    expect(made.code, made.out).toBe(0);
+    expect(await p.web.session()).toBeNull();
+    expect((await browser().signIn(p.passkey)).status).not.toBe(200);
+    const real = createSoftPasskey();
+    const web = browser();
+    expect((await web.register(real, /token=(\S+)/.exec(made.out)![1])).status).toBe(200);
+    expect((await web.signIn(real)).status).toBe(200);
+    expect((await sessionOf(web)).userId).toBe(p.userId);
+    // Vouched for now, so the next link is not a question any more.
+    expect((await run()).code).toBe(0);
   });
 });
 
