@@ -79,7 +79,7 @@ function daysBetween(a: string, b: string): number {
 }
 
 /** Both names normalized. */
-function namesMatch(x: string, y: string): boolean {
+export function namesMatch(x: string, y: string): boolean {
   if (!x || !y) return false;
   if (x === y) return true;
   const [short, long] = x.length <= y.length ? [x, y] : [y, x];

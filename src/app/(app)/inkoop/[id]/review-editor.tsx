@@ -421,8 +421,8 @@ export function ReviewEditor({
             <Alert data-testid="confirm-duplicate" role="alert">
               <AlertDescription className="flex flex-col gap-3">
                 <p className="font-semibold">Deze factuur lijkt al geboekt. Er is nu niets geboekt.</p>
-                {duplicate.warnings.map((w) => <WarningText key={w.purchaseDocumentId} warning={w} />)}
-                <p>Boek hem alleen als het echt een andere factuur is; anders tellen de kosten{withVat ? ' en de btw' : ''} dubbel.</p>
+                {duplicate.warnings.map((w) => <WarningText key={w.purchaseDocumentId ?? w.bankTransactionId} warning={w} />)}
+                <p>Boek hem alleen als het echt iets anders is, of als hierboven staat dat je hem toch moet boeken; anders tellen de kosten{withVat ? ' en de btw' : ''} dubbel.</p>
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
                   <Button type="button" variant="outline" onClick={() => book(true)} disabled={pending}>Toch boeken</Button>
                   <Button type="button" variant="link" onClick={() => setDuplicate(null)}>Annuleren</Button>

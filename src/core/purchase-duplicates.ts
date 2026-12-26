@@ -1,6 +1,9 @@
+import { containsDocumentNumber, namesMatch } from './bank-matching';
+import { normalizeIban } from './bank-statement';
 import { type Cents, formatEuro } from './money';
-import { type PurchaseWarning } from './purchase';
+import { type PurchaseWarning, normalizeCompanyName } from './purchase';
 import { formatDateNl } from './sales-invoice';
+import { shiftDate } from './vat-closing';
 
 /**
  * Recognizing the same purchase document entered twice, for example as pdf and as photo (B71). Two
@@ -66,5 +69,110 @@ export function duplicateWarning({ kind, document: d }: DuplicateMatch): Purchas
     code: 'duplicate_date_amount',
     message: `Een ${other} van deze leverancier heeft dezelfde datum en hetzelfde bedrag (${d.invoiceNumber ? `factuurnummer ${d.invoiceNumber}` : 'zonder factuurnummer'}). Controleer of het niet hetzelfde stuk is.`,
     purchaseDocumentId: d.id,
+  };
+}
+
+/**
+ * A bank payment that was already booked as costs, by a booking rule or directly, before its document
+ * came in. Booking the document as well would count the costs and the VAT twice.
+ */
+export interface DirectPayment {
+  id: string;
+  bookingDate: string;
+  /** From the bank: negative is paid. */
+  amountCents: Cents;
+  counterpartyName: string | null;
+  counterpartyIban: string | null;
+  /** Description and payment references together. */
+  text: string;
+  /** VAT that the booking of the payment deducted. */
+  vatCents: Cents;
+}
+
+export interface PaidDocument {
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  /** The date read from the document, when it is in a closed period: the document then needs a later date to be booked. */
+  closedDate?: string | null;
+  dueDate: string | null;
+  /** Total payable in euro; null while incomplete. */
+  totalCents: Cents | null;
+  supplierName: string | null;
+  supplierIbans: readonly string[];
+}
+
+/** A payment may come some days before the document, for example for an online order. */
+const DAYS_BEFORE = 7;
+const DAYS_AFTER_DUE = 30;
+/** With the document number in the text, a late payment still counts. */
+const DAYS_AFTER_WITH_NUMBER = 365;
+
+/** The booking dates to look at for a document of this date. */
+export function directPaymentWindow(invoiceDate: string): { from: string; to: string } {
+  return { from: shiftDate(invoiceDate, -DAYS_BEFORE), to: shiftDate(invoiceDate, DAYS_AFTER_WITH_NUMBER) };
+}
+
+/**
+ * The payment that most likely paid this document, or null. Two of these three must agree: document
+ * number, exact amount, supplier (IBAN or name). Without the number the payment must also be close
+ * in date, so that another month of a subscription does not count.
+ */
+export function findDirectPayment(doc: PaidDocument, payments: readonly DirectPayment[]): DirectPayment | null {
+  if (!doc.invoiceDate || doc.totalCents === 0) return null;
+  const windows = [doc.invoiceDate, ...(doc.closedDate ? [doc.closedDate] : [])].map((date) => ({
+    ...directPaymentWindow(date),
+    lastWithoutNumber: shiftDate(doc.dueDate && doc.dueDate > date ? doc.dueDate : date, DAYS_AFTER_DUE),
+  }));
+  const ibans = new Set(doc.supplierIbans.map(normalizeIban));
+  const supplierName = normalizeCompanyName(doc.supplierName ?? '');
+  const hits = payments.flatMap((p) => {
+    if (doc.totalCents !== null && Math.sign(p.amountCents) === Math.sign(doc.totalCents)) return [];
+    const number = doc.invoiceNumber !== null && containsDocumentNumber(p.text, doc.invoiceNumber);
+    const amount = doc.totalCents !== null && p.amountCents === -doc.totalCents;
+    const iban = normalizeIban(p.counterpartyIban);
+    const supplier = (iban !== null && ibans.has(iban)) || namesMatch(normalizeCompanyName(p.counterpartyName ?? ''), supplierName);
+    if (Number(number) + Number(amount) + Number(supplier) < 2) return [];
+    if (!windows.some((w) => p.bookingDate >= w.from && p.bookingDate <= (number ? w.to : w.lastWithoutNumber))) return [];
+    return [{ p, number }];
+  });
+  hits.sort((a, b) => Number(b.number) - Number(a.number) || (a.p.bookingDate < b.p.bookingDate ? -1 : a.p.bookingDate > b.p.bookingDate ? 1 : a.p.id < b.p.id ? -1 : 1));
+  return hits[0]?.p ?? null;
+}
+
+/** B21: above this VAT amount a manual entry gives the message about a suppletion. */
+const SUPPLETION_THRESHOLD_CENTS = 100000;
+
+/**
+ * What to do depends on whether the document is booked too, and whether the payment can still be reversed.
+ * If not, the document is booked and a manual entry takes out what the bank booking already counted: a
+ * document kept as a draft would block closing its quarter and year (B32, B71).
+ */
+export function directPaymentWarning(
+  p: DirectPayment,
+  { booked, periodClosed, documentPeriodClosed }: { booked: boolean; periodClosed: boolean; documentPeriodClosed: boolean },
+): PurchaseWarning {
+  const advice: string[] = [];
+  if (booked) advice.push('De kosten en de btw tellen nu dubbel.');
+  if (!periodClosed) {
+    if (booked) advice.push('Boek die bankboeking tegen en koppel de transactie aan dit stuk.');
+    else if (documentPeriodClosed) advice.push('Dit stuk valt in een afgesloten periode. Geef dit stuk een datum in een open kwartaal, boek die bankboeking tegen, boek dan dit stuk en koppel de transactie eraan.');
+    else advice.push('Boek die bankboeking eerst tegen, boek dan dit stuk en koppel de transactie eraan.');
+  } else {
+    advice.push('De bankboeking valt in een afgesloten periode en kan niet meer worden tegengeboekt.');
+    if (!booked) {
+      advice.push(documentPeriodClosed ? 'Geef dit stuk een datum in een open kwartaal en boek het toch; een concept houdt een latere afsluiting tegen.' : 'Boek dit stuk toch; een concept houdt een latere afsluiting tegen.');
+    }
+    advice.push(
+      `Haal het dubbele deel er ${booked ? '' : 'daarna '}weer uit met een memoriaalboeking ${booked && documentPeriodClosed ? 'in een open kwartaal' : 'op de datum van dit stuk'}: ` +
+        'de regels van de bankboeking met omgekeerde bedragen en dezelfde btw-codes, en Crediteuren bij dit stuk in plaats van de bankrekening.',
+    );
+    if (Math.abs(p.vatCents) > SUPPLETION_THRESHOLD_CENTS && !(booked && documentPeriodClosed)) {
+      advice.push('De melding over een suppletie die je dan krijgt, geldt hier niet: de btw van dit stuk en van de memoriaalboeking vallen in hetzelfde kwartaal tegen elkaar weg.');
+    }
+  }
+  return {
+    code: 'payment_booked_directly',
+    message: `De banktransactie van ${formatDateNl(p.bookingDate)} van ${formatEuro(Math.abs(p.amountCents))}${p.counterpartyName ? ` (${p.counterpartyName})` : ''} is al rechtstreeks als kosten geboekt en lijkt bij dit stuk te horen. ${advice.join(' ')}`,
+    bankTransactionId: p.id,
   };
 }

@@ -158,7 +158,7 @@ export async function chooseSupplier(id: string, contactId: string): Promise<Act
 
 /**
  * Saves the draft first, then books it. A refusal leaves the saved draft in place. When the invoice
- * number is already booked, `duplicates` names those documents and booking needs confirmDuplicate.
+ * number or the payment is already booked, `duplicates` names them and booking needs confirmDuplicate.
  */
 export async function saveAndBook(id: string, v: PurchaseDraftValues, confirmDuplicate = false): Promise<SaveResult> {
   const saved = await saveDraft(id, v);

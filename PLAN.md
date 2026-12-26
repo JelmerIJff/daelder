@@ -1165,6 +1165,8 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
   als foto werd twee keer geboekt, omdat alleen het bestand zelf werd vergeleken. `src/core/purchase-duplicates.ts` vergelijkt nu
   per leverancier; bij een al geboekt factuurnummer vraagt het scherm om bevestiging en weigert `book_purchase_document` zonder
   `confirm_duplicate`. Ook eerder geboekte dubbele stukken tonen de waarschuwing. Geen migratie en geen nieuwe tool.
+  Een bankbetaling die al rechtstreeks als kosten is geboekt, geeft op het stuk dezelfde vraag (`payment_booked_directly`). Valt die betaling in een afgesloten
+  periode, dan zegt de melding hoe het stuk toch wordt geboekt en het dubbele deel er met een memoriaalboeking uit gaat.
 - Naam gewijzigd van Frugalbird naar Daelder (24-12-2026, B72): app, commando, image, installatiescript en documentatie. Wat in
   bestaande databases, volumes en backups zit, houdt de oude naam. Het image verschijnt onder beide namen en het commando
   `frugalbird` blijft werken, zodat een installatie van v0.1.0 gewoon bijwerkt.

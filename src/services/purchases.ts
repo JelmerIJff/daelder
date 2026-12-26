@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
@@ -19,10 +19,10 @@ import {
   separateReturnWarning,
   toEuroCents,
 } from '@/core/purchase';
-import { duplicateWarning, findPurchaseDuplicates } from '@/core/purchase-duplicates';
+import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { insertJournalEntry } from '@/db/journal-store';
-import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
+import { bankTransactions, contactIbans, contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, periodLocks, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { getExtractor } from '@/lib/extraction';
 import { heicToJpeg, prepareForExtraction } from '@/lib/images';
@@ -42,6 +42,8 @@ export const purchaseWarningSchema = z.object({
   message: z.string(),
   /** Duplicate warnings: the other document. */
   purchaseDocumentId: z.uuid().optional(),
+  /** payment_booked_directly: the bank transaction that already booked these costs. */
+  bankTransactionId: z.uuid().optional(),
 });
 
 export const purchaseLineSchema = z.object({
@@ -319,7 +321,66 @@ async function duplicatesOf(tx: Tx, ctx: Ctx, d: DocRow) {
   return findPurchaseDuplicates(candidate(d), others.map(candidate));
 }
 
-/** Booking refused because the invoice number of this supplier is already booked; `confirmDuplicate` books anyway. */
+/**
+ * A payment of this document that is already booked as costs, by a booking rule or directly (B71). A payment
+ * matched to a document, or booked as private, transfer or VAT payment, is not one of these.
+ */
+async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status' | 'extractionId'>, supplierName: string | null, hasVat: boolean): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
+  if (!d.invoiceDate) return null;
+  const locks = await tx
+    .select({ kind: periodLocks.kind, startDate: periodLocks.startDate, endDate: periodLocks.endDate })
+    .from(periodLocks)
+    .where(and(eq(periodLocks.administrationId, ctx.administrationId), isNull(periodLocks.releasedAt)));
+  // A closed fiscal year also closes everything before it (B75).
+  const isClosed = (date: string, hasVat = true) => locks.some((l) => (l.kind === 'full' ? date <= l.endDate : hasVat && l.startDate <= date && date <= l.endDate));
+  // A document from a closed quarter gets a later date to be booked. Its own date must still find the payment.
+  const [ext] = d.extractionId && locks.length > 0
+    ? await tx.select({ status: extractions.status, result: extractions.result }).from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId)))
+    : [];
+  const readDate = ext?.status === 'succeeded' ? (parsedResult(ext.result)?.invoiceDate ?? null) : null;
+  const closedDate = readDate && readDate < d.invoiceDate && isClosed(readDate) ? readDate : null;
+  const { from } = directPaymentWindow(closedDate ?? d.invoiceDate);
+  const { to } = directPaymentWindow(d.invoiceDate);
+  const rows = await tx
+    .select({
+      ...getTableColumns(bankTransactions),
+      vatCents: sql<number>`(select coalesce(sum(l.amount_cents), 0)::int from journal_lines l
+                              where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId} and l.vat_rubric = '5b')`,
+      hasVat: sql<boolean>`exists (select 1 from journal_lines l
+                                    where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId} and l.vat_rubric is not null)`,
+    })
+    .from(bankTransactions)
+    .where(
+      and(
+        eq(bankTransactions.administrationId, ctx.administrationId),
+        gte(bankTransactions.bookingDate, from),
+        lte(bankTransactions.bookingDate, to),
+        sql`exists (select 1 from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
+                     where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId}
+                       and (a.type = 'expense' or l.vat_rubric = '5b'))`,
+        sql`not exists (select 1 from journal_lines l
+                         where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId}
+                           and (l.purchase_document_id is not null or l.sales_invoice_id is not null))`,
+      ),
+    );
+  if (rows.length === 0) return null;
+  const ibans = d.contactId
+    ? await tx.select({ iban: contactIbans.iban }).from(contactIbans).where(and(eq(contactIbans.administrationId, ctx.administrationId), eq(contactIbans.contactId, d.contactId)))
+    : [];
+  const payment = findDirectPayment(
+    { ...d, closedDate, supplierName, supplierIbans: ibans.map((i) => i.iban) },
+    rows.map((t) => ({ ...t, text: [t.description, t.paymentReference, t.endToEndId].filter(Boolean).join(' ') })),
+  );
+  if (!payment) return null;
+  // Without VAT a booking in a closed VAT quarter can still be reversed, as long as the year is open.
+  const paymentHasVat = rows.find((t) => t.id === payment.id)!.hasVat;
+  const periodClosed = isClosed(payment.bookingDate, paymentHasVat);
+  // The same goes for the document, unless a manual entry on its date must take out VAT.
+  const documentPeriodClosed = isClosed(d.invoiceDate, hasVat || (periodClosed && paymentHasVat));
+  return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed, documentPeriodClosed }) };
+}
+
+/** Booking refused because this supplier's invoice number is already booked, or its payment is already booked as costs; `confirmDuplicate` books anyway. */
 export class DuplicatePurchaseError extends ServiceError {
   constructor(public readonly duplicates: PurchaseWarning[]) {
     super('conflict', duplicates.map((w) => w.message).join(' '), duplicates);
@@ -397,6 +458,10 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     if (w && d.status !== 'reversed' && !d.isImported) warnings.push(w);
   } else {
     warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  }
+  if (d.status === 'draft' || (d.status === 'booked' && (open.get(id) ?? 0) !== 0)) {
+    const paid = await directPaymentOf(tx, ctx, d, contact?.companyName ?? parsed?.supplier.name ?? null, lineRows.length === 0 || lineRows.some((l) => books.codeById.get(l.vatCodeId)?.mechanism !== 'none'));
+    if (paid) warnings.push(paid.warning);
   }
   warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
   if (d.status === 'draft' && d.replacesId && (await reversedFromClosedVatPeriod(tx, ctx, d.replacesId))) {
@@ -869,7 +934,9 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');
-    if (duplicates.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(duplicates.map(duplicateWarning));
+    const paid = await directPaymentOf(tx, ctx, { ...d, totalCents: totals.totalCents }, contact.companyName, lines.some((l) => books.defs.get(l.vatCode)?.mechanism !== 'none'));
+    const doubles = [...duplicates.map(duplicateWarning), ...(paid ? [paid.warning] : [])];
+    if (doubles.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(doubles);
 
     await tx
       .update(purchaseDocuments)
@@ -900,7 +967,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       .update(contacts)
       .set({ isSupplier: true, ...(remember ? { defaultExpenseAccountId: remember.accountId, defaultPurchaseVatCodeId: remember.vatCode } : {}) })
       .where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, contact.id)));
-    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}) } };
+    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}), ...(paid ? { confirmedPaymentBookedDirectly: paid.payment.id } : {}) } };
   });
 }
 

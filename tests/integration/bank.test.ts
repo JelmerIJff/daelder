@@ -621,6 +621,54 @@ describe('booking rules and the bulk confirmation', () => {
     expect(await confirmRuleProposals(T.ctx, { idempotencyKey: 'bulk-x' })).toEqual(r);
   });
 
+  it('a document whose payment a rule already booked needs confirmation; after reversing the payment it books once (B71)', async () => {
+    const T = await createTenant('Bank regel eerst');
+    const hosting = await accountId(T.administrationId, '4220');
+    await createBookingRule(T.ctx, { name: 'Hosting', matchField: 'counterparty_name', matchValue: 'voorbeeld hosting', direction: 'out', ledgerAccountId: hosting, vatCodeId: await vatCodeId(T.administrationId, 'I21') });
+    const { items } = await importTxs(T, [{ date: '2026-03-10', amountCents: -12100, name: 'Voorbeeld Hosting B.V.' }]);
+    const paymentId = items[0]!.id;
+    expect((await confirmRuleProposals(T.ctx)).booked).toHaveLength(1);
+    const inputVat = async () => (await asOwner<{ n: number }>(`select coalesce(sum(amount_cents), 0)::int as n from journal_lines where administration_id = $1 and vat_rubric = '5b'`, [T.administrationId])).rows[0]!.n;
+    const direct = (d: { warnings: { code: string; bankTransactionId?: string }[] }) => d.warnings.filter((w) => w.code === 'payment_booked_directly').map((w) => w.bankTransactionId);
+
+    // The warning is there before the supplier exists as a contact.
+    extractorAnswers(answer());
+    const up = await uploadPurchaseDocument(T.ctx, { filename: 'f.pdf', bytes: pdfBytes() });
+    expect(up.contactId).toBeNull();
+    expect(direct(up)).toEqual([paymentId]);
+    await updatePurchaseDocumentDraft(T.ctx, { id: up.id, newSupplier: { companyName: 'Voorbeeld Hosting B.V.' } });
+    expect(code(await bookPurchaseDocument(T.ctx, { id: up.id }).catch((x: unknown) => x))).toBe('conflict');
+    expect(await inputVat()).toBe(2100);
+
+    // As the warning says: reverse the payment, book the document, match the payment.
+    await reverseBankBooking(T.ctx, { id: paymentId });
+    expect(direct(await getPurchaseDocument(T.ctx, up.id))).toEqual([]);
+    const doc = await bookPurchaseDocument(T.ctx, { id: up.id });
+    await bookBankTransaction(T.ctx, { id: paymentId, booking: { type: 'match', items: [{ kind: 'purchase_document', id: doc.id }] } });
+    expect(await inputVat()).toBe(2100);
+    const paid = await getPurchaseDocument(T.ctx, doc.id);
+    expect([paid.paid, direct(paid)]).toEqual([true, []]);
+
+    // A confirmed booking goes through, is in the audit log, and keeps the warning while the document is open.
+    const next = await importTxs(T, [{ date: '2026-06-10', amountCents: -12100, name: 'Voorbeeld Hosting B.V.' }]);
+    await confirmRuleProposals(T.ctx);
+    extractorAnswers(answer({ invoice_number: 'VH-2026-0099', invoice_date: '2026-06-02', due_date: null }));
+    const second = await uploadPurchaseDocument(T.ctx, { filename: 'g.pdf', bytes: pdfBytes() });
+    const booked = await bookPurchaseDocument(T.ctx, { id: second.id, confirmDuplicate: true });
+    expect(direct(booked)).toEqual([next.items[0]!.id]);
+    const log = await asOwner<{ summary: { confirmedPaymentBookedDirectly?: string } }>(`select summary from audit_log where action = 'purchase_document.book' and entity_id = $1`, [second.id]);
+    expect(log.rows.map((r) => r.summary.confirmedPaymentBookedDirectly)).toEqual([next.items[0]!.id]);
+  });
+
+  it('a payment booked as private does not stop the document', async () => {
+    const T = await createTenant('Bank privé eerst');
+    const { items } = await importTxs(T, [{ date: '2026-03-10', amountCents: -12100, name: 'Voorbeeld Hosting B.V.' }]);
+    await bookBankTransaction(T.ctx, { id: items[0]!.id, booking: { type: 'private' } });
+    extractorAnswers(answer());
+    const up = await uploadPurchaseDocument(T.ctx, { filename: 'f.pdf', bytes: pdfBytes() });
+    expect(up.warnings.map((w) => w.code)).not.toContain('payment_booked_directly');
+  });
+
   it('the bulk action reports what cannot be booked and leaves it unprocessed', async () => {
     const T = await createTenant('Bank regels slot');
     await createBookingRule(T.ctx, { name: 'Alles privé', matchField: 'counterparty_name', matchValue: 'privé', action: 'private' });

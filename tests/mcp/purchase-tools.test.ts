@@ -4,7 +4,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { POST as uploadViaUrl } from '../../src/app/api/uploads/route';
 import { setExtractor } from '../../src/lib/extraction';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
+import { bookBankTransaction, importBankFile, listBankTransactions } from '../../src/services/bank';
 import { bookPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
+import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
@@ -150,6 +152,21 @@ describe('from upload to booked journal entry through MCP', () => {
     const nextBooked = await call<{ id: string }>(client, 'book_purchase_document', { id: next.id, confirm_duplicate: true, idempotency_key: 'mcp-book-3' });
     const replacement = await call<{ status: string; replacesId: string }>(client, 'reverse_purchase_document', { id: nextBooked.id, date: '2026-12-01', idempotency_key: 'mcp-reverse-1' });
     expect(replacement).toMatchObject({ status: 'draft', replacesId: nextBooked.id });
+    await client.close();
+  });
+
+  it('a document whose payment is already booked as costs is refused with the bank transaction (B71)', async () => {
+    const C = await createTenant('MCP Inkoop betaald');
+    const client = await connect(C);
+    const { bankAccountId } = await importBankFile(C.ctx, { filename: 'a.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-03-10', amountCents: -12100, name: 'Voorbeeld Hosting B.V.' }]) });
+    const [payment] = (await listBankTransactions(C.ctx, { bankAccountId, status: 'unprocessed' })).items;
+    await bookBankTransaction(C.ctx, { id: payment!.id, booking: { type: 'direct', ledgerAccountId: await accountId(C.administrationId, '4220'), vatCodeId: await vatCodeId(C.administrationId, 'I21') } });
+    const draft = await call<{ id: string; warnings: { code: string; bankTransactionId?: string }[] }>(client, 'upload_purchase_document', { filename: 'f.pdf', content_base64: b64(pdfBytes()), idempotency_key: 'paid-1' });
+    expect(draft.warnings).toContainEqual(expect.objectContaining({ code: 'payment_booked_directly', bankTransactionId: payment!.id }));
+    await updatePurchaseDocumentDraft(C.ctx, { id: draft.id, newSupplier: { companyName: 'Voorbeeld Hosting B.V.' } });
+    const refusal = await callError(client, 'book_purchase_document', { id: draft.id, idempotency_key: 'paid-2' });
+    expect(refusal).toContain(`banktransactie ${payment!.id}`);
+    expect(refusal).toMatch(/Vraag de gebruiker.*confirm_duplicate/);
     await client.close();
   });
 
