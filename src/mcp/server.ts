@@ -43,7 +43,7 @@ export async function run<T extends object>(fn: () => Promise<T>) {
 
 /** `words` are those of the legal form of the administration: the descriptions of the tools use them. */
 export function createMcpServer(ctx: Ctx, words: LegalFormWords): McpServer {
-  const server = new McpServer({ name: 'daelder', version: '0.3.0' });
+  const server = new McpServer({ name: 'daelder', version: '0.4.0' });
 
   server.registerTool(
     'get_administration',

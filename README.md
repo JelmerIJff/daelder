@@ -117,7 +117,7 @@ Run these in the folder `daelder`:
 | To | Run |
 |---|---|
 | Update | `docker compose pull && docker compose up -d` |
-| Stay on one version | Set `DAELDER_VERSION=0.3.0` in `.env` |
+| Stay on one version | Set `DAELDER_VERSION=0.4.0` in `.env` |
 | Make a backup now | `docker compose exec backup daelder backup` |
 | Read receipts automatically | Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`, then `docker compose up -d` |
 | Connect Claude Code | `claude mcp add --transport http daelder http://localhost:3100/mcp` |
