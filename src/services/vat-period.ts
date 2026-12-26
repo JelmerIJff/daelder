@@ -131,7 +131,7 @@ export async function changeVatPeriod(tx: Tx, administrationId: string, next: Va
   const memoriaal = await tx.select({ id: manualEntries.id, lines: manualEntries.lines }).from(manualEntries).where(and(eq(manualEntries.administrationId, administrationId), eq(manualEntries.status, 'draft')));
   for (const m of memoriaal) {
     const lines = (m.lines as Record<string, unknown>[]).map((l) => ({ ...l, vatCodeId: null }));
-    await tx.update(manualEntries).set({ lines }).where(and(eq(manualEntries.administrationId, administrationId), eq(manualEntries.id, m.id)));
+    await tx.update(manualEntries).set({ lines, updatedAt: new Date() }).where(and(eq(manualEntries.administrationId, administrationId), eq(manualEntries.id, m.id)));
   }
 }
 

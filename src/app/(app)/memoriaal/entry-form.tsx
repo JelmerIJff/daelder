@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useMemo, useState, useTransition } from 'react';
+import { useEffect, useMemo, useState, useTransition } from 'react';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
 import { CloseIcon, PlusIcon } from '@/components/icons';
 import { Money } from '@/components/money';
@@ -75,6 +75,9 @@ function lineCents(l: LineState): number | null {
 /** Nothing was filled in; such a line is left out when saving. */
 const isEmpty = (l: LineState) => !l.accountId && !l.debit.trim() && !l.credit.trim() && !l.description.trim() && !l.vatCodeId && !l.ref;
 
+/** A refused posting of a new entry, kept while the page changes to the draft that was saved. */
+let refusal: { id: string; error: string; details?: ErrorDetail[] } | null = null;
+
 export function EntryForm({ entry, options }: { entry: ManualEntry | null; options: FormOptions }) {
   const router = useRouter();
   const posted = entry?.status === 'posted';
@@ -83,8 +86,14 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const [description, setDescription] = useState(entry?.description ?? '');
   const [lines, setLines] = useState<LineState[]>(() => toState(entry));
   const [nextKey, setNextKey] = useState(100);
-  const [error, setError] = useState<string | null>(null);
-  const [details, setDetails] = useState<ErrorDetail[] | undefined>();
+  const [error, setError] = useState<string | null>(() => (refusal && refusal.id === entry?.id ? refusal.error : null));
+  const [details, setDetails] = useState<ErrorDetail[] | undefined>(() => (refusal && refusal.id === entry?.id ? refusal.details : undefined));
+  useEffect(() => {
+    if (entry) refusal = null;
+  }, [entry]);
+  // The version this form was filled from; our own saves move it along.
+  const [version, setVersion] = useState(entry?.version ?? '');
+  const [outdated, setOutdated] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<{ code: string; message: string }[]>([]);
   // The page also has the warnings that still hold: the state is lost when a new entry gets its own page.
@@ -130,8 +139,9 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
     };
   }
 
-  function fail(r: { error: string; details?: ErrorDetail[] }) {
+  function fail(r: { error: string; code?: string; details?: ErrorDetail[] }) {
     setError(r.error);
+    setOutdated(r.code === 'conflict');
     setDetails(r.details);
     setSuccess(null);
   }
@@ -141,6 +151,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
     setDetails(undefined);
     setSuccess(null);
     setWarnings([]);
+    setOutdated(false);
     if (totals.invalid) {
       setError('Een bedrag is niet geldig. Gebruik bijvoorbeeld 1.234,56.');
       return;
@@ -151,19 +162,23 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
       return;
     }
     run(async () => {
-      const saved = await saveEntryDraft(entry?.id ?? null, values());
+      const saved = await saveEntryDraft(entry ? { id: entry.id, version } : null, values());
       if (!saved.ok) return fail(saved);
+      setVersion(saved.data.version);
       if (!thenPost) {
         setSuccess('Concept opgeslagen.');
         if (!entry) router.replace(`/memoriaal/${saved.data.id}`);
         else router.refresh();
         return;
       }
-      const posted = await postEntry(saved.data.id);
+      const posted = await postEntry(saved.data.id, saved.data.version);
       if (!posted.ok) {
         // The draft is saved; stay on its page so the user can fix what the post refused.
         fail(posted);
-        if (!entry) router.replace(`/memoriaal/${saved.data.id}`);
+        if (!entry) {
+          refusal = { id: saved.data.id, error: posted.error, details: posted.details };
+          router.replace(`/memoriaal/${saved.data.id}`);
+        }
         return;
       }
       if (posted.data.warnings.length > 0) {
@@ -344,6 +359,13 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
         </Alert>
       )}
       <FormError error={error} details={details} />
+      {outdated && (
+        <div>
+          <Button type="button" variant="outline" onClick={() => window.location.reload()}>
+            Nieuwste versie laden
+          </Button>
+        </div>
+      )}
       <FormSuccess message={success} />
 
       {posted && entry && !entry.reversalEntryId && (

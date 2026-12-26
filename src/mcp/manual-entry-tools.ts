@@ -96,6 +96,7 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx): void {
           date: z.iso.date().optional().describe('Boekdatum (jjjj-mm-dd), in een open periode.'),
           description: z.string().min(1).max(500).optional(),
           lines: z.array(lineInput).max(100).optional().describe('Vervangt alle regels.'),
+          expected_version: z.string().max(50).optional().describe('version uit get_manual_entry: weigert als het concept daarna is gewijzigd.'),
           idempotency_key: idempotencyKey,
         })
         .strict(),
@@ -105,7 +106,7 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx): void {
     (a) =>
       run(() => {
         requireWrite(ctx);
-        return updateManualEntryDraft(ctx, { id: a.id, date: a.date, description: a.description, lines: a.lines ? toLines(a.lines) : undefined, idempotencyKey: a.idempotency_key });
+        return updateManualEntryDraft(ctx, { id: a.id, date: a.date, description: a.description, lines: a.lines ? toLines(a.lines) : undefined, expectedVersion: a.expected_version, idempotencyKey: a.idempotency_key });
       }),
   );
 

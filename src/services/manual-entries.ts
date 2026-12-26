@@ -41,6 +41,8 @@ export const manualEntryLineInput = z
 export type ManualEntryLineInput = z.input<typeof manualEntryLineInput>;
 
 const lines = z.array(manualEntryLineInput).max(100);
+/** The version of the draft the caller read; a change since then refuses the write. */
+const expectedVersion = z.string().max(50).optional();
 
 export const createManualEntryDraftInput = z
   .object({
@@ -57,6 +59,7 @@ export const updateManualEntryDraftInput = z
     date: z.iso.date().optional(),
     description: z.string().trim().min(1).max(500).optional(),
     lines: lines.optional(),
+    expectedVersion,
     idempotencyKey,
   })
   .strict();
@@ -91,11 +94,16 @@ export const manualEntrySchema = z.object({
   postedAt: z.string().nullable(),
   createdVia: z.string(),
   createdAt: z.string(),
+  /** Changes with every write; send it back as expectedVersion to refuse a save based on an older version. */
+  version: z.string(),
   warnings: z.array(warningSchema),
 });
 export type ManualEntry = z.infer<typeof manualEntrySchema>;
 
 type Row = typeof manualEntries.$inferSelect;
+
+/** Every write of a draft sets updatedAt. */
+const versionOf = (row: Row) => row.updatedAt.toISOString();
 
 function normalizeLines(input: readonly z.output<typeof manualEntryLineInput>[]): ManualEntryLine[] {
   return input.map((l) => ({
@@ -137,6 +145,7 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     postedAt: row.postedAt?.toISOString() ?? null,
     createdVia: row.createdVia,
     createdAt: row.createdAt.toISOString(),
+    version: versionOf(row),
     warnings,
   };
 }
@@ -148,9 +157,13 @@ async function load(tx: Tx, ctx: Ctx, id: string, forUpdate = false): Promise<Ro
   return row;
 }
 
-async function lockDraft(tx: Tx, ctx: Ctx, id: string): Promise<Row> {
+/** Locks a draft for a change. With `version` it refuses when the draft changed since that version was read. */
+async function lockDraft(tx: Tx, ctx: Ctx, id: string, version?: string): Promise<Row> {
   const row = await load(tx, ctx, id, true);
   if (row.status !== 'draft') throw new ServiceError('conflict', 'Deze memoriaalboeking is al definitief en kan niet meer worden gewijzigd.');
+  if (version !== undefined && versionOf(row) !== version) {
+    throw new ServiceError('conflict', 'Dit concept is intussen ergens anders gewijzigd. Je wijzigingen zijn niet opgeslagen. Laad de nieuwste versie en voer ze opnieuw in.');
+  }
   return row;
 }
 
@@ -273,10 +286,10 @@ export async function createManualEntryDraft(ctx: Ctx, input: z.input<typeof cre
 }
 
 export async function updateManualEntryDraft(ctx: Ctx, input: z.input<typeof updateManualEntryDraftInput>): Promise<ManualEntry> {
-  const { idempotencyKey: key, id, ...data } = parseInput(updateManualEntryDraftInput, input);
+  const { idempotencyKey: key, id, expectedVersion: version, ...data } = parseInput(updateManualEntryDraftInput, input);
   const ls = data.lines ? normalizeLines(data.lines) : undefined;
-  return mutate(ctx, { action: 'manual_entry.update_draft', entityType: 'manual_entry', input: { id, ...data, lines: ls }, idempotencyKey: key }, async (tx) => {
-    await lockDraft(tx, ctx, id);
+  return mutate(ctx, { action: 'manual_entry.update_draft', entityType: 'manual_entry', input: { id, ...data, lines: ls, expectedVersion: version }, idempotencyKey: key }, async (tx) => {
+    await lockDraft(tx, ctx, id, version);
     if (ls) await loadRefs(tx, ctx, ls);
     const [row] = await tx
       .update(manualEntries)
@@ -299,7 +312,7 @@ export async function deleteManualEntryDraft(ctx: Ctx, input: { id: string }): P
 
 // ===== Post =====
 
-export const postManualEntryInput = z.object({ id: uuid, idempotencyKey }).strict();
+export const postManualEntryInput = z.object({ id: uuid, expectedVersion, idempotencyKey }).strict();
 
 /**
  * Posts a draft: validates the lines (B31) and books them as one journal entry on the memoriaal date
@@ -308,11 +321,11 @@ export const postManualEntryInput = z.object({ id: uuid, idempotencyKey }).stric
  * overpaid.
  */
 export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManualEntryInput>): Promise<ManualEntry> {
-  const { id, idempotencyKey: key } = parseInput(postManualEntryInput, input);
-  return mutate(ctx, { action: 'manual_entry.post', entityType: 'manual_entry', input: { id }, idempotencyKey: key }, async (tx) => {
+  const { id, expectedVersion: version, idempotencyKey: key } = parseInput(postManualEntryInput, input);
+  return mutate(ctx, { action: 'manual_entry.post', entityType: 'manual_entry', input: { id, expectedVersion: version }, idempotencyKey: key }, async (tx) => {
     // Period guard before any row lock, as everywhere else, so posting and closing cannot deadlock.
     await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
-    const row = await lockDraft(tx, ctx, id);
+    const row = await lockDraft(tx, ctx, id, version);
     const ls = z.array(manualEntryLineSchema).parse(row.lines);
     const refs = await loadRefs(tx, ctx, ls);
     for (const s of refs.sales) if (s.status !== 'final') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een definitieve verkoopfactuur.');
