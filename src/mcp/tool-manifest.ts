@@ -63,6 +63,8 @@ export const TOOL_MANIFEST = {
   // Phase 11, and the fixes before 0.4.0
   create_result_appropriation_draft: { phase: 11, access: 'write' },
   reverse_private_payment: { phase: 11, access: 'write' },
+  // Phase 12
+  list_audit_log: { phase: 12, access: 'read' },
 } as const satisfies Record<string, { phase: number; access: ToolAccess }>;
 
 export type ToolName = keyof typeof TOOL_MANIFEST;

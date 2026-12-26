@@ -82,7 +82,35 @@ export const memberships = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.administrationId, t.userId] }),
-    check('memberships_role_check', sql`${t.role} in ('owner', 'viewer')`),
+    check('memberships_role_check', sql`${t.role} in ('owner', 'bookkeeper', 'preparer', 'viewer')`),
+  ],
+);
+
+/** Written by the functions of 0018_access.sql only; the token itself is never stored. */
+export const invitations = pgTable(
+  'invitations',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    name: text('name').notNull(),
+    email: text('email').notNull(),
+    role: text('role').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    createdByUserId: text('created_by_user_id').notNull(),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    acceptedByUserId: text('accepted_by_user_id'),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('invitations_administration_id_id_key').on(t.administrationId, t.id),
+    unique('invitations_token_hash_key').on(t.tokenHash),
+    check('invitations_role_check', sql`${t.role} in ('bookkeeper', 'preparer', 'viewer')`),
+    check('invitations_token_hash_check', sql`${t.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check('invitations_name_check', sql`length(btrim(${t.name})) between 1 and 200`),
+    check('invitations_email_check', sql`length(${t.email}) between 3 and 320 and ${t.email} = lower(btrim(${t.email}))`),
+    check('invitations_accepted_check', sql`(${t.acceptedAt} is null) = (${t.acceptedByUserId} is null) and (${t.acceptedAt} is null or ${t.revokedAt} is null)`),
   ],
 );
 

@@ -32,7 +32,7 @@ import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
-import { mutate, parseInput, read, requireOwner } from './run';
+import { mutate, parseInput, read, requirePermission } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
 import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { consume } from '@/lib/rate-limit';
@@ -557,7 +557,7 @@ export async function uploadPurchaseDocument(ctx: Ctx, input: z.input<typeof upl
 }
 
 async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint8Array }, key: string | undefined): Promise<{ id: string; duplicate: boolean }> {
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'purchase_document.upload');
   const type = detectUploadType(data.bytes);
   if (!type) throw new ServiceError('validation', 'Upload een pdf of een foto (jpeg, png, webp of heic).');
   const jpeg = type === 'image/heic' ? await heicToJpeg(data.bytes) : null;
@@ -592,7 +592,7 @@ async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint
  */
 export async function extractPurchaseDocument(ctx: Ctx, input: { id: string }): Promise<PurchaseDocument> {
   const { id } = parseInput(z.object({ id: z.uuid() }).strict(), input);
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'purchase_document.extract');
   const wait = extractionWait(ctx);
   if (wait) throw new ServiceError('rate_limited', `Er zijn te veel bonnen achter elkaar uitgelezen. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw of vul de gegevens zelf in.`);
   return runExtraction(ctx, id);
@@ -694,11 +694,11 @@ async function extractOnce(ctx: Ctx, id: string): Promise<void> {
 
 /**
  * A one-time URL to upload a purchase document (MCP, PLAN.md 8), valid for 15 minutes. The same
- * idempotency key gives the same URL; the request is in the audit log.
+ * idempotency key gives the same user the same URL; the request is in the audit log.
  */
 export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: string } = {}): Promise<{ uploadUrl: string; method: 'POST'; expiresAt: string; instructions: string }> {
   const { idempotencyKey: key } = parseInput(z.object({ idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: {}, idempotencyKey: key }, async () => {
+  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: { userId: ctx.userId }, idempotencyKey: key }, async () => {
     const signed = signUploadUrl({ administrationId: ctx.administrationId, userId: ctx.userId, clientId: ctx.clientId });
     return {
       result: {

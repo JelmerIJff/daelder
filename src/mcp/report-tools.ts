@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { type LegalFormWords } from '@/core/legal-form-profiles';
 import { RUBRICS } from '@/core/vat';
 import { type Ctx, ServiceError } from '@/services/context';
+import { auditLogItemSchema, listAuditLog } from '@/services/audit-log';
 import { EXPORT_KINDS, exportResultSchema, requestExport } from '@/services/export';
 import {
   SOURCE_TYPES,
@@ -163,6 +164,18 @@ export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFor
       annotations: readOnly,
     },
     (a) => run(() => searchJournalEntries(ctx, { from: a.from, to: a.to, sourceType: a.source_type, ledgerAccountId: a.ledger_account_id, search: a.search, limit: a.limit, cursor: a.cursor })),
+  );
+
+  server.registerTool(
+    'list_audit_log',
+    {
+      title: 'Wie deed wat',
+      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Met from en to beperk je de periode.',
+      inputSchema: z.object({ from: date.optional(), to: date.optional().describe('Tot en met deze dag.'), limit: limit(100, 50), cursor: z.uuid().optional().describe('nextCursor van de vorige pagina.') }).strict(),
+      outputSchema: page(auditLogItemSchema),
+      annotations: readOnly,
+    },
+    (a) => run(() => listAuditLog(ctx, { from: a.from, to: a.to, limit: a.limit, cursor: a.cursor })),
   );
 
   server.registerTool(

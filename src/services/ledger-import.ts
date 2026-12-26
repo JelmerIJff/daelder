@@ -37,7 +37,7 @@ import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { loadProfile } from './legal-form';
 import { todayInNetherlands } from './reports';
-import { mutate, parseInput, read, requireOwner } from './run';
+import { mutate, parseInput, read, requirePermission } from './run';
 import { loadVatPeriod, noVatCode } from './vat-period';
 import { inUploadTurn, limitUploads } from './upload-limit';
 
@@ -470,7 +470,7 @@ export async function uploadLedgerFile(ctx: Ctx, input: z.input<typeof uploadLed
 }
 
 async function storeLedgerFile(ctx: Ctx, data: Omit<z.output<typeof uploadLedgerFileInput>, 'idempotencyKey'>, key: string | undefined): Promise<string> {
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'ledger_file.upload');
   const file = parseFile(data.bytes);
   return mutate(ctx, { action: 'ledger_file.upload', entityType: 'document', input: { filename: data.filename, size: data.bytes.byteLength, fiscalYear: file.header.fiscalYear }, idempotencyKey: key }, async (tx) => {
     const doc = await storeDocument(tx, ctx, { kind: 'ledger_file', filename: data.filename, mimeType: 'application/xml', bytes: data.bytes });

@@ -14,7 +14,7 @@ import { createZip, type ZipEntry } from '@/lib/zip';
 import { type Ctx, ServiceError } from './context';
 import { documentWithUrlSchema, storeDocument } from './documents';
 import { getYearOverview, todayInNetherlands } from './reports';
-import { mutate, parseInput, read, requireOwner } from './run';
+import { mutate, parseInput, read, requirePermission } from './run';
 
 /**
  * Export (SPEC.md 9): every table of schema public as CSV, all documents as a zip, and the year
@@ -57,7 +57,8 @@ async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
   for (const table of EXPORT_TABLES) {
     const column = table === 'administrations' ? 'id' : 'administration_id';
     const r = await tx.execute(sql`select * from ${sql.identifier(table)} where ${sql.identifier(column)} = app.current_administration_id() order by 1, 2`);
-    const fields = (r as unknown as { fields: { name: string }[] }).fields.map((f) => f.name);
+    // The hash of an invitation link is no bookkeeping and of no use to anybody.
+    const fields = (r as unknown as { fields: { name: string }[] }).fields.map((f) => f.name).filter((f) => f !== 'token_hash');
     files.push({ name: `${table}.csv`, data: Buffer.from(toCsv(fields, r.rows.map((row) => fields.map((f) => (row as Record<string, unknown>)[f]))), 'utf8') });
     counts.push([table, r.rows.length]);
   }
@@ -130,11 +131,11 @@ export async function renderYearOverviewPdf(ctx: Ctx, year: number): Promise<Uin
 
 /**
  * Makes an export, stores it as a document of kind 'export' and returns it with a download URL that
- * is valid for five minutes. Owner only; the request is in the audit log.
+ * is valid for five minutes. Every role may; the request is in the audit log.
  */
 export async function requestExport(ctx: Ctx, input: z.input<typeof requestExportInput>): Promise<ExportResult> {
   const { idempotencyKey: key, ...q } = parseInput(requestExportInput, input);
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'export.request');
   const wait = consume('exportUser', ctx.userId);
   if (wait) throw new ServiceError('rate_limited', `Je hebt veel exports achter elkaar gemaakt. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw.`);
   const today = todayInNetherlands();
