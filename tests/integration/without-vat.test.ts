@@ -334,6 +334,25 @@ describe('without VAT returns', () => {
     for (const x of [ready, booked]) expect(x.warnings.find((w) => w.code === 'separate_vat_return')?.message).toContain('EUR 10.000');
   });
 
+  it('warns without mentioning VAT when the payment of a document is already booked as costs', async () => {
+    const t = await withoutVat('Betaling eerst');
+    const cost = await account(t, '4200');
+    const imp = await importBankFile(t.ctx, { filename: 'b.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-03-05', amountCents: -12100, name: 'Voorbeeld Winkel' }]) });
+    const [paid] = (await listBankTransactions(t.ctx, { bankAccountId: imp.bankAccountId, status: 'all' })).items;
+    await bookBankTransaction(t.ctx, { id: paid!.id, booking: { type: 'direct', ledgerAccountId: cost } });
+    extractorAnswers({ broken: true });
+    const d = await uploadPurchaseDocument(t.ctx, { filename: 'w.pdf', bytes: pdfBytes() });
+    const ready = await updatePurchaseDocumentDraft(t.ctx, { id: d.id, newSupplier: { companyName: 'Voorbeeld Winkel', countryCode: 'NL' }, invoiceDate: '2026-03-04', lines: [{ ledgerAccountId: cost, amountCents: 12100 }] });
+    const refused = await bookPurchaseDocument(t.ctx, { id: ready.id }).catch((e: unknown) => e as Error);
+    const booked = await bookPurchaseDocument(t.ctx, { id: ready.id, confirmDuplicate: true });
+    expect(refused).toMatchObject({ code: 'conflict' });
+    for (const x of [ready, booked]) {
+      const w = x.warnings.find((y) => y.code === 'payment_booked_directly');
+      expect(w).toMatchObject({ bankTransactionId: paid!.id });
+      expect(w!.message).not.toMatch(/btw|kwartaal/);
+    }
+  });
+
   it('imports an auditfile without VAT, and refuses one with VAT', async () => {
     const a = await withoutVat('Xaf zonder');
     await importAuditfile(a.ctx, miniXaf({ txs: [{ date: '2025-02-01', lines: [['4000', 121], ['1600', -121]] }] }));

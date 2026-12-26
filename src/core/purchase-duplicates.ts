@@ -145,26 +145,28 @@ const SUPPLETION_THRESHOLD_CENTS = 100000;
 /**
  * What to do depends on whether the document is booked too, and whether the payment can still be reversed.
  * If not, the document is booked and a manual entry takes out what the bank booking already counted: a
- * document kept as a draft would block closing its quarter and year (B32, B71).
+ * document kept as a draft would block closing its quarter and year (B32, B71). Without VAT returns there are
+ * only closed years, and the text does not mention VAT.
  */
 export function directPaymentWarning(
   p: DirectPayment,
-  { booked, periodClosed, documentPeriodClosed }: { booked: boolean; periodClosed: boolean; documentPeriodClosed: boolean },
+  { booked, periodClosed, documentPeriodClosed, withVat = true }: { booked: boolean; periodClosed: boolean; documentPeriodClosed: boolean; withVat?: boolean },
 ): PurchaseWarning {
   const advice: string[] = [];
-  if (booked) advice.push('De kosten en de btw tellen nu dubbel.');
+  const openPeriod = withVat ? 'een open kwartaal' : 'een open jaar';
+  if (booked) advice.push(`De kosten${withVat ? ' en de btw' : ''} tellen nu dubbel.`);
   if (!periodClosed) {
     if (booked) advice.push('Boek die bankboeking tegen en koppel de transactie aan dit stuk.');
-    else if (documentPeriodClosed) advice.push('Dit stuk valt in een afgesloten periode. Geef dit stuk een datum in een open kwartaal, boek die bankboeking tegen, boek dan dit stuk en koppel de transactie eraan.');
+    else if (documentPeriodClosed) advice.push(`Dit stuk valt in een afgesloten periode. Geef dit stuk een datum in ${openPeriod}, boek die bankboeking tegen, boek dan dit stuk en koppel de transactie eraan.`);
     else advice.push('Boek die bankboeking eerst tegen, boek dan dit stuk en koppel de transactie eraan.');
   } else {
     advice.push('De bankboeking valt in een afgesloten periode en kan niet meer worden tegengeboekt.');
     if (!booked) {
-      advice.push(documentPeriodClosed ? 'Geef dit stuk een datum in een open kwartaal en boek het toch; een concept houdt een latere afsluiting tegen.' : 'Boek dit stuk toch; een concept houdt een latere afsluiting tegen.');
+      advice.push(documentPeriodClosed ? `Geef dit stuk een datum in ${openPeriod} en boek het toch; een concept houdt een latere afsluiting tegen.` : 'Boek dit stuk toch; een concept houdt een latere afsluiting tegen.');
     }
     advice.push(
-      `Haal het dubbele deel er ${booked ? '' : 'daarna '}weer uit met een memoriaalboeking ${booked && documentPeriodClosed ? 'in een open kwartaal' : 'op de datum van dit stuk'}: ` +
-        'de regels van de bankboeking met omgekeerde bedragen en dezelfde btw-codes, en Crediteuren bij dit stuk in plaats van de bankrekening.',
+      `Haal het dubbele deel er ${booked ? '' : 'daarna '}weer uit met een memoriaalboeking ${booked && documentPeriodClosed ? `in ${openPeriod}` : 'op de datum van dit stuk'}: ` +
+        `de regels van de bankboeking met omgekeerde bedragen${withVat ? ' en dezelfde btw-codes' : ''}, en Crediteuren bij dit stuk in plaats van de bankrekening.`,
     );
     if (Math.abs(p.vatCents) > SUPPLETION_THRESHOLD_CENTS && !(booked && documentPeriodClosed)) {
       advice.push('De melding over een suppletie die je dan krijgt, geldt hier niet: de btw van dit stuk en van de memoriaalboeking vallen in hetzelfde kwartaal tegen elkaar weg.');
