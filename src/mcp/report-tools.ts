@@ -1,14 +1,16 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { type LegalFormWords } from '@/core/legal-form-profiles';
 import { RUBRICS } from '@/core/vat';
 import { type Ctx, ServiceError } from '@/services/context';
+import { auditLogItemSchema, listAuditLog } from '@/services/audit-log';
 import { EXPORT_KINDS, exportResultSchema, requestExport } from '@/services/export';
 import {
   SOURCE_TYPES,
   balanceSheetSchema,
-  dashboardSchema,
+  dashboardViewSchema,
   getBalanceSheet,
-  getDashboard,
+  getDashboardView,
   getLedgerAccountStatement,
   getPeriodStatus,
   getProfitAndLoss,
@@ -52,13 +54,13 @@ function requireWrite(ctx: Ctx) {
   if (!ctx.scopes?.includes('write')) throw new ServiceError('forbidden', 'insufficient_scope: deze tool vereist de scope write.');
 }
 
-export function registerReportTools(server: McpServer, ctx: Ctx): void {
+export function registerReportTools(server: McpServer, ctx: Ctx, words: LegalFormWords): void {
   server.registerTool(
     'get_vat_report',
     {
       title: 'Btw-overzicht',
       description:
-        'Btw-overzicht per periode op btw-datum: exacte bedragen per rubriek (1a t/m 5b), 5a, 5b en het totaal (positief is te betalen), plus de lijst per klant voor de ICP-opgave (rubriek 3b). Met drill_down_rubric de onderliggende journaalregels van een rubriek; hun reportedCents tellen op tot het rubriekbedrag.',
+        'Btw-overzicht per periode op btw-datum: exacte bedragen per rubriek (1a t/m 5b), 5a, 5b en het totaal (positief is te betalen), plus de lijst per klant voor de ICP-opgave (rubriek 3b). Met drill_down_rubric de onderliggende journaalregels van een rubriek; hun reportedCents tellen op tot het rubriekbedrag. Niet in een administratie zonder btw-aangifte.',
       inputSchema: z
         .object({
           ...periodArgs,
@@ -100,9 +102,9 @@ export function registerReportTools(server: McpServer, ctx: Ctx): void {
     {
       title: 'Balans',
       description:
-        'Balans per datum (inclusief): activa (debet positief), schulden en eigen vermogen (credit positief) en het resultaat dat nog niet is afgesloten ("Resultaat lopend boekjaar"). balances geeft het saldo per rekeningcode, debet positief.',
+        `Balans per datum (inclusief): activa (debet positief), schulden en ${words.equityInline} (credit positief) en het resultaat dat nog niet is afgesloten ("Resultaat lopend boekjaar"). balances geeft het saldo per rekeningcode, debet positief.`,
       inputSchema: z.object({ date: date.describe('Peildatum (JJJJ-MM-DD).') }).strict(),
-      outputSchema: balanceSheetSchema,
+      outputSchema: balanceSheetSchema.extend({ equity: balanceSheetSchema.shape.equity.describe(words.mcp.equityAccounts) }),
       annotations: readOnly,
     },
     (a) => run(() => getBalanceSheet(ctx, a)),
@@ -165,15 +167,27 @@ export function registerReportTools(server: McpServer, ctx: Ctx): void {
   );
 
   server.registerTool(
+    'list_audit_log',
+    {
+      title: 'Wie deed wat',
+      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Met from en to beperk je de periode.',
+      inputSchema: z.object({ from: date.optional(), to: date.optional().describe('Tot en met deze dag.'), limit: limit(100, 50), cursor: z.uuid().optional().describe('nextCursor van de vorige pagina.') }).strict(),
+      outputSchema: page(auditLogItemSchema),
+      annotations: readOnly,
+    },
+    (a) => run(() => listAuditLog(ctx, { from: a.from, to: a.to, limit: a.limit, cursor: a.cursor })),
+  );
+
+  server.registerTool(
     'get_dashboard',
     {
       title: 'Dashboard',
       description: 'Btw van dit en het vorige kwartaal (positief is te betalen), onverwerkte banktransacties, conceptbonnen, geboekte bonnen die nog openstaan en openstaande verkoopfacturen.',
       inputSchema: z.object({ date: date.optional().describe('Peildatum; standaard vandaag.') }).strict(),
-      outputSchema: dashboardSchema,
+      outputSchema: dashboardViewSchema,
       annotations: readOnly,
     },
-    (a) => run(() => getDashboard(ctx, a)),
+    (a) => run(() => getDashboardView(ctx, a)),
   );
 
   server.registerTool(

@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation';
 import { formatEuro, parseEuro } from '@/core/money';
 import { type ActionResult, type ErrorDetail, runAction } from '@/lib/action';
 import { parseFxRateE6 } from '@/lib/fx-rate';
-import { requireSessionCtx } from '@/lib/session';
+import { requireActionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
 import {
   DuplicatePurchaseError,
@@ -16,16 +16,18 @@ import {
   extractPurchaseDocument,
   getPurchaseDocument,
   registerPrivatePayment,
+  reversePrivatePayment,
   reversePurchaseDocument,
   updatePurchaseDocumentDraft,
   uploadPurchaseDocument,
 } from '@/services/purchases';
+import { getVatPeriod } from '@/services/vat-period';
 
 export interface PurchaseLineValues {
   description: string;
   ledgerAccountId: string;
   vatCodeId: string;
-  /** Excl. VAT, in the document currency. */
+  /** Excl. VAT (including VAT without VAT returns), in the document currency. */
   amount: string;
   /** VAT as stated on the document in euro; empty computes it. */
   vat: string;
@@ -53,7 +55,7 @@ export interface SavedInfo {
 export type SaveResult = { ok: true; data: SavedInfo } | { ok: false; error: string; details?: ErrorDetail[]; saved?: SavedInfo; duplicates?: PurchaseDocument['warnings'] };
 
 export async function uploadDocument(formData: FormData): Promise<ActionResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     const file = formData.get('file');
     if (!(file instanceof File) || file.size === 0) throw new ServiceError('validation', 'Kies een bestand om te uploaden.');
@@ -68,7 +70,7 @@ export async function uploadDocument(formData: FormData): Promise<ActionResult> 
   return result;
 }
 
-function toUpdate(id: string, v: PurchaseDraftValues) {
+function toUpdate(id: string, v: PurchaseDraftValues, withVat: boolean) {
   const foreign = v.currency !== 'EUR';
   if (!/^[A-Z]{3}$/.test(v.currency)) throw new ServiceError('validation', 'De valuta is een code van drie letters, bijvoorbeeld EUR of USD.');
   let fxRateE6: number | null = null;
@@ -79,7 +81,7 @@ function toUpdate(id: string, v: PurchaseDraftValues) {
   const lines = v.lines.map((l, i) => {
     const n = i + 1;
     if (!l.ledgerAccountId) throw new ServiceError('validation', `Regel ${n}: kies een kostenrekening.`);
-    if (!l.vatCodeId) throw new ServiceError('validation', `Regel ${n}: kies een btw-code.`);
+    if (withVat && !l.vatCodeId) throw new ServiceError('validation', `Regel ${n}: kies een btw-code.`);
     let amount: number;
     try {
       amount = parseEuro(l.amount);
@@ -97,8 +99,8 @@ function toUpdate(id: string, v: PurchaseDraftValues) {
     return {
       description: l.description,
       ledgerAccountId: l.ledgerAccountId,
-      vatCodeId: l.vatCodeId,
-      vatCents,
+      // Without VAT returns the service sets the code without VAT.
+      ...(withVat ? { vatCodeId: l.vatCodeId, vatCents } : {}),
       ...(foreign ? { foreignAmountCents: amount } : { amountCents: amount }),
     };
   });
@@ -120,9 +122,9 @@ function toUpdate(id: string, v: PurchaseDraftValues) {
 }
 
 export async function saveDraft(id: string, v: PurchaseDraftValues): Promise<SaveResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
-    const doc = await updatePurchaseDocumentDraft(ctx, toUpdate(id, v));
+    const doc = await updatePurchaseDocumentDraft(ctx, toUpdate(id, v, (await getVatPeriod(ctx)) !== 'none'));
     return { contactId: doc.contactId, contactName: doc.contactName };
   });
   if (result.ok) revalidatePath(`/inkoop/${id}`);
@@ -134,7 +136,7 @@ export async function saveDraft(id: string, v: PurchaseDraftValues): Promise<Sav
  * proposes the lines again; those come back so the form can show them (null: lines unchanged).
  */
 export async function chooseSupplier(id: string, contactId: string): Promise<ActionResult<{ lines: PurchaseLineValues[] | null }>> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     const before = await getPurchaseDocument(ctx, id);
     const after = await updatePurchaseDocumentDraft(ctx, { id, contactId: contactId || null });
@@ -157,12 +159,12 @@ export async function chooseSupplier(id: string, contactId: string): Promise<Act
 
 /**
  * Saves the draft first, then books it. A refusal leaves the saved draft in place. When the invoice
- * number is already booked, `duplicates` names those documents and booking needs confirmDuplicate.
+ * number or the payment is already booked, `duplicates` names them and booking needs confirmDuplicate.
  */
 export async function saveAndBook(id: string, v: PurchaseDraftValues, confirmDuplicate = false): Promise<SaveResult> {
   const saved = await saveDraft(id, v);
   if (!saved.ok) return saved;
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   let duplicates: PurchaseDocument['warnings'] | undefined;
   const result = await runAction(async () => {
     await bookPurchaseDocument(ctx, { id, confirmDuplicate }).catch((e: unknown) => {
@@ -180,7 +182,7 @@ export async function saveAndBook(id: string, v: PurchaseDraftValues, confirmDup
 }
 
 export async function deleteDraft(id: string): Promise<ActionResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     await deletePurchaseDocumentDraft(ctx, { id });
     return undefined;
@@ -193,7 +195,7 @@ export async function deleteDraft(id: string): Promise<ActionResult> {
 }
 
 export async function retryExtraction(id: string): Promise<ActionResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     await extractPurchaseDocument(ctx, { id });
     return undefined;
@@ -203,7 +205,7 @@ export async function retryExtraction(id: string): Promise<ActionResult> {
 }
 
 export async function privatePayment(id: string): Promise<ActionResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     await registerPrivatePayment(ctx, { id });
     return undefined;
@@ -215,8 +217,23 @@ export async function privatePayment(id: string): Promise<ActionResult> {
   return result;
 }
 
+export async function undoPrivatePayment(id: string, date: string): Promise<ActionResult> {
+  const ctx = await requireActionCtx();
+  const result = await runAction(async () => {
+    if (!date) throw new ServiceError('validation', 'Vul de datum van de tegenboeking in.');
+    await reversePrivatePayment(ctx, { id, date });
+    return undefined;
+  });
+  if (result.ok) {
+    revalidatePath('/inkoop');
+    revalidatePath(`/inkoop/${id}`);
+    revalidatePath('/rapporten', 'layout');
+  }
+  return result;
+}
+
 export async function reverseDocument(id: string, date: string): Promise<ActionResult<{ id: string }>> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     if (!date) throw new ServiceError('validation', 'Vul de datum van de tegenboeking in.');
     const draft = await reversePurchaseDocument(ctx, { id, date });

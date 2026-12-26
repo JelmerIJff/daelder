@@ -1,16 +1,20 @@
 'use client';
 
 import { cn } from 'cn';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { useCan } from '@/components/access-provider';
 import { FormError, PageHeader } from '@/components/form-bits';
+import { RoleNotice } from '@/components/role-notice';
 import { ChevronRightIcon, CloseIcon } from '@/components/icons';
 import { Money } from '@/components/money';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro } from '@/core/money';
+import type { LegalFormWords } from '@/core/legal-form-profiles';
 import { formatDateNl } from '@/core/sales-invoice';
 import type { BankBookingInput, BankTransaction, BankTransactionSummary } from '@/services/bank';
 import { bookTransaction, listTransactions, loadTransaction, reverseTransaction } from '../actions';
@@ -29,6 +33,10 @@ export interface FlowProps {
   initial: ListState;
   ledgerAccounts: { id: string; code: string; name: string; defaultVatCodeId: string | null }[];
   vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase' }[];
+  words: LegalFormWords;
+  canBookPrivate: boolean;
+  /** False without VAT returns: no VAT codes and no VAT payment. */
+  withVat: boolean;
 }
 
 const REASONS: Record<Suggestion['reasons'][number], string> = {
@@ -82,12 +90,19 @@ function bookLabel(s: Suggestion | undefined): string {
 
 // Column that gives way when the content area is narrow (display: none would break the colSpan of the details row).
 const DESCRIPTION_CELL = '@max-3xl/main:w-0 @max-3xl/main:overflow-hidden @max-3xl/main:px-0';
+// A narrow column (a tablet with the menu open): the proposal moves under the counterparty, or the name has no room.
+const PROPOSAL_CELL = '@max-2xl/main:w-0 @max-2xl/main:overflow-hidden @max-2xl/main:px-0';
+const AMOUNT_HEAD = 'w-28 text-right @max-2xl/main:w-24 @max-2xl/main:px-2';
 const CELL = 'px-3 py-2.5 align-top max-md:hidden first:pl-3';
 const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
 const UNDERLINE = 'underline-offset-4 group-hover/button:decoration-2 md:underline';
 const ACTION = 'max-md:h-12 max-md:border-input max-md:px-2 max-md:whitespace-normal no-underline md:px-0';
 
-export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
+export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookPrivate, withVat }: FlowProps) {
+  const may = useCan();
+  // Without these the transactions can still be looked at, with nothing to click or press that books.
+  const canBook = may('bank_transaction.book');
+  const canReverse = may('bank_transaction.reverse');
   const [tab, setTab] = useState<Tab>('unprocessed');
   const [lists, setLists] = useState<Record<Tab, ListState>>({ unprocessed: initial, processed: { items: [], nextCursor: null } });
   const [selected, setSelected] = useState<Record<Tab, string | null>>({ unprocessed: initial.items[0]?.id ?? null, processed: null });
@@ -198,7 +213,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
   }
 
   async function book(booking: BankBookingInput, label: string) {
-    if (!detail || busy) return;
+    if (!detail || busy || !canBook) return;
     setBusy(true);
     setError(null);
     const r = await bookTransaction(detail.id, booking);
@@ -215,7 +230,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
   }
 
   async function reverse() {
-    if (!detail || busy) return;
+    if (!detail || busy || !canReverse) return;
     setBusy(true);
     setError(null);
     const r = await reverseTransaction(detail.id);
@@ -280,8 +295,9 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
     void book({ type: 'direct', ledgerAccountId: accountId, vatCodeId: vatId || null }, 'Direct geboekt');
   }
 
-  // Keyboard handling. Typing in fields is never intercepted.
-  useEffect(() => {
+  // Keyboard handling. Typing in fields is never intercepted. A layout effect, so that the keys act on what is
+  // on screen: after a normal effect a key pressed right when a transaction appears would be lost.
+  useLayoutEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape' && directOpen) {
@@ -297,7 +313,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
 
       if (key === 'ArrowDown' || key === 'j') return handled(), move(1);
       if (key === 'ArrowUp' || key === 'k') return handled(), move(-1);
-      if (tab !== 'unprocessed' || !detail) return;
+      if (!canBook || tab !== 'unprocessed' || !detail) return;
       // On a narrow screen the list hides the details; never book what is not on screen.
       if (!root.current?.querySelector('[data-testid="tx-detail"]')?.checkVisibility()) return;
       if (/^[1-5]$/.test(key)) {
@@ -314,12 +330,12 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
         if (chosenSuggestion) bookChosen();
         else if (suggestions.length === 0 && proposal) bookProposal();
         else if (suggestions.length > 0) toast.info('Kies eerst een suggestie met de toetsen 1 tot en met 5.');
-        else toast.info('Er is geen voorstel. Boek met p, t, b of d.');
+        else toast.info(`Er is geen voorstel. Boek met ${canBookPrivate ? 'p, ' : ''}t${withVat ? ', b' : ''} of d.`);
         return;
       }
-      if (key === 'p') return handled(), void book({ type: 'private' }, 'Privé');
+      if (canBookPrivate && key === 'p') return handled(), void book({ type: 'private' }, words.private);
       if (key === 't') return handled(), void book({ type: 'transfer' }, 'Tussen eigen rekeningen');
-      if (key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
+      if (withVat && key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
       if (key === 'd') return handled(), openDirect();
       if (needsDifference && key === 'r') return handled(), setDifference('leave_open');
       if (needsDifference && key === 'v') return handled(), setDifference('payment_difference');
@@ -393,7 +409,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
                   ))}
                 </TableBody>
               </Table>
-              {!reversing ? (
+              {!canReverse ? null : !reversing ? (
                 <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => setReversing(true)}>Tegenboeken</Button></div>
               ) : (
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="reverse-form">
@@ -414,13 +430,14 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
                       key={s.items.map((x) => x.id).join('+')}
                       data-testid="suggestion"
                       aria-current={chosen === i}
-                      className={cn('flex min-h-11 cursor-pointer items-baseline gap-4 border-b py-2.5 text-sm max-md:gap-3 max-md:px-3', chosen === i && 'max-md:bg-mark max-md:text-mark-foreground')}
+                      className={cn('flex min-h-11 cursor-pointer items-baseline gap-4 border-b py-2.5 text-sm max-md:gap-3 max-md:px-3', chosen === i && 'max-md:bg-mark max-md:text-mark-foreground', !canBook && 'cursor-default')}
                       onClick={() => {
+                        if (!canBook) return;
                         setChosen(i);
                         setDifference('leave_open');
                       }}
                     >
-                      <Key className={cn('w-6.5 shrink-0 text-center text-sm leading-6.5 font-bold text-foreground', chosen === i && 'bg-mark text-mark-foreground')}>{i + 1}</Key>
+                      {canBook && <Key className={cn('w-6.5 shrink-0 text-center text-sm leading-6.5 font-bold text-foreground', chosen === i && 'bg-mark text-mark-foreground')}>{i + 1}</Key>}
                       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 gap-y-0.5">
                         <div className="w-44 max-md:w-full">
                           {s.items.map((it) => (
@@ -454,7 +471,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
                   </legend>
                   {(Object.keys(DIFFERENCE_LABELS) as Difference[]).map((d) => (
                     <label key={d} className="flex min-h-8 items-center gap-2 max-md:min-h-10">
-                      <input type="radio" name="difference" className="size-4 accent-primary" checked={difference === d} onChange={() => setDifference(d)} />
+                      <Choice type="radio" name="difference" className="size-4 accent-primary" checked={difference === d} onChange={() => setDifference(d)} />
                       {DIFFERENCE_LABELS[d]} <Key>{d === 'leave_open' ? 'R' : d === 'payment_difference' ? 'V' : 'F'}</Key>
                     </label>
                   ))}
@@ -466,8 +483,8 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
                   <Badge variant="outline">Regelvoorstel</Badge>
                   <span>
                     Regel &quot;{proposal.ruleName}&quot;:{' '}
-                    {proposal.action === 'private' ? 'privé' : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
-                    {suggestions.length === 0 && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
+                    {proposal.action === 'private' ? words.privateInline : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
+                    {suggestions.length === 0 && canBook && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
                   </span>
                 </section>
               )}
@@ -499,26 +516,28 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
                       const def = ledgerAccounts.find((a) => a.id === v)?.defaultVatCodeId;
                       setDirectVat(def && vatOptions.some((o) => o.value === def) ? def : '');
                     }}
-                    onCommit={() => setTimeout(() => document.getElementById('direct-vat')?.focus(), 0)}
+                    onCommit={(v) => (withVat ? setTimeout(() => document.getElementById('direct-vat')?.focus(), 0) : submitDirect(v, ''))}
                   />
-                  <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat} onChange={setDirectVat} onCommit={(v) => submitDirect(directAccount, v)} />
+                  {withVat && <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat} onChange={setDirectVat} onCommit={(v) => submitDirect(directAccount, v)} />}
                 </form>
               )}
 
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 max-md:mt-auto max-md:grid max-md:grid-cols-2 max-md:gap-2">
-                <Button
-                  type="button"
-                  className="max-md:order-last max-md:col-span-2 max-md:h-14 max-md:text-base"
-                  disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && proposal))}
-                  onClick={() => (chosenSuggestion ? bookChosen() : bookProposal())}
-                >
-                  {bookLabel(chosenSuggestion)} <Key className="text-sm font-normal text-primary-foreground">Enter</Key>
-                </Button>
-                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'private' }, 'Privé')}><span className={UNDERLINE}>Privé</span> <Key>P</Key></Button>
-                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}><span className={UNDERLINE}>Tussen eigen rekeningen</span> <Key>T</Key></Button>
-                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}><span className={UNDERLINE}>Btw-betaling</span> <Key>B</Key></Button>
-                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={openDirect}><span className={UNDERLINE}>Direct boeken</span> <Key>D</Key></Button>
-              </div>
+              {canBook && (
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 max-md:mt-auto max-md:grid max-md:grid-cols-2 max-md:gap-2">
+                  <Button
+                    type="button"
+                    className="max-md:order-last max-md:col-span-2 max-md:h-14 max-md:text-base"
+                    disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && proposal))}
+                    onClick={() => (chosenSuggestion ? bookChosen() : bookProposal())}
+                  >
+                    {bookLabel(chosenSuggestion)} <Key className="text-sm font-normal text-primary-foreground">Enter</Key>
+                  </Button>
+                  {canBookPrivate && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'private' }, words.private)}><span className={UNDERLINE}>{words.private}</span> <Key>P</Key></Button>}
+                  <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}><span className={UNDERLINE}>Tussen eigen rekeningen</span> <Key>T</Key></Button>
+                  {withVat && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}><span className={UNDERLINE}>Btw-betaling</span> <Key>B</Key></Button>}
+                  <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={openDirect}><span className={UNDERLINE}>Direct boeken</span> <Key>D</Key></Button>
+                </div>
+              )}
             </>
           )}
 
@@ -580,6 +599,12 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
         </div>
       )}
 
+      {!canBook && (
+        <div className={cn('mb-4', phoneOpen && 'max-md:hidden')}>
+          <RoleNotice back={{ href: '/bank', label: 'Terug naar bank' }}>Je rol mag niet boeken; je kunt de transacties wel bekijken.</RoleNotice>
+        </div>
+      )}
+
       <table
         role="grid"
         aria-label="Transacties"
@@ -588,12 +613,16 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
       >
         <TableHeader className="max-md:hidden">
           <TableRow>
-            <TableHead className={cn(HEAD, 'w-29')}>Datum</TableHead>
+            <TableHead className={cn(HEAD, 'w-29 @max-2xl/main:w-24')}>Datum</TableHead>
             <TableHead className={cn(HEAD, 'w-[24%] @max-3xl/main:w-auto')}>Tegenpartij</TableHead>
             <TableHead className={cn(HEAD, DESCRIPTION_CELL)}><span className="@max-3xl/main:sr-only">Omschrijving</span></TableHead>
-            {tab === 'unprocessed' && <TableHead className={cn(HEAD, 'w-[14%] @max-3xl/main:w-28')}>Voorstel</TableHead>}
-            <TableHead className={cn(HEAD, 'w-28 text-right')}>Af</TableHead>
-            <TableHead className={cn(HEAD, 'w-28 text-right')}>Bij</TableHead>
+            {tab === 'unprocessed' && (
+              <TableHead className={cn(HEAD, 'w-[14%] @max-3xl/main:w-28', PROPOSAL_CELL)}>
+                <span className="@max-2xl/main:sr-only">Voorstel</span>
+              </TableHead>
+            )}
+            <TableHead className={cn(HEAD, AMOUNT_HEAD)}>Af</TableHead>
+            <TableHead className={cn(HEAD, AMOUNT_HEAD)}>Bij</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody className={cn('max-md:block', !phoneOpen && 'max-md:border-t max-md:border-rule')}>
@@ -613,7 +642,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
             const isSelected = t.id === selectedId;
             const description = t.description ?? '';
             // The selected row shows the whole description; the others stay on one line.
-            const clamp = isSelected ? 'break-words' : 'truncate';
+            const clamp = isSelected ? 'break-words whitespace-normal' : 'truncate';
             return (
               <Fragment key={t.id}>
                 <TableRow
@@ -647,17 +676,18 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
                   <TableCell className={CELL}>
                     <div className={cn('font-semibold', clamp)}>{counterpartyOf(t)}</div>
                     <div className={cn('@3xl/main:hidden', clamp, !isSelected && 'text-muted-foreground')}>{description}</div>
+                    {tab === 'unprocessed' && t.ruleProposal && <div className={cn('@2xl/main:hidden', clamp, !isSelected && 'text-muted-foreground')}>Voorstel: {t.ruleProposal.ruleName}</div>}
                   </TableCell>
                   <TableCell className={cn(CELL, DESCRIPTION_CELL)}>
                     <div className={cn('@max-3xl/main:hidden', clamp)}>{description}</div>
                   </TableCell>
                   {tab === 'unprocessed' && (
-                    <TableCell className={CELL}>
-                      <div className={clamp}>{t.ruleProposal?.ruleName}</div>
+                    <TableCell className={cn(CELL, PROPOSAL_CELL)}>
+                      <div className={cn('@max-2xl/main:hidden', clamp)}>{t.ruleProposal?.ruleName}</div>
                     </TableCell>
                   )}
-                  <TableCell className={cn(CELL, 'text-right')}>{t.amountCents < 0 && <Money bare cents={-t.amountCents} />}</TableCell>
-                  <TableCell className={cn(CELL, 'text-right')}>{t.amountCents >= 0 && <Money bare cents={t.amountCents} />}</TableCell>
+                  <TableCell className={cn(CELL, 'text-right @max-2xl/main:px-2')}>{t.amountCents < 0 && <Money bare cents={-t.amountCents} />}</TableCell>
+                  <TableCell className={cn(CELL, 'text-right @max-2xl/main:px-2')}>{t.amountCents >= 0 && <Money bare cents={t.amountCents} />}</TableCell>
                 </TableRow>
                 {isSelected && (
                   <TableRow className={cn('border-0 hover:bg-transparent has-aria-expanded:bg-transparent max-md:block', !phoneOpen && 'max-md:hidden')}>
@@ -675,10 +705,14 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes }: FlowProps) {
         <p>Bedragen in EUR.{tab === 'unprocessed' ? ' De oudste transactie staat bovenaan.' : ''}</p>
         <p className="flex flex-wrap gap-x-4 max-md:hidden" data-testid="key-legend">
           <span>↑ ↓ of J K bladeren</span>
-          <span>1 t/m 5 kies suggestie</span>
-          <span>Enter boek</span>
-          <span>R V F bij een verschil</span>
-          <span>Esc sluit formulier</span>
+          {canBook && (
+            <>
+              <span>1 t/m 5 kies suggestie</span>
+              <span>Enter boek</span>
+              <span>R V F bij een verschil</span>
+              <span>Esc sluit formulier</span>
+            </>
+          )}
         </p>
       </div>
     </div>

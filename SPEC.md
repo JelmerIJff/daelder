@@ -1,8 +1,8 @@
-# Daelder: boekhoudapp voor een Nederlandse eenmanszaak
+# Daelder: boekhoudapp voor Nederlandse ondernemers, met een profiel per rechtsvorm
 
 ## Doel
-Een zelf-gehoste webapp, voorlopig met een gebruiker maar met een multi-tenant
-datamodel, die Moneybird vervangt voor een zzp'er
+Een zelf-gehoste webapp voor de ondernemer en wie die toegang geeft, zoals een boekhouder,
+met een multi-tenant datamodel, die Moneybird vervangt voor een zzp'er
 (eenmanszaak, btw-plichtig, kwartaalaangifte) met weinig omzet en vooral kosten.
 De gebruiker is ontwikkelaar, geen boekhouder: de app moet boekhoudkundig correct
 zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
@@ -23,20 +23,24 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
   Postgres row-level security op elke tabel; de app zet per transactie de actieve
   administratie en draait onder een rol zonder BYPASSRLS, migraties onder een aparte
   rol. Factuurnummers zijn uniek en doorlopend per administratie. Documenten staan
-  onder een prefix per administratie. Publieke aanmelding en billing bouwen we niet.
+  onder een prefix per administratie. Publieke aanmelding en billing bouwen we niet:
+  de eigenaar nodigt mensen uit.
 - Alles wat AI voorstelt (bon-extractie, match-suggesties) is een voorstel dat de
   gebruiker bevestigt. Niets wordt automatisch geboekt.
 - Nederlandse UI, Nederlandse boekhoudtermen, bedragen als EUR 1.234,56,
   datums als dd-mm-jjjj.
 
 ## Functionaliteit v1
-0. Eerste keer inloggen: rechtsvorm (nu alleen eenmanszaak, de andere staan er als
-   "komt later"), bedrijfsgegevens en de start van de boekhouding. Eenmalig, niet via MCP.
+0. Eerste keer inloggen: rechtsvorm (eenmanszaak of bv, ook als holding; de andere staan er
+   als "komt later"), bedrijfsgegevens en de start van de boekhouding. Eenmalig, niet via MCP.
 1. Instellingen: bedrijfsgegevens (naam, adres, KVK, btw-id, IBAN), logo,
-   factuurnummerformaat, btw-tijdvak (kwartaal), KOR aan/uit.
-2. Grootboekschema: standaard schema voor een eenmanszaak als seed (omzet, kosten
-   per categorie, bank, debiteuren, crediteuren, btw te betalen/te vorderen,
-   prive-opnamen en -stortingen, eigen vermogen). Rekeningen zijn aanpasbaar.
+   factuurnummerformaat, btw-tijdvak (kwartaal of geen btw-aangifte), KOR aan/uit.
+2. Grootboekschema: standaard schema per rechtsvorm (eenmanszaak en bv) als seed:
+   een gedeeld deel (omzet, kosten per categorie, bank, debiteuren, crediteuren, btw te
+   betalen/te vorderen) en het eigen vermogen van de rechtsvorm (bij een eenmanszaak
+   prive-opnamen en -stortingen en eigen vermogen; bij een bv kapitaal, reserves en
+   onverdeeld resultaat, plus rekening-courant, belastingen, lonen en deelnemingen).
+   Rekeningen zijn aanpasbaar.
 3. Btw-codes als data: 21%, 9%, 0%, vrijgesteld, verlegd, EU-inkoop diensten,
    geen btw. Elke code heeft een mapping naar de aangifterubrieken
    (1a, 1b, 1e, 2a, 3b, 4a, 4b, 5b).
@@ -53,7 +57,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    in fixtures/). Idempotent: hetzelfde of een overlappend bestand opnieuw importeren
    geeft geen dubbele transacties. Per transactie: koppelen aan een openstaande
    factuur of bon (suggesties op bedrag, naam, factuurnummer in omschrijving),
-   direct boeken op een grootboekrekening, of markeren als prive. Boekingsregels:
+   direct boeken op een grootboekrekening, of markeren als prive (bij een bv:
+   rekening-courant aandeelhouder). Boekingsregels:
    "tegenpartij bevat X > boek op rekening Y met btw-code Z".
 8. Rapporten per periode: btw-overzicht per rubriek met drill-down naar de
    onderliggende boekingen, winst-en-verliesrekening, balans, openstaande posten,
@@ -61,20 +66,31 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 9. Export: alle tabellen als CSV, alle documenten als zip, jaaroverzicht als pdf.
 10. Dashboard: te betalen/te ontvangen btw dit kwartaal, onverwerkte transacties,
     bonnen zonder transactie, openstaande facturen.
-11. Periode afsluiten (kwartaal na aangifte, jaar na jaarafsluiting).
+11. Periode afsluiten (kwartaal na aangifte, jaar na jaarafsluiting). Bij een bv daarna de
+    resultaatbestemming: een memoriaalconcept dat het resultaat verdeelt over reserves en
+    dividend, na het besluit van de aandeelhouders.
 12. MCP-server op /mcp (Streamable HTTP, stateless, OAuth 2.1 via Better Auth, scopes
     read en write). UI en MCP-tools roepen dezelfde functies in src/services aan;
     geen logica in de tools zelf. Lezen: transacties, documenten, facturen,
     btw-overzicht, rapporten, open posten, grootboekrekeningen. Schrijven:
     factuurconcept, contact, bon uploaden, bankbestand importeren, transactie boeken,
     boekingsregel. Niet via MCP: factuur definitief maken, periode afsluiten
-    of heropenen, verwijderen, instellingen. Elke mutatie komt in een audit log met bron (ui/mcp);
+    of heropenen, verwijderen, instellingen, mensen en rollen beheren. Elke mutatie komt in een audit log met bron (ui/mcp);
     write-tools accepteren een idempotency key.
+13. Toegang voor anderen: de eigenaar nodigt per administratie iemand uit met een link (7 dagen
+    geldig, een keer te gebruiken, in te trekken; de app verstuurt geen e-mail), wijzigt de rol en
+    trekt de toegang in. Rollen: Eigenaar, Volledig (de hele boekhouding, niet de bedrijfsgegevens
+    en niet de toegang van anderen), Klaarzetten (concepten en uploaden, niet boeken) en Alleen lezen
+    (alles bekijken en exporteren). De rechten gelden in de UI en via MCP; de laatste eigenaar kan
+    niet weg. Iedereen met toegang ziet wie wat deed. Wie bij meer administraties hoort, wisselt daartussen.
 
 ## Buiten scope v1
 PSD2-bankkoppeling, btw-aangifte indienen via Digipoort, Peppol/UBL, offertes,
 periodieke facturen, herinneringen, urenregistratie, activa/afschrijvingen,
-ICP-opgave, publieke aanmelding, abonnementen en billing, boekhouder-login, online betalen.
+ICP-opgave, publieke aanmelding, abonnementen en billing, online betalen.
+Voor de bv: salarisadministratie, aangiften vennootschapsbelasting, dividendbelasting en
+loonheffingen, de jaarrekening opstellen en deponeren, consolidatie, een fiscale eenheid en
+een boekjaar dat geen kalenderjaar is.
 Ontwerp wel zo dat bankkoppeling (zelfde interface als bestandsimport) en
 afschrijvingen later passen.
 

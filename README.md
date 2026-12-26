@@ -9,15 +9,15 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-1b2833)](LICENSE)
 
 Self-hosted double-entry bookkeeping for Dutch businesses, with an MCP server so an AI assistant can work in the
-same books. It works for the *eenmanszaak* today; the vof, bv and other legal forms will follow soon.
+same books. It works for the *eenmanszaak* and the *bv* (also as a holding); the vof and other legal forms will follow.
 
 Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your installation keeps working](#installed-as-frugalbird).
 
 [Install](#install) · [What it does](#what-it-does) · [Your data](#your-data) · [Develop](#develop)
 
 > **Nederlands:** Daelder is een boekhoudapp voor Nederlandse bedrijven met btw-aangifte per kwartaal, nu voor de
-> eenmanszaak; de vof, bv en andere rechtsvormen volgen snel. Je draait hem zelf, op je eigen computer. De app en de
-> boekhoudkundige documentatie zijn in het Nederlands; deze README en de regels voor bijdragen zijn in het Engels.
+> eenmanszaak en de bv (ook als holding); de vof en andere rechtsvormen volgen. Je draait hem zelf, op je eigen
+> computer. De app en de boekhoudkundige documentatie zijn in het Nederlands; deze README en de regels voor bijdragen zijn in het Engels.
 > Beginnen: [docs/deploy.md](docs/deploy.md). Waarom iets zo geboekt wordt, met bron:
 > [docs/beslissingen.md](docs/beslissingen.md).
 
@@ -33,9 +33,12 @@ Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your i
 - **Bank**: import CAMT.053 and ING CSV files. Importing the same file twice adds nothing. Matching suggestions and
   booking rules, always confirmed by you.
 - **Reports**: VAT return per box (*rubriek*) with drill-down, profit and loss, balance sheet, trial balance, open items.
-- **Closing**: VAT quarters and financial years are locked in the database, not only in the interface.
+- **Closing**: VAT quarters and financial years are locked in the database, not only in the interface. For a *bv*, a draft
+  that divides the result over reserves and dividend after the shareholders' decision.
 - **Moving in and out**: import a Moneybird audit file (XAF 3.2 or 4.0), export every table as CSV and all documents
   as a zip.
+- **Access for others**: invite your bookkeeper with a link, to do everything, to prepare drafts or only to look. Change or
+  take back the access at any time, and see who did what.
 - **MCP server**: the same use cases as the interface, over OAuth, for Claude or another MCP client. Closing periods,
   making manual entries final and importing an audit file are deliberately left out.
 
@@ -116,7 +119,7 @@ Run these in the folder `daelder`:
 | To | Run |
 |---|---|
 | Update | `docker compose pull && docker compose up -d` |
-| Stay on one version | Set `DAELDER_VERSION=0.3.0` in `.env` |
+| Stay on one version | Set `DAELDER_VERSION=0.4.0` in `.env` |
 | Make a backup now | `docker compose exec backup daelder backup` |
 | Read receipts automatically | Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`, then `docker compose up -d` |
 | Connect Claude Code | `claude mcp add --transport http daelder http://localhost:3100/mcp` |

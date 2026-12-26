@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Money } from '@/components/money';
 import { formatDateNl } from '@/core/sales-invoice';
-import { requireSessionCtx } from '@/lib/session';
+import { type SearchParams, uuidParam } from '@/lib/query-params';
+import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { listPurchaseDocuments } from '@/services/purchases';
 import { ExtractionBadge, PurchaseStatusBadge } from './status-badge';
 import { UploadArea } from './upload-area';
@@ -14,14 +15,15 @@ import { isImportedPurchase } from '@/lib/imported';
 
 export const metadata: Metadata = { title: 'Inkoop' };
 
-export default async function InkoopPage({ searchParams }: { searchParams: Promise<{ cursor?: string }> }) {
-  const { cursor } = await searchParams;
+export default async function InkoopPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  const cursor = uuidParam(await searchParams);
   const ctx = await requireSessionCtx();
-  const { items, nextCursor } = await listPurchaseDocuments(ctx, { cursor: cursor || undefined });
+  const { items, nextCursor } = await listPurchaseDocuments(ctx, { cursor });
+  const canUpload = await sessionCan('purchase_document.upload');
   return (
     <div className="flex max-w-5xl flex-col gap-6">
-      <PageHeader title="Inkoop" description="Bonnen en inkoopfacturen. Upload een stuk, controleer het voorstel en boek." />
-      <UploadArea />
+      <PageHeader title="Inkoop" description={canUpload ? 'Bonnen en inkoopfacturen. Upload een stuk, controleer het voorstel en boek.' : 'Bonnen en inkoopfacturen.'} />
+      {canUpload && <UploadArea />}
       <Table data-testid="purchase-list">
         <TableHeader>
           <TableRow className="max-md:flex max-md:justify-between">

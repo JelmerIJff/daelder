@@ -1,9 +1,12 @@
 'use client';
 
 import Link from 'next/link';
+import { useCan } from '@/components/access-provider';
+import { ReadOnly } from '@/components/role-notice';
 import { useState, useTransition } from 'react';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
+import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import type { ErrorDetail } from '@/lib/action';
@@ -20,7 +23,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-export function ContactForm({ contact, vatCodes }: { contact?: Contact; vatCodes: VatCode[] }) {
+export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact; vatCodes: VatCode[]; withVat: boolean }) {
   const [v, setV] = useState<ContactValues>({
     companyName: contact?.companyName ?? '',
     isCustomer: contact?.isCustomer ?? true,
@@ -44,11 +47,13 @@ export function ContactForm({ contact, vatCodes }: { contact?: Contact; vatCodes
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
   const [saved, setSaved] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const canSave = useCan()(contact ? 'contact.update' : 'contact.create');
   const set = (k: keyof ContactValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setV((p) => ({ ...p, [k]: e.target.value }));
   const salesCodes = vatCodes.filter((c) => c.direction === 'sales');
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (!canSave) return;
     setError(null);
     setSaved(null);
     start(async () => {
@@ -72,14 +77,15 @@ export function ContactForm({ contact, vatCodes }: { contact?: Contact; vatCodes
 
   return (
     <form onSubmit={submit} className="flex max-w-3xl flex-col gap-8">
+      <ReadOnly when={!canSave}>
       <Section title="Bedrijf">
         <Field label="Bedrijfsnaam" htmlFor="companyName" className="w-full max-w-md"><Input id="companyName" value={v.companyName} onChange={set('companyName')} required /></Field>
         <div className="flex w-full gap-6">
           <label className="flex min-h-10 items-center gap-2 text-sm" htmlFor="isCustomer">
-            <input id="isCustomer" type="checkbox" className="size-4" checked={v.isCustomer} onChange={(e) => setV((p) => ({ ...p, isCustomer: e.target.checked }))} /> Klant
+            <Choice id="isCustomer" type="checkbox" className="size-4" checked={v.isCustomer} onChange={(e) => setV((p) => ({ ...p, isCustomer: e.target.checked }))} /> Klant
           </label>
           <label className="flex min-h-10 items-center gap-2 text-sm" htmlFor="isSupplier">
-            <input id="isSupplier" type="checkbox" className="size-4" checked={v.isSupplier} onChange={(e) => setV((p) => ({ ...p, isSupplier: e.target.checked }))} /> Leverancier
+            <Choice id="isSupplier" type="checkbox" className="size-4" checked={v.isSupplier} onChange={(e) => setV((p) => ({ ...p, isSupplier: e.target.checked }))} /> Leverancier
           </label>
         </div>
         <Field label="T.a.v." htmlFor="attention" className="flex-[1_1_14rem]"><Input id="attention" value={v.attention} onChange={set('attention')} /></Field>
@@ -100,19 +106,22 @@ export function ContactForm({ contact, vatCodes }: { contact?: Contact; vatCodes
         <Field label="Btw-id" htmlFor="vatId" className="w-56 max-w-full"><Input id="vatId" value={v.vatId} onChange={set('vatId')} /></Field>
         <Field label="Eigen referentie" htmlFor="externalRef" className="w-48 max-w-full"><Input id="externalRef" value={v.externalRef} onChange={set('externalRef')} /></Field>
         <Field label="Betaaltermijn (dagen)" htmlFor="paymentTermDays" className="w-64 max-w-full" hint="Leeg: de betaaltermijn uit de instellingen."><Input id="paymentTermDays" value={v.paymentTermDays} onChange={set('paymentTermDays')} className="w-24" inputMode="numeric" /></Field>
-        <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId" className="w-64 max-w-full">
-          <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>
-            <option value="">Geen</option>
-            {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
-          </NativeSelect>
-        </Field>
+        {withVat && (
+          <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId" className="w-64 max-w-full">
+            <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>
+              <option value="">Geen</option>
+              {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+            </NativeSelect>
+          </Field>
+        )}
       </Section>
+      </ReadOnly>
       <div className="flex flex-col gap-3 border-t border-rule pt-5">
         <FormError error={error} details={details} />
         <FormSuccess message={saved} />
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-          <Button type="submit" disabled={pending}>{contact ? 'Contact opslaan' : 'Contact aanmaken'}</Button>
-          {contact && <Button type="button" variant="link" className="px-0" disabled={pending} onClick={toggleArchive}>{archived ? 'Herstellen' : 'Archiveren'}</Button>}
+          {canSave && <Button type="submit" disabled={pending}>{contact ? 'Contact opslaan' : 'Contact aanmaken'}</Button>}
+          {contact && canSave && <Button type="button" variant="link" className="px-0" disabled={pending} onClick={toggleArchive}>{archived ? 'Herstellen' : 'Archiveren'}</Button>}
           <Button variant="link" className="px-0" nativeButton={false} render={<Link href="/contacten" />}>Terug naar contacten</Button>
         </div>
         {archived && <p className="text-sm text-muted-foreground">Dit contact is gearchiveerd.</p>}

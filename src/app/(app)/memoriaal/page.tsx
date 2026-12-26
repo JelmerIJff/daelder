@@ -6,23 +6,24 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Money } from '@/components/money';
 import { formatDateNl } from '@/core/sales-invoice';
-import { requireSessionCtx } from '@/lib/session';
+import { type SearchParams, uuidParam } from '@/lib/query-params';
+import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { listManualEntries } from '@/services/manual-entries';
 
 export const metadata: Metadata = { title: 'Memoriaal' };
 
 const status = (s: string) => <Badge variant={s === 'posted' ? 'secondary' : 'outline'}>{s === 'posted' ? 'Definitief' : 'Concept'}</Badge>;
 
-export default async function MemoriaalPage({ searchParams }: { searchParams: Promise<{ cursor?: string }> }) {
-  const { cursor } = await searchParams;
+export default async function MemoriaalPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  const cursor = uuidParam(await searchParams);
   const ctx = await requireSessionCtx();
-  const { items, nextCursor } = await listManualEntries(ctx, { cursor: cursor && /^[0-9a-f-]{36}$/i.test(cursor) ? cursor : undefined });
+  const { items, nextCursor } = await listManualEntries(ctx, { cursor });
   return (
     <div className="flex max-w-5xl flex-col">
       <PageHeader
         title="Memoriaal"
         description="Handmatige boekingen voor correcties, ook van een bankboeking in een afgesloten periode. Een concept kun je vrij wijzigen; een definitieve boeking niet meer."
-        actions={<Button nativeButton={false} render={<Link href="/memoriaal/nieuw" />}>Nieuwe memoriaalboeking</Button>}
+        actions={(await sessionCan('manual_entry.create_draft')) && <Button nativeButton={false} render={<Link href="/memoriaal/nieuw" />}>Nieuwe memoriaalboeking</Button>}
       />
       <Table data-testid="manual-entry-list">
         <TableHeader>

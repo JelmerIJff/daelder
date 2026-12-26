@@ -17,7 +17,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, SidebarTrigger, useSidebar } from '@/components/ui/sidebar';
 import { authClient } from '@/lib/auth-client';
-import { NAV_GROUPS, type NavItem, REPORT_LINKS, SETTINGS_ITEM, isActive } from '@/lib/nav';
+import type { VatPeriod } from '@/core/vat-period';
+import { type MembershipRole, ROLE_NAMES } from '@/services/permissions';
+import { NAV_GROUPS, type NavItem, SETTINGS_ITEM, isActive, reportLinks } from '@/lib/nav';
 
 export type MenuCounts = Record<NonNullable<NavItem['count']>, number>;
 
@@ -27,7 +29,7 @@ const collapsedHidden = 'group-data-[collapsible=icon]:hidden';
 // A collapsed link shows only its icon, but keeps its name for screen readers.
 const collapsedName = 'group-data-[collapsible=icon]:sr-only';
 
-function NavLink({ item, count = 0 }: { item: NavItem; count?: number }) {
+function NavLink({ item, count = 0, vatPeriod = 'quarter' }: { item: NavItem; count?: number; vatPeriod?: VatPeriod }) {
   const pathname = usePathname();
   const { isMobile, setOpenMobile } = useSidebar();
   const active = isActive(item, pathname);
@@ -58,7 +60,7 @@ function NavLink({ item, count = 0 }: { item: NavItem; count?: number }) {
       </SidebarMenuButton>
       {reports && (
         <ul className={collapsedHidden}>
-          {REPORT_LINKS.map((r) => {
+          {reportLinks(vatPeriod).map((r) => {
             const here = isActive(r, pathname);
             return (
               <li key={r.href}>
@@ -80,7 +82,7 @@ function NavLink({ item, count = 0 }: { item: NavItem; count?: number }) {
 }
 
 /** The administration at the bottom of the menu: switch, personal access, theme and sign out. */
-function AccountMenu({ administrationName, userName }: { administrationName: string; userName: string }) {
+function AccountMenu({ administrationName, userName, role }: { administrationName: string; userName: string; role: MembershipRole }) {
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const { theme = 'system', setTheme } = useTheme();
@@ -93,9 +95,12 @@ function AccountMenu({ administrationName, userName }: { administrationName: str
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<SidebarMenuButton size={isMobile ? 'lg' : 'default'} aria-label={`${administrationName}: administratie, thema en uitloggen`} />}>
+      <DropdownMenuTrigger render={<SidebarMenuButton size={isMobile ? 'lg' : 'default'} className="h-auto" aria-label={`${administrationName}: administratie, thema en uitloggen`} />}>
         <SwitchIcon className={isMobile ? 'size-6' : undefined} />
-        <span className={`flex-1 truncate ${collapsedHidden}`} data-testid="administration-name">{administrationName}</span>
+        <span className={`flex min-w-0 flex-1 flex-col ${collapsedHidden}`}>
+          <span className="truncate" data-testid="administration-name">{administrationName}</span>
+          <span className="truncate text-xs font-normal text-muted-foreground" data-testid="my-role">{ROLE_NAMES[role]}</span>
+        </span>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="min-w-56">
         <DropdownMenuItem render={<Link href="/administratie-kiezen" />}><SwitchIcon className="size-4" /> Administratie wisselen</DropdownMenuItem>
@@ -113,7 +118,7 @@ function AccountMenu({ administrationName, userName }: { administrationName: str
   );
 }
 
-export function AppSidebar({ administrationName, userName, counts }: { administrationName: string; userName: string; counts: MenuCounts }) {
+export function AppSidebar({ administrationName, userName, role, counts, vatPeriod }: { administrationName: string; userName: string; role: MembershipRole; counts: MenuCounts; vatPeriod: VatPeriod }) {
   const { isMobile, setOpenMobile } = useSidebar();
   return (
     <Sidebar collapsible="icon">
@@ -131,7 +136,7 @@ export function AppSidebar({ administrationName, userName, counts }: { administr
       <SidebarContent render={<nav aria-label="Hoofdmenu" />} className="gap-3 py-2 md:px-3 group-data-[collapsible=icon]:px-2">
         {NAV_GROUPS.map((group) => (
           <SidebarMenu key={group[0]!.href} className="max-md:border-b max-md:pb-2 max-md:last:border-b-0">
-            {group.map((item) => <NavLink key={item.href} item={item} count={item.count ? counts[item.count] : 0} />)}
+            {group.map((item) => <NavLink key={item.href} item={item} count={item.count ? counts[item.count] : 0} vatPeriod={vatPeriod} />)}
           </SidebarMenu>
         ))}
       </SidebarContent>
@@ -139,7 +144,7 @@ export function AppSidebar({ administrationName, userName, counts }: { administr
         <SidebarMenu>
           <NavLink item={SETTINGS_ITEM} />
           <SidebarMenuItem>
-            <AccountMenu administrationName={administrationName} userName={userName} />
+            <AccountMenu administrationName={administrationName} userName={userName} role={role} />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>

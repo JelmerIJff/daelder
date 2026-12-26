@@ -1,18 +1,19 @@
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/form-bits';
 import { requireSessionCtx } from '@/lib/session';
+import { getVatPeriod } from '@/services/vat-period';
 import { currentYear, yearChoices } from '../shared';
 import { ExportPanel } from './export-panel';
 
 export const metadata: Metadata = { title: 'Export' };
 
 export default async function ExportPage() {
-  await requireSessionCtx();
+  const vatPeriod = await getVatPeriod(await requireSessionCtx());
   const year = currentYear();
   return (
     <div>
       <PageHeader title="Export" description="Je gegevens zijn van jou: neem ze mee wanneer je wilt. De downloadlink is vijf minuten geldig." />
-      <ExportPanel years={yearChoices(year)} defaultYear={year} />
+      <ExportPanel withVat={vatPeriod !== 'none'} years={yearChoices(year)} defaultYear={year} />
     </div>
   );
 }

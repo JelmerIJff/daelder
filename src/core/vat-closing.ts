@@ -1,4 +1,6 @@
 import { type JournalLineDraft, assertValidJournalLines, mergeLines } from './journal';
+import { type AccountType } from './ledger-chart';
+import { DEFAULT_LEGAL_FORM, closesAtYearEnd, legalFormProfile } from './legal-form-profiles';
 import { type Cents, assertCents } from './money';
 import { RUBRICS, type Rubric, type VatComponent } from './vat';
 import { type RubricTotals, sumByRubric } from './vat-report';
@@ -196,6 +198,8 @@ export interface AccountBalance {
   accountId: string;
   type: string;
   systemRole: string | null;
+  /** ledger_accounts.closes_at_year_end. The services always give it; without it the rule of the sole proprietorship counts (B32). */
+  closesAtYearEnd?: boolean;
   /** Balance on 31-12 (debit positive). */
   balanceCents: Cents;
 }
@@ -203,21 +207,22 @@ export interface AccountBalance {
 export interface YearClosing {
   /** Profit (positive) or loss (negative): minus the sum of the revenue and expense balances, also of earlier years (B79). */
   resultCents: Cents;
-  /** Net balance of the private accounts (debit positive: more withdrawn than deposited). */
+  /** Net balance of the equity accounts that are closed: the private accounts (debit positive: more withdrawn than deposited). */
   privateCents: Cents;
   lines: JournalLineDraft[];
 }
 
-/** Revenue and expense accounts, and every equity account except Eigen vermogen itself, are closed (B32). */
-export function isYearClosingAccount(a: Pick<AccountBalance, 'type' | 'systemRole'>): boolean {
-  return a.type === 'revenue' || a.type === 'expense' || (a.type === 'equity' && a.systemRole !== 'equity');
+/** Whether the account goes to 0 when the year is closed: a property of the account (B106). The account the result goes to never does. */
+export function isYearClosingAccount(a: Pick<AccountBalance, 'type' | 'systemRole' | 'closesAtYearEnd'>): boolean {
+  if (a.systemRole === 'equity') return false;
+  return a.closesAtYearEnd ?? closesAtYearEnd(legalFormProfile(DEFAULT_LEGAL_FORM), a.type as AccountType);
 }
 
 /**
- * The year closing entry per 31-12 (PLAN.md 5.6): every revenue, expense and private account goes to
- * zero against Eigen vermogen.
+ * The year closing entry per 31-12 (PLAN.md 5.6): every account that closes at year end goes to zero
+ * against the account with the role `equity`. Other equity accounts, like share capital, keep their balance.
  */
-export function buildYearClosing(input: { balances: readonly AccountBalance[]; equityAccountId: string }): YearClosing {
+export function buildYearClosing(input: { balances: readonly AccountBalance[]; equityAccountId: string; closingLine?: string }): YearClosing {
   let result = 0n;
   let priv = 0n;
   let total = 0n;
@@ -231,7 +236,7 @@ export function buildYearClosing(input: { balances: readonly AccountBalance[]; e
     total += bal;
     lines.push({ accountId: b.accountId, amountCents: -b.balanceCents, description: 'Afsluiting boekjaar' });
   }
-  if (total !== 0n) lines.push({ accountId: input.equityAccountId, amountCents: Number(total), description: 'Resultaat en privé naar eigen vermogen' });
+  if (total !== 0n) lines.push({ accountId: input.equityAccountId, amountCents: Number(total), description: input.closingLine ?? legalFormProfile(DEFAULT_LEGAL_FORM).words.closingLine });
   if (lines.length > 0) assertValidJournalLines(lines);
   const norm = (n: bigint) => (n === 0n ? 0 : Number(n));
   return { resultCents: norm(result), privateCents: norm(priv), lines };

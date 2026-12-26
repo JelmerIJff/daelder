@@ -5,6 +5,7 @@ import { requireSessionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
 import { getDocument } from '@/services/documents';
 import { getPurchaseDocument } from '@/services/purchases';
+import { getVatPeriod } from '@/services/vat-period';
 import { FinalView } from './final-view';
 import { Preview } from './preview';
 import { ReviewEditor } from './review-editor';
@@ -24,7 +25,7 @@ export default async function InkoopstukPage({ params }: { params: Promise<{ id:
 
   if (doc.status !== 'draft') return <FinalView ctx={ctx} doc={doc} preview={preview} />;
 
-  const [contacts, accounts, vatCodes] = await Promise.all([allContacts(ctx), allLedgerAccounts(ctx), allVatCodes(ctx)]);
+  const [contacts, accounts, vatCodes, vatPeriod] = await Promise.all([allContacts(ctx), allLedgerAccounts(ctx), allVatCodes(ctx), getVatPeriod(ctx)]);
   const categoryAccounts = accounts.filter((a) => !a.archived && ((a.type === 'expense' && !a.systemRole) || (a.type === 'asset' && !a.systemRole && a.code.startsWith('0')) || a.code === '1190'));
   const purchaseCodes = vatCodes.filter((c) => c.direction === 'purchase' && !c.archived);
   return (
@@ -34,6 +35,7 @@ export default async function InkoopstukPage({ params }: { params: Promise<{ id:
       contacts={contacts.map((c) => ({ id: c.id, companyName: c.companyName }))}
       accounts={categoryAccounts}
       vatCodes={purchaseCodes}
+      withVat={vatPeriod !== 'none'}
       preview={preview}
     />
   );

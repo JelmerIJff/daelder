@@ -1,7 +1,7 @@
 'use server';
 
 import { type ActionResult, runAction } from '@/lib/action';
-import { requireSessionCtx } from '@/lib/session';
+import { requireActionCtx } from '@/lib/session';
 import { type ExportKind, requestExport } from '@/services/export';
 
 export interface ExportOutcome {
@@ -11,7 +11,7 @@ export interface ExportOutcome {
 }
 
 export async function startExport(kind: ExportKind, year: number | undefined, idempotencyKey: string): Promise<ActionResult<ExportOutcome>> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   return runAction(async () => {
     const r = await requestExport(ctx, { idempotencyKey, kind, ...(kind === 'year_overview_pdf' ? { year } : {}) });
     return { downloadUrl: r.downloadUrl, filename: r.originalFilename, sizeBytes: r.sizeBytes };

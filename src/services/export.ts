@@ -14,7 +14,7 @@ import { createZip, type ZipEntry } from '@/lib/zip';
 import { type Ctx, ServiceError } from './context';
 import { documentWithUrlSchema, storeDocument } from './documents';
 import { getYearOverview, todayInNetherlands } from './reports';
-import { mutate, parseInput, read, requireOwner } from './run';
+import { mutate, parseInput, read, requirePermission } from './run';
 
 /**
  * Export (SPEC.md 9): every table of schema public as CSV, all documents as a zip, and the year
@@ -50,6 +50,12 @@ const CSV_NOTE =
   'UTF-8 met BOM, komma, CRLF. Een leeg veld is NULL, "" is lege tekst. Bedragen (*_cents) in centen, positief is debet. ' +
   'Tekst die als formule zou beginnen (=, +, -, @, tab) en geen getal is, kreeg een apostrof ervoor.';
 
+/**
+ * Left out: the hash of an invitation link, and stored answers, which hold links that work for a few minutes for
+ * whoever has them. Neither is bookkeeping.
+ */
+const NOT_EXPORTED: Record<string, readonly string[]> = { invitations: ['token_hash'], idempotency_keys: ['response'] };
+
 /** One CSV per table, rows of the active administration only (RLS plus an explicit filter). */
 async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
   const counts: [string, number][] = [];
@@ -57,7 +63,7 @@ async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
   for (const table of EXPORT_TABLES) {
     const column = table === 'administrations' ? 'id' : 'administration_id';
     const r = await tx.execute(sql`select * from ${sql.identifier(table)} where ${sql.identifier(column)} = app.current_administration_id() order by 1, 2`);
-    const fields = (r as unknown as { fields: { name: string }[] }).fields.map((f) => f.name);
+    const fields = (r as unknown as { fields: { name: string }[] }).fields.map((f) => f.name).filter((f) => !NOT_EXPORTED[table]?.includes(f));
     files.push({ name: `${table}.csv`, data: Buffer.from(toCsv(fields, r.rows.map((row) => fields.map((f) => (row as Record<string, unknown>)[f]))), 'utf8') });
     counts.push([table, r.rows.length]);
   }
@@ -130,11 +136,11 @@ export async function renderYearOverviewPdf(ctx: Ctx, year: number): Promise<Uin
 
 /**
  * Makes an export, stores it as a document of kind 'export' and returns it with a download URL that
- * is valid for five minutes. Owner only; the request is in the audit log.
+ * is valid for five minutes. Every role may; the request is in the audit log.
  */
 export async function requestExport(ctx: Ctx, input: z.input<typeof requestExportInput>): Promise<ExportResult> {
   const { idempotencyKey: key, ...q } = parseInput(requestExportInput, input);
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'export.request');
   const wait = consume('exportUser', ctx.userId);
   if (wait) throw new ServiceError('rate_limited', `Je hebt veel exports achter elkaar gemaakt. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw.`);
   const today = todayInNetherlands();

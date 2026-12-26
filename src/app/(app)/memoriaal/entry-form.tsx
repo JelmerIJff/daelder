@@ -1,8 +1,10 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useMemo, useState, useTransition } from 'react';
+import { useEffect, useMemo, useState, useTransition } from 'react';
+import { useCan } from '@/components/access-provider';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
+import { READY_FOR_BOOKKEEPER, RoleNotice } from '@/components/role-notice';
 import { CloseIcon, PlusIcon } from '@/components/icons';
 import { Money } from '@/components/money';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -12,6 +14,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
+import { today } from '@/core/today';
 import type { ErrorDetail } from '@/lib/action';
 import type { ManualEntry } from '@/services/manual-entries';
 import Link from 'next/link';
@@ -74,21 +77,37 @@ function lineCents(l: LineState): number | null {
 /** Nothing was filled in; such a line is left out when saving. */
 const isEmpty = (l: LineState) => !l.accountId && !l.debit.trim() && !l.credit.trim() && !l.description.trim() && !l.vatCodeId && !l.ref;
 
+/** A refused posting of a new entry, kept while the page changes to the draft that was saved. */
+let refusal: { id: string; error: string; details?: ErrorDetail[] } | null = null;
+
 export function EntryForm({ entry, options }: { entry: ManualEntry | null; options: FormOptions }) {
   const router = useRouter();
   const posted = entry?.status === 'posted';
-  const [date, setDate] = useState(entry?.date ?? new Date().toISOString().slice(0, 10));
+  const may = useCan();
+  const canEdit = may(entry ? 'manual_entry.update_draft' : 'manual_entry.create_draft');
+  const canPost = may('manual_entry.post');
+  const canDelete = may('manual_entry.delete_draft');
+  // A posted entry and a draft that may not be changed look the same: fields off, no line buttons.
+  const locked = posted || !canEdit;
+  const { withVat } = options;
+  const [date, setDate] = useState(entry?.date ?? today());
   const [description, setDescription] = useState(entry?.description ?? '');
   const [lines, setLines] = useState<LineState[]>(() => toState(entry));
   const [nextKey, setNextKey] = useState(100);
-  const [error, setError] = useState<string | null>(null);
-  const [details, setDetails] = useState<ErrorDetail[] | undefined>();
+  const [error, setError] = useState<string | null>(() => (refusal && refusal.id === entry?.id ? refusal.error : null));
+  const [details, setDetails] = useState<ErrorDetail[] | undefined>(() => (refusal && refusal.id === entry?.id ? refusal.details : undefined));
+  useEffect(() => {
+    if (entry) refusal = null;
+  }, [entry]);
+  // The version this form was filled from; our own saves move it along.
+  const [version, setVersion] = useState(entry?.version ?? '');
+  const [outdated, setOutdated] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<{ code: string; message: string }[]>([]);
   // The page also has the warnings that still hold: the state is lost when a new entry gets its own page.
   const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => !warnings.some((x) => x.code === w.code))];
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [reverseDate, setReverseDate] = useState(new Date().toISOString().slice(0, 10));
+  const [reverseDate, setReverseDate] = useState(today());
   const [reversing, setReversing] = useState(false);
   const [pending, run] = useTransition();
 
@@ -128,8 +147,9 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
     };
   }
 
-  function fail(r: { error: string; details?: ErrorDetail[] }) {
+  function fail(r: { error: string; code?: string; details?: ErrorDetail[] }) {
     setError(r.error);
+    setOutdated(r.code === 'conflict');
     setDetails(r.details);
     setSuccess(null);
   }
@@ -139,6 +159,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
     setDetails(undefined);
     setSuccess(null);
     setWarnings([]);
+    setOutdated(false);
     if (totals.invalid) {
       setError('Een bedrag is niet geldig. Gebruik bijvoorbeeld 1.234,56.');
       return;
@@ -149,19 +170,23 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
       return;
     }
     run(async () => {
-      const saved = await saveEntryDraft(entry?.id ?? null, values());
+      const saved = await saveEntryDraft(entry ? { id: entry.id, version } : null, values());
       if (!saved.ok) return fail(saved);
+      setVersion(saved.data.version);
       if (!thenPost) {
         setSuccess('Concept opgeslagen.');
         if (!entry) router.replace(`/memoriaal/${saved.data.id}`);
         else router.refresh();
         return;
       }
-      const posted = await postEntry(saved.data.id);
+      const posted = await postEntry(saved.data.id, saved.data.version);
       if (!posted.ok) {
         // The draft is saved; stay on its page so the user can fix what the post refused.
         fail(posted);
-        if (!entry) router.replace(`/memoriaal/${saved.data.id}`);
+        if (!entry) {
+          refusal = { id: saved.data.id, error: posted.error, details: posted.details };
+          router.replace(`/memoriaal/${saved.data.id}`);
+        }
         return;
       }
       if (posted.data.warnings.length > 0) {
@@ -194,17 +219,17 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
           </AlertDescription>
         </Alert>
       )}
-      {!posted && (
+      {withVat && !locked && (
         <p className="text-sm text-muted-foreground" data-testid="vat-transfer-hint">
           Tip: een memoriaalboeking met alleen regels zonder btw-code op 1400, 1500 en 1550 is een btw-overboeking. Daarmee boek je een meegenomen btw-saldo over naar Btw-afdracht.
         </p>
       )}
       <div className="grid gap-4 border-t border-rule pt-5 @xl/main:grid-cols-[10rem_1fr]">
         <Field label="Datum" htmlFor="m-date">
-          <Input id="m-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} disabled={posted} />
+          <Input id="m-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} disabled={locked} />
         </Field>
         <Field label="Omschrijving" htmlFor="m-desc">
-          <Input id="m-desc" value={description} onChange={(e) => setDescription(e.target.value)} disabled={posted} maxLength={500} />
+          <Input id="m-desc" value={description} onChange={(e) => setDescription(e.target.value)} disabled={locked} maxLength={500} />
         </Field>
       </div>
 
@@ -216,9 +241,9 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
             <TableHead className="w-[12%] px-2 text-right">Debet (EUR)</TableHead>
             <TableHead className="w-[12%] px-2 text-right">Credit (EUR)</TableHead>
             <TableHead className="px-2">Omschrijving</TableHead>
-            <TableHead className="w-[14%] px-0">Btw-code</TableHead>
+            {withVat && <TableHead className="w-[14%] px-0">Btw-code</TableHead>}
             <TableHead className="w-[17%] px-0">Verwijzing</TableHead>
-            {!posted && <TableHead className="w-10 px-0"><span className="sr-only">Verwijderen</span></TableHead>}
+            {!locked && <TableHead className="w-10 px-0"><span className="sr-only">Verwijderen</span></TableHead>}
           </TableRow>
         </TableHeader>
         <TableBody className="block @3xl/main:table-row-group">
@@ -231,7 +256,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
               <TableRow key={l.key} data-testid="entry-line" className="grid grid-cols-2 gap-x-3 py-3 hover:bg-transparent @xl/main:grid-cols-4 @3xl/main:table-row @3xl/main:py-0">
                 <TableCell className={`${LINE_CELL} col-span-2`}>
                   <LineLabel>Rekening</LineLabel>
-                  <NativeSelect className={CELL_FIELD} aria-label={`Rekening regel ${n}`} value={l.accountId} onChange={(e) => patch(l.key, { accountId: e.target.value, ref: '' })} disabled={posted}>
+                  <NativeSelect className={CELL_FIELD} aria-label={`Rekening regel ${n}`} value={l.accountId} onChange={(e) => patch(l.key, { accountId: e.target.value, ref: '' })} disabled={locked}>
                     <option value="">Kies een rekening</option>
                     {options.accounts.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -242,30 +267,32 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
                 </TableCell>
                 <TableCell className={AMOUNT_CELL}>
                   <LineLabel>Debet (EUR)</LineLabel>
-                  <Input aria-label={`Debet regel ${n}`} inputMode="decimal" className={`${CELL_FIELD} text-right`} value={l.debit} onChange={(e) => patch(l.key, { debit: e.target.value, credit: e.target.value ? '' : l.credit })} disabled={posted} />
+                  <Input aria-label={`Debet regel ${n}`} inputMode="decimal" className={`${CELL_FIELD} text-right`} value={l.debit} onChange={(e) => patch(l.key, { debit: e.target.value, credit: e.target.value ? '' : l.credit })} disabled={locked} />
                 </TableCell>
                 <TableCell className={AMOUNT_CELL}>
                   <LineLabel>Credit (EUR)</LineLabel>
-                  <Input aria-label={`Credit regel ${n}`} inputMode="decimal" className={`${CELL_FIELD} text-right`} value={l.credit} onChange={(e) => patch(l.key, { credit: e.target.value, debit: e.target.value ? '' : l.debit })} disabled={posted} />
+                  <Input aria-label={`Credit regel ${n}`} inputMode="decimal" className={`${CELL_FIELD} text-right`} value={l.credit} onChange={(e) => patch(l.key, { credit: e.target.value, debit: e.target.value ? '' : l.debit })} disabled={locked} />
                 </TableCell>
                 <TableCell className={`${AMOUNT_CELL} col-span-2`}>
                   <LineLabel>Omschrijving</LineLabel>
-                  <Input className={CELL_FIELD} aria-label={`Omschrijving regel ${n}`} value={l.description} onChange={(e) => patch(l.key, { description: e.target.value })} disabled={posted} />
+                  <Input className={CELL_FIELD} aria-label={`Omschrijving regel ${n}`} value={l.description} onChange={(e) => patch(l.key, { description: e.target.value })} disabled={locked} />
                 </TableCell>
-                <TableCell className={LINE_CELL}>
-                  <LineLabel>Btw-code</LineLabel>
-                  <NativeSelect className={CELL_FIELD} aria-label={`Btw-code regel ${n}`} value={l.vatCodeId} onChange={(e) => patch(l.key, { vatCodeId: e.target.value })} disabled={posted}>
-                    <option value="">Geen</option>
-                    {options.vatCodes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                </TableCell>
-                <TableCell className={LINE_CELL}>
+                {withVat && (
+                  <TableCell className={LINE_CELL}>
+                    <LineLabel>Btw-code</LineLabel>
+                    <NativeSelect className={CELL_FIELD} aria-label={`Btw-code regel ${n}`} value={l.vatCodeId} onChange={(e) => patch(l.key, { vatCodeId: e.target.value })} disabled={locked}>
+                      <option value="">Geen</option>
+                      {options.vatCodes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </TableCell>
+                )}
+                <TableCell className={withVat ? LINE_CELL : `${LINE_CELL} col-span-2`}>
                   <LineLabel>Verwijzing</LineLabel>
-                  <NativeSelect className={CELL_FIELD} aria-label={`Verwijzing regel ${n}`} value={l.ref} onChange={(e) => patch(l.key, { ref: e.target.value })} disabled={posted}>
+                  <NativeSelect className={CELL_FIELD} aria-label={`Verwijzing regel ${n}`} value={l.ref} onChange={(e) => patch(l.key, { ref: e.target.value })} disabled={locked}>
                     <option value="">{needsSales ? 'Kies een factuur (verplicht)' : needsPurchase ? 'Kies een bon (verplicht)' : 'Geen'}</option>
                     {(!role || needsSales || (!needsPurchase && !needsSales)) &&
                       (needsPurchase ? [] : options.salesInvoices).map((s) => (
@@ -282,7 +309,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
                   </NativeSelect>
                   {(needsSales || needsPurchase) && !l.ref && <p className="mt-1 text-xs text-destructive">Verwijzing verplicht op {needsSales ? 'Debiteuren' : 'Crediteuren'}.</p>}
                 </TableCell>
-                {!posted && (
+                {!locked && (
                   <TableCell className={`${LINE_CELL} col-span-full justify-self-end`}>
                     <Button type="button" variant="ghost" size="icon" className="text-muted-foreground" aria-label={`Regel ${n} verwijderen`} onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} disabled={lines.length <= 1}>
                       <CloseIcon />
@@ -296,7 +323,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
       </Table>
 
       <div className="flex flex-wrap items-start justify-between gap-x-10 gap-y-4">
-        {!posted && (
+        {!locked && (
           <Button
             type="button"
             variant="link"
@@ -340,9 +367,16 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
         </Alert>
       )}
       <FormError error={error} details={details} />
+      {outdated && (
+        <div>
+          <Button type="button" variant="outline" onClick={() => window.location.reload()}>
+            Nieuwste versie laden
+          </Button>
+        </div>
+      )}
       <FormSuccess message={success} />
 
-      {posted && entry && !entry.reversalEntryId && (
+      {posted && entry && !entry.reversalEntryId && may('manual_entry.reverse') && (
         <div className="flex flex-col gap-2" data-testid="reverse-section">
           {!reversing && (
             <div>
@@ -385,15 +419,21 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
         </div>
       )}
 
-      {!posted && (
+      {!posted && canEdit && !canPost && entry && totals.diff === 0 && !totals.invalid && <RoleNotice>{READY_FOR_BOOKKEEPER}</RoleNotice>}
+
+      {!posted && (canEdit || canPost || (entry && canDelete)) && (
         <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-rule pt-5">
-          <Button type="button" size="lg" disabled={pending || description.trim() === '' || totals.diff !== 0 || totals.invalid} onClick={() => save(true)}>
-            Definitief maken
-          </Button>
-          <Button type="button" variant="link" className="px-0" disabled={pending || description.trim() === ''} onClick={() => save(false)}>
-            Concept opslaan
-          </Button>
-          {entry && !confirmDelete && (
+          {canPost && (
+            <Button type="button" size="lg" disabled={pending || description.trim() === '' || totals.diff !== 0 || totals.invalid} onClick={() => save(true)}>
+              Definitief maken
+            </Button>
+          )}
+          {canEdit && (
+            <Button type="button" variant="link" className="px-0" disabled={pending || description.trim() === ''} onClick={() => save(false)}>
+              Concept opslaan
+            </Button>
+          )}
+          {entry && canDelete && !confirmDelete && (
             <Button type="button" variant="link" className="ml-auto px-0 text-destructive" disabled={pending} onClick={() => setConfirmDelete(true)}>
               Concept verwijderen
             </Button>

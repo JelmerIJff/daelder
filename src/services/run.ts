@@ -1,13 +1,26 @@
 import { createHash } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { DrizzleQueryError, and, eq } from 'drizzle-orm';
 import { EntryDateError, FIRST_ENTRY_YEAR } from '@/core/journal';
 import { auditLog, idempotencyKeys } from '@/db/schema/public';
 import { NoMembershipError, withAdministration } from '@/db/tenant';
 import { BusyError } from '@/db/turns';
 import { type Tx } from '@/db/types';
-import { type Ctx, type ResolvedCtx, ServiceError } from './context';
+import { type Ctx, NOT_SET_UP, RECENT_SIGN_IN_NEEDED, type ResolvedCtx, ServiceError } from './context';
+import { type Action, can, refusal } from './permissions';
 
 const TRIGGER_MESSAGES: [RegExp, string][] = [
+  // Phase 12 (0018_access.sql); before the generic patterns below.
+  [/last owner of an administration must stay/, 'Een administratie heeft altijd minstens één eigenaar. Maak eerst iemand anders eigenaar.'],
+  [/user already has access/, 'Deze persoon heeft al toegang tot de administratie.'],
+  [/user already has an account/, 'Er is al een account met dit e-mailadres. Log in om de uitnodiging te accepteren.'],
+  [/invitation is not valid any more/, 'Deze uitnodiging is ongeldig, verlopen of al gebruikt.'],
+  // Phase 10 (0016_no_vat_return.sql); before the generic patterns below.
+  [/files no VAT returns/, 'Deze administratie doet geen btw-aangifte: een boeking kan geen btw-rubriek hebben en niet op een btw-rekening staan, en er zijn geen btw-kwartalen. Btw hoort bij de kosten.'],
+  [/choice for VAT returns of administration .* is fixed/, 'Er is al geboekt of een btw-kwartaal afgesloten, dus de keuze voor wel of geen btw-aangifte ligt vast.'],
+  // Phase 9 (0015_legal_form_profiles.sql); before the generic patterns below.
+  [/is not set up: it has no equity accounts/, NOT_SET_UP],
+  [/legal form of administration .* is fixed|setup of administration .* is done/, 'De rechtsvorm ligt vast. Voor een andere rechtsvorm maak je een nieuwe administratie.'],
+  [/closes at year end cannot change/, 'Of deze rekening bij de jaarafsluiting naar 0 gaat kan niet meer veranderen.'],
   // Phase 6 XAF import (0007_ledger_import.sql) and review fixes (0008); before the generic patterns.
   [/holds imported ledger history|Imported entries cannot be reversed/, 'Geïmporteerde historie is alleen-lezen; corrigeer met een memoriaalboeking in een open periode.'],
   [/only created by (that|their ledger) import|Ledger import .* has .* entries|imported (sales invoice|purchase document) of ledger import/, 'Geïmporteerde boekingen en stukken worden alleen door de import zelf gemaakt.'],
@@ -23,7 +36,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/can only be reversed by reopening/, 'Een afsluitboeking kan niet worden tegengeboekt; de periode is afgesloten.'],
   [/can only be made in the transaction of its/, 'Een afsluitboeking of -slot kan alleen bij het afsluiten zelf worden gemaakt.'],
   [/VAT return .*|VAT accounts are not 0/, 'De btw-afsluiting is niet volledig of past niet bij de aangifte.'],
-  [/year closing|Fiscal year closing/, 'De jaarafsluiting is niet volledig of brengt niet alle resultaat- en privérekeningen naar 0.'],
+  [/year closing|Fiscal year closing/, 'De jaarafsluiting is niet volledig of brengt niet precies de rekeningen naar 0 die bij het afsluiten naar 0 gaan.'],
   [/VAT period of .* is closed/, 'De btw-periode van deze boeking is afgesloten.'],
   [/lies before a closed fiscal year/, 'Deze datum ligt voor een afgesloten boekjaar. Boek in een open periode na dat jaar.'],
   [/Period of .* is closed/, 'De periode van deze boeking is afgesloten.'],
@@ -41,11 +54,18 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/ledger account of a bank account must be|IBAN and ledger account of a bank account/, 'De grootboekrekening of het IBAN van deze bankrekening kan zo niet worden ingesteld.'],
 ];
 
+/** Refusals of the functions of 0018_access.sql. Other missing privileges are a fault of the app, not of the user. */
+const REFUSED: [RegExp, string][] = [
+  [/Only an owner who is signed in can change access/, 'Alleen een eigenaar mag dit wijzigen.'],
+  [/needs a recent sign-in/, RECENT_SIGN_IN_NEEDED],
+  [/invitation is for somebody else/, 'Deze uitnodiging is voor iemand anders.'],
+];
+
 /** Maps Postgres constraint errors to service errors with a Dutch message; other errors pass through. */
 export function mapDbError(e: unknown): unknown {
   if (e instanceof EntryDateError) {
     const [y, m, d] = e.date.split('-');
-    return new ServiceError('validation', `De datum ${d}-${m}-${y} ligt voor ${FIRST_ENTRY_YEAR}. Controleer het jaartal.`);
+    return new ServiceError('validation', `De datum ${d}-${m}-${y} ligt ${e.date < String(FIRST_ENTRY_YEAR) ? `voor ${FIRST_ENTRY_YEAR}` : 'meer dan een jaar in de toekomst'}. Controleer het jaartal.`);
   }
   const err = (e as { cause?: unknown })?.cause ?? e;
   const code = (err as { code?: string })?.code;
@@ -54,16 +74,20 @@ export function mapDbError(e: unknown): unknown {
     const inUse = /still referenced|update or delete/.test(detail);
     return new ServiceError('validation', inUse ? 'Dit item is nog in gebruik en kan niet worden verwijderd.' : 'Een verwijzing bestaat niet in deze administratie.', detail);
   }
+  if (code === '42501') {
+    const known = REFUSED.find(([re]) => re.test(detail));
+    if (known) return new ServiceError('forbidden', known[1], known[1] === RECENT_SIGN_IN_NEEDED ? [{ code: 'recent_sign_in', message: known[1] }] : undefined);
+  }
   if (code === '40P01' || code === '40001') return new ServiceError('conflict', 'Er liep tegelijk een andere wijziging. Probeer het opnieuw.', detail);
   if (code === '23505') return new ServiceError('conflict', 'Bestaat al.', detail);
   if (code === '23514' || code === '23P01' || code === '23001' || code === '23502') {
     const known = TRIGGER_MESSAGES.find(([re]) => re.test(detail));
     return new ServiceError('validation', known?.[1] ?? 'Ongeldige waarde.', detail);
   }
+  // Drizzle puts the values of the query in its message, among them the token of a session (members.ts).
+  if (e instanceof DrizzleQueryError) return new Error(`Database query failed: ${detail}`, { cause: err });
   return e;
 }
-
-const NOT_OWNER = 'Alleen een eigenaar mag wijzigen.';
 
 async function inTenant<T>(ctx: Ctx, fn: (tx: Tx, rctx: ResolvedCtx) => Promise<T>): Promise<T> {
   try {
@@ -96,13 +120,13 @@ export interface MutationResult<T> {
 }
 
 /**
- * A mutating use-case: owner role required, idempotency key honoured, and an audit row written in
+ * A mutating use-case: the role must allow the action (permissions.ts), idempotency key honoured, and an audit row written in
  * the same transaction.
  */
 export function mutate<T>(
   ctx: Ctx,
   opts: {
-    action: string;
+    action: Action;
     entityType: string;
     input: unknown;
     idempotencyKey?: string;
@@ -112,7 +136,7 @@ export function mutate<T>(
   fn: (tx: Tx, rctx: ResolvedCtx) => Promise<MutationResult<T>>,
 ): Promise<T> {
   return inTenant(ctx, async (tx, rctx) => {
-    if (rctx.role !== 'owner') throw new ServiceError('forbidden', NOT_OWNER);
+    if (!can(rctx.role, opts.action)) throw new ServiceError('forbidden', refusal(opts.action));
     const requestHash = createHash('sha256').update(stableStringify(opts.input)).digest('hex');
     if (opts.idempotencyKey) {
       const [prev] = await tx
@@ -155,10 +179,10 @@ export function mutate<T>(
   });
 }
 
-/** For work that costs time or money before `mutate` starts: refuses somebody who may not change anything. */
-export function requireOwner(ctx: Ctx): Promise<void> {
+/** For work that costs time or money before `mutate` starts: refuses somebody who may not do this action. */
+export function requirePermission(ctx: Ctx, action: Action): Promise<void> {
   return inTenant(ctx, async (_tx, rctx) => {
-    if (rctx.role !== 'owner') throw new ServiceError('forbidden', NOT_OWNER);
+    if (!can(rctx.role, action)) throw new ServiceError('forbidden', refusal(action));
   });
 }
 

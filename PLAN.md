@@ -30,10 +30,18 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
 - [x] Fase 8: veilig op internet (25-12-2026). Afwijkingen en de bevindingen van de beveiligingsreview staan onder
   "Fase 8: veilig op internet" in paragraaf 9: extra limieten en grenzen aan importbestanden (B101-B105), een nieuw
   toestemmingsscherm, en geen migraties. Er staan geen bevindingen van hoog of middel niveau open.
-- [ ] Fase 9: profiel per rechtsvorm
-- [ ] Fase 10: administratie zonder btw
-- [ ] Fase 11: bv en holding
-- [ ] Fase 12: toegang voor de boekhouder
+- [x] Fase 9: profiel per rechtsvorm (25-12-2026). Afwijkingen staan onder "Fase 9: profiel per rechtsvorm" in paragraaf 9:
+  boeken kan pas als de rekening voor het resultaat er is (B107), de rechtsvorm ligt ook vast na de eerste boeking (B108), en
+  migratie 0015. De boekhoud-reviewer heeft geen open bevindingen.
+- [x] Fase 10: administratie zonder btw (25-12-2026). Afwijkingen staan onder "Fase 10: administratie zonder btw" in paragraaf 9:
+  zonder btw-aangifte wordt er ook niets op de btw-rekeningen geboekt (B115), concepten worden bij het wisselen omgezet (B113), en
+  migratie 0016. De boekhoud-reviewer heeft geen open bevindingen.
+- [x] Fase 11: bv en holding (26-12-2026). Afwijkingen staan onder "Fase 11: bv en holding" in paragraaf 9: de app weigert een
+  resultaat twee keer te verdelen (B117), de grens voor excessief lenen loopt tot en met 2027 (O15), de afronding van
+  dividendbelasting is een open vraag (O22), en migratie 0017. De boekhoud-reviewer heeft geen open bevindingen.
+- [x] Fase 12: toegang voor de boekhouder (26-12-2026). Afwijkingen staan onder "Fase 12: toegang voor de boekhouder" in
+  paragraaf 9: wie uitnodigt, een rol wijzigt of accepteert, moet net hebben ingelogd (B124, B126), een uitnodiging geeft
+  hooguit Volledig (B127), en migratie 0018. De beveiligingsreview heeft geen open bevindingen van hoog of middel niveau.
 - [ ] Fase 13: auditfile-export
 - [ ] Fase 14: vof en maatschap
 - [ ] Fase 15: stichting en vereniging
@@ -181,8 +189,11 @@ CREATE POLICY tenant_isolation ON t FOR ALL TO frugalbird_app
 - `administrations`: SELECT als `id` de actieve administratie is of de gebruiker er
   lid van is; UPDATE alleen de actieve; geen INSERT of DELETE voor de app-rol.
 - `memberships`: SELECT op de actieve administratie of op `user_id` van de gebruiker;
-  geen INSERT, UPDATE of DELETE voor de app-rol. Administraties en lidmaatschappen
+  geen INSERT, UPDATE of DELETE voor de app-rol. Administraties
   maak je met een script onder de owner-rol.
+- Wie toegang heeft verandert alleen via databasefuncties (migratie 0018, B124). Uitnodigen, rol wijzigen en intrekken
+  vragen het token van een geldige sessie van een eigenaar. De app-rol kan `app.user_id` zelf zetten maar geen sessies lezen,
+  dus alleen die instelling is niet genoeg. Accepteren loopt via de auth-rol. Op `invitations` heeft de app-rol alleen SELECT.
 
 Elke tenant-tabel heeft `UNIQUE (administration_id, id)`. Elke verwijzing is een
 samengestelde foreign key `(administration_id, x_id)` naar `(administration_id, id)`.
@@ -222,17 +233,23 @@ Teken in het journaal: positief is debet, negatief is credit.
 `kor_enabled` (check: `false`), `bookkeeping_start_date`, `legal_form` (check: `sole_proprietorship`, B70),
 `onboarded_at` (leeg: de eigenaar ziet eerst de onboarding).
 
-**memberships**: PK `(administration_id, user_id)`, `role` (`owner`, `viewer`).
-`viewer` mag alleen lezen; v1 gebruikt alleen `owner`.
+**memberships**: PK `(administration_id, user_id)`, `role` (`owner`, `bookkeeper`, `preparer`, `viewer`; in de app
+Eigenaar, Volledig, Klaarzetten en Alleen lezen). Wat elke rol mag staat in `src/services/permissions.ts`.
+
+**invitations**: `name`, `email` (kleine letters), `role` (niet `owner`), `token_hash` (sha256, uniek), `created_by_user_id`,
+`expires_at` (7 dagen), `accepted_at`, `accepted_by_user_id`, `revoked_at`.
 
 **ledger_accounts**: `code` (uniek per administratie), `name`,
 `type` (`asset`, `liability`, `equity`, `revenue`, `expense`),
 `system_role` (nullable, uniek per administratie: `debtors`, `creditors`,
 `vat_receivable`, `vat_payable`, `vat_settlement`, `equity`, `private_deposits`,
 `private_withdrawals`, `transfers`, `suspense`, `payment_differences`,
-`fx_differences`, `vat_rounding`), `default_vat_code_id`, `archived_at`.
-Trigger: `type` en `system_role` wijzigen niet zodra er journaalregels zijn;
-verwijderen kan alleen zonder regels (foreign key).
+`fx_differences`, `vat_rounding`), `closes_at_year_end` (gaat de rekening bij de
+jaarafsluiting naar nul; ligt vast bij elk type behalve `equity`),
+`default_vat_code_id`, `archived_at`.
+Trigger: `type`, `system_role` en `closes_at_year_end` wijzigen niet zodra er
+journaalregels zijn; verwijderen kan alleen zonder regels (foreign key). Zonder
+rekening met de rol `equity` weigert de database elke journaalpost.
 
 **vat_codes**: `code` (uniek per administratie), `name`, `direction` (`sales`,
 `purchase`), `rate_bps`, `mechanism` (`charged`, `reverse_charge`, `none`),
@@ -462,6 +479,34 @@ rekeningen met een systeemrol kun je hernoemen maar niet verwijderen.
 | 8100 | Omzet EU (btw verlegd) | omzet | |
 | 8900 | Overige opbrengsten | omzet | |
 
+Een bv krijgt in plaats van 0500 t/m 0530 (B116):
+
+| Code | Naam | Type | Systeemrol |
+|---|---|---|---|
+| 0300 | Deelnemingen | activa | |
+| 0310 | Verstrekte leningen | activa | |
+| 0600 | Geplaatst kapitaal | eigen vermogen | |
+| 0610 | Agioreserve | eigen vermogen | |
+| 0620 | Herwaarderingsreserve | eigen vermogen | |
+| 0630 | Wettelijke reserves | eigen vermogen | |
+| 0640 | Statutaire reserves | eigen vermogen | |
+| 0650 | Overige reserves | eigen vermogen | other_reserves |
+| 0660 | Onverdeeld resultaat | eigen vermogen | equity |
+| 0700 | Ontvangen leningen | passiva | |
+| 1200 | Rekening-courant aandeelhouder | passiva | shareholder_current_account |
+| 1210 | Rekening-courant groepsmaatschappijen | passiva | group_current_account |
+| 1700 | Vennootschapsbelasting (te betalen of te vorderen) | passiva | corporate_tax_payable |
+| 1710 | Te betalen loonheffingen | passiva | |
+| 1720 | Te betalen nettolonen | passiva | |
+| 1730 | Te betalen dividend | passiva | dividend_payable |
+| 1740 | Te betalen dividendbelasting | passiva | dividend_tax_payable |
+| 4000 | Lonen en salarissen | kosten | |
+| 4010 | Sociale lasten | kosten | |
+| 4530 | Rentelasten | kosten | |
+| 8700 | Resultaat deelnemingen | omzet | |
+| 8800 | Rentebaten | omzet | |
+| 9000 | Vennootschapsbelasting | kosten | corporate_income_tax |
+
 Het resultaat van een niet afgesloten jaar staat niet op een rekening; de balans
 berekent het als "Resultaat lopend boekjaar".
 
@@ -548,10 +593,12 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 5 | `list_bank_accounts`, `list_bank_transactions`, `get_bank_transaction` (met match-suggesties), `list_booking_rules` | `import_bank_file`, `book_bank_transaction`, `reverse_bank_booking`, `create_booking_rule`, `update_booking_rule`, `confirm_booking_proposals` |
 | 6 | `get_vat_report`, `get_profit_and_loss`, `get_balance_sheet`, `list_open_items`, `get_ledger_account_statement`, `list_journal_entries`, `get_dashboard`, `get_period_status`, `get_trial_balance`, `list_manual_entries`, `get_manual_entry`, `get_vat_quarter` | `create_manual_entry_draft`, `update_manual_entry_draft`, `request_export` |
 | 7 | | |
+| 11 | | `create_result_appropriation_draft`, `reverse_private_payment` |
+| 12 | `list_audit_log` | |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, alles wat verwijdert, instellingen, grootboekschema en
-btw-codes wijzigen.
+btw-codes wijzigen, mensen en rollen beheren.
 
 ## 9. Fases
 
@@ -709,7 +756,8 @@ Notitie bij afronding (11-11-2026), afwijkingen van dit plan:
   en `sales_invoice_id`. De check op `line_total_cents` rekent in de database met dezelfde afronding.
 - **Creditfactuur:** de debiteurenregel verwijst naar de oorspronkelijke factuur zolang die
   openstaat. Staat er minder open dan gecrediteerd wordt, dan splitst de regel: de rest wordt een
-  eigen (negatieve) open post van de creditfactuur. Meer crediteren dan het origineel wordt geweigerd.
+  eigen (negatieve) open post van de creditfactuur. Meer crediteren dan het origineel wordt geweigerd,
+  in totaal en per btw-code (B77).
   Het generieke tegenboeken weigert verkoopposten ("corrigeer met een creditfactuur").
 - **Definitief maken** controleert ook dat EU-diensten (3b) naar een klant in een ander EU-land
   gaan, en weigert een factuur waarop EU-diensten en andere codes een verschillende btw-datum
@@ -1126,6 +1174,8 @@ Geen fase uit het oorspronkelijke plan. De repository is klaargemaakt om openbaa
   als foto werd twee keer geboekt, omdat alleen het bestand zelf werd vergeleken. `src/core/purchase-duplicates.ts` vergelijkt nu
   per leverancier; bij een al geboekt factuurnummer vraagt het scherm om bevestiging en weigert `book_purchase_document` zonder
   `confirm_duplicate`. Ook eerder geboekte dubbele stukken tonen de waarschuwing. Geen migratie en geen nieuwe tool.
+  Een bankbetaling die al rechtstreeks als kosten is geboekt, geeft op het stuk dezelfde vraag (`payment_booked_directly`). Valt die betaling in een afgesloten
+  periode, dan zegt de melding hoe het stuk toch wordt geboekt en het dubbele deel er met een memoriaalboeking uit gaat.
 - Naam gewijzigd van Frugalbird naar Daelder (24-12-2026, B72): app, commando, image, installatiescript en documentatie. Wat in
   bestaande databases, volumes en backups zit, houdt de oude naam. Het image verschijnt onder beide namen en het commando
   `frugalbird` blijft werken, zodat een installatie van v0.1.0 gewoon bijwerkt.
@@ -1268,6 +1318,29 @@ Tests: de vaste testadministratie en de jaarafsluiting geven voor en na de migra
 vermogensrekeningen en met boekingen van voor de onboarding; een vermogensrekening die
 blijft staan houdt haar saldo na het afsluiten, en de database weigert een afsluitpost die haar leegt; boeken voor de onboarding faalt.
 
+Uitgevoerd (25-12-2026), met deze afwijkingen en keuzes (B106-B108, migratie 0015):
+- **Boeken voor de onboarding** hangt aan de rekening met de rol `equity`: zonder die rekening weigert de database elke journaalpost
+  en zegt de app dat de inrichting nog moet. Een administratie van een oudere versie heeft die rekening al. Daar blijft boeken dus
+  ook werken als er nog niets is geboekt en de onboarding niet is gedaan. Het plan noemde alleen het geval met boekingen, maar
+  een update mag niets weigeren wat eerst werkte (B93).
+- **De rechtsvorm** ligt ook vast zodra er is geboekt, niet pas na de onboarding. De database weigert een wijziging.
+- **Jaaroverzicht:** er stonden geen woorden van een rechtsvorm in; de rekeningen komen uit het journaal. Er is niets aan veranderd.
+- **Rekeningtype "Eigen vermogen"** bij Instellingen en in de import blijft een vast woord, naast Activa, Schulden, Omzet en Kosten.
+- **`closes_at_year_end` staat niet in de app of in `list_ledger_accounts`:** er valt voor de eenmanszaak niets te kiezen.
+- **Verwijderde standaardrekening:** is er niets geboekt, dan zet de onboarding een standaardrekening die de eigenaar had verwijderd
+  terug ("alleen toevoegen wat mist"). Is er wel geboekt, dan verandert de onboarding geen enkele rekening.
+- **De afsluitcontrole** (0012) kijkt nu naar `closes_at_year_end` en de rol `equity` in plaats van naar het type. Een nieuwe check
+  houdt die rol en de twee privérollen op vermogensrekeningen, zodat een afsluitpost nog steeds geen activa of schulden raakt (B62).
+- **`scripts/seed.ts`** laadt het vermogensdeel alleen bij administraties die zijn ingericht of het al hebben.
+- **MCP:** elk verzoek leest eerst de rechtsvorm voor de woorden in de toolbeschrijvingen, in een korte transactie extra. Die telt
+  mee in de grenzen van B105; is het te druk, dan gelden de standaardwoorden.
+- **Voor fase 11:** `suggestAccountMapping`, `validateBookingRule` en `buildYearClosing` vallen zonder profiel terug op de
+  eenmanszaak, omdat bestaande tests ze zo aanroepen. Alle aanroepen in de app geven het profiel mee; houd dat zo. De uitleg in
+  de onboarding ("werkt nu voor de eenmanszaak") verandert als er een rechtsvorm opengaat.
+- **Vergelijking per release** (`tests/integration/legal-form-migration.test.ts`): een installatie van 0.1.0, 0.2.0 en 0.3.0, met
+  een eigen vermogensrekening en boekingen zonder afgeronde onboarding, geeft voor en na 0015 dezelfde cijfers. 2025 heropenen en
+  opnieuw afsluiten geeft dezelfde afsluitpost als die release maakte.
+
 ```text
 /goal Fase 9 uit PLAN.md is af: grootboekschema, privéboeking en jaarafsluiting komen uit een profiel per rechtsvorm in src/core, code en database bepalen per rekening (closes_at_year_end) of die bij de jaarafsluiting naar nul gaat, het vermogensdeel van het schema wordt pas bij de onboarding geladen, en een database van v0.1.0 en van v0.2.0 met boekingen en een afgesloten jaar geeft na de migratie exact dezelfde balans, winst-en-verliesrekening en btw-cijfers. Bv, vof en stichting blijven geweigerd. De boekhoud-reviewer heeft geen open bevindingen meer. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 9 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 40 beurten en vat samen wat nog open staat.
 ```
@@ -1287,6 +1360,24 @@ Op te leveren:
 
 Tests: een tweede vaste testadministratie zonder btw met met de hand uitgerekende uitkomsten; van bon tot jaarafsluiting;
 bestaande administraties met btw veranderen niet.
+
+Uitgevoerd (25-12-2026), met deze afwijkingen en keuzes (B109-B115, migratie 0016):
+- **De btw-rekeningen** worden zonder btw-aangifte niet gebruikt (B115). Het plan noemde alleen de rubriek, maar btw zonder rubriek
+  bleef dan op de balans staan. De database, de bank, boekingsregels, het memoriaal en de import weigeren ze. Een auditfile met btw
+  op de regels kan niet worden geïmporteerd in zo'n administratie.
+- **De keuze** ligt ook vast na een afgesloten btw-kwartaal zonder boekingen (B112). Tot dan kan zij ook bij Instellingen.
+- **Wisselen met concepten** (B113): naar geen aangifte krijgt een conceptinkoop de btw in de bedragen. Terug naar kwartaal kan pas
+  zonder conceptregels en zonder actieve producten die geen btw hebben.
+- **Vaste btw-codes** van producten, contacten, boekingsregels en rekeningen worden genegeerd en niet getoond, maar niet gewist (B114).
+- **Facturen** noemen geen btw. Een tekst over een vrijstelling zet de gebruiker zelf in de voettekst (B110).
+- **De waarschuwing** (B109) houdt niets tegen en telt de grens niet bij. Betaalde btw van een losse aangifte boek je op de
+  kostenrekening. Of een organisatie zonder btw-id ook bij diensten aangifte moet doen, is open vraag O21.
+- **MCP:** geen nieuwe tool. `vat_code_id` is optioneel geworden op inkoopregels en producten; met btw-aangifte geeft weglaten een
+  melding van de service in plaats van een schemafout. In `get_dashboard` is `vat` leeg zonder btw-aangifte.
+- **Voor fase 11 en verder:** `getDashboard` houdt zijn oude type, omdat bestaande tests dat gebruiken; schermen en MCP gebruiken
+  `getDashboardView`. Nieuwe code die een btw-code of rekening aanneemt, gebruikt `checkCodeFits` en `checkAccountFits`.
+- **Vergelijking per release** (`tests/integration/without-vat-migration.test.ts`): een installatie van 0.1.0, 0.2.0 en 0.3.0 geeft
+  voor en na 0016 dezelfde cijfers, en houdt btw-aangifte per kwartaal.
 
 ```text
 /goal Fase 10 uit PLAN.md is af: een administratie zonder btw-aangifte werkt van onboarding tot jaarafsluiting in de UI en via MCP, btw op inkopen gaat naar de kosten, de database weigert daar journaalregels met een btw-rubriek, een inkoop uit de EU geeft de waarschuwing uit het plan, en de uitkomsten kloppen met een met de hand uitgerekende testadministratie in tests/fixtures/verwacht. Administraties met btw geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 10 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 40 beurten en vat samen wat nog open staat.
@@ -1324,6 +1415,24 @@ paragraaf 8 als een cijfer; vanaf fase 10 moet dat `\d+` worden, verder niets.
 
 Tests: twee vaste testadministraties, een werkmaatschappij en een holding zonder btw, over twee boekjaren, met winst, verlies,
 dividend met en zonder inhouding, en een rekening-courant die van schuld naar vordering gaat.
+
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B116-B120, migratie 0017):
+- **Schema** (paragraaf 6): eigen codes naast die van de eenmanszaak (B116). Rekening-courant aandeelhouder, rekening-courant
+  groepsmaatschappijen en vennootschapsbelasting staan op de balans aan de kant van hun saldo (B118).
+- **Resultaatbestemming** (B117): verdeelt wat op Onverdeeld resultaat staat; de rest gaat naar Overige reserves. De app weigert als
+  hetzelfde resultaat daardoor twee keer verdeeld zou worden, en waarschuwt als een memoriaalconcept niet meer klopt met de rekening
+  of als het jaar is heropend. Dividend boven de reserves geeft een waarschuwing, geen weigering.
+- **Signalen** (B119, B120): de termijnen staan bij Periodes en op het dashboard, tot het resultaat is bestemd. De grens voor
+  excessief lenen staat in een tabel tot en met 2027; voor latere jaren zwijgt de app tot de wettekst is bevestigd (O15).
+- **Afronding van dividendbelasting** is nergens gevonden: open vraag O22. De app rondt af op de dichtstbijzijnde cent.
+- **Import:** de RGS-codes zijn vergeleken met RGS 3.9. Vermogen zonder herkende code of naam wordt een eigen rekening.
+- **MCP:** `create_result_appropriation_draft` staat ook bij een eenmanszaak in de lijst en geeft daar een melding, omdat de
+  bestaande catalogustest de lijst exact met het manifest vergelijkt. Nieuwe uitvoervelden zijn optioneel en ontbreken bij een
+  eenmanszaak.
+- **Bestaande tests:** naast de genoemde regels is in `tests/mcp/legal-form.test.ts` een regel aangepast (de geweigerde rechtsvorm is
+  nu `partnership`), met akkoord vooraf, en is 0.3.0 toegevoegd aan `tests/docker/update.spec.ts`, zoals in de opdracht stond.
+- **Voor fase 14 en 15:** `planEquityAccounts` archiveert bij een andere keuze alleen vermogensrekeningen, niet de andere
+  rekeningen van een bv. Dat kan nu niet voorkomen, want een schema wordt alleen voor een eenmanszaak vooraf geladen.
 
 ```text
 /goal Fase 11 uit PLAN.md is af: een bv en een holding werken van onboarding tot en met jaarafsluiting en resultaatbestemming in de UI en via de MCP-tools uit het plan, aandelenkapitaal en reserves blijven na de jaarafsluiting staan, het resultaat na belasting staat op onverdeeld resultaat, privé boekt op rekening-courant aandeelhouder, en balans en winst-en-verliesrekening van twee met de hand uitgerekende testadministraties (werkmaatschappij en holding, elk twee boekjaren) kloppen exact met tests/fixtures/verwacht. De eenmanszaak geeft dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 11 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 11 noemt. Bij een fiscale regel zonder bron: niet gokken, vastleggen als open vraag. Of stop na 60 beurten en vat samen wat nog open staat.
@@ -1371,6 +1480,24 @@ Op te leveren:
 
 Tests: elke actie met elke rol, via service en MCP; iemand met een lagere rol kan zichzelf niet ophogen, ook niet met directe SQL
 onder de app-rol; een link werkt een keer, niet na intrekken en niet voor een andere administratie.
+
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B124-B130, migratie 0018):
+- **Database** (B124): de functies die toegang wijzigen vragen het token van een geldige sessie van een eigenaar, omdat de app-rol
+  `app.user_id` zelf zet. Uitnodigen, een rol wijzigen en accepteren vragen een inlog van hooguit 10 minuten geleden;
+  intrekken niet, want dat moet altijd meteen kunnen.
+- **Rollen:** een bankrekening toevoegen of wijzigen hoort bij Volledig (B125). Een uitnodiging geeft hooguit Volledig; mede-eigenaar
+  wordt iemand door daarna de rol te wijzigen (B127).
+- **Uitnodigen** (B126): een account dat al een passkey of toegang heeft, of dat op de server is gemaakt, krijgt er via een link nooit
+  een passkey bij. Accepteren beëindigt de andere sessies van die persoon.
+- **Intrekken** (B128) verwijdert ook de gekoppelde apps van die persoon voor die administratie.
+- **`create-user`** vraagt een keuze (`--remove-passkeys` of `--keep-passkeys`) voor een account dat met een uitnodiging is gemaakt.
+- **Export:** de CSV-export laat de hash van uitnodigingen en opgeslagen antwoorden met tijdelijke links weg (B129).
+- **Bestaande tests:** alleen de regel over exporteren door een `viewer` in `tests/integration/connecting.test.ts` is aangepast, en
+  0.4.0 is toegevoegd aan `tests/docker/update.spec.ts`, zoals in de opdracht stond.
+- **Oud tabblad** (B130, niet in het plan): elke pagina en elke wijziging controleert of de administratie op het scherm nog de actieve
+  is. Dat werd nodig nu iemand bij meer administraties kan. Een nieuwe server action gebruikt daarom `requireActionCtx`.
+- **Beveiligingsreview:** acht rondes door een subagent die de code niet had geschreven. Wat laag is en open blijft staat in
+  SECURITY.md.
 
 ```text
 /goal Fase 12 uit PLAN.md is af: een eigenaar nodigt via een link iemand uit als Volledig, Klaarzetten of Alleen lezen, wijzigt die rol en trekt de toegang in, de rechten kloppen exact met de tabel bij fase 12 en zijn voor elke actie en elke rol getest via service en MCP, de app-rol kan zichzelf in de database geen toegang of hogere rol geven, intrekken werkt direct voor sessies en MCP-tokens, en een Playwright-test loopt van uitnodiging tot een door de boekhouder afgesloten kwartaal. Een onafhankelijke beveiligingsreview door een verse subagent heeft geen open bevindingen van hoog of middel niveau. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 12 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd, behalve het fasecijfer in tests/mcp/mcp.test.ts als fase 11 dat nog niet deed. Of stop na 50 beurten en vat samen wat nog open staat.

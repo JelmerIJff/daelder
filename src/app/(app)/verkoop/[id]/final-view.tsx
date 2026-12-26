@@ -5,26 +5,31 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatDateNl, formatQuantity, signedAmount } from '@/core/sales-invoice';
 import { allLedgerAccounts } from '@/lib/lookups';
+import { sessionCan } from '@/lib/session';
 import type { Ctx } from '@/services/context';
 import { getJournalEntry } from '@/services/journal';
 import type { SalesInvoice } from '@/services/sales-invoices';
 import { ImportedBadge } from '@/components/imported-badge';
 import { isImportedInvoice } from '@/lib/imported';
 import { todayInNetherlands } from '@/services/reports';
+import { getVatPeriod } from '@/services/vat-period';
 import { StatusBadge } from '../status-badge';
 import { TitleRow } from '../title-row';
 import { TotalRow, Totals } from '../totals';
 import { CreditButton } from './credit-button';
 
 export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvoice }) {
-  const [entry, accounts] = await Promise.all([
+  const [entry, accounts, vatPeriod] = await Promise.all([
     invoice.journalEntryId ? getJournalEntry(ctx, invoice.journalEntryId) : Promise.resolve(null),
     allLedgerAccounts(ctx, true),
+    getVatPeriod(ctx),
   ]);
+  const withVat = vatPeriod !== 'none';
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const kind = invoice.kind;
   const imported = isImportedInvoice(invoice);
   const amountOf = (cents: number) => <Money cents={signedAmount(kind, cents)} bare />;
+  const canCredit = await sessionCan('sales_invoice.create_credit_note_draft');
   const overdue = kind === 'invoice' && !invoice.paid && invoice.dueDate !== null && invoice.dueDate < todayInNetherlands();
 
   return (
@@ -55,7 +60,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
               <TableHead>Omschrijving</TableHead>
               <TableHead className="text-end">Aantal</TableHead>
               <TableHead className="text-right max-md:hidden">Prijs (EUR)</TableHead>
-              <TableHead className="max-md:hidden">Btw</TableHead>
+              {withVat && <TableHead className="max-md:hidden">Btw</TableHead>}
               <TableHead className="text-right">Bedrag (EUR)</TableHead>
             </TableRow>
           </TableHeader>
@@ -65,7 +70,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
                 <TableCell className="whitespace-normal">{l.description}</TableCell>
                 <TableCell className="text-end">{formatQuantity(l.quantityMilli)}</TableCell>
                 <TableCell className="text-right max-md:hidden"><Money cents={l.unitPriceCents} bare /></TableCell>
-                <TableCell className="max-md:hidden">{l.vatCode}</TableCell>
+                {withVat && <TableCell className="max-md:hidden">{l.vatCode}</TableCell>}
                 <TableCell className="text-right">{amountOf(l.lineTotalCents)}</TableCell>
               </TableRow>
             ))}
@@ -73,8 +78,8 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
         </Table>
 
         <Totals data-testid="invoice-totals">
-          <TotalRow label="Subtotaal">{amountOf(invoice.subtotalCents)}</TotalRow>
-          <TotalRow label="Btw">{amountOf(invoice.vatCents)}</TotalRow>
+          {withVat && <TotalRow label="Subtotaal">{amountOf(invoice.subtotalCents)}</TotalRow>}
+          {withVat && <TotalRow label="Btw">{amountOf(invoice.vatCents)}</TotalRow>}
           <TotalRow label="Totaal" total>{amountOf(invoice.totalCents)}</TotalRow>
           <TotalRow label="Openstaand" testId="open-amount">{invoice.paid ? 'Betaald' : <Money cents={invoice.openCents ?? 0} bare />}</TotalRow>
         </Totals>
@@ -83,21 +88,21 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-rule pt-5">
         {!imported && <Button nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf`} target="_blank" rel="noreferrer" />}>Pdf bekijken</Button>}
         {!imported && <Button variant="link" className="px-0" nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf?download`} />}>Pdf downloaden</Button>}
-        {kind === 'invoice' && !imported && <CreditButton invoiceId={invoice.id} />}
+        {kind === 'invoice' && !imported && canCredit && <CreditButton invoiceId={invoice.id} />}
         <Button variant="link" className="px-0" nativeButton={false} render={<Link href="/verkoop" />}>Terug naar verkoop</Button>
       </div>
 
       {entry && (
         <section className="mt-4 flex flex-col gap-2">
           <h2 className="text-lg font-semibold">Journaalpost</h2>
-          <p className="text-sm text-muted-foreground">Boeking {entry.entryNo} van {formatDateNl(entry.date)}: {entry.description}</p>
+          <p className="text-sm text-muted-foreground">Boeking {entry.entryNo} van {formatDateNl(entry.date)}{entry.createdByName ? ` door ${entry.createdByName}` : ''}: {entry.description}</p>
           <Table data-testid="journal-entry">
             <TableHeader>
               <TableRow>
                 <TableHead>Rekening</TableHead>
                 <TableHead className="text-right">Debet (EUR)</TableHead>
                 <TableHead className="text-right">Credit (EUR)</TableHead>
-                <TableHead className="max-md:hidden">Rubriek</TableHead>
+                {withVat && <TableHead className="max-md:hidden">Rubriek</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -108,7 +113,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
                     <TableCell className="whitespace-normal">{a ? `${a.code} ${a.name}` : l.ledgerAccountId}</TableCell>
                     <TableCell className="text-right tabular-nums">{l.amountCents > 0 ? <Money cents={l.amountCents} bare /> : ''}</TableCell>
                     <TableCell className="text-right tabular-nums">{l.amountCents < 0 ? <Money cents={-l.amountCents} bare /> : ''}</TableCell>
-                    <TableCell className="max-md:hidden">{l.vatRubric ?? ''}</TableCell>
+                    {withVat && <TableCell className="max-md:hidden">{l.vatRubric ?? ''}</TableCell>}
                   </TableRow>
                 );
               })}

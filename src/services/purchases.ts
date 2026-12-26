@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
+import { ownerBooking } from '@/core/legal-form-profiles';
 import { StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
 import {
   type ParsedExtraction,
@@ -15,10 +16,12 @@ import {
   purchaseVatDate,
   purchaseWarnings,
   rememberedDefaults,
+  separateReturnWarning,
   toEuroCents,
 } from '@/core/purchase';
-import { duplicateWarning, findPurchaseDuplicates } from '@/core/purchase-duplicates';
+import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import type { VatPeriod } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -27,8 +30,11 @@ import { heicToJpeg, prepareForExtraction } from '@/lib/images';
 import { signUploadUrl } from '@/lib/upload-url';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
-import { mutate, parseInput, read, requireOwner } from './run';
+import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
+import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
+import { mutate, parseInput, read, requirePermission } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
+import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { consume } from '@/lib/rate-limit';
 
 // ===== Schemas =====
@@ -38,6 +44,8 @@ export const purchaseWarningSchema = z.object({
   message: z.string(),
   /** Duplicate warnings: the other document. */
   purchaseDocumentId: z.uuid().optional(),
+  /** payment_booked_directly: the bank transaction that already booked these costs. */
+  bankTransactionId: z.uuid().optional(),
 });
 
 export const purchaseLineSchema = z.object({
@@ -153,13 +161,14 @@ async function loadBooks(tx: Tx, administrationId: string) {
   const fallbackExpense = accountRows.find((a) => a.code === '4900' && a.type === 'expense')?.id ?? accountRows.find((a) => a.type === 'expense' && !a.archivedAt)?.id;
   const prepayment = accountRows.find((a) => a.code === '1190' && a.type === 'asset')?.id ?? role('suspense');
   return {
+    vatPeriod: await loadVatPeriod(tx, administrationId),
     codeRows,
     codeById: new Map(codeRows.map((c) => [c.id, c])),
     codeIdByCode: new Map(codeRows.map((c) => [c.code, c.id])),
     defs: vatCodeMap(codeRows.map(toDef)),
     accountRows,
     accountById: new Map(accountRows.map((a) => [a.id, a])),
-    roles: { creditors: role('creditors'), vatPayable: role('vat_payable'), vatReceivable: role('vat_receivable'), privateDeposits: role('private_deposits') },
+    roles: { creditors: role('creditors'), vatPayable: role('vat_payable'), vatReceivable: role('vat_receivable') },
     fallbackExpense,
     prepayment,
   };
@@ -245,7 +254,7 @@ function rememberedFor(contact: typeof contacts.$inferSelect | undefined, books:
 
 function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books) {
   if (!books.fallbackExpense || !books.prepayment) throw new ServiceError('validation', 'Er is geen kostenrekening of rekening voor vooruitbetalingen in het grootboekschema.');
-  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment } });
+  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: books.vatPeriod });
 }
 
 /** Creditors balance per document, as owed to the supplier (positive). */
@@ -314,7 +323,30 @@ async function duplicatesOf(tx: Tx, ctx: Ctx, d: DocRow) {
   return findPurchaseDuplicates(candidate(d), others.map(candidate));
 }
 
-/** Booking refused because the invoice number of this supplier is already booked; `confirmDuplicate` books anyway. */
+/** A payment of this document that is already booked as costs, by a booking rule or directly (B71). */
+async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status' | 'extractionId'>, supplierName: string | null, vatPeriod: VatPeriod, hasVat: boolean): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
+  if (!d.invoiceDate) return null;
+  const { locks, isClosed } = await closedPeriods(tx, ctx);
+  // A document from a closed quarter gets a later date to be booked. Its own date must still find the payment.
+  const [ext] = d.extractionId && locks > 0
+    ? await tx.select({ status: extractions.status, result: extractions.result }).from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId)))
+    : [];
+  const readDate = ext?.status === 'succeeded' ? (parsedResult(ext.result)?.invoiceDate ?? null) : null;
+  const closedDate = readDate && readDate < d.invoiceDate && isClosed(readDate) ? readDate : null;
+  const { from } = directPaymentWindow(closedDate ?? d.invoiceDate);
+  const { to } = directPaymentWindow(d.invoiceDate);
+  const payments = await directlyBooked(tx, ctx, 'costs', from, to);
+  if (payments.length === 0) return null;
+  const payment = findDirectPayment({ ...d, closedDate, supplierName, supplierIbans: await ibansOf(tx, ctx, d.contactId) }, payments);
+  if (!payment) return null;
+  // Without VAT a booking in a closed VAT quarter can still be reversed, as long as the year is open.
+  const periodClosed = isClosed(payment.bookingDate, payment.hasVat);
+  // The same goes for the document, unless a manual entry on its date must take out VAT.
+  const documentPeriodClosed = isClosed(d.invoiceDate, hasVat || (periodClosed && payment.hasVat));
+  return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed, documentPeriodClosed, withVat: vatPeriod !== 'none' }) };
+}
+
+/** Booking refused because this supplier's invoice number is already booked, or its payment is already booked as costs; `confirmDuplicate` books anyway. */
 export class DuplicatePurchaseError extends ServiceError {
   constructor(public readonly duplicates: PurchaseWarning[]) {
     super('conflict', duplicates.map((w) => w.message).join(' '), duplicates);
@@ -385,9 +417,18 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     }
   }
   if (d.currency !== 'EUR' && !d.fxRateE6) {
-    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de btw-datum (B24).` });
+    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de ${books.vatPeriod === 'none' ? 'factuurdatum' : 'btw-datum'} (B24).` });
   }
-  warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  if (books.vatPeriod === 'none') {
+    const w = separateReturnWarning({ countries: [contact?.countryCode, parsed?.supplier.countryCode], vatTreatment: parsed?.vatTreatment ?? null, supplyType: parsed?.supplyType ?? 'unknown' });
+    if (w && d.status !== 'reversed' && !d.isImported) warnings.push(w);
+  } else {
+    warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  }
+  if (d.status === 'draft' || (d.status === 'booked' && (open.get(id) ?? 0) !== 0)) {
+    const paid = await directPaymentOf(tx, ctx, d, contact?.companyName ?? parsed?.supplier.name ?? null, books.vatPeriod, lineRows.length === 0 || lineRows.some((l) => books.codeById.get(l.vatCodeId)?.mechanism !== 'none'));
+    if (paid) warnings.push(paid.warning);
+  }
   warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
   if (d.status === 'draft' && d.replacesId && (await reversedFromClosedVatPeriod(tx, ctx, d.replacesId))) {
     warnings.push({
@@ -516,13 +557,13 @@ export async function uploadPurchaseDocument(ctx: Ctx, input: z.input<typeof upl
 }
 
 async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint8Array }, key: string | undefined): Promise<{ id: string; duplicate: boolean }> {
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'purchase_document.upload');
   const type = detectUploadType(data.bytes);
   if (!type) throw new ServiceError('validation', 'Upload een pdf of een foto (jpeg, png, webp of heic).');
   const jpeg = type === 'image/heic' ? await heicToJpeg(data.bytes) : null;
   const sha256 = createHash('sha256').update(data.bytes).digest('hex');
-  const extractor = getExtractor();
   return mutate<{ id: string; duplicate: boolean }>(ctx, { action: 'purchase_document.upload', entityType: 'purchase_document', input: { sha256, filename: data.filename }, idempotencyKey: key }, async (tx) => {
+    const extractor = getExtractor((await loadProfile(tx, ctx.administrationId)).words.buyer);
     const base = data.filename.replace(/\.[^.]*$/, '') || 'bon';
     const original = await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.${UPLOAD_EXTENSIONS[type]}`, mimeType: type, bytes: data.bytes });
     let extractDocId = original.id;
@@ -551,7 +592,7 @@ async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint
  */
 export async function extractPurchaseDocument(ctx: Ctx, input: { id: string }): Promise<PurchaseDocument> {
   const { id } = parseInput(z.object({ id: z.uuid() }).strict(), input);
-  await requireOwner(ctx);
+  await requirePermission(ctx, 'purchase_document.extract');
   const wait = extractionWait(ctx);
   if (wait) throw new ServiceError('rate_limited', `Er zijn te veel bonnen achter elkaar uitgelezen. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw of vul de gegevens zelf in.`);
   return runExtraction(ctx, id);
@@ -586,7 +627,7 @@ async function extractOnce(ctx: Ctx, id: string): Promise<void> {
   });
   if (!pending) return;
 
-  const extractor = getExtractor();
+  const extractor = getExtractor((await getLegalFormProfile(ctx)).words.buyer);
   let outcome: { ok: true; raw: unknown; parsed: ParsedExtraction } | { ok: false; error: string };
   let tokens: { input: number | null; output: number | null } = { input: null, output: null };
   try {
@@ -653,11 +694,11 @@ async function extractOnce(ctx: Ctx, id: string): Promise<void> {
 
 /**
  * A one-time URL to upload a purchase document (MCP, PLAN.md 8), valid for 15 minutes. The same
- * idempotency key gives the same URL; the request is in the audit log.
+ * idempotency key gives the same user the same URL; the request is in the audit log.
  */
 export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: string } = {}): Promise<{ uploadUrl: string; method: 'POST'; expiresAt: string; instructions: string }> {
   const { idempotencyKey: key } = parseInput(z.object({ idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: {}, idempotencyKey: key }, async () => {
+  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: { userId: ctx.userId }, idempotencyKey: key }, async () => {
     const signed = signUploadUrl({ administrationId: ctx.administrationId, userId: ctx.userId, clientId: ctx.clientId });
     return {
       result: {
@@ -677,7 +718,8 @@ const lineInput = z
   .object({
     description: z.string().trim().max(2000).default(''),
     ledgerAccountId: z.uuid(),
-    vatCodeId: z.uuid(),
+    /** Required, except in an administration without VAT returns; there the amounts include VAT. */
+    vatCodeId: z.uuid().optional(),
     /** Excl. VAT in euro. Required for a euro document; computed from the rate otherwise. */
     amountCents: cents.optional(),
     /** Excl. VAT in the document currency (foreign currency only). */
@@ -754,19 +796,21 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         if (!account) throw new ServiceError('validation', `Regel ${i + 1}: de rekening bestaat niet in deze administratie.`);
         if (account.systemRole && account.systemRole !== 'suspense') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen systeemrekening.`);
         if (account.type === 'revenue') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen omzetrekening.`);
-        const code = books.codeById.get(l.vatCodeId);
+        const code = l.vatCodeId ? books.codeById.get(l.vatCodeId) : books.vatPeriod === 'none' ? noVatCode(books.codeRows, 'purchase') : null;
+        if (code === null) throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code.`);
         if (!code) throw new ServiceError('validation', `Regel ${i + 1}: de btw-code bestaat niet in deze administratie.`);
         if (code.direction !== 'purchase') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor inkoop.`);
+        checkCodeFits(books.vatPeriod, code, `Regel ${i + 1}: `);
         if (l.vatCents != null && code.mechanism !== 'charged') throw new ServiceError('validation', `Regel ${i + 1}: bij ${code.code} staat geen btw-bedrag op het stuk.`);
         if (currency === 'EUR') {
-          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag exclusief btw in.`);
-          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: l.vatCodeId, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
+          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag ${books.vatPeriod === 'none' ? 'inclusief' : 'exclusief'} btw in.`);
+          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: code.id, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
         }
         if (l.foreignAmountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag in ${currency} in.`);
         return {
           description: l.description,
           ledgerAccountId: l.ledgerAccountId,
-          vatCodeId: l.vatCodeId,
+          vatCodeId: code.id,
           foreignAmountCents: l.foreignAmountCents,
           amountCents: fxRateE6 ? toEuroCents(l.foreignAmountCents, fxRateE6) : (l.amountCents ?? null),
           vatCents: l.vatCents ?? null,
@@ -856,7 +900,9 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');
-    if (duplicates.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(duplicates.map(duplicateWarning));
+    const paid = await directPaymentOf(tx, ctx, { ...d, totalCents: totals.totalCents }, contact.companyName, books.vatPeriod, lines.some((l) => books.defs.get(l.vatCode)?.mechanism !== 'none'));
+    const doubles = [...duplicates.map(duplicateWarning), ...(paid ? [paid.warning] : [])];
+    if (doubles.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(doubles);
 
     await tx
       .update(purchaseDocuments)
@@ -887,7 +933,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       .update(contacts)
       .set({ isSupplier: true, ...(remember ? { defaultExpenseAccountId: remember.accountId, defaultPurchaseVatCodeId: remember.vatCode } : {}) })
       .where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, contact.id)));
-    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}) } };
+    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}), ...(paid ? { confirmedPaymentBookedDirectly: paid.payment.id } : {}) } };
   });
 }
 
@@ -897,17 +943,22 @@ export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date
   return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
     if (!d) throw notFound('Inkoopstuk');
-    if (d.status !== 'booked') throw new ServiceError('validation', 'Alleen een geboekt inkoopstuk kan privé betaald zijn.');
+    const profile = await loadProfile(tx, ctx.administrationId);
+    const { words } = profile;
+    const privateBooking = ownerBooking(profile);
+    if (d.status !== 'booked') throw new ServiceError('validation', `Alleen een geboekt inkoopstuk kan ${words.privatePaidBy} betaald zijn.`);
     const books = await loadBooks(tx, ctx.administrationId);
-    const { creditors, privateDeposits } = books.roles;
-    if (!creditors || !privateDeposits) throw new ServiceError('validation', 'De rekeningen Crediteuren en Privéstortingen ontbreken.');
+    const { creditors } = books.roles;
+    if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');
+    const privateDeposits = books.accountRows.find((a) => a.systemRole === privateBooking.deposits)?.id;
+    if (!creditors || !privateDeposits) throw missingAccount(`Crediteuren of die voor ${words.privateInline}`, books.accountRows.some((a) => a.systemRole === 'equity'));
     const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
     if (open <= 0) throw new ServiceError('validation', 'Er staat niets meer open op dit inkoopstuk.');
     const date = data.date ?? d.invoiceDate!;
     const lines = buildPrivatePaymentEntry({ amountCents: open, accounts: { creditors, privateDeposits } });
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
       date,
-      description: `Privé betaald: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
+      description: `${words.privatePaid}: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
       sourceType: 'private_payment',
       purchaseDocumentId: d.id,
       createdByUserId: ctx.userId,
@@ -924,6 +975,50 @@ export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date
 }
 
 /**
+ * Takes back `registerPrivatePayment`, for one registered on the wrong document (B122): reverses every private
+ * payment of the document that still counts, on a date in an open period. The document is open again.
+ */
+export async function reversePrivatePayment(ctx: Ctx, input: { id: string; date: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.reverse_private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
+    const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
+    if (!d) throw notFound('Inkoopstuk');
+    const payments = await privatePaymentsOf(tx, ctx, d.id);
+    if (payments.length === 0) {
+      const { words } = await loadProfile(tx, ctx.administrationId);
+      throw new ServiceError('validation', `Dit inkoopstuk heeft geen boeking '${words.privatePaid}' om terug te draaien.`);
+    }
+    if (payments.some((p) => data.date < p.date)) throw new ServiceError('validation', 'Een tegenboeking kan niet eerder gedateerd zijn dan de oorspronkelijke boeking.');
+    for (const p of payments) {
+      const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, p.id))).orderBy(asc(journalLines.lineNo));
+      await insertJournalEntry(tx, ctx.administrationId, {
+        date: data.date,
+        description: `Tegenboeking van boeking ${p.entryNo}`,
+        sourceType: 'private_payment',
+        purchaseDocumentId: d.id,
+        reversesEntryId: p.id,
+        createdByUserId: ctx.userId,
+        createdVia: ctx.source,
+        lines: lines.map((l) => ({ ledgerAccountId: l.ledgerAccountId, amountCents: -l.amountCents, description: l.description, contactId: l.contactId, purchaseDocumentId: l.purchaseDocumentId })),
+      });
+    }
+    return { result: await loadView(tx, ctx, d.id), entityId: d.id, summary: { reversedEntryNos: payments.map((p) => p.entryNo) } };
+  });
+}
+
+/** The private payments of a document that were not reversed. */
+async function privatePaymentsOf(tx: Tx, ctx: Ctx, id: string): Promise<{ id: string; entryNo: number; date: string }[]> {
+  const rows = await tx
+    .select({ id: journalEntries.id, entryNo: journalEntries.entryNo, date: journalEntries.date, reverses: journalEntries.reversesEntryId })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.purchaseDocumentId, id), eq(journalEntries.sourceType, 'private_payment')))
+    .orderBy(asc(journalEntries.entryNo));
+  const reversed = new Set(rows.map((r) => r.reverses));
+  return rows.filter((r) => r.reverses === null && !reversed.has(r.id));
+}
+
+/**
  * Reverses a booked document: a reversal entry dated in an open period, the document becomes
  * "reversed" and a new draft with the same file and lines replaces it. A paid document is refused;
  * reverse the payment first.
@@ -936,7 +1031,11 @@ export async function reversePurchaseDocument(ctx: Ctx, input: { id: string; dat
     if (!d) throw notFound('Inkoopstuk');
     if (d.status !== 'booked') throw new ServiceError('validation', 'Alleen een geboekt inkoopstuk kan worden tegengeboekt.');
     const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
-    if (open !== d.totalCents) throw new ServiceError('validation', 'Dit inkoopstuk is (deels) betaald. Draai eerst de betaling terug.');
+    if (open !== d.totalCents) {
+      const { words } = await loadProfile(tx, ctx.administrationId);
+      const how = (await privatePaymentsOf(tx, ctx, d.id)).length > 0 ? `Draai eerst '${words.privatePaid}' terug.` : 'Draai eerst de betaling terug: boek de bankboeking tegen, of de memoriaalboeking die naar dit stuk verwijst.';
+      throw new ServiceError('validation', `Dit inkoopstuk is (deels) betaald. ${how}`);
+    }
     const [original] = await tx
       .select()
       .from(journalEntries)

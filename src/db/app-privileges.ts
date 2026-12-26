@@ -45,6 +45,8 @@ export const APP_PRIVILEGES: Record<string, Privilege[]> = {
   fiscal_year_closings: APPEND_ONLY,
   manual_entries: FULL,
   ledger_imports: APPEND_ONLY,
+  // Phase 12: written by the functions of 0018_access.sql, which check who asks
+  invitations: READ_ONLY,
 };
 
 /** Tables that may never get UPDATE or DELETE for the app role, whatever the spec above says. */

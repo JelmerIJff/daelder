@@ -9,7 +9,7 @@ import { bootstrapDatabase, dropDatabase, pendingMigrations, runMigrations } fro
 import { type BackupManifest, createMigrationBackup, pruneBackups, verifyBackup } from '../../src/db/backup';
 import { updateDatabase } from '../../src/db/update';
 import { LocalStorage } from '../../src/lib/storage';
-import { systemNotices, writeUpdateNotice } from '../../src/lib/system-notices';
+import { lastBackup, systemNotices, writeUpdateNotice } from '../../src/lib/system-notices';
 import { ensurePgTools, inDatabase } from '../helpers/pg-tools';
 import { TEST_DATABASE, testRoleUrls } from '../helpers/urls';
 
@@ -174,6 +174,26 @@ describe('the notice about an update without a backup', () => {
   it('never throws, also when nothing can be written', async () => {
     await writeFile(path.join(dir, 'file'), '');
     await expect(writeUpdateNotice(path.join(dir, 'file'), 'x')).resolves.toBeUndefined();
+  });
+
+  it('tells that documents are missing from the newest backup, until a complete one exists', async () => {
+    const BACKUP_DIR = path.join(dir, 'incomplete');
+    const make = async (name: string, manifest: string) => {
+      await mkdir(path.join(BACKUP_DIR, name), { recursive: true });
+      await writeFile(path.join(BACKUP_DIR, name, 'manifest.json'), manifest);
+    };
+    const shown = async () => (await systemNotices({ APP_URL: 'http://localhost', STORAGE_DIR: dir, BACKUP_DIR })).filter((n) => n.code === 'backup_incomplete');
+    expect([await lastBackup(BACKUP_DIR), await shown()]).toEqual([null, []]);
+    const lost = { key: 'x', filename: 'geheim-van-een-ander.pdf', reason: 'weg' };
+    await make('daelder-2026-06-01T22-30-00Z', JSON.stringify({ missing: [lost, lost] }));
+    await make('.partial-x', '{}');
+    const [notice] = await shown();
+    expect(notice!.message).toMatch(/2 juni 2026.*00:30.*ontbreken 2 documenten.*daelder-2026-06-01T22-30-00Z/);
+    expect(notice!.message).not.toContain('geheim');
+    await make('daelder-2026-06-02T22-30-00Z', 'half');
+    expect([await lastBackup(BACKUP_DIR), await shown()]).toEqual([{ name: 'daelder-2026-06-02T22-30-00Z', at: new Date('2026-06-02T22:30:00Z'), missing: null }, []]);
+    await make('daelder-2026-06-03T22-30-00Z', '{}');
+    expect(await lastBackup(BACKUP_DIR)).toMatchObject({ missing: 0 });
   });
 
   it('tells about an address without https, but not on this computer', async () => {
