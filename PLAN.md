@@ -187,8 +187,11 @@ CREATE POLICY tenant_isolation ON t FOR ALL TO frugalbird_app
 - `administrations`: SELECT als `id` de actieve administratie is of de gebruiker er
   lid van is; UPDATE alleen de actieve; geen INSERT of DELETE voor de app-rol.
 - `memberships`: SELECT op de actieve administratie of op `user_id` van de gebruiker;
-  geen INSERT, UPDATE of DELETE voor de app-rol. Administraties en lidmaatschappen
+  geen INSERT, UPDATE of DELETE voor de app-rol. Administraties
   maak je met een script onder de owner-rol.
+- Wie toegang heeft verandert alleen via databasefuncties (migratie 0018, B124). Uitnodigen, rol wijzigen en intrekken
+  vragen het token van een geldige sessie van een eigenaar. De app-rol kan `app.user_id` zelf zetten maar geen sessies lezen,
+  dus alleen die instelling is niet genoeg. Accepteren loopt via de auth-rol. Op `invitations` heeft de app-rol alleen SELECT.
 
 Elke tenant-tabel heeft `UNIQUE (administration_id, id)`. Elke verwijzing is een
 samengestelde foreign key `(administration_id, x_id)` naar `(administration_id, id)`.
@@ -228,8 +231,11 @@ Teken in het journaal: positief is debet, negatief is credit.
 `kor_enabled` (check: `false`), `bookkeeping_start_date`, `legal_form` (check: `sole_proprietorship`, B70),
 `onboarded_at` (leeg: de eigenaar ziet eerst de onboarding).
 
-**memberships**: PK `(administration_id, user_id)`, `role` (`owner`, `viewer`).
-`viewer` mag alleen lezen; v1 gebruikt alleen `owner`.
+**memberships**: PK `(administration_id, user_id)`, `role` (`owner`, `bookkeeper`, `preparer`, `viewer`; in de app
+Eigenaar, Volledig, Klaarzetten en Alleen lezen). Wat elke rol mag staat in `src/services/permissions.ts`.
+
+**invitations**: `name`, `email` (kleine letters), `role` (niet `owner`), `token_hash` (sha256, uniek), `created_by_user_id`,
+`expires_at` (7 dagen), `accepted_at`, `accepted_by_user_id`, `revoked_at`.
 
 **ledger_accounts**: `code` (uniek per administratie), `name`,
 `type` (`asset`, `liability`, `equity`, `revenue`, `expense`),
