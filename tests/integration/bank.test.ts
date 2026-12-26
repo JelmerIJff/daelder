@@ -20,7 +20,7 @@ import {
 import { ServiceError } from '../../src/services/context';
 import { reverseJournalEntry } from '../../src/services/journal';
 import { bookPurchaseDocument, getPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
-import { createCreditNoteDraft, finalizeSalesInvoice, getSalesInvoice } from '../../src/services/sales-invoices';
+import { DirectReceiptError, createCreditNoteDraft, createSalesInvoiceDraft, finalizeSalesInvoice, getSalesInvoice } from '../../src/services/sales-invoices';
 import { CAMT_FIXTURE, CSV_FIXTURE, FIXTURE_IBAN, csvFixtureRows, ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, inAppTransaction, vatCodeId } from '../helpers/db';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
@@ -787,5 +787,36 @@ describe('database rules on bank transactions (as the app role)', () => {
   it('import rows are append-only', async () => {
     expect(await app((c) => c.query('update bank_imports set inserted_count = 0').then(() => undefined))).toBeInstanceOf(Error);
     expect(await app((c) => c.query('delete from bank_imports').then(() => undefined))).toBeInstanceOf(Error);
+  });
+});
+
+describe('a receipt that is already booked as revenue when its invoice becomes final (B123)', () => {
+  it('asks first, and finalizes after a confirmation or after the reversal', async () => {
+    const T = await createTenant('Ontvangst eerst');
+    await completeSeller(T.ctx);
+    const c = await dutchCustomer(T.ctx, { companyName: 'Vroege Betaler BV' });
+    const { items } = await importTxs(T, [
+      { date: '2026-05-04', amountCents: 12100, name: 'Vroege Betaler' },
+      { date: '2026-05-05', amountCents: 12100, name: 'Iemand anders' },
+    ]);
+    const direct = { type: 'direct' as const, ledgerAccountId: await accountId(T.administrationId, '8000'), vatCodeId: await vatCodeId(T.administrationId, 'V21') };
+    for (const t of items) await bookBankTransaction(T.ctx, { id: t.id, booking: direct });
+    const { invoiceId, before } = await (async () => {
+      const d = await createSalesInvoiceDraft(T.ctx, { contactId: c.id, invoiceDate: '2026-05-20', lines: [{ description: 'Advies', unitPriceCents: 10000, vatCodeId: direct.vatCodeId, revenueAccountId: direct.ledgerAccountId }] });
+      return { invoiceId: d.id, before: d };
+    })();
+    expect(before.totalCents).toBe(12100);
+    const e = await finalizeSalesInvoice(T.ctx, { id: invoiceId }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(DirectReceiptError);
+    expect(e).toMatchObject({ code: 'conflict', bankTransactionId: items[0]!.id, message: expect.stringMatching(/04-05-2026 van EUR 121,00 \(Vroege Betaler\).*Boek die bankboeking eerst tegen/) });
+    expect(await getSalesInvoice(T.ctx, invoiceId)).toMatchObject({ status: 'draft', number: null });
+    const done = await finalizeSalesInvoice(T.ctx, { id: invoiceId, confirmDirectReceipt: true });
+    expect(done).toMatchObject({ status: 'final', openCents: 12100 });
+    // The next one is asked for the same receipt, until that is reversed.
+    const next = await createSalesInvoiceDraft(T.ctx, { contactId: c.id, invoiceDate: '2026-05-21', lines: [{ description: 'Advies', unitPriceCents: 10000, vatCodeId: direct.vatCodeId, revenueAccountId: direct.ledgerAccountId }] });
+    await expect(finalizeSalesInvoice(T.ctx, { id: next.id })).rejects.toBeInstanceOf(DirectReceiptError);
+    await reverseBankBooking(T.ctx, { id: items[0]!.id });
+    // Refusals used no number.
+    expect(Number((await finalizeSalesInvoice(T.ctx, { id: next.id })).number!.slice(-3))).toBe(Number(done.number!.slice(-3)) + 1);
   });
 });

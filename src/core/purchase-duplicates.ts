@@ -117,7 +117,7 @@ export function directPaymentWindow(invoiceDate: string): { from: string; to: st
  * number, exact amount, supplier (IBAN or name). Without the number the payment must also be close
  * in date, so that another month of a subscription does not count.
  */
-export function findDirectPayment(doc: PaidDocument, payments: readonly DirectPayment[]): DirectPayment | null {
+export function findDirectPayment<P extends DirectPayment>(doc: PaidDocument, payments: readonly P[]): P | null {
   if (!doc.invoiceDate || doc.totalCents === 0) return null;
   const windows = [doc.invoiceDate, ...(doc.closedDate ? [doc.closedDate] : [])].map((date) => ({
     ...directPaymentWindow(date),
@@ -177,4 +177,52 @@ export function directPaymentWarning(
     message: `De banktransactie van ${formatDateNl(p.bookingDate)} van ${formatEuro(Math.abs(p.amountCents))}${p.counterpartyName ? ` (${p.counterpartyName})` : ''} is al rechtstreeks als kosten geboekt en lijkt bij dit stuk te horen. ${advice.join(' ')}`,
     bankTransactionId: p.id,
   };
+}
+
+/** A customer often pays an invoice that is made later, so the receipt may be a month older. */
+const DAYS_BEFORE_INVOICE = 31;
+
+export interface PaidInvoice {
+  invoiceDate: string;
+  dueDate: string;
+  totalCents: Cents;
+  customerName: string;
+  customerIbans: readonly string[];
+}
+
+/** The booking dates to look at for a sales invoice that is about to become final. */
+export function directReceiptWindow(invoice: Pick<PaidInvoice, 'invoiceDate' | 'dueDate'>): { from: string; to: string } {
+  return { from: shiftDate(invoice.invoiceDate, -DAYS_BEFORE_INVOICE), to: shiftDate(invoice.dueDate, DAYS_AFTER_DUE) };
+}
+
+/**
+ * The receipt that most likely paid this invoice and is already booked as revenue, or null (B123). The invoice
+ * has no number yet, so both the exact amount and the customer (IBAN or name) must agree. The one closest to
+ * the invoice date comes first.
+ */
+export function findDirectReceipt<P extends DirectPayment>(invoice: PaidInvoice, receipts: readonly P[]): P | null {
+  const { from, to } = directReceiptWindow(invoice);
+  const ibans = new Set(invoice.customerIbans.map(normalizeIban));
+  const name = normalizeCompanyName(invoice.customerName);
+  const hits = receipts.filter((r) => {
+    if (r.amountCents <= 0 || r.amountCents !== invoice.totalCents || r.bookingDate < from || r.bookingDate > to) return false;
+    const iban = normalizeIban(r.counterpartyIban);
+    return (iban !== null && ibans.has(iban)) || namesMatch(normalizeCompanyName(r.counterpartyName ?? ''), name);
+  });
+  const distance = (r: P) => Math.abs(Date.parse(r.bookingDate) - Date.parse(invoice.invoiceDate));
+  hits.sort((a, b) => distance(a) - distance(b) || (a.id < b.id ? -1 : 1));
+  return hits[0] ?? null;
+}
+
+/** What to do before the invoice becomes final, or after it when the receipt is in a closed period. */
+export function directReceiptMessage(r: DirectPayment, { periodClosed, withVat }: { periodClosed: boolean; withVat: boolean }): string {
+  const both = `de omzet${withVat ? ' en de btw' : ''}`;
+  const advice = periodClosed
+    ? [
+        `De bankboeking valt in een afgesloten periode en kan niet meer worden tegengeboekt. Maak de factuur toch definitief en haal ${both} die dan dubbel tellen er daarna weer uit met een memoriaalboeking op de factuurdatum: ` +
+          `de regels van de bankboeking met omgekeerde bedragen${withVat ? ' en dezelfde btw-codes' : ''}, en Debiteuren bij deze factuur in plaats van de bankrekening.`,
+        ...(withVat && Math.abs(r.vatCents) > SUPPLETION_THRESHOLD_CENTS ? ['De melding over een suppletie die je dan krijgt, geldt hier niet: de btw van de factuur en van de memoriaalboeking vallen in hetzelfde kwartaal tegen elkaar weg.'] : []),
+      ]
+    : [`Boek die bankboeking eerst tegen, maak dan de factuur definitief en koppel de transactie eraan. Anders tellen ${both} dubbel.`];
+  return `De ontvangst van ${formatDateNl(r.bookingDate)} van ${formatEuro(r.amountCents)}${r.counterpartyName ? ` (${r.counterpartyName})` : ''} is al rechtstreeks als omzet geboekt en lijkt bij deze factuur te horen. ${advice.join(' ')}`;
 }

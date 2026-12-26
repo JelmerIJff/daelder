@@ -141,6 +141,10 @@ describe('from upload to booked journal entry through MCP', () => {
     // Paid privately, then a fresh one reversed.
     const paid = await call<{ openCents: number; paid: boolean }>(client, 'register_private_payment', { id: draft.id, idempotency_key: 'mcp-private-1' });
     expect(paid).toMatchObject({ openCents: 0, paid: true });
+    // On the wrong document: taken back, and registered again.
+    const back = await call<{ openCents: number; paid: boolean }>(client, 'reverse_private_payment', { id: draft.id, date: '2026-12-01', idempotency_key: 'mcp-private-2' });
+    expect(back).toMatchObject({ openCents: 12100, paid: false });
+    expect(await call<{ paid: boolean }>(client, 'register_private_payment', { id: draft.id, idempotency_key: 'mcp-private-3' })).toMatchObject({ paid: true });
     // It has the same invoice number (B71): a warning, a refusal that names the other document, then a confirmed booking.
     expect(next.lines).toHaveLength(1);
     expect(next.warnings).toContainEqual(expect.objectContaining({ code: 'duplicate_invoice_number', purchaseDocumentId: draft.id }));
@@ -218,6 +222,7 @@ describe('MCP tenant isolation: a token of A never reads or changes B', () => {
       ['update_purchase_document_draft', { id: b.draft, description: 'gekaapt', lines: [{ ledger_account_id: account, vat_code_id: vat, amount_cents: 1 }] }],
       ['book_purchase_document', { id: b.draft }],
       ['register_private_payment', { id: b.booked }],
+      ['reverse_private_payment', { id: b.booked, date: '2026-12-01' }],
       ['reverse_purchase_document', { id: b.booked, date: '2026-12-01' }],
     ] as const) {
       expect(await callError(client, name, { ...args, idempotency_key: `iso-${name}` })).toMatch(/not_found/);

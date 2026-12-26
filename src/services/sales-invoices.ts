@@ -13,6 +13,7 @@ import {
   validateFinalization,
   validateNumberFormat,
 } from '@/core/sales-invoice';
+import { directReceiptMessage, directReceiptWindow, findDirectReceipt } from '@/core/purchase-duplicates';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
@@ -34,6 +35,7 @@ import { type BuyerSnapshot, type InvoiceView, type SellerSnapshot, type VatSnap
 import { renderPdf } from '@/lib/pdf/render';
 import { getStorage } from '@/lib/storage';
 import { type Ctx, ServiceError, notFound } from './context';
+import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { storeDocument } from './documents';
 import { mutate, parseInput, read } from './run';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
@@ -505,13 +507,24 @@ export async function createCreditNoteDraft(ctx: Ctx, input: z.input<typeof crea
 
 export class FinalizationRefused extends ServiceError {}
 
+/** Refused because a receipt of this customer for this amount is already booked as revenue; `confirmDirectReceipt` goes on. */
+export class DirectReceiptError extends ServiceError {
+  constructor(
+    message: string,
+    public readonly bankTransactionId: string,
+  ) {
+    super('conflict', message, { bankTransactionId });
+  }
+}
+
 /**
  * Gives the draft its number, freezes the seller and buyer data and books the journal entry, all
- * in one transaction. A failure (closed period, missing data) rolls back the number too: no gaps.
+ * in one transaction. A failure (closed period, missing data) rolls back the number too: no gaps. A receipt that
+ * is already booked as revenue would count twice, so that is refused until `confirmDirectReceipt` is given (B123).
  */
-export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expectedVersion?: string }): Promise<SalesInvoice> {
-  const { id, expectedVersion } = parseInput(z.object({ id: z.uuid(), expectedVersion: z.string().max(50).optional() }).strict(), input);
-  return mutate(ctx, { action: 'sales_invoice.finalize', entityType: 'sales_invoice', input: { id } }, async (tx) => {
+export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expectedVersion?: string; confirmDirectReceipt?: boolean }): Promise<SalesInvoice> {
+  const { id, expectedVersion, confirmDirectReceipt } = parseInput(z.object({ id: z.uuid(), expectedVersion: z.string().max(50).optional(), confirmDirectReceipt: z.boolean().optional() }).strict(), input);
+  return mutate(ctx, { action: 'sales_invoice.finalize', entityType: 'sales_invoice', input: { id, confirmDirectReceipt: confirmDirectReceipt || undefined } }, async (tx) => {
     // Same lock order as every booking: the shared period guard before any row lock.
     await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
     const inv = await lockDraft(tx, ctx, id, expectedVersion);
@@ -605,6 +618,20 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     if (errors.length > 0) throw new FinalizationRefused('validation', errors.map((e) => e.message).join(' '), errors);
 
     const totals = invoiceTotals(coreLines, defs, creditedBefore);
+    const dueDate = inv.kind === 'credit_note' ? inv.invoiceDate : addDays(inv.invoiceDate, contact.paymentTermDays ?? adm.defaultPaymentTermDays);
+    let receiptId: string | null = null;
+    if (inv.kind === 'invoice') {
+      const { from, to } = directReceiptWindow({ invoiceDate: inv.invoiceDate, dueDate });
+      const receipt = findDirectReceipt(
+        { invoiceDate: inv.invoiceDate, dueDate, totalCents: totals.totalCents, customerName: contact.companyName, customerIbans: await ibansOf(tx, ctx, contact.id) },
+        await directlyBooked(tx, ctx, 'revenue', from, to),
+      );
+      if (receipt && !confirmDirectReceipt) {
+        const periodClosed = (await closedPeriods(tx, ctx)).isClosed(receipt.bookingDate, receipt.hasVat);
+        throw new DirectReceiptError(directReceiptMessage(receipt, { periodClosed, withVat: adm.vatPeriod !== 'none' }), receipt.id);
+      }
+      receiptId = receipt?.id ?? null;
+    }
     const vatSnapshot: VatSnapshot = {
       perCode: totals.perCode.map((t) => {
         const d = defs.get(t.vatCode)!;
@@ -616,7 +643,6 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     const format = adm.invoiceNumberFormat;
     const value = await nextNumber(tx, ctx.administrationId, 'sales_invoice', invoiceSeriesKey(format, inv.invoiceDate));
     const number = formatInvoiceNumber(format, inv.invoiceDate, value);
-    const dueDate = inv.kind === 'credit_note' ? inv.invoiceDate : addDays(inv.invoiceDate, contact.paymentTermDays ?? adm.defaultPaymentTermDays);
 
     await tx
       .update(salesInvoices)
@@ -656,7 +682,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
         salesInvoiceId: l.openItem === 'self' ? id : l.openItem === 'original' ? inv.creditedInvoiceId : null,
       })),
     });
-    return { result: await loadInvoice(tx, ctx, id), entityId: id, summary: { number, totalCents: totals.totalCents, entryNo: entry.entryNo } };
+    return { result: await loadInvoice(tx, ctx, id), entityId: id, summary: { number, totalCents: totals.totalCents, entryNo: entry.entryNo, ...(receiptId ? { confirmedReceiptBookedDirectly: receiptId } : {}) } };
   });
 }
 
