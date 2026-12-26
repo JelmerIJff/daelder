@@ -4,6 +4,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { RUBRICS, type Rubric } from '@/core/vat';
+import { numberParam } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getVatReport, todayInNetherlands } from '@/services/reports';
@@ -38,12 +39,12 @@ export default async function BtwPage({ searchParams }: { searchParams: Promise<
   const rubricParam = param(sp, 'rubriek');
   const rubric = rubricParam && RUBRIC_SET.has(rubricParam) ? (rubricParam as Rubric) : undefined;
   const component = param(sp, 'onderdeel') === 'vat' ? 'vat' : param(sp, 'onderdeel') === 'base' ? 'base' : undefined;
-  const cursor = param(sp, 'cursor');
+  const cursor = numberParam(sp);
 
   const [{ words }, report] = await Promise.all([getLegalFormProfile(ctx), getVatReport(ctx, {
     year,
     ...(quarter ? { quarter } : {}),
-    ...(rubric ? { drillDown: { rubric, ...(component ? { component } : {}), ...(cursor && /^\d+$/.test(cursor) ? { cursor } : {}) } } : {}),
+    ...(rubric ? { drillDown: { rubric, ...(component ? { component } : {}), ...(cursor ? { cursor } : {}) } } : {}),
   })]);
   const base = { jaar: year, kwartaal: quarter ?? 'jaar' };
   const unsupported = new Set<string>(report.unsupportedRubrics);

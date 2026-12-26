@@ -1,25 +1,25 @@
 import type { Metadata } from 'next';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { numberParam, uuidParam } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
 import { listLedgerAccounts } from '@/services/ledger-accounts';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getLedgerAccountStatement } from '@/services/reports';
-import { FilterField, FilterForm, Money, NextPageLink, ReportHeader, SourceLink, YearSelect, formatDateNl, param, parseYear, qs } from '../shared';
+import { FilterField, FilterForm, Money, NextPageLink, ReportHeader, SourceLink, YearSelect, formatDateNl, parseYear, qs } from '../shared';
 
 export const metadata: Metadata = { title: 'Grootboekkaart' };
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export default async function LedgerCardPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
   const year = parseYear(sp);
   const [{ items: accounts }, { words }] = await Promise.all([listLedgerAccounts(ctx, { includeArchived: true }), getLegalFormProfile(ctx)]);
-  const rekening = param(sp, 'rekening');
-  const accountId = rekening && UUID.test(rekening) ? rekening : undefined;
-  const cursor = param(sp, 'cursor');
-  const st = accountId ? await getLedgerAccountStatement(ctx, { ledgerAccountId: accountId, year, ...(cursor && /^\d+$/.test(cursor) ? { cursor } : {}) }) : null;
+  // Only an account of this administration: the service refuses any other.
+  const rekening = uuidParam(sp, 'rekening');
+  const accountId = accounts.find((a) => a.id === rekening)?.id;
+  const cursor = numberParam(sp);
+  const st = accountId ? await getLedgerAccountStatement(ctx, { ledgerAccountId: accountId, year, ...(cursor ? { cursor } : {}) }) : null;
   const wide = '@max-xl/main:hidden';
   const wider = '@max-3xl/main:hidden';
   return (

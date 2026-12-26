@@ -6,7 +6,7 @@ import { requireSessionCtx } from '@/lib/session';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { todayInNetherlands } from '@/services/reports';
 import { getResultAppropriation } from '@/services/result-appropriation';
-import { FilterForm, Money, ReportHeader, YearSelect, currentYear, param, parseYear, qs } from '../shared';
+import { FilterForm, Money, ReportHeader, YearSelect, currentYear, parseYear, qs } from '../shared';
 import { AppropriationForm } from './appropriation-form';
 
 export const metadata: Metadata = { title: 'Resultaatbestemming' };
@@ -16,7 +16,7 @@ export default async function ResultaatbestemmingPage({ searchParams }: { search
   const ctx = await requireSessionCtx();
   if (!appropriatesResult(await getLegalFormProfile(ctx))) notFound();
   // Without a year in the URL: the year that just ended, which is the one a decision is usually about.
-  const year = param(sp, 'jaar') ? parseYear(sp) : currentYear() - 1;
+  const year = parseYear(sp, currentYear() - 1);
   const start = await getResultAppropriation(ctx, { year });
   return (
     <div className="max-w-2xl">

@@ -4,7 +4,8 @@ import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { formatDateNl, isIsoDate } from '@/core/sales-invoice';
+import { formatDateNl } from '@/core/sales-invoice';
+import { type SearchParams, param, yearParam } from '@/lib/query-params';
 import { todayInNetherlands } from '@/services/reports';
 
 /** Where a journal entry or line comes from, as a link to the page of that record when one exists. */
@@ -46,27 +47,15 @@ export function SourceLink({ sourceType, sourceId, privatePayment }: { sourceTyp
 export { Money } from '@/components/money';
 export { formatDateNl };
 
-type Params = Record<string, string | string[] | undefined>;
-
-export function param(p: Params, key: string): string | undefined {
-  const v = p[key];
-  const s = Array.isArray(v) ? v[0] : v;
-  return s && s.trim() !== '' ? s.trim() : undefined;
-}
+export { param };
 
 export function currentYear(): number {
   return Number(todayInNetherlands().slice(0, 4));
 }
 
-export function parseYear(p: Params, key = 'jaar'): number {
-  const v = Number(param(p, key));
-  return Number.isInteger(v) && v >= 1900 && v <= 9999 ? v : currentYear();
-}
-
-/** A date from the query string, or `fallback` when missing or not a real date. */
-export function parseDate(p: Params, key: string, fallback: string): string {
-  const v = param(p, key);
-  return v && isIsoDate(v) ? v : fallback;
+/** A year from the query string, or `fallback` (this year) when missing or not a year. */
+export function parseYear(p: SearchParams, fallback = currentYear()): number {
+  return yearParam(p) ?? fallback;
 }
 
 export function yearChoices(selected: number): number[] {
