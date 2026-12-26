@@ -140,7 +140,8 @@ hetzelfde e-mailadres en zonder `--administration`; je krijgt een nieuwe registr
 
 #### Wat de app doet
 
-- Inloggen kan alleen met een passkey, en een nieuwe gebruiker maak je op de server. Er is geen openbare aanmelding.
+- Inloggen kan alleen met een passkey. Een nieuwe gebruiker komt binnen met een uitnodiging van de eigenaar, of je maakt hem op
+  de server. Er is geen openbare aanmelding.
 - Een sessie duurt hooguit 7 dagen. Voor het toevoegen of verwijderen van een passkey vraagt de app je passkey opnieuw als je
   langer dan 10 minuten geleden inlogde, en ook als je een app via MCP koppelt. Onder **Mijn toegang** zie je je passkeys, sessies en gekoppelde apps en trek je ze in.
 - Er zijn limieten per bezoeker of gebruiker op inloggen, registratielinks, `/mcp`, uploaden en het uitlezen van bonnen
@@ -161,6 +162,33 @@ hetzelfde e-mailadres en zonder `--administration`; je krijgt een nieuwe registr
   controleren of het werkt.
 - **Een limiet bij de AI-provider.** Laat je bonnen uitlezen, stel dan bij de provider een maximumbedrag per maand in.
 - **Toegang tot de server.** Wie daar in kan, kan bij alle boekingen en kan een registratielink maken.
+
+### Iemand toegang geven, zoals je boekhouder
+
+De app moet voor die persoon bereikbaar zijn: zie [hierboven](#wat-de-app-doet) voor een openbaar adres, of gebruik een VPN.
+
+1. Ga als eigenaar naar **Instellingen**, **Mensen met toegang** en vul naam, e-mailadres en rol in.
+2. Stuur de link zelf door, liefst via een kanaal waarvan je weet dat het bij deze persoon hoort. De app verstuurt geen e-mail en
+   toont de link maar een keer. Hij werkt een keer en zeven dagen. Wie hem in handen krijgt kan hem gebruiken, dus is hij bij de
+   verkeerde beland, trek hem dan meteen in.
+3. Die persoon maakt een passkey, of logt in als er op deze installatie al een account met dat e-mailadres is.
+
+| Rol | Mag |
+|---|---|
+| Volledig | de hele boekhouding, ook boeken, definitief maken en afsluiten; niet de bedrijfsgegevens en niet de toegang van anderen |
+| Klaarzetten | contacten, producten, concepten, en bonnen en bankbestanden uploaden; niet boeken of definitief maken |
+| Alleen lezen | alles bekijken en exporteren |
+
+Een rol wijzigen of toegang intrekken doe je op dezelfde plek. Dat werkt direct, ook in een open scherm en voor apps die deze persoon
+via MCP koppelde. Een tweede eigenaar maak je door iemand uit te nodigen en daarna de rol te wijzigen. De laatste eigenaar kan niet
+weg. Onder **Instellingen**, **Wie deed wat** staat elke wijziging met naam en tijd. Wie alles mag bekijken kan het ook exporteren: wat
+iemand al heeft gedownload, haal je met intrekken niet terug.
+
+Een passkey hoort bij een adres. Een boekhouder met klanten die elk zelf een Daelder draaien, maakt dus bij elke klant een eigen
+passkey. Staan er meer administraties op dezelfde installatie, dan is een passkey genoeg en wissel je onderin het menu.
+
+Verwerkt iemand persoonsgegevens voor jou, zoals namen op facturen en bonnen, dan kan een verwerkersovereenkomst nodig zijn. Dat hangt
+af van wat je hebt afgesproken; vraag het na bij je boekhouder. Daelder geeft daar geen oordeel over.
 
 Heb je de app alleen zelf nodig, dan is een VPN zoals WireGuard of Tailscale veiliger dan een openbaar adres. Wat is
 nagekeken en door wie staat in [SECURITY.md](../SECURITY.md).
