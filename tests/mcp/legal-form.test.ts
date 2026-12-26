@@ -40,6 +40,7 @@ const OTHER: LegalFormProfile = {
     { code: '0500', name: 'Aandelenkapitaal', type: 'equity', systemRole: null, defaultVatCode: null, closesAtYearEnd: false },
     { code: '0510', name: 'Overige reserves', type: 'equity', systemRole: 'equity', defaultVatCode: null, closesAtYearEnd: false },
   ],
+  ownEquityClosesAtYearEnd: false,
 };
 let server: Awaited<ReturnType<typeof startAppServer>>;
 
@@ -208,7 +209,7 @@ describe('an administration from before this version', () => {
     expect(await apply()).toMatchObject({ archived: ['0500', '0510', '0520', '0530'], added: [{ code: '0501' }, { code: '0511' }] });
     expect((await accounts(T)).filter((a) => a.type === 'equity').map((a) => [a.code, a.role, a.closes, a.archived])).toEqual([
       ['0500', null, false, true], ['0501', null, false, false], ['0510', null, true, true], ['0511', 'equity', false, false],
-      ['0520', null, true, true], ['0530', null, true, true], ['0540', null, true, false],
+      ['0520', null, true, true], ['0530', null, true, true], ['0540', null, false, false],
     ]);
 
     const B = await createTenant('Al geboekt');

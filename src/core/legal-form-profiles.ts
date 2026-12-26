@@ -326,3 +326,15 @@ export function planEquityAccounts(input: {
   }
   return { add, archive };
 }
+
+/**
+ * The equity accounts the user made that close differently in the chosen legal form: they get its value (B106,
+ * issue 26). Otherwise capital on an account from before the choice of a bv would go to the result account at
+ * the first year closing. Nothing once something is booked, as in planEquityAccounts.
+ */
+export function ownEquityToChange(input: Parameters<typeof planEquityAccounts>[0]): ExistingAccount[] {
+  const { chosen, previous, existing, booked } = input;
+  if (booked) return [];
+  const standard = [...chosen.equityAccounts, ...previous.equityAccounts];
+  return existing.filter((a) => a.type === 'equity' && a.systemRole === null && a.closesAtYearEnd !== chosen.ownEquityClosesAtYearEnd && !standard.some((def) => matches(a, def)));
+}

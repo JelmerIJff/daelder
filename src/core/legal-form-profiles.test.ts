@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { validateBookingRule } from './booking-rules';
 import { isBalanced } from './journal';
 import { SHARED_CHART } from './ledger-chart';
-import { type ExistingAccount, type LegalFormProfile, chartOf, closesAtYearEnd, equityCodes, legalFormProfile, planEquityAccounts } from './legal-form-profiles';
+import { type ExistingAccount, type LegalFormProfile, chartOf, closesAtYearEnd, equityCodes, legalFormProfile, ownEquityToChange, planEquityAccounts } from './legal-form-profiles';
 import { SUPPORTED_LEGAL_FORMS } from './legal-forms';
 import { STANDARD_CHART } from './seed-data';
 import { buildYearClosing } from './vat-closing';
@@ -81,6 +81,21 @@ describe('planEquityAccounts', () => {
 
   it('takes the next free code when the user has an account with that code', () => {
     expect(plan(SOLE, [...existing(null), own('0510'), own('0511')]).add).toEqual([['0500', 'equity'], ['0512', 'private_deposits'], ['0520', 'private_withdrawals'], ['0530', null]]);
+  });
+});
+
+describe('ownEquityToChange', () => {
+  const change = (chosen: LegalFormProfile, accounts: ExistingAccount[], booked = false) => ownEquityToChange({ chosen, previous: SOLE, existing: accounts, booked }).map((a) => a.code);
+
+  it('is every equity account of the user that closes differently in the chosen legal form', () => {
+    expect(change(OTHER, [...existing(SOLE), own('0540'), own('0550', { closesAtYearEnd: false })])).toEqual(['0540']);
+    expect(change(SOLE, [...existing(SOLE), own('0540'), own('0550', { closesAtYearEnd: false })])).toEqual(['0550']);
+  });
+
+  it('leaves standard accounts, other types and a booked administration alone', () => {
+    expect(change(OTHER, [...existing(SOLE), own('4999', { type: 'expense' })])).toEqual([]);
+    expect(change(SOLE, [...existing(SOLE), own('0540')])).toEqual([]);
+    expect(change(OTHER, [...existing(SOLE), own('0540')], true)).toEqual([]);
   });
 });
 
