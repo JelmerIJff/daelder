@@ -20,6 +20,7 @@ import {
   buildTransactionEntries,
   deriveOpenItems,
   hasYearEndClosing,
+  movesResultOfEarlierYears,
   parseXaf,
   suggestAccountMapping,
   suggestVatCodeMapping,
@@ -291,17 +292,26 @@ function unallocatedWarning(u: { side: 'debtors' | 'creditors'; amountCents: num
   return `Een bedrag van ${formatEuro(Math.abs(u.amountCents))} op ${account} (${u.amountCents > 0 ? 'debet' : 'credit'}) hoort bij geen openstaand stuk; het blijft zonder stuk op ${account} staan.`;
 }
 
-/** Said in the preview and after the import: the imported year will show no result (B79). */
 const MAX_MESSAGES = 500;
 /** Thousands of messages help nobody and make the answer very large: the first ones, and how many there are more. */
 function firstOf(messages: string[]): string[] {
   return messages.length <= MAX_MESSAGES ? messages : [...messages.slice(0, MAX_MESSAGES), `En nog ${messages.length - MAX_MESSAGES} meldingen zoals deze.`];
 }
 
-function closingWarnings(file: XafFile, result: ResultWords): string[] {
-  if (!hasYearEndClosing(file)) return [];
+/** Said in the preview and after the import: the imported year will show no result, or a wrong one (B79). */
+function closingWarnings(file: XafFile, mapping: ImportMapping, result: ResultWords): string[] {
+  const year = file.header.fiscalYear;
+  const closed = hasYearEndClosing(file);
+  const statement = result.statement.toLowerCase();
+  const profit = result.profit === 'Winst' ? 'de winst' : 'het saldo';
+  if (movesResultOfEarlierYears(file, (id) => mapping.targetTypes.get(mapping.accounts.get(id) ?? '') === 'equity')) {
+    return [
+      `De ${statement} van ${year} kan na deze import ${result.profit === 'Winst' ? 'een verkeerde winst' : 'een verkeerd saldo'} tonen. In de beginbalans staat nog resultaat van eerdere jaren, en ${closed ? `de afsluiting van ${year} in de auditfile` : 'een boeking in de auditfile'} haalt dat van de omzet- en kostenrekeningen af. De saldi op de balans kloppen wel. Neem ${profit} van ${year} over uit je vorige pakket, of importeer een auditfile van vóór die ${closed ? 'afsluiting' : 'boeking'}.`,
+    ];
+  }
+  if (!closed) return [];
   return [
-    `In deze auditfile is boekjaar ${file.header.fiscalYear} al afgesloten: alle omzet- en kostenrekeningen eindigen op nul. De ${result.statement.toLowerCase()} van ${file.header.fiscalYear} toont daarom EUR 0 resultaat; de balans klopt wel. Wil je ${result.profit === 'Winst' ? 'de winst' : 'het saldo'} van dat jaar in Daelder zien, importeer dan een auditfile van vóór de jaarafsluiting.`,
+    `In deze auditfile is boekjaar ${year} al afgesloten: alle omzet- en kostenrekeningen eindigen op nul. De ${statement} van ${year} toont daarom EUR 0 resultaat; de balans klopt wel. Wil je ${profit} van dat jaar in Daelder zien, importeer dan een auditfile van vóór de jaarafsluiting.`,
   ];
 }
 
@@ -371,7 +381,7 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const balances = accountBalances(file);
   const used = usedAccountIds(file);
   const usedVat = usedVatCodes(file);
-  const warnings: string[] = closingWarnings(file, profile.words.result);
+  const warnings: string[] = [];
   if (partners.length > 0) {
     // Whose capital it is decides what each partner gets out of the books, so the user checks it (B143).
     warnings.push('Controleer bij elke rekening van het eigen vermogen of de juiste vennoot is gekozen.');
@@ -402,6 +412,7 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const mapping: ImportMapping = { accounts, targetRoles, targetTypes, vatCodes: vatDefs };
   const roleOf = (xafAccountId: string) => targetRoles.get(accounts.get(xafAccountId) ?? '') ?? null;
   const problems = validateMapping(file, mapping);
+  warnings.unshift(...closingWarnings(file, mapping, profile.words.result));
   warnings.push(...firstOf(problems.map((p) => `Voorstel: ${p.message}`)));
   let openItems: LedgerImportPreview['openItems'] = [];
   if (problems.length === 0) {
@@ -881,7 +892,7 @@ export async function confirmLedgerImport(ctx: Ctx, input: z.input<typeof confir
     if (bookkeepingStartDate !== adm?.start) await tx.update(administrations).set({ bookkeepingStartDate }).where(eq(administrations.id, ctx.administrationId));
 
     const warnings = [
-      ...closingWarnings(file, (await loadProfile(tx, ctx.administrationId)).words.result),
+      ...closingWarnings(file, mapping, (await loadProfile(tx, ctx.administrationId)).words.result),
       ...firstOf(vatNotes(file, mapping)),
       ...firstOf(open.unallocated.map(unallocatedWarning)),
       ...skippedBanks,
