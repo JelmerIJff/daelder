@@ -10,11 +10,11 @@ export const metadata: Metadata = { title: 'Rapporten' };
 
 export default async function RapportenPage() {
   const ctx = await requireSessionCtx();
-  const [vatPeriod, { hasPartners }] = await Promise.all([getVatPeriod(ctx), getLegalFormProfile(ctx)]);
+  const [vatPeriod, { hasPartners, words }] = await Promise.all([getVatPeriod(ctx), getLegalFormProfile(ctx)]);
   return (
     <div className="max-w-3xl">
       <PageHeader title="Rapporten" description="Alle rapporten lezen rechtstreeks uit het journaal." />
-      <LinkList items={reportLinks(vatPeriod, hasPartners)} testId="report-cards" />
+      <LinkList items={reportLinks(vatPeriod, hasPartners, words.result)} testId="report-cards" />
     </div>
   );
 }

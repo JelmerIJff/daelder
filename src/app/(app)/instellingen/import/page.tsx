@@ -8,6 +8,7 @@ import { formatDateNl } from '@/core/sales-invoice';
 import { VAT_ACCOUNT_ROLES } from '@/core/vat-period';
 import { allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
+import { getLegalFormProfile } from '@/services/legal-form';
 import { listLedgerAccounts } from '@/services/ledger-accounts';
 import { listLedgerImports } from '@/services/ledger-import';
 import { getVatPeriod } from '@/services/vat-period';
@@ -17,7 +18,7 @@ export const metadata: Metadata = { title: 'Boekhouding importeren (XAF)' };
 
 export default async function ImportPage() {
   const ctx = await requireSessionCtx();
-  const [accounts, vatCodes, imports, vatPeriod] = await Promise.all([listLedgerAccounts(ctx, { includeArchived: true }), allVatCodes(ctx), listLedgerImports(ctx), getVatPeriod(ctx)]);
+  const [accounts, vatCodes, imports, vatPeriod, { words }] = await Promise.all([listLedgerAccounts(ctx, { includeArchived: true }), allVatCodes(ctx), listLedgerImports(ctx), getVatPeriod(ctx), getLegalFormProfile(ctx)]);
   const canImport = await sessionCan('ledger_import.confirm');
   return (
     <div className="flex max-w-5xl flex-col gap-8">
@@ -28,6 +29,7 @@ export default async function ImportPage() {
       />
       {canImport ? (
         <ImportFlow
+          result={words.result}
           withVat={vatPeriod !== 'none'}
           accounts={accounts.items.filter((a) => vatPeriod !== 'none' || !VAT_ACCOUNT_ROLES.has(a.systemRole)).map((a) => ({ id: a.id, label: `${a.code} - ${a.name}` }))}
           vatCodes={vatCodes.map((c) => ({ id: c.id, label: `${c.code} - ${c.name}` }))}
