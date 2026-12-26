@@ -57,7 +57,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
 /** Refusals of the functions of 0018_access.sql. Other missing privileges are a fault of the app, not of the user. */
 const REFUSED: [RegExp, string][] = [
   [/Only an owner who is signed in can change access/, 'Alleen een eigenaar mag dit wijzigen.'],
-  [/Changing access needs a recent sign-in/, RECENT_SIGN_IN_NEEDED],
+  [/needs a recent sign-in/, RECENT_SIGN_IN_NEEDED],
   [/invitation is for somebody else/, 'Deze uitnodiging is voor iemand anders.'],
 ];
 
