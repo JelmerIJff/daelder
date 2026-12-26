@@ -23,7 +23,7 @@ export function registerResultAppropriationTools(server: McpServer, ctx: Ctx): v
             .array(z.object({ ledger_account_id: z.uuid().describe('Rekening van het eigen vermogen (list_ledger_accounts).'), amount_cents: z.number().int().min(1) }).strict())
             .max(20)
             .default([])
-            .describe('Bedragen voor bepaalde reserves, zoals een statutaire reserve. De rest gaat vanzelf naar overige reserves.'),
+            .describe('Bedragen voor bepaalde reserves, zoals een statutaire reserve; niet Geplaatst kapitaal of Agioreserve. De rest gaat vanzelf naar overige reserves.'),
           idempotency_key: z.string().min(1).max(200).describe('Unieke sleutel per bedoelde wijziging; dezelfde sleutel met dezelfde invoer geeft hetzelfde antwoord.'),
         })
         .strict(),

@@ -97,6 +97,8 @@ describe('the warning that a separate return may be needed (B83)', () => {
     expect(warn(['NL'], 'reverse_charge')).not.toContain('10.000');
     expect(warn(['US'], 'none', 'services')).toMatch(/buiten de EU/);
     expect(warn(['US'], 'none', 'unknown')).toMatch(/buiten de EU/);
+    expect(warn(['US'], 'none', 'services')).toContain('ook zonder btw-id');
+    expect(warn(['DE'], 'none', 'services')).toContain('gebouw of grond in Nederland');
     expect(warn(['US'], 'none', 'goods')).toBeNull();
   });
 
