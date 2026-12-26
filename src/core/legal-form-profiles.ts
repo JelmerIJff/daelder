@@ -108,10 +108,13 @@ const SOLE_PROPRIETORSHIP: LegalFormProfile = {
   xafEquity: {
     rgs: [
       ['BEivKapOnd', '0500'],
-      ['BEivKapPrsOps', '0510'],
-      ['BEivKapProOvp', '0520'],
-      ['BEivKapProPri', '0530'],
+      ['BEivKapPrs', '0510'],
+      ['BEivKapPoc', '0520'],
+      ['BEivKapPng', '0520'],
       ['BEivKapPro', '0520'],
+      ['BEivKapPbe', '0530'],
+      ['BEivKapPpr', '0530'],
+      ['BEivKapProPri', '0530'],
       ['BEiv', '0500'],
     ],
     names: [[/resultaat (openstaande|vorige|voorgaande) boekja/i, '0500']],

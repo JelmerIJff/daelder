@@ -190,6 +190,12 @@ describe('mapping suggestions', () => {
     expect([...s.keys()].sort()).toEqual([...usedAccountIds(f)].sort());
   });
 
+  it('puts every private RGS code on the private account it belongs to', () => {
+    const on5503 = (rgsCode: string) => suggestAccountMapping({ ...f, accounts: f.accounts.map((a) => (a.id === '5503' ? { ...a, description: 'Rekening eigenaar', rgsCode } : a)) }, STANDARD_CHART).get('5503');
+    const codes = { BEivKapOnd: '0500', BEivKapPrs: '0510', BEivKapPrsOps: '0510', BEivKapPoc: '0520', BEivKapPng: '0520', BEivKapPro: '0520', BEivKapProOvp: '0520', BEivKapPbe: '0530', BEivKapPpr: '0530', BEivKapProPri: '0530' };
+    for (const [rgs, code] of Object.entries(codes)) expect([rgs, on5503(rgs)]).toEqual([rgs, { kind: 'existing', code }]);
+  });
+
   it('suggests new accounts when the chart has no match, with a free code', () => {
     // A broader RGS group when the specific account is missing: Software (WBedKanKoa) to Kantoorkosten.
     expect(suggestAccountMapping(f, STANDARD_CHART.filter((a) => a.code !== '4210')).get('46150')).toEqual({ kind: 'existing', code: '4200' });
