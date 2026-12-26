@@ -35,8 +35,8 @@ export default async function PersonenPage() {
   return (
     <div className="flex max-w-4xl flex-col">
       {header}
-      <MembersSection key={`members-${ctx.administrationId}`} administration={name} sessionId={session.id} members={members.map((m) => ({ userId: m.userId, name: m.name, email: m.email, role: m.role, since: date(m.since), isYou: m.isYou }))} />
-      <InviteSection key={`invite-${ctx.administrationId}`} administration={name} sessionId={session.id} invitations={invitations.map((i) => ({ id: i.id, name: i.name, email: i.email, role: i.role, expiresOn: date(i.expiresAt), expired: i.expired }))} />
+      <MembersSection key={`members-${ctx.administrationId}`} administration={{ id: ctx.administrationId, name }} sessionId={session.id} members={members.map((m) => ({ userId: m.userId, name: m.name, email: m.email, role: m.role, since: date(m.since), isYou: m.isYou }))} />
+      <InviteSection key={`invite-${ctx.administrationId}`} administration={{ id: ctx.administrationId, name }} sessionId={session.id} invitations={invitations.map((i) => ({ id: i.id, name: i.name, email: i.email, role: i.role, expiresOn: date(i.expiresAt), expired: i.expired }))} />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { ChevronRightIcon } from '@/components/icons';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth-client';
+import { openApp } from '@/lib/shown-administration';
 import { AUTH_TITLE, AuthColumn } from '../login/auth-column';
 import { chooseAdministration } from './actions';
 
@@ -45,8 +46,7 @@ export function AdministrationPicker({
         }
         return;
       }
-      router.push('/');
-      router.refresh();
+      openApp(router);
     } catch {
       setError('Kiezen is niet gelukt. Probeer het opnieuw.');
       setPendingId(null);

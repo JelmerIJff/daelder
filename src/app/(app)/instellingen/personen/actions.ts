@@ -11,8 +11,8 @@ import type { MembershipRole } from '@/services/permissions';
 const PATH = '/instellingen/personen';
 const DATE = new Intl.DateTimeFormat('nl-NL', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Amsterdam' });
 
-export async function inviteMemberAction(input: { name: string; email: string; role: string }): Promise<ActionResult<{ id: string; url: string; expiresOn: string }>> {
-  const ctx = await requireActionCtx();
+export async function inviteMemberAction(administrationId: string, input: { name: string; email: string; role: string }): Promise<ActionResult<{ id: string; url: string; expiresOn: string }>> {
+  const ctx = await requireActionCtx(String(administrationId));
   const session = await requireOwnerSession();
   const result = await runAction(async () => {
     const made = await inviteMember(ctx, session, { name: input.name, email: input.email, role: input.role as 'viewer' });
@@ -22,8 +22,8 @@ export async function inviteMemberAction(input: { name: string; email: string; r
   return result;
 }
 
-export async function revokeInvitationAction(id: string): Promise<ActionResult> {
-  const ctx = await requireActionCtx();
+export async function revokeInvitationAction(administrationId: string, id: string): Promise<ActionResult> {
+  const ctx = await requireActionCtx(String(administrationId));
   const session = await requireOwnerSession();
   const result = await runAction(async () => {
     await revokeInvitation(ctx, session, { id });
@@ -37,8 +37,8 @@ export async function revokeInvitationAction(id: string): Promise<ActionResult> 
  * `self`: the owner changed their own role. Then nothing is revalidated: rendering this page again for them
  * would redirect before the client can send them on.
  */
-export async function changeMemberRoleAction(userId: string, role: MembershipRole): Promise<ActionResult<{ self: boolean }>> {
-  const ctx = await requireActionCtx();
+export async function changeMemberRoleAction(administrationId: string, userId: string, role: MembershipRole): Promise<ActionResult<{ self: boolean }>> {
+  const ctx = await requireActionCtx(String(administrationId));
   const session = await requireOwnerSession();
   const self = userId === ctx.userId;
   const result = await runAction(async () => {
@@ -49,8 +49,8 @@ export async function changeMemberRoleAction(userId: string, role: MembershipRol
   return result;
 }
 
-export async function removeMemberAction(userId: string): Promise<ActionResult<{ self: boolean }>> {
-  const ctx = await requireActionCtx();
+export async function removeMemberAction(administrationId: string, userId: string): Promise<ActionResult<{ self: boolean }>> {
+  const ctx = await requireActionCtx(String(administrationId));
   const session = await requireOwnerSession();
   const self = userId === ctx.userId;
   const result = await runAction(async () => {
