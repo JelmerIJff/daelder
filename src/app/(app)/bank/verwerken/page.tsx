@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { ownerBooking } from '@/core/legal-form-profiles';
 import { allLedgerAccounts, allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx } from '@/lib/session';
 import { listBankAccounts, listBankTransactions } from '@/services/bank';
@@ -26,7 +27,7 @@ export default async function VerwerkenPage() {
       initial={list}
       words={profile.words}
       withVat={vatPeriod !== 'none'}
-      canBookPrivate={profile.privateBooking !== null}
+      canBookPrivate={ownerBooking(profile) !== null}
       ledgerAccounts={direct.map((a) => ({ id: a.id, code: a.code, name: a.name, defaultVatCodeId: a.defaultVatCodeId }))}
       vatCodes={vatCodes.filter((v) => !v.archived).map((v) => ({ id: v.id, code: v.code, name: v.name, direction: v.direction }))}
     />

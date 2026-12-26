@@ -13,8 +13,18 @@ export interface LegalFormProfile {
   ownEquityClosesAtYearEnd: boolean;
   /** The accounts of a private booking, by role; null when the legal form has no owner to book it on. */
   privateBooking: { deposits: SystemRole; withdrawals: SystemRole } | null;
+  /** The current account that takes the place of the private accounts (a bv has no private); null when there is none. */
+  ownerCurrentAccount: SystemRole | null;
+  /** The accounts besides the shared chart and the equity, added with the legal form. */
+  otherAccounts: readonly LedgerAccountDef[];
   /** Where the equity of an audit file goes: RGS prefixes (longest wins) and names, to codes of equityAccounts. */
   xafEquity: { rgs: readonly (readonly [prefix: string, code: string])[]; names: readonly (readonly [RegExp, code: string])[] };
+  /**
+   * The same for otherAccounts (a name only counts for a target of the same kind, balance or profit and loss),
+   * the RGS prefixes that make an account without a target a liability, and whether a new profit and loss
+   * account without RGS code and with a credit balance is revenue.
+   */
+  xafOther: { rgs: readonly (readonly [prefix: string, code: string])[]; names: readonly (readonly [RegExp, code: string])[]; liabilities: readonly string[]; creditIsRevenue: boolean };
   words: LegalFormWords;
 }
 
@@ -26,6 +36,8 @@ export interface LegalFormWords {
   private: string;
   privateInline: string;
   privatePaid: string;
+  /** Who paid, in "kan ... betaald zijn". */
+  privatePaidBy: string;
   privatePayment: string;
   privateRuleHint: string;
   /** Heading of the equity side of the balance sheet. */
@@ -48,6 +60,8 @@ const SOLE_PROPRIETORSHIP: LegalFormProfile = {
   // B32: every equity account except Eigen vermogen is private, also one the owner made.
   ownEquityClosesAtYearEnd: true,
   privateBooking: { deposits: 'private_deposits', withdrawals: 'private_withdrawals' },
+  ownerCurrentAccount: null,
+  otherAccounts: [],
   xafEquity: {
     rgs: [
       ['BEivKapOnd', '0500'],
@@ -59,11 +73,13 @@ const SOLE_PROPRIETORSHIP: LegalFormProfile = {
     ],
     names: [[/resultaat (openstaande|vorige|voorgaande) boekja/i, '0500']],
   },
+  xafOther: { rgs: [], names: [], liabilities: [], creditIsRevenue: false },
   words: {
     buyer: 'een Nederlandse eenmanszaak',
     private: 'Privé',
     privateInline: 'privé',
     privatePaid: 'Privé betaald',
+    privatePaidBy: 'privé',
     privatePayment: 'Privébetaling',
     privateRuleHint: 'Een privéregel boekt op de privérekeningen; laat rekening en btw-code leeg.',
     equity: 'Eigen vermogen',
@@ -78,7 +94,127 @@ const SOLE_PROPRIETORSHIP: LegalFormProfile = {
   },
 };
 
-const PROFILES: Record<LegalForm, LegalFormProfile> = { sole_proprietorship: SOLE_PROPRIETORSHIP };
+type OtherAccount = Omit<LedgerAccountDef, 'type' | 'closesAtYearEnd' | 'defaultVatCode'> & { type: Exclude<AccountType, 'equity'> };
+const other = (accounts: readonly OtherAccount[]): LedgerAccountDef[] =>
+  accounts.map((a) => ({ ...a, defaultVatCode: null, closesAtYearEnd: a.type === 'revenue' || a.type === 'expense' }));
+const capital = (code: string, name: string, systemRole: SystemRole | null = null): LedgerAccountDef => ({ code, name, type: 'equity', systemRole, defaultVatCode: null, closesAtYearEnd: false });
+
+/** A bv, also as a holding (B84-B86, B116). The codes do not overlap with those of the eenmanszaak. */
+const PRIVATE_LIMITED: LegalFormProfile = {
+  equityAccounts: [
+    capital('0600', 'Geplaatst kapitaal'),
+    capital('0610', 'Agioreserve'),
+    capital('0620', 'Herwaarderingsreserve'),
+    capital('0630', 'Wettelijke reserves'),
+    capital('0640', 'Statutaire reserves'),
+    capital('0650', 'Overige reserves', 'other_reserves'),
+    capital('0660', 'Onverdeeld resultaat', 'equity'),
+  ],
+  ownEquityClosesAtYearEnd: false,
+  privateBooking: null,
+  ownerCurrentAccount: 'shareholder_current_account',
+  otherAccounts: other([
+    { code: '0300', name: 'Deelnemingen', type: 'asset', systemRole: null },
+    { code: '0310', name: 'Verstrekte leningen', type: 'asset', systemRole: null },
+    { code: '0700', name: 'Ontvangen leningen', type: 'liability', systemRole: null },
+    { code: '1200', name: 'Rekening-courant aandeelhouder', type: 'liability', systemRole: 'shareholder_current_account' },
+    { code: '1210', name: 'Rekening-courant groepsmaatschappijen', type: 'liability', systemRole: 'group_current_account' },
+    { code: '1700', name: 'Vennootschapsbelasting (te betalen of te vorderen)', type: 'liability', systemRole: 'corporate_tax_payable' },
+    { code: '1710', name: 'Te betalen loonheffingen', type: 'liability', systemRole: null },
+    { code: '1720', name: 'Te betalen nettolonen', type: 'liability', systemRole: null },
+    { code: '1730', name: 'Te betalen dividend', type: 'liability', systemRole: 'dividend_payable' },
+    { code: '1740', name: 'Te betalen dividendbelasting', type: 'liability', systemRole: 'dividend_tax_payable' },
+    { code: '4000', name: 'Lonen en salarissen', type: 'expense', systemRole: null },
+    { code: '4010', name: 'Sociale lasten', type: 'expense', systemRole: null },
+    { code: '4530', name: 'Rentelasten', type: 'expense', systemRole: null },
+    { code: '8700', name: 'Resultaat deelnemingen', type: 'revenue', systemRole: null },
+    { code: '8800', name: 'Rentebaten', type: 'revenue', systemRole: null },
+    { code: '9000', name: 'Vennootschapsbelasting', type: 'expense', systemRole: 'corporate_income_tax' },
+  ]),
+  // No rule for equity in general: what has no own rule becomes an account of its own, not one of these.
+  xafEquity: {
+    rgs: [
+      ['BEivGok', '0600'],
+      ['BEivAgi', '0610'],
+      ['BEivHer', '0620'],
+      ['BEivWer', '0630'],
+      ['BEivStr', '0640'],
+      ['BEivOvr', '0650'],
+      ['BEivOre', '0660'],
+    ],
+    names: [
+      [/^(geplaatst (aandelen)?kapitaal|aandelenkapitaal)$/i, '0600'],
+      [/^agio(reserve)?$/i, '0610'],
+      [/^herwaarderingsreserves?$/i, '0620'],
+      [/^wettelijke reserves?$/i, '0630'],
+      [/^statutaire reserves?$/i, '0640'],
+      [/^(overige|algemene) reserves?$/i, '0650'],
+      [/^(onverdeelde?|niet[- ]verdeelde?) (winst|resultaat)$/i, '0660'],
+      [/resultaat (openstaande|vorige|voorgaande) boekja/i, '0660'],
+    ],
+  },
+  xafOther: {
+    rgs: [
+      ['BFvaDig', '0300'],
+      ['BFvaDio', '0300'],
+      ['BFvaAnd', '0300'],
+      ['BFvaVog', '0310'],
+      ['BLas', '0700'],
+      ['BVorOvrRcb', '1200'],
+      ['BVorOvrRca', '1200'],
+      ['BSchOvsRcb', '1200'],
+      ['BSchOvsSaa', '1200'],
+      ['BVorVog', '1210'],
+      ['BSchSag', '1210'],
+      ['BSchBepVpb', '1700'],
+      ['BVorVbkTvv', '1700'],
+      ['BSchBepLhe', '1710'],
+      ['BSchSalNet', '1720'],
+      ['BSchOvsTbd', '1730'],
+      ['BSchDha', '1730'],
+      ['BSchBepTdb', '1740'],
+      ['WPerLes', '4000'],
+      ['WPerSol', '4010'],
+      ['WFbeRls', '4530'],
+      ['WRed', '8700'],
+      ['WFbeRlm', '8800'],
+      ['WBel', '9000'],
+    ],
+    names: [
+      [/^rekening[- ]?courant (de )?(aandeelhouder|dga|directie|bestuurder)/i, '1200'],
+      [/^te (betalen|vorderen) (vennootschapsbelasting|vpb)$/i, '1700'],
+      [/^te betalen dividendbelasting$/i, '1740'],
+      [/^te betalen dividend$/i, '1730'],
+      [/^(vennootschapsbelasting|vpb)$/i, '1700'],
+      [/^(vennootschapsbelasting|vpb)\b/i, '9000'],
+      [/^((ontvangen )?dividend|resultaat deelneming(en)?)\b/i, '8700'],
+      [/^(rentebaten|ontvangen rente)\b/i, '8800'],
+      [/^(rentelasten|betaalde rente)\b/i, '4530'],
+    ],
+    liabilities: ['BLas', 'BVrz'],
+    creditIsRevenue: true,
+  },
+  words: {
+    buyer: 'een Nederlandse bv',
+    private: 'Rekening-courant aandeelhouder',
+    privateInline: 'rekening-courant aandeelhouder',
+    privatePaid: 'Betaald door aandeelhouder',
+    privatePaidBy: 'door de aandeelhouder',
+    privatePayment: 'Betaling door aandeelhouder',
+    privateRuleHint: 'Een regel voor rekening-courant aandeelhouder boekt op die rekening; laat rekening en btw-code leeg.',
+    equity: 'Eigen vermogen',
+    equityInline: 'eigen vermogen',
+    closingExplanation: 'Het resultaat na belasting wordt naar onverdeeld resultaat geboekt; kapitaal en reserves blijven staan',
+    closingLine: 'Resultaat na belasting naar onverdeeld resultaat',
+    mcp: {
+      privateBooking: 'Rekening-courant aandeelhouder: geld naar (betaling) of van (ontvangst) de aandeelhouder. Niet voor loon, dividend of een kapitaalstorting; boek die direct op hun eigen rekening.',
+      privatePayment: 'Legt vast dat de aandeelhouder een geboekt inkoopstuk zelf heeft betaald: het openstaande bedrag gaat van crediteuren naar rekening-courant aandeelhouder.',
+      equityAccounts: 'Kapitaal, reserves en onverdeeld resultaat, credit positief.',
+    },
+  },
+};
+
+const PROFILES: Record<LegalForm, LegalFormProfile> = { sole_proprietorship: SOLE_PROPRIETORSHIP, private_limited: PRIVATE_LIMITED };
 
 /** The profile of an administration that did not choose a legal form (yet), and of everything from before the choice existed. */
 export const DEFAULT_LEGAL_FORM: LegalForm = 'sole_proprietorship';
@@ -87,11 +223,22 @@ export function legalFormProfile(legalForm: LegalForm): LegalFormProfile {
   return PROFILES[legalForm];
 }
 
+/** The accounts (by role) of money to or from the owner: the private accounts, or one current account for both. */
+export function ownerBooking(profile: LegalFormProfile): { deposits: SystemRole; withdrawals: SystemRole } | null {
+  if (profile.privateBooking) return profile.privateBooking;
+  return profile.ownerCurrentAccount ? { deposits: profile.ownerCurrentAccount, withdrawals: profile.ownerCurrentAccount } : null;
+}
+
+/** Whether the result is appropriated in a step of its own after the year closing (B85, B117). */
+export function appropriatesResult(profile: LegalFormProfile): boolean {
+  return profile.equityAccounts.some((a) => a.systemRole === 'other_reserves');
+}
+
 const byCode = (a: LedgerAccountDef, b: LedgerAccountDef) => (a.code < b.code ? -1 : 1);
 
 /** The whole standard chart of a legal form, by code. */
 export function chartOf(profile: LegalFormProfile): readonly LedgerAccountDef[] {
-  return [...SHARED_CHART, ...profile.equityAccounts].sort(byCode);
+  return [...SHARED_CHART, ...profile.otherAccounts, ...profile.equityAccounts].sort(byCode);
 }
 
 /** Whether a new account without a system role goes to 0 when a year is closed. */
@@ -104,17 +251,33 @@ export function closesAtYearEnd(profile: LegalFormProfile, type: AccountType): b
  * The codes that the equity accounts of the profile have in this chart, by their standard code. Often the same;
  * not when the user had an account with that code before the legal form was chosen (B108).
  */
-export function equityCodes(profile: LegalFormProfile, chart: readonly { code: string; name: string; type: string; systemRole: string | null }[]): Map<string, string> {
-  const equity = chart.filter((a) => a.type === 'equity');
+export function equityCodes(profile: LegalFormProfile, chart: readonly ChartRow[]): Map<string, string> {
+  return codesIn(profile.equityAccounts, chart);
+}
+
+/** The same for the other accounts of the profile. */
+export function otherCodes(profile: LegalFormProfile, chart: readonly ChartRow[]): Map<string, string> {
+  return codesIn(profile.otherAccounts, chart);
+}
+
+interface ChartRow {
+  code: string;
+  name: string;
+  type: string;
+  systemRole: string | null;
+}
+
+function codesIn(defs: readonly LedgerAccountDef[], chart: readonly ChartRow[]): Map<string, string> {
   const out = new Map<string, string>();
-  for (const def of profile.equityAccounts) {
-    const found = def.systemRole ? equity.find((a) => a.systemRole === def.systemRole) : (equity.find((a) => a.name === def.name) ?? equity.find((a) => a.code === def.code));
+  for (const def of defs) {
+    const sameType = chart.filter((a) => a.type === def.type);
+    const found = def.systemRole ? sameType.find((a) => a.systemRole === def.systemRole) : (sameType.find((a) => a.name === def.name) ?? sameType.find((a) => a.code === def.code));
     if (found) out.set(def.code, found.code);
   }
   return out;
 }
 
-// ===== The equity part, added when the legal form is chosen =====
+// ===== The part of the legal form, added when it is chosen =====
 
 export interface ExistingAccount {
   id: string;
@@ -155,7 +318,7 @@ export function planEquityAccounts(input: {
   const kept = existing.filter((a) => !archive.includes(a));
   const taken = new Set(existing.map((a) => a.code));
   const add: LedgerAccountDef[] = [];
-  for (const def of chosen.equityAccounts) {
+  for (const def of [...chosen.otherAccounts, ...chosen.equityAccounts]) {
     if (kept.some((a) => matches(a, def) || (def.systemRole !== null && a.systemRole === def.systemRole))) continue;
     const code = freeCode(def.code, taken);
     taken.add(code);

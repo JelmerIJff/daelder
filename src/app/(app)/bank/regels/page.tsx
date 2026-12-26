@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { PageHeader } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
+import { ownerBooking } from '@/core/legal-form-profiles';
 import { allLedgerAccounts, allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx } from '@/lib/session';
 import { listBookingRules } from '@/services/bank';
@@ -25,7 +26,7 @@ export default async function RegelsPage() {
         rules={rules.items}
         privateLabel={profile.words.private}
         withVat={vatPeriod !== 'none'}
-        canBookPrivate={profile.privateBooking !== null}
+        canBookPrivate={ownerBooking(profile) !== null}
         ledgerAccounts={ledger.filter((a) => !a.archived && !(a.systemRole && ['debtors', 'creditors', 'vat_payable', 'vat_receivable'].includes(a.systemRole))).map((a) => ({ id: a.id, code: a.code, name: a.name }))}
         vatCodes={vatCodes.filter((v) => !v.archived).map((v) => ({ id: v.id, code: v.code, name: v.name }))}
       />

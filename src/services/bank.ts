@@ -19,7 +19,7 @@ import {
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
 import { type BookingRuleDef, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
-import { type LegalFormProfile } from '@/core/legal-form-profiles';
+import { type LegalFormProfile, ownerBooking } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
 import { formatEuro } from '@/core/money';
 import { shiftDate } from '@/core/vat-closing';
@@ -229,7 +229,9 @@ function requireRole(books: Books, role: string, name: string): string {
 
 /** Where a private booking goes, from the profile of the legal form. */
 async function privateAccounts(tx: Tx, ctx: Ctx, books: Books) {
-  const { privateBooking, words } = await loadProfile(tx, ctx.administrationId);
+  const profile = await loadProfile(tx, ctx.administrationId);
+  const { words } = profile;
+  const privateBooking = ownerBooking(profile);
   if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');
   return { privateDeposits: requireRole(books, privateBooking.deposits, `voor ${words.privateInline} (storting)`), privateWithdrawals: requireRole(books, privateBooking.withdrawals, `voor ${words.privateInline} (opname)`) };
 }

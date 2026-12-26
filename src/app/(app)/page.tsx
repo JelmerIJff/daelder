@@ -14,6 +14,8 @@ export const metadata: Metadata = { title: 'Dashboard' };
 
 const MAX_ROWS = 8;
 
+const NOTICE_TITLES: Record<string, string> = { annual_accounts: 'Jaarrekening', excessive_loan: 'Schuld van de aandeelhouder' };
+
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -52,6 +54,17 @@ export default async function DashboardPage() {
               <AlertTitle className="min-w-0 wrap-anywhere">{n.title}</AlertTitle>
               {/* Messages carry addresses and paths, which have to break on a narrow screen. */}
               <AlertDescription className="min-w-0 wrap-anywhere">{n.message}</AlertDescription>
+            </Alert>
+          ))}
+        </div>
+      )}
+
+      {d.notices && d.notices.length > 0 && (
+        <div className="mb-6 flex flex-col gap-3" data-testid="company-notices">
+          {d.notices.map((n) => (
+            <Alert key={n.code} data-code={n.code}>
+              <AlertTitle>{NOTICE_TITLES[n.code] ?? 'Ter info'}</AlertTitle>
+              <AlertDescription>{n.message}</AlertDescription>
             </Alert>
           ))}
         </div>

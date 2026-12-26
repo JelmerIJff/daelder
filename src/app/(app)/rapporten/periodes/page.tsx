@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
+import { appropriatesResult } from '@/core/legal-form-profiles';
 import { requireSessionCtx } from '@/lib/session';
 import { type ClosingBlockers, getVatQuarter, listFiscalYearClosings } from '@/services/closing';
 import { getLegalFormProfile } from '@/services/legal-form';
@@ -109,7 +110,10 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
   const year = parseYear(sp);
-  const [status, { words }, vatPeriod] = await Promise.all([getPeriodStatus(ctx, { year }), getLegalFormProfile(ctx), getVatPeriod(ctx)]);
+  const [status, profile, vatPeriod] = await Promise.all([getPeriodStatus(ctx, { year }), getLegalFormProfile(ctx), getVatPeriod(ctx)]);
+  const { words } = profile;
+  const appropriates = appropriatesResult(profile);
+  const terms = status.annualAccounts;
   // Without VAT returns there are no quarters, only the year.
   const withVat = vatPeriod !== 'none';
   const details = await Promise.all(status.quarters.map((q) => getVatQuarter(ctx, { year, quarter: q.quarter })));
@@ -190,9 +194,16 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
         </div>
         {yearClosing && (
           <p className="text-sm text-muted-foreground">
-            Afgesloten op {formatDateNl(yearClosing.closedAt.slice(0, 10))}. Resultaat: <Money cents={yearClosing.resultCents} />
-            {yearClosing.priorYearsResultCents !== 0 && <>; resultaat eerdere jaren: <Money cents={yearClosing.priorYearsResultCents} /></>}; {words.privateInline}: <Money cents={yearClosing.privateCents} />.
+            Afgesloten op {formatDateNl(yearClosing.closedAt.slice(0, 10))}. {appropriates ? 'Resultaat na belasting' : 'Resultaat'}: <Money cents={yearClosing.resultCents} />
+            {appropriates && ', geboekt naar onverdeeld resultaat'}
+            {yearClosing.priorYearsResultCents !== 0 && <>; resultaat eerdere jaren: <Money cents={yearClosing.priorYearsResultCents} /></>}
+            {!appropriates && <>; {words.privateInline}: <Money cents={yearClosing.privateCents} /></>}.
           </p>
+        )}
+        {appropriates && status.yearClosed && (
+          <Link className="inline-flex min-h-10 items-center self-start font-semibold underline underline-offset-4" href={`/rapporten/resultaatbestemming${qs({ jaar: year })}`}>
+            Resultaat bestemmen
+          </Link>
         )}
         {!status.yearClosed && (
           <>
@@ -201,6 +212,26 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
           </>
         )}
         <Reopenings items={status.reopenings.filter((r) => r.kind === 'year')} />
+        {terms && (
+          <div className="mt-3 flex flex-col gap-2 text-sm" data-testid="annual-accounts-terms">
+            <h3 className="font-semibold">Termijnen jaarrekening</h3>
+            <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+              <dt>Opmaken door het bestuur</dt>
+              <dd className="text-right">{formatDateNl(terms.prepareBy)}</dd>
+              <dt>Vaststellen door de aandeelhouders</dt>
+              <dd className="text-right">{formatDateNl(terms.adoptBy)}</dd>
+              <dt>Deponeren bij KVK, bij vaststelling op die laatste dag</dt>
+              <dd className="text-right">{formatDateNl(terms.fileBy)}</dd>
+              <dt>Deponeren met uitstel, als alle aandeelhouders ook bestuurder zijn</dt>
+              <dd className="text-right">{formatDateNl(terms.fileByAllDirectors)}</dd>
+              <dt>Deponeren met uitstel, in andere gevallen</dt>
+              <dd className="text-right">{formatDateNl(terms.latestFileBy)}</dd>
+            </dl>
+            <p className="text-muted-foreground">
+              De eerste drie data gelden zonder uitstel. Dit is een signaal, geen advies; je statuten kunnen anders bepalen. Opstellen en deponeren doe je buiten Daelder.
+            </p>
+          </div>
+        )}
       </section>
     </div>
   );
