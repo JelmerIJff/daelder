@@ -4,7 +4,7 @@ import pg from 'pg';
 import { ownerDb } from '../src/db/admin';
 import { UNNAMED_ADMINISTRATION } from '../src/core/seed-data';
 import { createAdministration } from '../src/db/seed';
-import { findKnownUser, needsChoice, removeWaysIn } from '../src/lib/known-user';
+import { findKnownUser, needsChoice, printable, removeWaysIn, vouchFor } from '../src/lib/known-user';
 import { createRegistrationToken } from '../src/lib/registration-tokens';
 import { required } from './env';
 
@@ -30,8 +30,8 @@ try {
   const existing = await findKnownUser(client, values.email.trim());
   if (existing && needsChoice(existing) && !values['remove-passkeys'] && !values['keep-passkeys']) {
     console.error(
-      // The names were chosen by whoever may be the stranger: JSON shows control characters instead of sending them.
-      `${JSON.stringify(values.email)} already has an account, made with an invitation: ${JSON.stringify(existing.name)}, ${existing.passkeys} passkey(s), access to: ${existing.administrations.map((a) => JSON.stringify(a)).join(', ') || 'nothing'}.\n` +
+      // The names were chosen by whoever may be the stranger: never send them to the terminal as they are.
+      `${printable(values.email)} already has an account, made with an invitation: ${printable(existing.name)}, ${existing.passkeys} passkey(s), access to: ${existing.administrations.map(printable).join(', ') || 'nothing'}.\n` +
         'Nobody checked that this address belongs to whoever made it. Run this again with\n' +
         '  --remove-passkeys  if you are not sure: only the new link gives access, the old passkeys, sessions and connected apps stop working\n' +
         '  --keep-passkeys    if you know that the passkeys are of this person',
@@ -39,6 +39,7 @@ try {
     process.exit(1);
   }
   if (existing && values['remove-passkeys']) await removeWaysIn(client, existing.id);
+  else if (existing?.passkeys === 0) await vouchFor(client, existing.id);
   const userId = existing?.id ?? `usr_${randomUUID()}`;
   if (!existing) {
     await client.query(

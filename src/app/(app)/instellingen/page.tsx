@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { PageHeader } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
-import { requireSessionCtx } from '@/lib/session';
+import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { getAdministration } from '@/services/administration';
 import { getInvoiceNumbering } from '@/services/sales-invoices';
 import { getLogoDocumentId } from '@/services/settings';
@@ -11,12 +11,14 @@ import { BackupStatus } from './backup-status';
 import { CompanyForm } from './company-form';
 import { LogoForm } from './logo-form';
 import { NumberingForm } from './numbering-form';
+import { ReadOnlySettings } from './read-only-settings';
 
 export const metadata: Metadata = { title: 'Instellingen' };
 
 export default async function InstellingenPage() {
   const ctx = await requireSessionCtx();
   const [administration, numbering, logoId, vatPeriodFixed] = await Promise.all([getAdministration(ctx), getInvoiceNumbering(ctx), getLogoDocumentId(ctx), isVatPeriodFixed(ctx)]);
+  const [owner, mayImport] = await Promise.all([sessionCan('administration.update'), sessionCan('ledger_file.upload')]);
   return (
     <div className="flex max-w-4xl flex-col">
       <PageHeader
@@ -24,18 +26,34 @@ export default async function InstellingenPage() {
         description="Bedrijfsgegevens, logo en factuurnummers."
         actions={
           <>
+            {owner && (
+              <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/personen" />}>
+                Mensen met toegang
+              </Button>
+            )}
+            <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/activiteit" />}>
+              Wie deed wat
+            </Button>
             <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/grootboekschema" />}>
               Grootboekschema
             </Button>
-            <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/import" />}>
-              Boekhouding importeren
-            </Button>
+            {mayImport && (
+              <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/import" />}>
+                Boekhouding importeren
+              </Button>
+            )}
           </>
         }
       />
-      <CompanyForm administration={administration} vatPeriodFixed={vatPeriodFixed} />
-      <LogoForm hasLogo={logoId !== null} />
-      <NumberingForm numbering={numbering} />
+      {owner ? (
+        <>
+          <CompanyForm administration={administration} vatPeriodFixed={vatPeriodFixed} />
+          <LogoForm hasLogo={logoId !== null} />
+          <NumberingForm numbering={numbering} />
+        </>
+      ) : (
+        <ReadOnlySettings administration={administration} hasLogo={logoId !== null} nextNumber={numbering.nextNumber} />
+      )}
       <BackupStatus />
     </div>
   );
