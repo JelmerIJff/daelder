@@ -1582,6 +1582,24 @@ heropenen en opnieuw afsluiten met een andere verdeling.
 /goal Fase 14 uit PLAN.md is af: een vof met twee en met drie vennoten werkt van onboarding tot jaarafsluiting in de UI en via MCP, elke privéboeking hoort bij een vennoot, de winstverdeling is bij het afsluiten aan te passen en de database weigert een verdeling die niet exact het resultaat is, en kapitaal per vennoot klopt met een met de hand uitgerekende testadministratie in tests/fixtures/verwacht. Heropenen en opnieuw afsluiten met een andere verdeling werkt. Andere rechtsvormen geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 14 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 14 noemt. Of stop na 50 beurten en vat samen wat nog open staat.
 ```
 
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B138-B144, open vragen O26 en O27, migraties 0019 en 0020):
+- **Een keuze "Vof of maatschap"** (B138): schema, afsluiting en schermen zijn gelijk. De app zegt overal "vennoot".
+- **Percentages** hebben vier cijfers achter de komma en zijn samen precies 100% (B139). Een vennoot kan niet weg; wie uittreedt
+  krijgt 0% (B144, O26).
+- **Alleen de eigenaar** wijzigt vennoten, en alleen in de app. MCP leest ze met `list_partners` en `get_partner_capital`. Afsluiten
+  en dus verdelen blijft buiten MCP, zoals bij elke rechtsvorm; het voorstel en de vastgelegde verdeling zijn er wel te lezen.
+- **`partner_id`** staat bij andere rechtsvormen niet in het schema van de MCP-tools, zodat die tools daar precies gelijk blijven.
+- **Heropenen** (B141, B144): de oude verdeling blijft bewaard en het jaar houdt zijn eigen percentages, ook als er later een vennoot
+  bij kwam.
+- **Alle rechtsvormen, na de review:** de database controleert nu ook regels die binnen dezelfde transactie later aan een
+  jaarafsluiting worden toegevoegd (0020). De app deed dat nooit; er verandert geen boeking en geen cijfer.
+- **Import** (B143): een rekening van een vennoot wordt herkend op naam en anders op het nummer in de RGS-code. De import vraagt
+  altijd om te controleren of de juiste vennoot is gekozen.
+- **Tests:** van de bestaande tests zijn de asserties over een geweigerde vof aangepast, ook in `tests/mcp/legal-form.test.ts`. In de
+  drie rollentests (`tests/integration/roles.test.ts`, `tests/mcp/roles.test.ts`, `tests/helpers/roles.ts`) kwamen regels bij.
+- **Het punt bij fase 11 over `planEquityAccounts`** speelt hier niet: een administratie kiest haar rechtsvorm een keer, vanaf het
+  gewone schema, dus een vof heeft nooit de rekeningen van een bv.
+
 ### Fase 15: stichting en vereniging
 
 SPEC.md: stichting en vereniging komen bij de rechtsvormen. Buiten scope: ledenadministratie en contributie innen, begroting,

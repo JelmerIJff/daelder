@@ -171,6 +171,7 @@ DECLARE
   v_divided numeric;
   v_partners int;
   v_rows int;
+  v_shares bigint;
   v_bad int;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM administrations a WHERE a.id = p_administration_id AND a.legal_form = 'partnership') THEN
@@ -182,10 +183,13 @@ BEGIN
     RETURN;
   END IF;
   SELECT count(*) INTO v_partners FROM partners WHERE administration_id = p_administration_id;
-  SELECT count(*), coalesce(sum(amount_cents), 0) INTO v_rows, v_divided
+  SELECT count(*), coalesce(sum(amount_cents), 0), coalesce(sum(profit_share_ppm), 0) INTO v_rows, v_divided, v_shares
     FROM profit_distributions WHERE administration_id = p_administration_id AND fiscal_year_closing_id = p_closing_id;
   IF v_rows <> v_partners THEN
     RAISE EXCEPTION 'The year closing of % needs a part of the result for every partner', v_year USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_shares <> 1000000 THEN
+    RAISE EXCEPTION 'The percentages in the division of the result of % add up to % ppm, not 1000000', v_year, v_shares USING ERRCODE = 'check_violation';
   END IF;
   -- The closing entry debits revenue and credits expenses: its sum on them is the result.
   SELECT coalesce(sum(l.amount_cents), 0) INTO v_result

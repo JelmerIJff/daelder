@@ -161,10 +161,10 @@ describe('the capital per partner', () => {
 
 describe('the accounts of an auditfile', () => {
   const chart = ['Anna', 'Bram'].flatMap((name, i) => partnerAccounts({ name, position: i + 1 }, new Set()).map((a) => ({ code: a.code, name: a.name, type: a.type, systemRole: null, partner: { position: i + 1, name, role: a.role } })));
-  const suggest = (rows: [id: string, description: string, rgs: string | null][], software: string | null = null) => {
+  const suggest = (rows: [id: string, description: string, rgs: string | null, cents?: number][], software: string | null = null) => {
     const f = {
       header: { softwareDesc: software }, accounts: rows.map(([id, description, rgsCode]) => ({ id, description, kind: 'balance', rgsCode })), opening: null,
-      transactions: [{ journalId: 'M', lines: rows.map(([id]) => ({ accountId: id, amountCents: 1, vat: [] })) }],
+      transactions: [{ journalId: 'M', lines: rows.map(([id, , , cents]) => ({ accountId: id, amountCents: cents ?? 1, vat: [] })) }],
     } as unknown as XafFile;
     const out = suggestAccountMapping(f, [...STANDARD_CHART.filter((a) => a.type !== 'equity').map((a) => ({ code: a.code, name: a.name, type: a.type, systemRole: a.systemRole ?? null })), { code: '0900', name: 'Onverdeeld resultaat', type: 'equity' as const, systemRole: 'equity' as const }, ...chart], legalFormProfile('partnership'));
     return Object.fromEntries([...out].map(([id, s]) => [id, s.kind === 'existing' ? s.code : `new ${s.code} ${s.type}`]));
@@ -186,10 +186,12 @@ describe('the accounts of an auditfile', () => {
 
   it('of our own file go by their name, also when the partners are in another order', () => {
     expect(suggest([['0910', 'Kapitaal Bram', null], ['0911', 'Privéstortingen Bram', null], ['0920', 'Kapitaal Cas', null]], 'Daelder')).toEqual({ '0910': '0920', '0911': '0921', '0920': 'new X001 equity' });
+    // An own account elsewhere in the chart is not about a partner.
+    expect(suggest([['0140', 'Kapitaal goed', null]], 'Daelder')).toEqual({ '0140': 'new 0140 asset' });
   });
 
   it('without an RGS code are equity by their description, and a policy is not', () => {
-    expect(suggest([['a', 'Kapitaal vennoot 2', null], ['b', 'Kapitaalverzekering', null]])).toEqual({ a: 'new a equity', b: 'new b asset' });
+    expect(suggest([['a', 'Kapitaal vennoot 2', null, -1], ['b', 'Kapitaalverzekering', null], ['c', 'Kapitaalrekening spaar', null]])).toEqual({ a: 'new a equity', b: 'new b asset', c: 'new c asset' });
   });
 
   it('change nothing for an account of the owner in an eenmanszaak', () => {

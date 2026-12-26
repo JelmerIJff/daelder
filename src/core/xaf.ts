@@ -580,7 +580,8 @@ function ownAccount(a: XafLedgerAccount, chart: readonly ChartAccount[], byCode:
   const isOwnExtra = here && !here.partner && name(here.name) === name(a.description);
   if (!isResult && !isOwnExtra && partnerRoleOfName(a.description) && chart.some((c) => c.partner)) {
     const same = chart.find((c) => c.partner && name(c.name) === name(a.description));
-    return same ? { kind: 'existing', code: same.code } : { kind: 'new', code: a.id, name: a.description.slice(0, 200), type: 'equity' };
+    if (same) return { kind: 'existing', code: same.code };
+    if (a.id.startsWith('09')) return { kind: 'new', code: a.id, name: a.description.slice(0, 200), type: 'equity' };
   }
   const sameKind = (type: AccountType) => (type === 'revenue' || type === 'expense') === isResult;
   if (!here) {
@@ -598,6 +599,12 @@ function ownAccount(a: XafLedgerAccount, chart: readonly ChartAccount[], byCode:
 
 /** Accounts with a role that every legal form has: the code says enough, also after renaming. */
 const FIXED_CODES: ReadonlySet<string> = new Set(SHARED_CHART.filter((a) => a.systemRole).map((a) => a.code));
+
+/** An account without an RGS code that is equity by its description; capital only with a credit balance. */
+function describesEquity(description: string, closingCents: Cents): boolean {
+  const role = describedRole(description);
+  return role !== null && (role !== 'capital' || closingCents < 0);
+}
 
 /** The balance of an account without the year closings, which make every result account zero. */
 function balanceBeforeClosing(file: XafFile, accountId: string): bigint {
@@ -681,7 +688,7 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
         ? a.rgsCode?.startsWith('WOmz') || a.rgsCode?.startsWith('WOvb') || /omzet|opbrengst/i.test(a.description) || (profile.xafOther.creditIsRevenue && !a.rgsCode && closing < 0)
           ? 'revenue'
           : 'expense'
-        : a.rgsCode?.startsWith('BEiv') || (partnerTargets.length > 0 && !a.rgsCode && describedRole(a.description))
+        : a.rgsCode?.startsWith('BEiv') || (partnerTargets.length > 0 && !a.rgsCode && describesEquity(a.description, closing))
           ? 'equity'
           : liabilities.some((prefix) => a.rgsCode?.startsWith(prefix)) || (!a.rgsCode && closing < 0)
             ? 'liability'

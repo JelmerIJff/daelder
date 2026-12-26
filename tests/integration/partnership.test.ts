@@ -181,14 +181,14 @@ describe('closing with a division', () => {
 
 describe('the database', () => {
   /** A year closing written by hand as the app role; `parts` is the division, `lines` what the entry books on capital. */
-  async function rawClosing(ctx: Ctx, parts: number[], lines: [code: string, cents: number][], late: [code: string, cents: number][] = []) {
+  async function rawClosing(ctx: Ctx, parts: number[], lines: [code: string, cents: number][], late: [code: string, cents: number][] = [], ppm = 500000) {
     const partners = await ids(ctx);
     const accounts = new Map(await Promise.all([...lines, ...late].map(async ([c]) => [c, await accountId(ctx.administrationId, c)] as const)));
     return inAppTransaction({ userId: ctx.userId, administrationId: ctx.administrationId }, async (c) => {
       const adm = ctx.administrationId;
       await c.query('select app.lock_periods_for_closing()');
       const closing = (await c.query<{ id: string }>(`insert into fiscal_year_closings (administration_id, year, closed_by_user_id, created_via) values ($1, 2024, $2, 'ui') returning id`, [adm, ctx.userId])).rows[0]!.id;
-      for (const [i, cents] of parts.entries()) await c.query('insert into profit_distributions values ($1, $2, $3, $4, 500000)', [adm, closing, partners[i], cents]);
+      for (const [i, cents] of parts.entries()) await c.query('insert into profit_distributions values ($1, $2, $3, $4, $5)', [adm, closing, partners[i], cents, ppm]);
       const entry = (await c.query<{ id: string }>(
         `insert into journal_entries (administration_id, entry_no, date, vat_date, description, source_type, fiscal_year_closing_id, created_via)
          values ($1, 900, '2024-12-31', '2024-12-31', 'raw', 'year_close', $2, 'system') returning id`, [adm, closing])).rows[0]!.id;
@@ -231,6 +231,7 @@ describe('the database', () => {
     expect((await rawClosing(ctx, [], good))?.message).toMatch(/part of the result for every partner/);
     expect((await rawClosing(ctx, [500, 500], good))?.message).toMatch(/does not follow the division/);
     expect((await rawClosing(ctx, [600, 400], [['8000', 1000], ['0900', -1000]]))?.message).toMatch(/does not follow the division/);
+    expect((await rawClosing(ctx, [600, 400], good, [], 0))?.message).toMatch(/percentages in the division of the result of 2024 add up to 0 ppm/);
     expect(await rawClosing(ctx, [600, 400], good)).toBeUndefined();
   });
 

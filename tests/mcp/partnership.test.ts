@@ -3,13 +3,14 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeFiscalYear } from '../../src/services/closing';
 import { type Ctx } from '../../src/services/context';
+import { createManualEntryDraft, postManualEntry } from '../../src/services/manual-entries';
 import { type Partner, type PartnerCapitalView, getPartnerCapital } from '../../src/services/partners';
 import { type getBalanceSheet, type getProfitAndLoss } from '../../src/services/reports';
 import maatschap from '../fixtures/verwacht/maatschap-zonder-btw.json';
 import three from '../fixtures/verwacht/vof-drie-vennoten.json';
 import two from '../fixtures/verwacht/vof-twee-vennoten.json';
 import { exportAuditfile, trialBalance } from '../helpers/auditfile-round-trip';
-import { createTenant } from '../helpers/db';
+import { accountId, createTenant } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { importAuditfile } from '../helpers/ledger-import';
 import { MAATSCHAP, THREE_PARTNERS, TWO_PARTNERS, bookPartnershipYear, closeQuartersOf, createPartnership, partnerIds, reopenYear } from '../helpers/partnership';
@@ -104,6 +105,18 @@ describe.each([
     expect(await shares(into)).toEqual(await shares(ctx));
   }, 60_000);
 });
+
+it('reads back a closed year without a result', async () => {
+  const from = await createPartnership({ ...MAATSCHAP, name: 'Zonder resultaat' });
+  const lines = [{ ledgerAccountId: await accountId(from.administrationId, '1000'), amountCents: 5000 }, { ledgerAccountId: await accountId(from.administrationId, '0911'), amountCents: -5000 }];
+  const draft = await createManualEntryDraft(from, { date: '2024-02-01', description: 'Storting', lines });
+  await postManualEntry(from, { id: draft.id });
+  const { partners } = await getPartnerCapital(from, { year: 2024 });
+  await closeFiscalYear(from, { year: 2024, distribution: partners.map((p) => ({ partnerId: p.partnerId, amountCents: 0 })) });
+  const into = await createPartnership({ ...MAATSCHAP, name: 'Zonder resultaat terug' });
+  await importAuditfile(into, Buffer.from((await exportAuditfile(from, 2024)).xml, 'utf8'), 'NUL2024.XAF');
+  expect((await getPartnerCapital(into, { year: 2024 })).partners[0]).toMatchObject({ depositsCents: 5000, otherCents: 0, profitShareCents: 0, closingCents: 5000 });
+}, 60_000);
 
 describe('reopening the vof with two partners', () => {
   it('and closing it again with another division gives the capital worked out by hand', async () => {

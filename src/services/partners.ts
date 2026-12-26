@@ -222,11 +222,12 @@ export async function loadPartnerCapital(tx: Tx, administrationId: string, year:
         from journal_entries e
         join journal_lines l on l.administration_id = e.administration_id and l.entry_id = e.id
         join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
-        -- A year closing that came in with an auditfile: on 31-12, from the result accounts to the partners only.
+        -- A year closing that came in with an auditfile: on 31-12, on result accounts and accounts of partners only,
+        -- to capital from something else (B143).
         left join lateral (
           select c.id from journal_entries c
            where c.administration_id = e.administration_id and c.id = e.id and c.source_type = 'ledger_import' and c.date = ${last}::date
-             and (select bool_or(x.type in ('revenue', 'expense')) and bool_or(x.partner_role = 'capital') and bool_and(x.type in ('revenue', 'expense') or x.partner_id is not null)
+             and (select bool_or(x.partner_role = 'capital') and bool_or(x.partner_role is distinct from 'capital') and bool_and(x.type in ('revenue', 'expense') or x.partner_id is not null)
                     from journal_lines k join ledger_accounts x on x.administration_id = k.administration_id and x.id = k.ledger_account_id
                    where k.administration_id = c.administration_id and k.entry_id = c.id)) i on true
        where e.administration_id = ${administrationId} and e.date <= ${last}::date and a.type in ('equity', 'revenue', 'expense')
