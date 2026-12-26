@@ -49,7 +49,6 @@ async function deleteWaysIn(db: Queryable, userId: string): Promise<void> {
     await db.query('delete from auth.oauth_refresh_tokens where user_id = $1', [userId]);
     // Codes of apps, and earlier registration links (the value is then the user id).
     await db.query(`delete from auth.verifications where value = $1 or case when value like '{"type":"authorization_code"%' then value::jsonb ->> 'userId' = $1 else false end`, [userId]);
-    await vouchFor(db, userId);
     await db.query('commit');
   } catch (e) {
     await db.query('rollback').catch(() => undefined);
@@ -66,7 +65,8 @@ export async function removeWaysIn(db: Queryable, userId: string, pauseMs = 1000
     await deleteWaysIn(db, userId);
     await new Promise((r) => setTimeout(r, pauseMs));
     const left = await db.query('select 1 from auth.passkeys where user_id = $1 union all select 1 from auth.sessions where user_id = $1', [userId]);
-    if (left.rowCount === 0) return;
+    // Not before: after a removal that failed the next run must ask again.
+    if (left.rowCount === 0) return void (await vouchFor(db, userId));
   }
-  throw new Error('Somebody keeps signing in to this account while its passkeys are removed. Stop the app, run this again and start the app after that.');
+  throw new Error('Somebody keeps signing in to this account while its passkeys are removed. Stop the app, run this again with --remove-passkeys and start the app after that.');
 }
