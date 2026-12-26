@@ -52,7 +52,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
 export function mapDbError(e: unknown): unknown {
   if (e instanceof EntryDateError) {
     const [y, m, d] = e.date.split('-');
-    return new ServiceError('validation', `De datum ${d}-${m}-${y} ligt voor ${FIRST_ENTRY_YEAR}. Controleer het jaartal.`);
+    return new ServiceError('validation', `De datum ${d}-${m}-${y} ligt ${e.date < String(FIRST_ENTRY_YEAR) ? `voor ${FIRST_ENTRY_YEAR}` : 'meer dan een jaar in de toekomst'}. Controleer het jaartal.`);
   }
   const err = (e as { cause?: unknown })?.cause ?? e;
   const code = (err as { code?: string })?.code;

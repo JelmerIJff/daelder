@@ -576,6 +576,23 @@ describe('dates before 2000 (B74)', () => {
     expect((await closeVatQuarter(t.ctx, { year: 2026, quarter: 1 })).closed).toBe(true);
   });
 
+  it('a date more than a year ahead is refused, and an entry that already has one can be reversed (B121)', async () => {
+    const t = await createTenant('Verre toekomst BV');
+    const a = await accounts(t, ['1190', '0500']);
+    await expect(manual(t, a, '2062-03-01')).rejects.toThrow('01-03-2062 ligt meer dan een jaar in de toekomst');
+    await completeSeller(t.ctx);
+    const c = await dutchCustomer(t.ctx);
+    await expect(finalInvoice(t.ctx, c.id, { invoiceDate: '2062-02-10' })).rejects.toThrow('meer dan een jaar in de toekomst');
+    // Booked by an earlier version, which had no limit.
+    const old = await asOwner<{ id: string }>(
+      `with e as (insert into journal_entries (administration_id, entry_no, date, vat_date, description, source_type, created_via) values ($1, 900, '2062-03-01', '2062-03-01', 'x', 'manual', 'system') returning id),
+            l as (insert into journal_lines (administration_id, entry_id, line_no, ledger_account_id, amount_cents) select $1, e.id, x.n, x.a, x.c from e, (values (1, $2::uuid, 100), (2, $3::uuid, -100)) x(n, a, c))
+       select id from e`,
+      [t.administrationId, a['1190'], a['0500']],
+    );
+    expect((await reverseJournalEntry(t.ctx, { entryId: old.rows[0]!.id, date: '2062-03-01' })).id).toBeTruthy();
+  });
+
   it('a mistyped delivery date of an EU service is refused too', async () => {
     const t = await createTenant('Leverdatum BV');
     await completeSeller(t.ctx);
