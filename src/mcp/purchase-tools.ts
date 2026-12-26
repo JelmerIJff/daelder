@@ -11,6 +11,7 @@ import {
   purchaseDocumentSummarySchema,
   registerPrivatePayment,
   requestDocumentUpload,
+  reversePrivatePayment,
   reversePurchaseDocument,
   updatePurchaseDocumentDraft,
   uploadPurchaseDocument,
@@ -224,6 +225,22 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, words: LegalF
       run(() => {
         requireWrite(ctx);
         return registerPrivatePayment(ctx, { id: a.id, date: a.date, idempotencyKey: a.idempotency_key });
+      }),
+  );
+
+  server.registerTool(
+    'reverse_private_payment',
+    {
+      title: `${words.privatePaid} terugdraaien`,
+      description: `Boekt '${words.privatePaid}' van een inkoopstuk tegen op de opgegeven datum (in een open periode), bijvoorbeeld als het bij het verkeerde stuk is geklikt. Het stuk staat daarna weer open.`,
+      inputSchema: z.object({ id: uuid, date: z.iso.date(), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: purchaseDocumentSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return reversePrivatePayment(ctx, { id: a.id, date: a.date, idempotencyKey: a.idempotency_key });
       }),
   );
 

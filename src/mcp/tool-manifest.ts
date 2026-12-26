@@ -60,8 +60,9 @@ export const TOOL_MANIFEST = {
   create_manual_entry_draft: { phase: 6, access: 'write' },
   update_manual_entry_draft: { phase: 6, access: 'write' },
   request_export: { phase: 6, access: 'write' },
-  // Phase 11
+  // Phase 11, and the fixes before 0.4.0
   create_result_appropriation_draft: { phase: 11, access: 'write' },
+  reverse_private_payment: { phase: 11, access: 'write' },
 } as const satisfies Record<string, { phase: number; access: ToolAccess }>;
 
 export type ToolName = keyof typeof TOOL_MANIFEST;

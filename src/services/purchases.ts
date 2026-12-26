@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
@@ -23,7 +23,7 @@ import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicat
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import type { VatPeriod } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
-import { bankTransactions, contactIbans, contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, periodLocks, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
+import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { getExtractor } from '@/lib/extraction';
 import { heicToJpeg, prepareForExtraction } from '@/lib/images';
@@ -34,6 +34,7 @@ import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requireOwner } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
+import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { consume } from '@/lib/rate-limit';
 
 // ===== Schemas =====
@@ -322,62 +323,26 @@ async function duplicatesOf(tx: Tx, ctx: Ctx, d: DocRow) {
   return findPurchaseDuplicates(candidate(d), others.map(candidate));
 }
 
-/**
- * A payment of this document that is already booked as costs, by a booking rule or directly (B71). A payment
- * matched to a document, or booked as private, transfer or VAT payment, is not one of these.
- */
+/** A payment of this document that is already booked as costs, by a booking rule or directly (B71). */
 async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status' | 'extractionId'>, supplierName: string | null, vatPeriod: VatPeriod, hasVat: boolean): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
   if (!d.invoiceDate) return null;
-  const locks = await tx
-    .select({ kind: periodLocks.kind, startDate: periodLocks.startDate, endDate: periodLocks.endDate })
-    .from(periodLocks)
-    .where(and(eq(periodLocks.administrationId, ctx.administrationId), isNull(periodLocks.releasedAt)));
-  // A closed fiscal year also closes everything before it (B75).
-  const isClosed = (date: string, hasVat = true) => locks.some((l) => (l.kind === 'full' ? date <= l.endDate : hasVat && l.startDate <= date && date <= l.endDate));
+  const { locks, isClosed } = await closedPeriods(tx, ctx);
   // A document from a closed quarter gets a later date to be booked. Its own date must still find the payment.
-  const [ext] = d.extractionId && locks.length > 0
+  const [ext] = d.extractionId && locks > 0
     ? await tx.select({ status: extractions.status, result: extractions.result }).from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId)))
     : [];
   const readDate = ext?.status === 'succeeded' ? (parsedResult(ext.result)?.invoiceDate ?? null) : null;
   const closedDate = readDate && readDate < d.invoiceDate && isClosed(readDate) ? readDate : null;
   const { from } = directPaymentWindow(closedDate ?? d.invoiceDate);
   const { to } = directPaymentWindow(d.invoiceDate);
-  const rows = await tx
-    .select({
-      ...getTableColumns(bankTransactions),
-      vatCents: sql<number>`(select coalesce(sum(l.amount_cents), 0)::int from journal_lines l
-                              where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId} and l.vat_rubric = '5b')`,
-      hasVat: sql<boolean>`exists (select 1 from journal_lines l
-                                    where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId} and l.vat_rubric is not null)`,
-    })
-    .from(bankTransactions)
-    .where(
-      and(
-        eq(bankTransactions.administrationId, ctx.administrationId),
-        gte(bankTransactions.bookingDate, from),
-        lte(bankTransactions.bookingDate, to),
-        sql`exists (select 1 from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
-                     where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId}
-                       and (a.type = 'expense' or l.vat_rubric = '5b'))`,
-        sql`not exists (select 1 from journal_lines l
-                         where l.administration_id = ${ctx.administrationId} and l.entry_id = ${bankTransactions.journalEntryId}
-                           and (l.purchase_document_id is not null or l.sales_invoice_id is not null))`,
-      ),
-    );
-  if (rows.length === 0) return null;
-  const ibans = d.contactId
-    ? await tx.select({ iban: contactIbans.iban }).from(contactIbans).where(and(eq(contactIbans.administrationId, ctx.administrationId), eq(contactIbans.contactId, d.contactId)))
-    : [];
-  const payment = findDirectPayment(
-    { ...d, closedDate, supplierName, supplierIbans: ibans.map((i) => i.iban) },
-    rows.map((t) => ({ ...t, text: [t.description, t.paymentReference, t.endToEndId].filter(Boolean).join(' ') })),
-  );
+  const payments = await directlyBooked(tx, ctx, 'costs', from, to);
+  if (payments.length === 0) return null;
+  const payment = findDirectPayment({ ...d, closedDate, supplierName, supplierIbans: await ibansOf(tx, ctx, d.contactId) }, payments);
   if (!payment) return null;
   // Without VAT a booking in a closed VAT quarter can still be reversed, as long as the year is open.
-  const paymentHasVat = rows.find((t) => t.id === payment.id)!.hasVat;
-  const periodClosed = isClosed(payment.bookingDate, paymentHasVat);
+  const periodClosed = isClosed(payment.bookingDate, payment.hasVat);
   // The same goes for the document, unless a manual entry on its date must take out VAT.
-  const documentPeriodClosed = isClosed(d.invoiceDate, hasVat || (periodClosed && paymentHasVat));
+  const documentPeriodClosed = isClosed(d.invoiceDate, hasVat || (periodClosed && payment.hasVat));
   return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed, documentPeriodClosed, withVat: vatPeriod !== 'none' }) };
 }
 
@@ -1010,6 +975,50 @@ export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date
 }
 
 /**
+ * Takes back `registerPrivatePayment`, for one registered on the wrong document (B122): reverses every private
+ * payment of the document that still counts, on a date in an open period. The document is open again.
+ */
+export async function reversePrivatePayment(ctx: Ctx, input: { id: string; date: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.reverse_private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
+    const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
+    if (!d) throw notFound('Inkoopstuk');
+    const payments = await privatePaymentsOf(tx, ctx, d.id);
+    if (payments.length === 0) {
+      const { words } = await loadProfile(tx, ctx.administrationId);
+      throw new ServiceError('validation', `Dit inkoopstuk heeft geen boeking '${words.privatePaid}' om terug te draaien.`);
+    }
+    if (payments.some((p) => data.date < p.date)) throw new ServiceError('validation', 'Een tegenboeking kan niet eerder gedateerd zijn dan de oorspronkelijke boeking.');
+    for (const p of payments) {
+      const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, p.id))).orderBy(asc(journalLines.lineNo));
+      await insertJournalEntry(tx, ctx.administrationId, {
+        date: data.date,
+        description: `Tegenboeking van boeking ${p.entryNo}`,
+        sourceType: 'private_payment',
+        purchaseDocumentId: d.id,
+        reversesEntryId: p.id,
+        createdByUserId: ctx.userId,
+        createdVia: ctx.source,
+        lines: lines.map((l) => ({ ledgerAccountId: l.ledgerAccountId, amountCents: -l.amountCents, description: l.description, contactId: l.contactId, purchaseDocumentId: l.purchaseDocumentId })),
+      });
+    }
+    return { result: await loadView(tx, ctx, d.id), entityId: d.id, summary: { reversedEntryNos: payments.map((p) => p.entryNo) } };
+  });
+}
+
+/** The private payments of a document that were not reversed. */
+async function privatePaymentsOf(tx: Tx, ctx: Ctx, id: string): Promise<{ id: string; entryNo: number; date: string }[]> {
+  const rows = await tx
+    .select({ id: journalEntries.id, entryNo: journalEntries.entryNo, date: journalEntries.date, reverses: journalEntries.reversesEntryId })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.purchaseDocumentId, id), eq(journalEntries.sourceType, 'private_payment')))
+    .orderBy(asc(journalEntries.entryNo));
+  const reversed = new Set(rows.map((r) => r.reverses));
+  return rows.filter((r) => r.reverses === null && !reversed.has(r.id));
+}
+
+/**
  * Reverses a booked document: a reversal entry dated in an open period, the document becomes
  * "reversed" and a new draft with the same file and lines replaces it. A paid document is refused;
  * reverse the payment first.
@@ -1022,7 +1031,11 @@ export async function reversePurchaseDocument(ctx: Ctx, input: { id: string; dat
     if (!d) throw notFound('Inkoopstuk');
     if (d.status !== 'booked') throw new ServiceError('validation', 'Alleen een geboekt inkoopstuk kan worden tegengeboekt.');
     const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
-    if (open !== d.totalCents) throw new ServiceError('validation', 'Dit inkoopstuk is (deels) betaald. Draai eerst de betaling terug.');
+    if (open !== d.totalCents) {
+      const { words } = await loadProfile(tx, ctx.administrationId);
+      const how = (await privatePaymentsOf(tx, ctx, d.id)).length > 0 ? `Draai eerst '${words.privatePaid}' terug.` : 'Draai eerst de betaling terug: boek de bankboeking tegen, of de memoriaalboeking die naar dit stuk verwijst.';
+      throw new ServiceError('validation', `Dit inkoopstuk is (deels) betaald. ${how}`);
+    }
     const [original] = await tx
       .select()
       .from(journalEntries)

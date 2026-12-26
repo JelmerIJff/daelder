@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type DirectPayment, type DuplicateCandidate, type PaidDocument, directPaymentWarning, duplicateWarning, findDirectPayment, findPurchaseDuplicates, normalizeInvoiceNumber } from './purchase-duplicates';
+import { type DirectPayment, type DuplicateCandidate, type PaidDocument, directPaymentWarning, directReceiptMessage, duplicateWarning, findDirectPayment, findDirectReceipt, findPurchaseDuplicates, normalizeInvoiceNumber } from './purchase-duplicates';
 
 /** Invented documents of one supplier; the caller only passes documents of the same supplier. */
 function doc(overrides: Partial<DuplicateCandidate> = {}): DuplicateCandidate {
@@ -143,5 +143,33 @@ describe('a payment that was booked as costs before its document', () => {
   });
   it('the warning names the transaction', () => {
     expect(directPaymentWarning(payment(), { booked: false, periodClosed: false, documentPeriodClosed: false })).toMatchObject({ code: 'payment_booked_directly', bankTransactionId: 'p', message: expect.stringMatching(/10-03-2026.*EUR 121,00.*Voorbeeld Hosting/) });
+  });
+});
+
+describe('a receipt that was booked as revenue before its sales invoice', () => {
+  const receipt = (p: Partial<DirectPayment> = {}): DirectPayment => ({ id: 'r', bookingDate: '2026-03-10', amountCents: 12100, counterpartyName: 'Voorbeeld Klant B.V.', counterpartyIban: null, text: '', vatCents: -2100, ...p });
+  const hit = (...receipts: DirectPayment[]) =>
+    findDirectReceipt({ invoiceDate: '2026-03-20', dueDate: '2026-04-19', totalCents: 12100, customerName: 'Voorbeeld Klant', customerIbans: ['NL02TEST0000000055'] }, receipts)?.id ?? null;
+  it('needs the exact amount and the customer', () => {
+    expect(hit(receipt())).toBe('r');
+    expect(hit(receipt({ counterpartyName: 'Andere naam', counterpartyIban: 'NL02 TEST 0000 0000 55' }))).toBe('r');
+    expect(hit(receipt({ counterpartyName: 'Iemand anders' }))).toBeNull();
+    expect(hit(receipt({ amountCents: 12101 }))).toBeNull();
+    expect(hit(receipt({ amountCents: -12100 }))).toBeNull();
+  });
+  it('needs a date from a month before the invoice until 30 days after it is due', () => {
+    const on = (bookingDate: string) => hit(receipt({ bookingDate }));
+    expect(['2026-02-16', '2026-02-17', '2026-05-19', '2026-05-20'].map(on)).toEqual([null, 'r', 'r', null]);
+  });
+  it('prefers the one closest to the invoice date', () => {
+    expect(hit(receipt({ id: 'a', bookingDate: '2026-02-20' }), receipt({ id: 'b', bookingDate: '2026-03-22' }))).toBe('b');
+  });
+  it('the advice fits what can still be done', () => {
+    const advice = (periodClosed: boolean, withVat = true, vatCents = -2100) => directReceiptMessage(receipt({ vatCents }), { periodClosed, withVat });
+    expect(advice(false)).toMatch(/10-03-2026 van EUR 121,00 \(Voorbeeld Klant B.V.\).*eerst tegen, maak dan de factuur definitief en koppel.*de omzet en de btw dubbel/);
+    expect(advice(true)).toMatch(/kan niet meer worden tegengeboekt.*memoriaalboeking op de factuurdatum.*Debiteuren bij deze factuur/);
+    expect(advice(true)).not.toMatch(/suppletie/);
+    expect(advice(true, true, -100_001)).toMatch(/suppletie.*geldt hier niet/);
+    for (const closed of [false, true]) expect(advice(closed, false, 0)).not.toMatch(/btw|kwartaal/);
   });
 });
