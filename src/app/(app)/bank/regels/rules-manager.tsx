@@ -15,6 +15,9 @@ interface Props {
   rules: BookingRule[];
   ledgerAccounts: { id: string; code: string; name: string }[];
   vatCodes: { id: string; code: string; name: string }[];
+  privateLabel: string;
+  canBookPrivate: boolean;
+  withVat: boolean;
 }
 
 const FIELD_LABELS: Record<BookingRule['matchField'], string> = {
@@ -24,7 +27,6 @@ const FIELD_LABELS: Record<BookingRule['matchField'], string> = {
 };
 const OPERATOR_LABELS: Record<BookingRule['matchOperator'], string> = { contains: 'bevat', equals: 'is gelijk aan' };
 const DIRECTION_LABELS: Record<BookingRule['direction'], string> = { in: 'Ontvangst', out: 'Betaling', any: 'Beide' };
-const ACTION_LABELS: Record<BookingRule['action'], string> = { book: 'Boeken op rekening', private: 'Privé' };
 
 const EMPTY: RuleValues = {
   name: '',
@@ -39,7 +41,8 @@ const EMPTY: RuleValues = {
   isActive: true,
 };
 
-export function RulesManager({ rules, ledgerAccounts, vatCodes }: Props) {
+export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, canBookPrivate, withVat }: Props) {
+  const actionLabels: Record<BookingRule['action'], string> = { book: 'Boeken op rekening', private: privateLabel };
   const router = useRouter();
   const [editing, setEditing] = useState<string | null>(null);
   const [values, setValues] = useState<RuleValues>(EMPTY);
@@ -54,7 +57,7 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes }: Props) {
 
   const condition = (r: BookingRule) => `${DIRECTION_LABELS[r.direction]}: ${FIELD_LABELS[r.matchField].toLowerCase()} ${OPERATOR_LABELS[r.matchOperator]} "${r.matchValue}"`;
   const outcome = (r: BookingRule) =>
-    `${r.action === 'private' ? 'Privé' : accountName(r.ledgerAccountId) || 'Boeken'}${r.vatCodeId ? ` (${vatCodes.find((v) => v.id === r.vatCodeId)?.code ?? 'btw'})` : ''}`;
+    `${r.action === 'private' ? privateLabel : accountName(r.ledgerAccountId) || 'Boeken'}${r.vatCodeId ? ` (${vatCodes.find((v) => v.id === r.vatCodeId)?.code ?? 'btw'})` : ''}`;
 
   function startEdit(r: BookingRule) {
     setEditing(r.id);
@@ -158,7 +161,7 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes }: Props) {
           <Field label="Waarde" htmlFor="rule-value"><Input id="rule-value" value={values.matchValue} onChange={(e) => set('matchValue', e.target.value)} required /></Field>
           <Field label="Actie" htmlFor="rule-action">
             <NativeSelect id="rule-action" value={values.action} onChange={(e) => set('action', e.target.value as RuleValues['action'])}>
-              {(Object.keys(ACTION_LABELS) as BookingRule['action'][]).map((a) => <option key={a} value={a}>{ACTION_LABELS[a]}</option>)}
+              {(Object.keys(actionLabels) as BookingRule['action'][]).filter((a) => a !== 'private' || canBookPrivate).map((a) => <option key={a} value={a}>{actionLabels[a]}</option>)}
             </NativeSelect>
           </Field>
           {values.action === 'book' && (
@@ -169,12 +172,14 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes }: Props) {
                   {ledgerAccounts.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
                 </NativeSelect>
               </Field>
-              <Field label="Btw-code" htmlFor="rule-vat">
-                <NativeSelect id="rule-vat" value={values.vatCodeId ?? ''} onChange={(e) => set('vatCodeId', e.target.value || null)}>
-                  <option value="">Geen btw</option>
-                  {vatCodes.map((v) => <option key={v.id} value={v.id}>{v.code} - {v.name}</option>)}
-                </NativeSelect>
-              </Field>
+              {withVat && (
+                <Field label="Btw-code" htmlFor="rule-vat">
+                  <NativeSelect id="rule-vat" value={values.vatCodeId ?? ''} onChange={(e) => set('vatCodeId', e.target.value || null)}>
+                    <option value="">Geen btw</option>
+                    {vatCodes.map((v) => <option key={v.id} value={v.id}>{v.code} - {v.name}</option>)}
+                  </NativeSelect>
+                </Field>
+              )}
             </>
           )}
           <label className="flex min-h-10 items-center gap-2 self-end text-sm">

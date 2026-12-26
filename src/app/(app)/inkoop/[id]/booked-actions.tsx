@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { privatePayment, reverseDocument } from '../actions';
 
-export function BookedActions({ id, canPay, canReverse, defaultDate }: { id: string; canPay: boolean; canReverse: boolean; defaultDate: string }) {
+export function BookedActions({ id, canPay, privatePaidLabel, canReverse, defaultDate }: { id: string; canPay: boolean; privatePaidLabel: string; canReverse: boolean; defaultDate: string }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [date, setDate] = useState(defaultDate);
@@ -34,7 +34,7 @@ export function BookedActions({ id, canPay, canReverse, defaultDate }: { id: str
               });
             }}
           >
-            Privé betaald
+            {privatePaidLabel}
           </Button>
         )}
         {canReverse && !reversing && <Button type="button" variant="link" className="px-0 text-destructive" disabled={pending} onClick={() => setReversing(true)}>Tegenboeken</Button>}

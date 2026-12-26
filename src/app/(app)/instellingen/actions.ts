@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { type ActionResult, runAction } from '@/lib/action';
+import type { VatPeriod } from '@/core/vat-period';
 import { blank, parseCompanyIdentifiers } from '@/lib/company-input';
 import { requireSessionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
@@ -25,6 +26,8 @@ export interface CompanyValues {
   defaultPaymentTermDays: string;
   invoiceFooter: string;
   bookkeepingStartDate: string;
+  /** Only sent when the user changed it. */
+  vatPeriod?: VatPeriod;
 }
 
 export async function saveCompany(values: CompanyValues): Promise<ActionResult> {
@@ -49,6 +52,7 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
       defaultPaymentTermDays: term,
       invoiceFooter: blank(values.invoiceFooter),
       bookkeepingStartDate: blank(values.bookkeepingStartDate),
+      ...(values.vatPeriod ? { vatPeriod: values.vatPeriod } : {}),
     });
     return undefined;
   });

@@ -1,10 +1,14 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { legalFormProfile } from '@/core/legal-form-profiles';
 import { SUPPORTED_LEGAL_FORMS } from '@/core/legal-forms';
+import { VAT_PERIODS } from '@/core/vat-period';
 import { administrations } from '@/db/schema/public';
 import { withUser } from '@/db/tenant';
 import { type Ctx, notFound, ServiceError } from './context';
+import { applyLegalForm, hasBookings } from './legal-form';
 import { mutate, parseInput, read } from './run';
+import { changeVatPeriod } from './vat-period';
 
 export const administrationSchema = z.object({
   id: z.uuid(),
@@ -24,7 +28,8 @@ export const administrationSchema = z.object({
   invoiceNumberFormat: z.string(),
   defaultPaymentTermDays: z.number().int(),
   invoiceFooter: z.string().nullable(),
-  vatPeriod: z.string(),
+  /** `none`: no VAT returns, so no VAT in the books (B82). */
+  vatPeriod: z.enum(VAT_PERIODS),
   korEnabled: z.boolean(),
   bookkeepingStartDate: z.string().nullable(),
 });
@@ -81,12 +86,19 @@ export const updateAdministrationInput = z
     defaultPaymentTermDays: z.number().int().min(0).max(365).optional(),
     invoiceFooter: optionalText(1000),
     bookkeepingStartDate: z.iso.date().nullable().optional(),
+    /** Whether VAT returns are filed; fixed after the first booking (B82). */
+    vatPeriod: z.enum(VAT_PERIODS).optional(),
   })
   .strict();
 
 export async function updateAdministration(ctx: Ctx, input: z.input<typeof updateAdministrationInput>): Promise<Administration> {
   const data = parseInput(updateAdministrationInput, input);
   return mutate(ctx, { action: 'administration.update', entityType: 'administration', input: data }, async (tx) => {
+    if (data.vatPeriod) {
+      // No booking until commit: whether something is booked decides whether the choice may change.
+      await tx.execute(sql`select app.lock_periods_for_closing()`);
+      await changeVatPeriod(tx, ctx.administrationId, data.vatPeriod);
+    }
     const [row] = await tx.update(administrations).set(data).where(eq(administrations.id, ctx.administrationId)).returning(columns);
     if (!row) throw notFound('Administratie');
     return { result: row, entityId: row.id, summary: { fields: Object.keys(data) } };
@@ -104,17 +116,30 @@ export async function needsOnboarding(ctx: Ctx): Promise<boolean> {
 
 export const completeOnboardingInput = updateAdministrationInput.extend({ legalForm: z.enum(SUPPORTED_LEGAL_FORMS) }).strict();
 
-/** Saves the first setup, once per administration. Later changes go through updateAdministration. */
+/**
+ * Saves the first setup, once per administration: the legal form with its equity accounts, and the company
+ * details. The legal form is fixed after this; the other details change through updateAdministration.
+ */
 export async function completeOnboarding(ctx: Ctx, input: z.input<typeof completeOnboardingInput>): Promise<Administration> {
   const data = parseInput(completeOnboardingInput, input);
   return mutate(ctx, { action: 'administration.onboard', entityType: 'administration', input: data }, async (tx) => {
+    // No booking until commit: whether something is booked decides what may still change.
+    await tx.execute(sql`select app.lock_periods_for_closing()`);
+    const [current] = await tx.select({ legalForm: administrations.legalForm, onboardedAt: administrations.onboardedAt }).from(administrations).where(eq(administrations.id, ctx.administrationId)).for('update');
+    if (!current) throw notFound('Administratie');
+    if (current.onboardedAt) throw new ServiceError('conflict', 'Deze administratie is al ingericht. Wijzig de gegevens bij Instellingen.');
+    if (data.legalForm !== current.legalForm && (await hasBookings(tx, ctx.administrationId))) {
+      throw new ServiceError('validation', 'In deze administratie is al geboekt, dus de rechtsvorm ligt vast. Voor een andere rechtsvorm maak je een nieuwe administratie.');
+    }
+    if (data.vatPeriod) await changeVatPeriod(tx, ctx.administrationId, data.vatPeriod);
+    const accounts = await applyLegalForm(tx, ctx.administrationId, legalFormProfile(data.legalForm), legalFormProfile(current.legalForm));
     const [row] = await tx
       .update(administrations)
       .set({ ...data, onboardedAt: new Date() })
-      .where(and(eq(administrations.id, ctx.administrationId), isNull(administrations.onboardedAt)))
+      .where(eq(administrations.id, ctx.administrationId))
       .returning(columns);
-    if (!row) throw new ServiceError('conflict', 'Deze administratie is al ingericht. Wijzig de gegevens bij Instellingen.');
-    return { result: row, entityId: row.id, summary: { fields: Object.keys(data) } };
+    if (!row) throw notFound('Administratie');
+    return { result: row, entityId: row.id, summary: { fields: Object.keys(data), accountsAdded: accounts.added.map((a) => a.code), accountsArchived: accounts.archived } };
   });
 }
 

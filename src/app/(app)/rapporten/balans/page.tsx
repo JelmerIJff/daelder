@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { requireSessionCtx } from '@/lib/session';
+import { getLegalFormProfile } from '@/services/legal-form';
 import { getBalanceSheet, todayInNetherlands } from '@/services/reports';
 import { DateInput, FilterForm, Money, ReportHeader, formatDateNl, parseDate } from '../shared';
 
@@ -56,7 +57,7 @@ export default async function BalansPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
   const date = parseDate(sp, 'datum', todayInNetherlands());
-  const b = await getBalanceSheet(ctx, { date });
+  const [b, { words }] = await Promise.all([getBalanceSheet(ctx, { date }), getLegalFormProfile(ctx)]);
   const resultRows = (
     <>
       {b.currentYearResultCents !== 0 || b.priorYearsResultCents === 0 ? (
@@ -96,11 +97,16 @@ export default async function BalansPage({ searchParams }: { searchParams: Promi
           </AlertDescription>
         </Alert>
       )}
+      {b.beforeAppropriation && (
+        <p className="mb-4 text-sm" data-testid="balance-before-appropriation">
+          Deze balans is van voor de resultaatbestemming.
+        </p>
+      )}
       <div className="grid items-start gap-x-10 gap-y-8 @2xl/main:grid-cols-2">
         <Side title="Activa" rows={b.assets} total={b.assetsCents} testId="balance-assets" closes />
         <div className="flex flex-col gap-6">
           <Side title="Schulden" rows={b.liabilities} total={b.liabilitiesCents} testId="balance-liabilities" />
-          <Side title="Eigen vermogen" rows={b.equity} total={b.equityCents + b.resultCents} testId="balance-equity" extra={resultRows} />
+          <Side title={words.equity} rows={b.equity} total={b.equityCents + b.resultCents} testId="balance-equity" extra={resultRows} />
           <Table>
             <TableFooter>
               <TableRow>

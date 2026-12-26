@@ -1,12 +1,14 @@
 import { requireMcpAuth } from '@better-auth/mcp';
 import { createMcpHandler, type McpHttpHandler } from '@modelcontextprotocol/server';
+import { DEFAULT_LEGAL_FORM, type LegalFormWords, legalFormProfile } from '@/core/legal-form-profiles';
 import { env } from '@/env';
 import { BusyError, inRequestTurn } from '@/db/turns';
 import { ADMINISTRATION_CLAIM, getAuth } from '@/lib/auth';
 import { hasMcpConsent } from '@/lib/auth-memberships';
 import { consume, consumeForAddress, tooManyRequests } from '@/lib/rate-limit';
 import { tooLarge, withLimitedBody } from '@/lib/read-body';
-import { newRequestId } from '@/services/context';
+import { type Ctx, ServiceError, newRequestId } from '@/services/context';
+import { getLegalFormProfile } from '@/services/legal-form';
 import { WRITE_TOOLS } from './tool-manifest';
 import { createMcpServer } from './server';
 
@@ -15,22 +17,33 @@ export const MAX_MCP_BODY_BYTES = 10 * 1024 * 1024;
 
 const rpcError = (code: number, message: string) => ({ jsonrpc: '2.0', error: { code, message }, id: null });
 
+/** Only for the descriptions of the tools. Without access the default will do: every tool then refuses by itself. */
+async function toolWords(ctx: Ctx): Promise<LegalFormWords> {
+  try {
+    return (await getLegalFormProfile(ctx)).words;
+  } catch (e) {
+    if (e instanceof ServiceError) return legalFormProfile(DEFAULT_LEGAL_FORM).words;
+    throw e;
+  }
+}
+
 let handler: McpHttpHandler | undefined;
 
 function mcpHandler(): McpHttpHandler {
   handler ??= createMcpHandler(
-    ({ authInfo }) => {
+    async ({ authInfo }) => {
       const extra = authInfo?.extra as { userId?: string; administrationId?: string; requestId?: string } | undefined;
       // userId and administrationId come only from the verified token.
       if (!extra?.userId || !extra.administrationId) throw new Error('MCP request without verified token context');
-      return createMcpServer({
+      const ctx = {
         userId: extra.userId,
         administrationId: extra.administrationId,
-        source: 'mcp',
+        source: 'mcp' as const,
         clientId: authInfo?.clientId || undefined,
         scopes: authInfo?.scopes ?? [],
         requestId: extra.requestId ?? newRequestId(),
-      });
+      };
+      return createMcpServer(ctx, await toolWords(ctx));
     },
     { legacy: 'stateless', responseMode: 'json', maxRequestBodySize: MAX_MCP_BODY_BYTES },
   );

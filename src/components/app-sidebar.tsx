@@ -17,7 +17,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, SidebarTrigger, useSidebar } from '@/components/ui/sidebar';
 import { authClient } from '@/lib/auth-client';
-import { NAV_GROUPS, type NavItem, REPORT_LINKS, SETTINGS_ITEM, isActive } from '@/lib/nav';
+import type { VatPeriod } from '@/core/vat-period';
+import { NAV_GROUPS, type NavItem, SETTINGS_ITEM, isActive, reportLinks } from '@/lib/nav';
 
 export type MenuCounts = Record<NonNullable<NavItem['count']>, number>;
 
@@ -27,7 +28,7 @@ const collapsedHidden = 'group-data-[collapsible=icon]:hidden';
 // A collapsed link shows only its icon, but keeps its name for screen readers.
 const collapsedName = 'group-data-[collapsible=icon]:sr-only';
 
-function NavLink({ item, count = 0 }: { item: NavItem; count?: number }) {
+function NavLink({ item, count = 0, vatPeriod = 'quarter' }: { item: NavItem; count?: number; vatPeriod?: VatPeriod }) {
   const pathname = usePathname();
   const { isMobile, setOpenMobile } = useSidebar();
   const active = isActive(item, pathname);
@@ -58,7 +59,7 @@ function NavLink({ item, count = 0 }: { item: NavItem; count?: number }) {
       </SidebarMenuButton>
       {reports && (
         <ul className={collapsedHidden}>
-          {REPORT_LINKS.map((r) => {
+          {reportLinks(vatPeriod).map((r) => {
             const here = isActive(r, pathname);
             return (
               <li key={r.href}>
@@ -113,7 +114,7 @@ function AccountMenu({ administrationName, userName }: { administrationName: str
   );
 }
 
-export function AppSidebar({ administrationName, userName, counts }: { administrationName: string; userName: string; counts: MenuCounts }) {
+export function AppSidebar({ administrationName, userName, counts, vatPeriod }: { administrationName: string; userName: string; counts: MenuCounts; vatPeriod: VatPeriod }) {
   const { isMobile, setOpenMobile } = useSidebar();
   return (
     <Sidebar collapsible="icon">
@@ -131,7 +132,7 @@ export function AppSidebar({ administrationName, userName, counts }: { administr
       <SidebarContent render={<nav aria-label="Hoofdmenu" />} className="gap-3 py-2 md:px-3 group-data-[collapsible=icon]:px-2">
         {NAV_GROUPS.map((group) => (
           <SidebarMenu key={group[0]!.href} className="max-md:border-b max-md:pb-2 max-md:last:border-b-0">
-            {group.map((item) => <NavLink key={item.href} item={item} count={item.count ? counts[item.count] : 0} />)}
+            {group.map((item) => <NavLink key={item.href} item={item} count={item.count ? counts[item.count] : 0} vatPeriod={vatPeriod} />)}
           </SidebarMenu>
         ))}
       </SidebarContent>

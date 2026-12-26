@@ -1,4 +1,5 @@
 import { type JournalLineDraft, validateJournalLines } from './journal';
+import { DEFAULT_LEGAL_FORM, type LegalFormProfile, equityCodes, otherCodes, legalFormProfile } from './legal-form-profiles';
 import { type Cents, formatEuro } from './money';
 import { type AccountType, type SystemRole } from './seed-data';
 import { type Rubric, type VatCodeDef, vatOnBase } from './vat';
@@ -479,6 +480,11 @@ export function usedVatCodes(file: XafFile): Map<string, { lineCount: number; ra
   return new Map([...out].map(([id, u]) => [id, { lineCount: u.lineCount, rates: [...u.rates] }]));
 }
 
+/** Whether a line of the file has VAT on it: a VAT amount, or a VAT code with a rate. */
+export function hasVat(file: XafFile): boolean {
+  return file.transactions.some((t) => t.lines.some((l) => l.vat.some((v) => (v.amountCents ?? 0) !== 0 || (v.rateBps ?? 0) > 0)));
+}
+
 // ===== Mapping suggestions =====
 
 export interface ChartAccount {
@@ -493,7 +499,8 @@ export interface ChartAccount {
 export type AccountSuggestion = { kind: 'existing'; code: string } | { kind: 'new'; code: string; name: string; type: AccountType };
 
 /**
- * RGS prefixes (Referentie GrootboekSchema) to the standard chart (PLAN.md 6). Longest prefix wins.
+ * RGS prefixes (Referentie GrootboekSchema) to the shared chart (PLAN.md 6). Longest prefix wins. Those of
+ * the equity accounts are in the profile of the legal form.
  * Bank accounts (BLimBan) are handled separately: each gets its own ledger account.
  */
 const RGS_RULES: [string, string][] = [
@@ -502,12 +509,6 @@ const RGS_RULES: [string, string][] = [
   ['BMvaBeiCae', '0130'],
   ['BMvaBei', '0120'],
   ['BMva', '0100'],
-  ['BEivKapOnd', '0500'],
-  ['BEivKapPrsOps', '0510'],
-  ['BEivKapProOvp', '0520'],
-  ['BEivKapProPri', '0530'],
-  ['BEivKapPro', '0520'],
-  ['BEiv', '0500'],
   ['BLimKru', '1090'],
   ['BLimKruSto', '1990'],
   ['BVorDeb', '1100'],
@@ -536,7 +537,6 @@ const RGS_RULES: [string, string][] = [
 
 /** Name patterns for accounts without (usable) RGS code. */
 const NAME_RULES: [RegExp, string][] = [
-  [/resultaat (openstaande|vorige|voorgaande) boekja/i, '0500'],
   [/^debiteuren$/i, '1100'],
   [/^crediteuren$/i, '1600'],
   [/te vorderen btw|voorbelasting/i, '1400'],
@@ -548,9 +548,9 @@ const NAME_RULES: [RegExp, string][] = [
 const CODE_RE = /^[0-9A-Za-z.-]{1,10}$/;
 
 /** The most specific RGS rule whose target exists in the chart. */
-function ruleFor(rgs: string | null, exists: (code: string) => boolean): string | null {
+function ruleFor(rules: readonly (readonly [string, string])[], rgs: string | null, exists: (code: string) => boolean): string | null {
   if (!rgs) return null;
-  const fits = RGS_RULES.filter(([prefix, code]) => rgs.startsWith(prefix) && exists(code)).sort((a, b) => b[0].length - a[0].length);
+  const fits = rules.filter(([prefix, code]) => rgs.startsWith(prefix) && exists(code)).sort((a, b) => b[0].length - a[0].length);
   return fits[0]?.[1] ?? null;
 }
 
@@ -559,7 +559,16 @@ function ruleFor(rgs: string | null, exists: (code: string) => boolean): string 
  * each bank account its own ledger account (the first one 1000, the next new ones 1010, 1020, ...).
  * Anything else becomes a new account with the XAF code and description.
  */
-export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccount[]): Map<string, AccountSuggestion> {
+export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccount[], profile: LegalFormProfile = legalFormProfile(DEFAULT_LEGAL_FORM)): Map<string, AccountSuggestion> {
+  const equity = equityCodes(profile, chart);
+  const others = otherCodes(profile, chart);
+  // An equity account that is not in the chart gives no rule; a wider one may still fit.
+  const inChart = <T>(rules: readonly (readonly [T, string])[]) => rules.flatMap(([key, code]): [T, string][] => (equity.has(code) ? [[key, equity.get(code)!]] : []));
+  const otherInChart = <T>(rules: readonly (readonly [T, string])[]) => rules.flatMap(([key, code]): [T, string][] => (others.has(code) ? [[key, others.get(code)!]] : []));
+  const rgsRules = [...inChart(profile.xafEquity.rgs), ...otherInChart(profile.xafOther.rgs), ...RGS_RULES];
+  const isResult = (code: string) => ['revenue', 'expense'].includes(byCode.get(code)!.type);
+  const otherNames = otherInChart(profile.xafOther.names);
+  const liabilities = ['BSch', ...profile.xafOther.liabilities];
   const used = usedAccountIds(file);
   const balances = accountBalances(file);
   const byCode = new Map(chart.map((a) => [a.code, a]));
@@ -575,6 +584,7 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
   };
   let bankUsed = false;
   for (const a of file.accounts) {
+    const nameRules = [...inChart(profile.xafEquity.names), ...otherNames.filter(([, code]) => isResult(code) === (a.kind === 'profit_loss')), ...NAME_RULES];
     if (!used.has(a.id)) continue;
     if (a.rgsCode?.startsWith('BLimBan')) {
       const bank = byCode.get('1000');
@@ -591,7 +601,7 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
       continue;
     }
     // A specific name ("Kruisposten", "Te rubriceren ...") says more than a broad RGS group.
-    const target = NAME_RULES.find(([re, code]) => re.test(a.description) && byCode.has(code))?.[1] ?? ruleFor(a.rgsCode, (code) => byCode.has(code));
+    const target = nameRules.find(([re, code]) => re.test(a.description) && byCode.has(code))?.[1] ?? ruleFor(rgsRules, a.rgsCode, (code) => byCode.has(code));
     if (target) {
       out.set(a.id, { kind: 'existing', code: target });
       continue;
@@ -599,12 +609,12 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
     const closing = balances.get(a.id)!.closingCents;
     const type: AccountType =
       a.kind === 'profit_loss'
-        ? a.rgsCode?.startsWith('WOmz') || a.rgsCode?.startsWith('WOvb') || /omzet|opbrengst/i.test(a.description)
+        ? a.rgsCode?.startsWith('WOmz') || a.rgsCode?.startsWith('WOvb') || /omzet|opbrengst/i.test(a.description) || (profile.xafOther.creditIsRevenue && !a.rgsCode && closing < 0)
           ? 'revenue'
           : 'expense'
         : a.rgsCode?.startsWith('BEiv')
           ? 'equity'
-          : a.rgsCode?.startsWith('BSch') || (!a.rgsCode && closing < 0)
+          : liabilities.some((prefix) => a.rgsCode?.startsWith(prefix)) || (!a.rgsCode && closing < 0)
             ? 'liability'
             : 'asset';
     out.set(a.id, { kind: 'new', code: newCode(a.id), name: a.description.slice(0, 200), type });

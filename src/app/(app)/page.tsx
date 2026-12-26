@@ -8,11 +8,13 @@ import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { requireSessionCtx } from '@/lib/session';
 import { systemNotices } from '@/lib/system-notices';
-import { getDashboard, listOpenItems, type OpenItemView } from '@/services/reports';
+import { getDashboardView, listOpenItems, type OpenItemView } from '@/services/reports';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 
 const MAX_ROWS = 8;
+
+const NOTICE_TITLES: Record<string, string> = { annual_accounts: 'Jaarrekening', excessive_loan: 'Schuld van de aandeelhouder' };
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -33,12 +35,14 @@ const FIGURE_NOTE = 'col-start-1 row-start-2 text-muted-foreground @2xl/main:row
 
 export default async function DashboardPage() {
   const ctx = await requireSessionCtx();
-  const [d, receivables, notices] = await Promise.all([getDashboard(ctx), listOpenItems(ctx, { kind: 'receivable', limit: 100 }), systemNotices()]);
+  const [d, receivables, notices] = await Promise.all([getDashboardView(ctx), listOpenItems(ctx, { kind: 'receivable', limit: 100 }), systemNotices()]);
   const invoices = [...receivables.items].sort(byDueDate).slice(0, MAX_ROWS);
-  const payable = d.vat.totalCents >= 0;
+  // Both are null in an administration without VAT returns.
+  const vat = d.vat;
   const prev = d.previousQuarterVat;
-  const quarter = `kwartaal\u00a0${d.vat.quarter}`;
-  const vatAmount = formatEuro(Math.abs(d.vat.totalCents)).replaceAll(' ', '\u00a0');
+  const payable = !!vat && vat.totalCents >= 0;
+  const quarter = vat ? `kwartaal\u00a0${vat.quarter}` : '';
+  const vatAmount = vat ? formatEuro(Math.abs(vat.totalCents)).replaceAll(' ', '\u00a0') : '';
   return (
     <div data-testid="dashboard">
       <h1 className="sr-only">Dashboard</h1>
@@ -55,34 +59,47 @@ export default async function DashboardPage() {
         </div>
       )}
 
-      <div data-testid="card-vat" className="pt-1 pb-8">
-        <h2 className="mb-2 max-w-4xl text-[2.625rem] leading-11 tracking-[-0.02em] text-balance md:text-[3.25rem] md:leading-14">
-          {d.vat.totalCents === 0 ? (
-            <>
-              Je hoeft <span data-testid="vat-amount">geen btw</span> te betalen over {quarter}.
-            </>
-          ) : payable ? (
-            <>
-              Je betaalt <span data-testid="vat-amount">{vatAmount}</span> btw over {quarter}.
-            </>
-          ) : (
-            <>
-              Je krijgt <span data-testid="vat-amount">{vatAmount}</span> btw terug over {quarter}.
-            </>
-          )}
-        </h2>
-        <p className="text-muted-foreground md:text-lg">
-          Aangifte uiterlijk {formatDateNl(d.vat.returnDueDate)}. Het bedrag is exact en nog niet afgerond.{' '}
-          <Link href={`/rapporten/btw?jaar=${d.vat.year}&kwartaal=${d.vat.quarter}`} className="text-foreground underline underline-offset-4 hover:decoration-2 max-md:flex max-md:min-h-10 max-md:items-center">
-            Bekijk het btw-rapport
-          </Link>
-        </p>
-        {prev && !prev.vatLocked && (
-          <p className="mt-2 text-warning" data-testid="vat-previous-open">
-            Kwartaal {prev.quarter} {prev.year} is nog niet afgesloten (aangifte uiterlijk {formatDateNl(prev.returnDueDate)}).
+      {d.notices && d.notices.length > 0 && (
+        <div className="mb-6 flex flex-col gap-3" data-testid="company-notices">
+          {d.notices.map((n) => (
+            <Alert key={n.code} data-code={n.code}>
+              <AlertTitle>{NOTICE_TITLES[n.code] ?? 'Ter info'}</AlertTitle>
+              <AlertDescription>{n.message}</AlertDescription>
+            </Alert>
+          ))}
+        </div>
+      )}
+
+      {vat && (
+        <div data-testid="card-vat" className="pt-1 pb-8">
+          <h2 className="mb-2 max-w-4xl text-[2.625rem] leading-11 tracking-[-0.02em] text-balance md:text-[3.25rem] md:leading-14">
+            {vat.totalCents === 0 ? (
+              <>
+                Je hoeft <span data-testid="vat-amount">geen btw</span> te betalen over {quarter}.
+              </>
+            ) : payable ? (
+              <>
+                Je betaalt <span data-testid="vat-amount">{vatAmount}</span> btw over {quarter}.
+              </>
+            ) : (
+              <>
+                Je krijgt <span data-testid="vat-amount">{vatAmount}</span> btw terug over {quarter}.
+              </>
+            )}
+          </h2>
+          <p className="text-muted-foreground md:text-lg">
+            Aangifte uiterlijk {formatDateNl(vat.returnDueDate)}. Het bedrag is exact en nog niet afgerond.{' '}
+            <Link href={`/rapporten/btw?jaar=${vat.year}&kwartaal=${vat.quarter}`} className="text-foreground underline underline-offset-4 hover:decoration-2 max-md:flex max-md:min-h-10 max-md:items-center">
+              Bekijk het btw-rapport
+            </Link>
           </p>
-        )}
-      </div>
+          {prev && !prev.vatLocked && (
+            <p className="mt-2 text-warning" data-testid="vat-previous-open">
+              Kwartaal {prev.quarter} {prev.year} is nog niet afgesloten (aangifte uiterlijk {formatDateNl(prev.returnDueDate)}).
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="grid border-t border-rule @2xl/main:grid-cols-3 @2xl/main:border-b @2xl/main:py-6">
         <Link href="/bank/verwerken" className={FIGURE} data-testid="card-bank">
@@ -125,7 +142,7 @@ export default async function DashboardPage() {
         </Link>
       </div>
 
-      <div className="grid gap-x-10 gap-y-8 pt-7 @4xl/main:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className={cn('grid gap-x-10 gap-y-8 pt-7', vat && '@4xl/main:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]')}>
         <section className="min-w-0">
           <h2 className="mb-3 text-lg">
             Te ontvangen
@@ -150,43 +167,45 @@ export default async function DashboardPage() {
           )}
         </section>
 
-        <section className="min-w-0">
-          <h2 className="mb-3 text-lg">Btw {quarter}</h2>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Rubriek</TableHead>
-                <TableHead>Omschrijving</TableHead>
-                <TableHead className="text-right">EUR</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow>
-                <TableCell>5a</TableCell>
-                <TableCell>Verschuldigd</TableCell>
-                <TableCell className="text-right">
-                  <Money cents={d.vat.due5aCents} bare />
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell>5b</TableCell>
-                <TableCell>Voorbelasting</TableCell>
-                <TableCell className="text-right">
-                  <Money cents={-d.vat.input5bCents} bare className="text-foreground" />
-                </TableCell>
-              </TableRow>
-            </TableBody>
-            <TableFooter>
-              <TableRow>
-                <TableCell>Totaal</TableCell>
-                <TableCell>{payable ? 'Te betalen' : 'Terug te vragen'}</TableCell>
-                <TableCell className="text-right">
-                  <Money cents={Math.abs(d.vat.totalCents)} bare />
-                </TableCell>
-              </TableRow>
-            </TableFooter>
-          </Table>
-        </section>
+        {vat && (
+          <section className="min-w-0">
+            <h2 className="mb-3 text-lg">Btw {quarter}</h2>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Rubriek</TableHead>
+                  <TableHead>Omschrijving</TableHead>
+                  <TableHead className="text-right">EUR</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow>
+                  <TableCell>5a</TableCell>
+                  <TableCell>Verschuldigd</TableCell>
+                  <TableCell className="text-right">
+                    <Money cents={vat.due5aCents} bare />
+                  </TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell>5b</TableCell>
+                  <TableCell>Voorbelasting</TableCell>
+                  <TableCell className="text-right">
+                    <Money cents={-vat.input5bCents} bare className="text-foreground" />
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+              <TableFooter>
+                <TableRow>
+                  <TableCell>Totaal</TableCell>
+                  <TableCell>{payable ? 'Te betalen' : 'Terug te vragen'}</TableCell>
+                  <TableCell className="text-right">
+                    <Money cents={Math.abs(vat.totalCents)} bare />
+                  </TableCell>
+                </TableRow>
+              </TableFooter>
+            </Table>
+          </section>
+        )}
       </div>
     </div>
   );

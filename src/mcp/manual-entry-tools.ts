@@ -77,7 +77,7 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx): void {
     {
       title: 'Btw-kwartaal',
       description:
-        'De btw-aangifte van een kwartaal per rubriek, exact en afgerond op hele euro\'s in het voordeel van de ondernemer (B9), met het te betalen bedrag en het afrondingsverschil. Voor een afgesloten kwartaal de vastgelegde aangifte; voor een open kwartaal wat afsluiten zou vastleggen en wat het tegenhoudt. Afsluiten kan alleen in de app.',
+        'De btw-aangifte van een kwartaal per rubriek, exact en afgerond op hele euro\'s in het voordeel van de ondernemer (B9), met het te betalen bedrag en het afrondingsverschil. Voor een afgesloten kwartaal de vastgelegde aangifte; voor een open kwartaal wat afsluiten zou vastleggen en wat het tegenhoudt. Afsluiten kan alleen in de app. Niet in een administratie zonder btw-aangifte.',
       inputSchema: z.object({ year: z.number().int().min(2000).max(2999), quarter: z.number().int().min(1).max(4) }).strict(),
       outputSchema: vatQuarterSchema,
       annotations: readOnly,

@@ -4,6 +4,7 @@ import { contacts } from '@/db/schema/public';
 import { type Ctx, notFound } from './context';
 import { type Page } from './pagination';
 import { mutate, parseInput, read } from './run';
+import { acceptVatFields, vatDefaults } from './vat-period';
 
 export const contactSchema = z.object({
   id: z.uuid(),
@@ -52,9 +53,11 @@ const columns = {
   archivedAt: contacts.archivedAt,
 };
 
-function toDto(r: { archivedAt: Date | null } & Omit<Contact, 'archived'>): Contact {
+type VatDefaults = Awaited<ReturnType<typeof vatDefaults>>;
+
+function toDto(r: { archivedAt: Date | null } & Omit<Contact, 'archived'>, vat: VatDefaults): Contact {
   const { archivedAt, ...rest } = r;
-  return { ...rest, archived: archivedAt !== null };
+  return { ...rest, ...(vat.stored ? {} : { defaultPurchaseVatCodeId: null, defaultSalesVatCodeId: null }), archived: archivedAt !== null };
 }
 
 const text = (max: number) => z.string().trim().max(max).transform((s) => (s === '' ? null : s)).nullable();
@@ -113,9 +116,10 @@ export const createContactInput = z
 export async function createContact(ctx: Ctx, input: z.input<typeof createContactInput>): Promise<Contact> {
   const { idempotencyKey, ...data } = parseInput(createContactInput, input);
   return mutate(ctx, { action: 'contact.create', entityType: 'contact', input: data, idempotencyKey }, async (tx) => {
-    const [row] = await tx.insert(contacts).values({ administrationId: ctx.administrationId, ...data }).returning(columns);
+    const accepted = await acceptVatFields(tx, ctx.administrationId, data, ['defaultPurchaseVatCodeId', 'defaultSalesVatCodeId']);
+    const [row] = await tx.insert(contacts).values({ administrationId: ctx.administrationId, ...accepted }).returning(columns);
     if (!row) throw new Error('insert returned nothing');
-    return { result: toDto(row), entityId: row.id, summary: { companyName: row.companyName } };
+    return { result: toDto(row, await vatDefaults(tx, ctx.administrationId)), entityId: row.id, summary: { companyName: row.companyName } };
   });
 }
 
@@ -131,13 +135,14 @@ export const updateContactInput = z
 export async function updateContact(ctx: Ctx, input: z.input<typeof updateContactInput>): Promise<Contact> {
   const { idempotencyKey, id, archived, ...data } = parseInput(updateContactInput, input);
   return mutate(ctx, { action: 'contact.update', entityType: 'contact', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
+    const accepted = await acceptVatFields(tx, ctx.administrationId, data, ['defaultPurchaseVatCodeId', 'defaultSalesVatCodeId']);
     const [row] = await tx
       .update(contacts)
-      .set({ ...data, ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }) })
+      .set({ id, ...accepted, ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }) })
       .where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, id)))
       .returning(columns);
     if (!row) throw notFound('Contact');
-    return { result: toDto(row), entityId: row.id, summary: { fields: Object.keys(data), archived } };
+    return { result: toDto(row, await vatDefaults(tx, ctx.administrationId)), entityId: row.id, summary: { fields: Object.keys(data), archived } };
   });
 }
 
@@ -146,7 +151,7 @@ export async function getContact(ctx: Ctx, id: string): Promise<Contact> {
   return read(ctx, async (tx) => {
     const [row] = await tx.select(columns).from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, cid)));
     if (!row) throw notFound('Contact');
-    return toDto(row);
+    return toDto(row, await vatDefaults(tx, ctx.administrationId));
   });
 }
 
@@ -179,7 +184,8 @@ export async function listContacts(ctx: Ctx, input: z.input<typeof listContactsI
       )
       .orderBy(asc(contacts.id))
       .limit(q.limit + 1);
-    const items = rows.slice(0, q.limit).map(toDto);
+    const defaults = await vatDefaults(tx, ctx.administrationId);
+    const items = rows.slice(0, q.limit).map((r) => toDto(r, defaults));
     return { items, nextCursor: rows.length > q.limit ? (items.at(-1)?.id ?? null) : null };
   });
 }

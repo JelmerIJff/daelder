@@ -1,5 +1,6 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { type LegalFormWords } from '@/core/legal-form-profiles';
 import { type Ctx, ServiceError } from '@/services/context';
 import {
   DuplicatePurchaseError,
@@ -39,14 +40,14 @@ const lineInput = z
   .object({
     description: z.string().max(2000).optional(),
     ledger_account_id: uuid.describe('Kosten- of activarekening (list_ledger_accounts).'),
-    vat_code_id: uuid.describe('Btw-code voor inkoop (list_vat_codes, direction purchase).'),
-    amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in eurocent. Verplicht bij valuta EUR.'),
-    foreign_amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in centen van de valuta van het stuk (alleen bij vreemde valuta).'),
+    vat_code_id: uuid.optional().describe('Btw-code voor inkoop (list_vat_codes, direction purchase). Verplicht, behalve in een administratie zonder btw-aangifte: laat hem daar weg en geef bedragen inclusief btw.'),
+    amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in eurocent (zonder btw-aangifte: inclusief btw). Verplicht bij valuta EUR.'),
+    foreign_amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in centen van de valuta van het stuk, alleen bij vreemde valuta (zonder btw-aangifte: inclusief btw).'),
     vat_cents: z.number().int().nullable().optional().describe('Btw zoals op het stuk in eurocent; weglaten om te berekenen. Alleen bij berekende btw.'),
   })
   .strict();
 
-export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
+export function registerPurchaseTools(server: McpServer, ctx: Ctx, words: LegalFormWords): void {
   // ===== Read =====
   server.registerTool(
     'list_purchase_documents',
@@ -213,8 +214,8 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx): void {
   server.registerTool(
     'register_private_payment',
     {
-      title: 'Privé betaald',
-      description: 'Legt vast dat een geboekt inkoopstuk met privégeld is betaald: het openstaande bedrag gaat van crediteuren naar privéstortingen.',
+      title: words.privatePaid,
+      description: words.mcp.privatePayment,
       inputSchema: z.object({ id: uuid, date: z.iso.date().optional().describe('Betaaldatum, standaard de datum van het stuk.'), idempotency_key: idempotencyKey }).strict(),
       outputSchema: purchaseDocumentSchema,
       annotations: write,

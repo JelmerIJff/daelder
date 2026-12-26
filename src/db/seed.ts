@@ -1,12 +1,18 @@
 import { eq } from 'drizzle-orm';
-import { STANDARD_CHART, STANDARD_VAT_CODES } from '@/core/seed-data';
+import { type LedgerAccountDef, SHARED_CHART } from '@/core/ledger-chart';
+import { DEFAULT_LEGAL_FORM, chartOf, legalFormProfile } from '@/core/legal-form-profiles';
+import { type LegalForm } from '@/core/legal-forms';
+import { STANDARD_VAT_CODES } from '@/core/seed-data';
 import { buildTestAdministrationEntries } from '@/core/test-administration';
 import { insertJournalEntry } from './journal-store';
 import { administrations, ledgerAccounts, memberships, vatCodes } from './schema/public';
 import { type Tx } from './types';
 
-/** Loads the standard chart of accounts and VAT codes into an administration (owner role). Idempotent. */
-export async function seedStandardSchema(tx: Tx, administrationId: string): Promise<void> {
+/**
+ * Loads the standard chart of accounts of a legal form and the VAT codes into an administration (owner role).
+ * Without a legal form the equity accounts are left out: the onboarding adds them. Idempotent.
+ */
+export async function seedStandardSchema(tx: Tx, administrationId: string, legalForm: LegalForm | null): Promise<void> {
   await tx
     .insert(vatCodes)
     .values(
@@ -27,33 +33,50 @@ export async function seedStandardSchema(tx: Tx, administrationId: string): Prom
     )
     .onConflictDoNothing();
   const codes = await tx.select({ id: vatCodes.id, code: vatCodes.code }).from(vatCodes).where(eq(vatCodes.administrationId, administrationId));
-  const codeId = new Map(codes.map((c) => [c.code, c.id]));
-  await tx
+  await insertAccounts(
+    tx,
+    administrationId,
+    legalForm ? chartOf(legalFormProfile(legalForm)) : SHARED_CHART,
+    new Map(codes.map((c) => [c.code, c.id])),
+  );
+}
+
+/** Inserts accounts of a standard chart and returns how many; one whose code or role is there already stays as it is. */
+export async function insertAccounts(tx: Tx, administrationId: string, accounts: readonly LedgerAccountDef[], vatCodeIds: ReadonlyMap<string, string> = new Map()): Promise<number> {
+  if (accounts.length === 0) return 0;
+  const rows = await tx
     .insert(ledgerAccounts)
     .values(
-      STANDARD_CHART.map((a) => ({
+      accounts.map((a) => ({
         administrationId,
         code: a.code,
         name: a.name,
         type: a.type,
         systemRole: a.systemRole,
-        defaultVatCodeId: a.defaultVatCode ? (codeId.get(a.defaultVatCode) ?? null) : null,
+        closesAtYearEnd: a.closesAtYearEnd,
+        defaultVatCodeId: a.defaultVatCode ? (vatCodeIds.get(a.defaultVatCode) ?? null) : null,
       })),
     )
-    .onConflictDoNothing();
+    .onConflictDoNothing()
+    .returning({ id: ledgerAccounts.id });
+  return rows.length;
 }
 
-/** Creates an administration with the standard schema, optionally with an owner. */
+/**
+ * Creates an administration with the standard schema, optionally with an owner. `legalForm: null` leaves the
+ * choice, and with it the equity accounts, to the onboarding; until then nothing can be booked.
+ */
 export async function createAdministration(
   tx: Tx,
-  input: { id?: string; name: string; ownerUserId?: string; bookkeepingStartDate?: string },
+  input: { id?: string; name: string; ownerUserId?: string; bookkeepingStartDate?: string; legalForm?: LegalForm | null },
 ): Promise<string> {
+  const legalForm = input.legalForm === undefined ? DEFAULT_LEGAL_FORM : input.legalForm;
   const [row] = await tx
     .insert(administrations)
-    .values({ ...(input.id ? { id: input.id } : {}), name: input.name, bookkeepingStartDate: input.bookkeepingStartDate ?? null })
+    .values({ ...(input.id ? { id: input.id } : {}), ...(legalForm ? { legalForm } : {}), name: input.name, bookkeepingStartDate: input.bookkeepingStartDate ?? null })
     .returning({ id: administrations.id });
   if (!row) throw new Error('administration insert returned nothing');
-  await seedStandardSchema(tx, row.id);
+  await seedStandardSchema(tx, row.id, legalForm);
   if (input.ownerUserId) await tx.insert(memberships).values({ administrationId: row.id, userId: input.ownerUserId, role: 'owner' });
   return row.id;
 }

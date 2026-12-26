@@ -3,6 +3,7 @@ import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne,
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
+import { ownerBooking } from '@/core/legal-form-profiles';
 import { StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
 import {
   type ParsedExtraction,
@@ -15,6 +16,7 @@ import {
   purchaseVatDate,
   purchaseWarnings,
   rememberedDefaults,
+  separateReturnWarning,
   toEuroCents,
 } from '@/core/purchase';
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
@@ -27,6 +29,8 @@ import { heicToJpeg, prepareForExtraction } from '@/lib/images';
 import { signUploadUrl } from '@/lib/upload-url';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
+import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
+import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requireOwner } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
 import { consume } from '@/lib/rate-limit';
@@ -155,13 +159,14 @@ async function loadBooks(tx: Tx, administrationId: string) {
   const fallbackExpense = accountRows.find((a) => a.code === '4900' && a.type === 'expense')?.id ?? accountRows.find((a) => a.type === 'expense' && !a.archivedAt)?.id;
   const prepayment = accountRows.find((a) => a.code === '1190' && a.type === 'asset')?.id ?? role('suspense');
   return {
+    vatPeriod: await loadVatPeriod(tx, administrationId),
     codeRows,
     codeById: new Map(codeRows.map((c) => [c.id, c])),
     codeIdByCode: new Map(codeRows.map((c) => [c.code, c.id])),
     defs: vatCodeMap(codeRows.map(toDef)),
     accountRows,
     accountById: new Map(accountRows.map((a) => [a.id, a])),
-    roles: { creditors: role('creditors'), vatPayable: role('vat_payable'), vatReceivable: role('vat_receivable'), privateDeposits: role('private_deposits') },
+    roles: { creditors: role('creditors'), vatPayable: role('vat_payable'), vatReceivable: role('vat_receivable') },
     fallbackExpense,
     prepayment,
   };
@@ -247,7 +252,7 @@ function rememberedFor(contact: typeof contacts.$inferSelect | undefined, books:
 
 function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books) {
   if (!books.fallbackExpense || !books.prepayment) throw new ServiceError('validation', 'Er is geen kostenrekening of rekening voor vooruitbetalingen in het grootboekschema.');
-  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment } });
+  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: books.vatPeriod });
 }
 
 /** Creditors balance per document, as owed to the supplier (positive). */
@@ -446,9 +451,14 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     }
   }
   if (d.currency !== 'EUR' && !d.fxRateE6) {
-    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de btw-datum (B24).` });
+    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de ${books.vatPeriod === 'none' ? 'factuurdatum' : 'btw-datum'} (B24).` });
   }
-  warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  if (books.vatPeriod === 'none') {
+    const w = separateReturnWarning({ countries: [contact?.countryCode, parsed?.supplier.countryCode], vatTreatment: parsed?.vatTreatment ?? null, supplyType: parsed?.supplyType ?? 'unknown' });
+    if (w && d.status !== 'reversed' && !d.isImported) warnings.push(w);
+  } else {
+    warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
+  }
   if (d.status === 'draft' || (d.status === 'booked' && (open.get(id) ?? 0) !== 0)) {
     const paid = await directPaymentOf(tx, ctx, d, contact?.companyName ?? parsed?.supplier.name ?? null, lineRows.length === 0 || lineRows.some((l) => books.codeById.get(l.vatCodeId)?.mechanism !== 'none'));
     if (paid) warnings.push(paid.warning);
@@ -586,8 +596,8 @@ async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint
   if (!type) throw new ServiceError('validation', 'Upload een pdf of een foto (jpeg, png, webp of heic).');
   const jpeg = type === 'image/heic' ? await heicToJpeg(data.bytes) : null;
   const sha256 = createHash('sha256').update(data.bytes).digest('hex');
-  const extractor = getExtractor();
   return mutate<{ id: string; duplicate: boolean }>(ctx, { action: 'purchase_document.upload', entityType: 'purchase_document', input: { sha256, filename: data.filename }, idempotencyKey: key }, async (tx) => {
+    const extractor = getExtractor((await loadProfile(tx, ctx.administrationId)).words.buyer);
     const base = data.filename.replace(/\.[^.]*$/, '') || 'bon';
     const original = await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.${UPLOAD_EXTENSIONS[type]}`, mimeType: type, bytes: data.bytes });
     let extractDocId = original.id;
@@ -651,7 +661,7 @@ async function extractOnce(ctx: Ctx, id: string): Promise<void> {
   });
   if (!pending) return;
 
-  const extractor = getExtractor();
+  const extractor = getExtractor((await getLegalFormProfile(ctx)).words.buyer);
   let outcome: { ok: true; raw: unknown; parsed: ParsedExtraction } | { ok: false; error: string };
   let tokens: { input: number | null; output: number | null } = { input: null, output: null };
   try {
@@ -742,7 +752,8 @@ const lineInput = z
   .object({
     description: z.string().trim().max(2000).default(''),
     ledgerAccountId: z.uuid(),
-    vatCodeId: z.uuid(),
+    /** Required, except in an administration without VAT returns; there the amounts include VAT. */
+    vatCodeId: z.uuid().optional(),
     /** Excl. VAT in euro. Required for a euro document; computed from the rate otherwise. */
     amountCents: cents.optional(),
     /** Excl. VAT in the document currency (foreign currency only). */
@@ -819,19 +830,21 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         if (!account) throw new ServiceError('validation', `Regel ${i + 1}: de rekening bestaat niet in deze administratie.`);
         if (account.systemRole && account.systemRole !== 'suspense') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen systeemrekening.`);
         if (account.type === 'revenue') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen omzetrekening.`);
-        const code = books.codeById.get(l.vatCodeId);
+        const code = l.vatCodeId ? books.codeById.get(l.vatCodeId) : books.vatPeriod === 'none' ? noVatCode(books.codeRows, 'purchase') : null;
+        if (code === null) throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code.`);
         if (!code) throw new ServiceError('validation', `Regel ${i + 1}: de btw-code bestaat niet in deze administratie.`);
         if (code.direction !== 'purchase') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor inkoop.`);
+        checkCodeFits(books.vatPeriod, code, `Regel ${i + 1}: `);
         if (l.vatCents != null && code.mechanism !== 'charged') throw new ServiceError('validation', `Regel ${i + 1}: bij ${code.code} staat geen btw-bedrag op het stuk.`);
         if (currency === 'EUR') {
-          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag exclusief btw in.`);
-          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: l.vatCodeId, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
+          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag ${books.vatPeriod === 'none' ? 'inclusief' : 'exclusief'} btw in.`);
+          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: code.id, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
         }
         if (l.foreignAmountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag in ${currency} in.`);
         return {
           description: l.description,
           ledgerAccountId: l.ledgerAccountId,
-          vatCodeId: l.vatCodeId,
+          vatCodeId: code.id,
           foreignAmountCents: l.foreignAmountCents,
           amountCents: fxRateE6 ? toEuroCents(l.foreignAmountCents, fxRateE6) : (l.amountCents ?? null),
           vatCents: l.vatCents ?? null,
@@ -964,17 +977,22 @@ export async function registerPrivatePayment(ctx: Ctx, input: { id: string; date
   return mutate(ctx, { action: 'purchase_document.private_payment', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
     if (!d) throw notFound('Inkoopstuk');
-    if (d.status !== 'booked') throw new ServiceError('validation', 'Alleen een geboekt inkoopstuk kan privé betaald zijn.');
+    const profile = await loadProfile(tx, ctx.administrationId);
+    const { words } = profile;
+    const privateBooking = ownerBooking(profile);
+    if (d.status !== 'booked') throw new ServiceError('validation', `Alleen een geboekt inkoopstuk kan ${words.privatePaidBy} betaald zijn.`);
     const books = await loadBooks(tx, ctx.administrationId);
-    const { creditors, privateDeposits } = books.roles;
-    if (!creditors || !privateDeposits) throw new ServiceError('validation', 'De rekeningen Crediteuren en Privéstortingen ontbreken.');
+    const { creditors } = books.roles;
+    if (!privateBooking) throw new ServiceError('validation', 'Deze rechtsvorm heeft geen privérekeningen.');
+    const privateDeposits = books.accountRows.find((a) => a.systemRole === privateBooking.deposits)?.id;
+    if (!creditors || !privateDeposits) throw missingAccount(`Crediteuren of die voor ${words.privateInline}`, books.accountRows.some((a) => a.systemRole === 'equity'));
     const open = (await openAmounts(tx, ctx.administrationId, [d.id])).get(d.id) ?? 0;
     if (open <= 0) throw new ServiceError('validation', 'Er staat niets meer open op dit inkoopstuk.');
     const date = data.date ?? d.invoiceDate!;
     const lines = buildPrivatePaymentEntry({ amountCents: open, accounts: { creditors, privateDeposits } });
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
       date,
-      description: `Privé betaald: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
+      description: `${words.privatePaid}: inkoop ${d.invoiceNumber ?? ''}`.trim().slice(0, 500),
       sourceType: 'private_payment',
       purchaseDocumentId: d.id,
       createdByUserId: ctx.userId,
