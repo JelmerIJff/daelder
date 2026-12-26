@@ -1496,7 +1496,7 @@ Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B124-B130, migratie 001
   0.4.0 is toegevoegd aan `tests/docker/update.spec.ts`, zoals in de opdracht stond.
 - **Oud tabblad** (B130, niet in het plan): elke pagina en elke wijziging controleert of de administratie op het scherm nog de actieve
   is. Dat werd nodig nu iemand bij meer administraties kan. Een nieuwe server action gebruikt daarom `requireActionCtx`.
-- **Beveiligingsreview:** zeven rondes door een subagent die de code niet had geschreven. Wat laag is en open blijft staat in
+- **Beveiligingsreview:** acht rondes door een subagent die de code niet had geschreven. Wat laag is en open blijft staat in
   SECURITY.md.
 
 ```text

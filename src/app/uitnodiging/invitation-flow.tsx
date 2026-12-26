@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth-client';
+import { openApp } from '@/lib/shown-administration';
 import { type MembershipRole, ROLE_DESCRIPTIONS, ROLE_NAMES } from '@/services/permissions';
 import { AUTH_TITLE, AuthColumn } from '../login/auth-column';
 import { acceptInvitationAction } from './actions';
@@ -44,15 +45,10 @@ export function InvitationFlow({ token, mode, administrationName, invitedBy, ema
     setPending(false);
   }
 
-  function openApp() {
-    router.push('/');
-    router.refresh();
-  }
-
   async function signInAfterRegistering() {
     const res = await authClient.signIn.passkey();
     if (res.error) return 'Inloggen is niet gelukt. Probeer het opnieuw.';
-    openApp();
+    openApp(router);
     return null;
   }
 
@@ -77,7 +73,7 @@ export function InvitationFlow({ token, mode, administrationName, invitedBy, ema
   async function acceptNow() {
     const r = await acceptInvitationAction(token);
     if (r.ok) {
-      openApp();
+      openApp(router);
       return null;
     }
     if (!r.details?.some((d) => d.code === 'recent_sign_in')) return r.error;

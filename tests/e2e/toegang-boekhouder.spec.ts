@@ -181,6 +181,44 @@ test('somebody with an administration of their own accepts an invitation and swi
   await other.context().close();
 });
 
+test('going back in an old tab never shows one administration under the menu of another', async ({ page, browser }) => {
+  test.slow();
+  const first = await newOwner(page);
+  const second = createUserWithAdministration();
+  const other = await newPerson(browser);
+  await registerAndSignIn(other, second.registrationPath, second.administration);
+  const person = await invite(page, { name: 'E2E', email: second.email }, 'Alleen lezen');
+  await other.goto(person.path);
+  await other.getByRole('button', { name: 'Uitnodiging accepteren' }).click();
+  await expect(other.getByTestId('administration-name')).toHaveText(first.administration, { timeout: 20_000 });
+  await other.goto('/administratie-kiezen');
+  await other.getByRole('button', { name: second.administration }).click();
+  await expect(other.getByTestId('administration-name')).toHaveText(second.administration, { timeout: 20_000 });
+  await other.getByRole('link', { name: 'Instellingen' }).click();
+  await expect(other.getByLabel('Naam', { exact: true })).toHaveValue(second.administration, { timeout: 20_000 });
+  await other.getByRole('link', { name: 'Bank' }).first().click();
+  await expect(other.getByRole('heading', { level: 1, name: 'Bank' })).toBeVisible({ timeout: 20_000 });
+  await other.getByRole('link', { name: 'Contacten' }).first().click();
+  await expect(other.getByRole('heading', { level: 1, name: 'Contacten' })).toBeVisible({ timeout: 20_000 });
+  await other.getByRole('button', { name: 'Nieuw contact' }).click();
+  await other.getByLabel('Bedrijfsnaam').fill('Klant van de een');
+  await other.getByRole('button', { name: 'Contact aanmaken' }).click();
+  await expect(other.getByText('Klant van de een').first()).toBeVisible({ timeout: 20_000 });
+  const tab = await other.context().newPage();
+  await tab.goto('/administratie-kiezen');
+  await tab.getByRole('button', { name: first.administration }).click();
+  await expect(tab.getByTestId('administration-name')).toHaveText(first.administration, { timeout: 20_000 });
+  for (let n = 0; n < 5; n++) {
+    await other.goBack();
+    await other.waitForTimeout(1000);
+    // Either nothing of an administration, or the menu and the page of the same one.
+    if ((await other.getByTestId('administration-name').count()) === 0) continue;
+    await expect(other.getByTestId('administration-name')).toHaveText(second.administration);
+    if (new URL(other.url()).pathname === '/instellingen') await expect(other.getByLabel('Naam', { exact: true })).toHaveValue(second.administration);
+  }
+  await other.context().close();
+});
+
 test('changing access after a while asks for the passkey and keeps what was filled in; an owner can step down', async ({ page, browser }) => {
   test.slow();
   const { administration, email } = await newOwner(page);

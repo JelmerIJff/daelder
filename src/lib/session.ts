@@ -37,10 +37,13 @@ export async function requireSessionCtx(): Promise<Ctx> {
   return { userId: session.user.id, administrationId: active, source: 'ui', requestId: newRequestId() };
 }
 
-/** Ctx for server actions: as requireSessionCtx, but the browser must say which administration the page shows. */
-export async function requireActionCtx(): Promise<Ctx> {
+/**
+ * Ctx for server actions: as requireSessionCtx, but the browser must say which administration the page shows. For who has
+ * access the page also gives the one it was made for (`administrationId`), so that does not depend on the browser alone.
+ */
+export async function requireActionCtx(administrationId?: string): Promise<Ctx> {
   const ctx = await requireSessionCtx();
-  if ((await headers()).get(ADMINISTRATION_HEADER) !== ctx.administrationId) redirect(SWITCHED);
+  if ((await headers()).get(ADMINISTRATION_HEADER) !== ctx.administrationId || (administrationId !== undefined && administrationId !== ctx.administrationId)) redirect(SWITCHED);
   return ctx;
 }
 

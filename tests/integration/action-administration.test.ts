@@ -21,7 +21,7 @@ describe('server actions', () => {
     for (const { file, text } of files.filter((f) => !WITHOUT.includes(f.file))) {
       const actions = text.split(/^export async function /m).slice(1);
       expect(actions.length, file).toBeGreaterThan(0);
-      for (const a of actions) expect(a, `${file}: ${a.slice(0, 40)}`).toMatch(/requireActionCtx\(\)|requireSession\(\)/);
+      for (const a of actions) expect(a, `${file}: ${a.slice(0, 40)}`).toMatch(/requireActionCtx\((String\(administrationId\))?\)|requireSession\(\)/);
     }
   });
 
