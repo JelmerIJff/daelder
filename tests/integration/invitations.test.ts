@@ -675,8 +675,11 @@ describe('after the review', () => {
   });
 
   it('gives no new link while somebody keeps coming back in', async () => {
-    const db = { query: async () => ({ rowCount: 1, rows: [{}] }) } as unknown as pg.Client;
+    const asked: string[] = [];
+    const db = { query: async (q: string) => (asked.push(q), { rowCount: 1, rows: [{}] }) } as unknown as pg.Client;
     await expect(removeWaysIn(db, 'usr_x', 0)).rejects.toThrow('Stop the app');
+    // The address does not count as checked, so the next run asks again.
+    expect(asked.filter((q) => q.includes('email_verified'))).toEqual([]);
   });
 
   it('shows names in a terminal without what they could do there', () => {

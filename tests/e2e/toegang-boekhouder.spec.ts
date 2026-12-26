@@ -158,7 +158,7 @@ test('somebody with an administration of their own accepts an invitation and swi
   await expect(tab.getByTestId('administration-name')).toHaveText(first.administration, { timeout: 20_000 });
   await fillInvitation(other, invitedPerson('Verkeerde plek'));
   await expect(other).toHaveURL(/\/administratie-kiezen\?gewisseld=1/, { timeout: 20_000 });
-  await expect(other.getByText('Je laatste wijziging is niet opgeslagen.')).toBeVisible();
+  await expect(other.getByText('Wat je hier nog niet had opgeslagen, is niet bewaard.')).toBeVisible();
   // The same for every other form.
   await other.getByRole('button', { name: second.administration }).click();
   await expect(other.getByTestId('administration-name')).toHaveText(second.administration, { timeout: 20_000 });
@@ -168,6 +168,14 @@ test('somebody with an administration of their own accepts an invitation and swi
   await tab.getByRole('button', { name: first.administration }).click();
   await expect(tab.getByTestId('administration-name')).toHaveText(first.administration, { timeout: 20_000 });
   await other.getByRole('button', { name: /opslaan/i }).first().click();
+  await expect(other).toHaveURL(/\/administratie-kiezen\?gewisseld=1/, { timeout: 20_000 });
+  // Clicking on keeps the menu, so a page of the one must not come under the menu of the other.
+  await other.getByRole('button', { name: second.administration }).click();
+  await expect(other.getByTestId('administration-name')).toHaveText(second.administration, { timeout: 20_000 });
+  await tab.goto('/administratie-kiezen');
+  await tab.getByRole('button', { name: first.administration }).click();
+  await expect(tab.getByTestId('administration-name')).toHaveText(first.administration, { timeout: 20_000 });
+  await other.getByRole('link', { name: 'Contacten' }).first().click();
   await expect(other).toHaveURL(/\/administratie-kiezen\?gewisseld=1/, { timeout: 20_000 });
   expect(await ownerQuery('select 1 from invitations where name like $1', ['Verkeerde plek%'])).toEqual([]);
   await other.context().close();

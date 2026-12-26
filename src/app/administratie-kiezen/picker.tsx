@@ -18,7 +18,7 @@ export function AdministrationPicker({
   administrations: { id: string; name: string }[];
   activeId: string | null;
   oauth: boolean;
-  /** A change was refused, because another tab had chosen another administration (requireActionCtx). */
+  /** This tab still showed another administration than another tab had chosen since (requireSessionCtx). */
   switched: boolean;
 }) {
   const router = useRouter();
@@ -77,7 +77,7 @@ export function AdministrationPicker({
       <p className="mb-6">Met welke administratie wil je werken?</p>
       {switched && !error && (
         <Alert role="alert" className="mb-4">
-          <AlertDescription>Je hebt intussen in een ander tabblad een andere administratie gekozen. Je laatste wijziging is niet opgeslagen.</AlertDescription>
+          <AlertDescription>Je hebt intussen in een ander tabblad een andere administratie gekozen. Wat je hier nog niet had opgeslagen, is niet bewaard.</AlertDescription>
         </Alert>
       )}
       {error && (

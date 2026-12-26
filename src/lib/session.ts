@@ -9,6 +9,8 @@ import { type AccessSession } from '@/services/access';
 import { type OwnerSession, getMyRole } from '@/services/members';
 import { type Action, can } from '@/services/permissions';
 
+const SWITCHED = '/administratie-kiezen?gewisseld=1';
+
 /** The Better Auth session of the current request, or null. Deduplicated per request. */
 export const getSession = cache(async () => getAuth().api.getSession({ headers: await headers() }));
 
@@ -21,7 +23,8 @@ export async function requireSession() {
 
 /**
  * Ctx for server components and route handlers; server actions use requireActionCtx. Redirects to /login without a session and to
- * /administratie-kiezen without an active administration (or when the user is no longer a member).
+ * /administratie-kiezen without an active administration (or when the user is no longer a member), or when the tab
+ * still shows another one than another tab chose since. A page opened by its address shows nothing yet.
  */
 export async function requireSessionCtx(): Promise<Ctx> {
   const session = await requireSession();
@@ -29,16 +32,15 @@ export async function requireSessionCtx(): Promise<Ctx> {
   if (!active) redirect('/administratie-kiezen');
   const mine = await listMyAdministrationsCached(session.user.id);
   if (!mine.some((a) => a.id === active)) redirect('/administratie-kiezen');
+  const shown = (await headers()).get(ADMINISTRATION_HEADER);
+  if (shown && shown !== active) redirect(SWITCHED);
   return { userId: session.user.id, administrationId: active, source: 'ui', requestId: newRequestId() };
 }
 
-/**
- * Ctx for server actions: as requireSessionCtx, but only for the administration the page shows. When another tab chose
- * another one since, nothing is changed and the user chooses again. Without the header it refuses too.
- */
+/** Ctx for server actions: as requireSessionCtx, but the browser must say which administration the page shows. */
 export async function requireActionCtx(): Promise<Ctx> {
   const ctx = await requireSessionCtx();
-  if ((await headers()).get(ADMINISTRATION_HEADER) !== ctx.administrationId) redirect('/administratie-kiezen?gewisseld=1');
+  if ((await headers()).get(ADMINISTRATION_HEADER) !== ctx.administrationId) redirect(SWITCHED);
   return ctx;
 }
 

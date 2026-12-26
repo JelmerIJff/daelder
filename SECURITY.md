@@ -35,7 +35,7 @@ reviewers: import files, long texts and many requests at the same time that kept
 memory, unlimited lookups of unknown MCP clients, connecting an app from an old session, and a consent screen that did not
 show which app was asking.
 
-Giving others access (roles, invitations, revoking) was reviewed the same way after 0.4.0, in six rounds by a subagent that had
+Giving others access (roles, invitations, revoking) was reviewed the same way after 0.4.0, in seven rounds by a subagent that had
 not written it. Again nothing of high severity. What it rated medium was fixed and checked again: an export that held a working
 upload link of somebody else, an old session that worked again after a new invitation, somebody with an administration of
 their own on a shared installation who could claim another person's address before that person was invited, and an old browser
