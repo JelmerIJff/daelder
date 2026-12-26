@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { RUBRICS } from '@/core/vat';
 import { VatClosingError, buildVatClosing, buildYearClosing, quarterOf, quarterRange, quartersToClose, shiftDate } from '@/core/vat-closing';
+import { today } from '@/core/today';
 import { insertJournalEntry } from '@/db/journal-store';
 import { fiscalYearClosings, journalEntries, ledgerAccounts, periodLocks, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -91,11 +92,6 @@ export const fiscalYearClosingSchema = z.object({
 export type FiscalYearClosing = z.infer<typeof fiscalYearClosingSchema>;
 
 // ===== Helpers =====
-
-/** Today in the Netherlands. */
-function today(): string {
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Amsterdam' }).format(new Date());
-}
 
 async function lockPeriods(tx: Tx): Promise<void> {
   await tx.execute(sql`select app.lock_periods_for_closing()`);

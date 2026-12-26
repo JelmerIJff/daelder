@@ -34,6 +34,7 @@ import { appropriatesResult } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { type AccountType } from '@/core/seed-data';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
+import { today } from '@/core/today';
 import {
   administrations,
   bankAccounts,
@@ -98,9 +99,7 @@ function pageOf<T>(all: readonly T[], limit: number, cursor: string | undefined)
 }
 
 /** Today in the Netherlands (YYYY-MM-DD). */
-export function todayInNetherlands(now = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Amsterdam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-}
+export const todayInNetherlands = today;
 
 // ===== Loading =====
 

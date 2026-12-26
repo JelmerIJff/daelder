@@ -12,6 +12,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
+import { today } from '@/core/today';
 import type { ErrorDetail } from '@/lib/action';
 import type { ManualEntry } from '@/services/manual-entries';
 import Link from 'next/link';
@@ -78,7 +79,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const router = useRouter();
   const posted = entry?.status === 'posted';
   const { withVat } = options;
-  const [date, setDate] = useState(entry?.date ?? new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(entry?.date ?? today());
   const [description, setDescription] = useState(entry?.description ?? '');
   const [lines, setLines] = useState<LineState[]>(() => toState(entry));
   const [nextKey, setNextKey] = useState(100);
@@ -89,7 +90,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   // The page also has the warnings that still hold: the state is lost when a new entry gets its own page.
   const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => !warnings.some((x) => x.code === w.code))];
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [reverseDate, setReverseDate] = useState(new Date().toISOString().slice(0, 10));
+  const [reverseDate, setReverseDate] = useState(today());
   const [reversing, setReversing] = useState(false);
   const [pending, run] = useTransition();
 
