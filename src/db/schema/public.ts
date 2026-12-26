@@ -561,6 +561,8 @@ export const extractions = pgTable(
     documentId: uuid('document_id').notNull(),
     status: text('status').notNull().default('pending'),
     model: text('model').notNull(),
+    /** The model that answered, which can be a fallback or a dated version; null without an answer. */
+    answeredModel: text('answered_model'),
     promptVersion: text('prompt_version').notNull(),
     result: jsonb('result'),
     error: text('error'),

@@ -871,6 +871,11 @@ Notitie bij afronding (11-11-2026), afwijkingen van dit plan:
   btw-codes en waarschuwingen. Vergeleken (12-11-2026): `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra` (twee runs) en
   `gpt-5-mini` 5/5; `gpt-5.4-mini`, `gpt-5.4-nano` en `gpt-5-nano` 4/5 (missen de verrekende vooruitbetaling of het
   te betalen bedrag). Terra is de goedkoopste die alles goed had: ongeveer een halve cent per stuk, 4 tot 7 seconden. Het Claude-pad is nog niet tegen de echte API gedraaid; dat volgt zodra er een key is.
+- **Hersteld (26-12-2026), met tests voor beide API's:** `tests/integration/extraction.test.ts` laat de echte SDK's met
+  een lokale nepserver praten; tests doen nooit een betaalde aanroep (`tests/helpers/env.ts`). Zonder OpenAI-key blijft
+  een upload bewaard en mislukt alleen het uitlezen. Een onbekende `EXTRACTION_PROVIDER` stuurt niets op, in plaats van
+  stilzwijgend Claude te kiezen. Een mislukt antwoord van OpenAI toont de reden. `extractions.answered_model` (0019)
+  bewaart welk model antwoordde. Beide paden zijn hiermee niet tegen de echte API getest.
 - **Eval:** `pnpm eval:extractie` leest `fixtures/bonnen` uit en vergelijkt met `fixtures/bonnen/verwacht.json` (ook
   genegeerd door git); de uitvoer toont alleen bedragen en codes. Een integratietest bewaakt dat `git ls-files
   fixtures` alleen `fixtures/LEESMIJ.md` bevat.
