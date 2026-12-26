@@ -23,7 +23,7 @@ CREATE TABLE "invitations" (
 	CONSTRAINT "invitations_token_hash_key" UNIQUE("token_hash"),
 	CONSTRAINT "invitations_role_check" CHECK ("invitations"."role" in ('bookkeeper', 'preparer', 'viewer')),
 	CONSTRAINT "invitations_token_hash_check" CHECK ("invitations"."token_hash" ~ '^[0-9a-f]{64}$'),
-	CONSTRAINT "invitations_name_check" CHECK (length(btrim("invitations"."name")) between 1 and 200),
+	CONSTRAINT "invitations_name_check" CHECK (length(btrim("invitations"."name")) between 1 and 200 and "invitations"."name" !~ '[[:cntrl:]]'),
 	CONSTRAINT "invitations_email_check" CHECK (length("invitations"."email") between 3 and 320 and "invitations"."email" = lower(btrim("invitations"."email"))),
 	CONSTRAINT "invitations_accepted_check" CHECK (("invitations"."accepted_at" is null) = ("invitations"."accepted_by_user_id" is null) and ("invitations"."accepted_at" is null or "invitations"."revoked_at" is null))
 );
@@ -205,12 +205,13 @@ END $$;
 
 -- ===== For the invited person, called by the auth role =====
 -- What the page of the link shows; nothing for a link that is used, revoked or expired. An account counts once
--- it has a passkey or access to something: a link must never add a passkey to an account like that.
+-- it has a passkey or access to something, or when somebody with access to the server made it or vouched for it
+-- (email_verified, scripts/create-user.ts): a link must never add a passkey to an account like that.
 CREATE FUNCTION app.has_account(p_email text) RETURNS boolean
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
   AS $$
     SELECT EXISTS (SELECT 1 FROM auth.users u WHERE lower(u.email) = p_email
-                     AND (EXISTS (SELECT 1 FROM auth.passkeys p WHERE p.user_id = u.id) OR EXISTS (SELECT 1 FROM public.memberships m WHERE m.user_id = u.id)))
+                     AND (u.email_verified OR EXISTS (SELECT 1 FROM auth.passkeys p WHERE p.user_id = u.id) OR EXISTS (SELECT 1 FROM public.memberships m WHERE m.user_id = u.id)))
   $$;
 --> statement-breakpoint
 CREATE FUNCTION app.invitation_by_token(p_token_hash text) RETURNS TABLE (administration_name text, name text, email text, role text, invited_by text, has_account boolean)
@@ -239,12 +240,15 @@ BEGIN
     VALUES (p_new_user_id, v_invitation.name, v_invitation.email, false, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')
     RETURNING id INTO v_user_id;
   END IF;
+  -- Nothing from before may still open an account that is used again: no session and no registration link.
   DELETE FROM auth.sessions s WHERE s.user_id = v_user_id;
+  DELETE FROM auth.verifications v WHERE v.value = v_user_id;
   PERFORM app.join_administration(v_invitation, v_user_id);
   RETURN v_user_id;
 END $$;
 --> statement-breakpoint
--- Somebody with an account accepts while signed in. The invitation is for one address, whoever has the link.
+-- Somebody with an account accepts while signed in. The invitation is for one address, whoever has the link. A
+-- session that was left open is not enough: accepting ends the others.
 CREATE FUNCTION app.accept_invitation(p_token_hash text, p_session_token text) RETURNS uuid
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -253,6 +257,9 @@ DECLARE
 BEGIN
   IF v_user_id IS NULL OR NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id = v_user_id AND lower(u.email) = v_invitation.email) THEN
     RAISE EXCEPTION 'This invitation is for somebody else' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF app.session_user_id(p_session_token, true) IS NULL THEN
+    RAISE EXCEPTION 'Accepting an invitation needs a recent sign-in' USING ERRCODE = 'insufficient_privilege';
   END IF;
   PERFORM app.join_administration(v_invitation, v_user_id);
   -- Whoever was in before may have a session left on a device they lost: only the one that accepts goes on.

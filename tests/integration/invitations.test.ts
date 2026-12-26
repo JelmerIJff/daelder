@@ -4,10 +4,13 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { inspect, promisify } from 'node:util';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { DrizzleQueryError } from 'drizzle-orm';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GET as download } from '../../src/app/api/documenten/[id]/route';
 import { closePools } from '../../src/db/pools';
 import { resolveInvitation } from '../../src/lib/invitations';
+import { removeWaysIn } from '../../src/lib/known-user';
+import { createRegistrationToken } from '../../src/lib/registration-tokens';
 import { signDocumentUrl } from '../../src/lib/signed-url';
 import { getStorage } from '../../src/lib/storage';
 import { signUploadUrl } from '../../src/lib/upload-url';
@@ -550,10 +553,11 @@ describe('after the review', () => {
   it('a name of a passkey that cannot be stored does not use up the link', async () => {
     const o = await ownerOf('Rare naam');
     const i = await invite(o);
-    for (const name of ['x\u0000y', 'x'.repeat(101), 5]) {
+    for (const [name, transports] of [['x\u0000y'], ['x'.repeat(101)], [5], ['x', ['a\u0000b']], ['x', 'usb'], ['x', [5]]] as [unknown, unknown?][]) {
       const web = browser();
       const options = await web.fetch(`/api/auth/passkey/generate-register-options?context=${i.token}`);
       const response = registrationResponse(createSoftPasskey(), (await options.json()) as never, web.origin);
+      if (transports !== undefined) Object.assign(response.response, { transports });
       expect((await web.post('/api/auth/passkey/verify-registration', { response, name })).status).toBe(400);
     }
     await join(i.token);
@@ -563,6 +567,63 @@ describe('after the review', () => {
     const e = mapDbError(new DrizzleQueryError('select app.create_invitation($1)', ['geheim-token'], new Error('canceling statement'))) as Error;
     expect(e.message).toBe('Database query failed: canceling statement');
     expect(inspect(e, { depth: 5 })).not.toContain('geheim-token');
+  });
+
+  it('accepting needs a recent sign-in, or a lost laptop could do it and end the other sessions', async () => {
+    const o = await ownerOf('Oude sessie accepteert');
+    const guest = await createTenant('Genodigde met laptop');
+    const address = (await asOwner<{ email: string }>('select email from auth.users where id = $1', [guest.userId])).rows[0]!.email;
+    const i = await invite(o, { email: address });
+    const fresh = await createSession(guest.userId);
+    await expect(acceptInvitation(await createSession(guest.userId, { minutesAgo: 11 }), { token: i.token })).rejects.toMatchObject({ code: 'forbidden', details: [{ code: 'recent_sign_in' }] });
+    await acceptInvitation(fresh, { token: i.token });
+    expect((await asOwner<{ id: string }>('select id from auth.sessions where user_id = $1', [guest.userId])).rows).toEqual([{ id: fresh.id }]);
+  });
+
+  it('an invitation never adds a passkey to an account the server vouched for', async () => {
+    const [a, b] = [await ownerOf('Kaapt adres'), await ownerOf('Nodigt de echte uit')];
+    // A claims the address with an invitation of their own; the server makes a new link for the real person.
+    const claimed = await invite(a);
+    const fake = await join(claimed.token);
+    const db = new pg.Client({ connectionString: ownerUrl() });
+    await db.connect();
+    try {
+      await removeWaysIn(db, fake.userId);
+      const link = await createRegistrationToken(db, fake.userId);
+      // Before it is used, A takes the account out and invites it again.
+      await removeMember(a.ctx, a.session, { userId: fake.userId });
+      const again = await invite(a, { email: claimed.email });
+      expect((await resolveInvitation(again.token))!.hasAccount).toBe(true);
+      expect((await browser().register(createSoftPasskey(), again.token)).status).toBe(400);
+      const web = browser();
+      const real = createSoftPasskey();
+      expect((await web.register(real, link)).status).toBe(200);
+      expect((await web.signIn(real)).status).toBe(200);
+      await acceptInvitation(await sessionOf(web), { token: (await invite(b, { email: claimed.email })).token });
+      expect((await asOwner('select 1 from auth.passkeys where user_id = $1', [fake.userId])).rowCount).toBe(1);
+    } finally {
+      await db.end();
+    }
+  });
+
+  it('an account that is used again for an invitation has nothing left from before', async () => {
+    const o = await ownerOf('Hergebruik');
+    const left = await createUser('Oud');
+    const address = `${left}@example.test`.toLowerCase();
+    await asOwner('update auth.users set email = $2, email_verified = false where id = $1', [left, address]);
+    const session = await createSession(left);
+    const db = new pg.Client({ connectionString: ownerUrl() });
+    await db.connect();
+    const link = await createRegistrationToken(db, left).finally(() => db.end());
+    const p = await join((await invite(o, { email: address })).token);
+    expect(p.userId).toBe(left);
+    expect((await asOwner('select 1 from auth.sessions where id = $1', [session.id])).rowCount).toBe(0);
+    expect((await browser().register(createSoftPasskey(), link)).status).toBe(400);
+  });
+
+  it('a name has no control characters', async () => {
+    const o = await ownerOf('Stuurtekens');
+    await expect(invite(o, { name: 'x\u001b[2Jy' })).rejects.toMatchObject({ code: 'validation' });
   });
 
   it('create-user asks what to do with an account from an invitation', async () => {

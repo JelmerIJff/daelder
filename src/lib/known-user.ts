@@ -37,6 +37,8 @@ export async function removeWaysIn(db: Queryable, userId: string): Promise<void>
   try {
     await db.query('delete from auth.passkeys where user_id = $1', [userId]);
     await db.query('delete from auth.sessions where user_id = $1', [userId]);
+    // As revokeClient: an app stays known for as long as a token it still has could be valid.
+    await db.query(`update auth.oauth_clients set updated_at = now() at time zone 'UTC' where client_id in (select client_id from auth.oauth_consents where user_id = $1)`, [userId]);
     await db.query('delete from auth.oauth_consents where user_id = $1', [userId]);
     await db.query('delete from auth.oauth_access_tokens where user_id = $1', [userId]);
     await db.query('delete from auth.oauth_refresh_tokens where user_id = $1', [userId]);

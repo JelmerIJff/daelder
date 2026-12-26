@@ -30,7 +30,8 @@ try {
   const existing = await findKnownUser(client, values.email.trim());
   if (existing && needsChoice(existing) && !values['remove-passkeys'] && !values['keep-passkeys']) {
     console.error(
-      `${values.email} already has an account, made with an invitation: "${existing.name}", ${existing.passkeys} passkey(s), access to: ${existing.administrations.join(', ') || 'nothing'}.\n` +
+      // The names were chosen by whoever may be the stranger: JSON shows control characters instead of sending them.
+      `${JSON.stringify(values.email)} already has an account, made with an invitation: ${JSON.stringify(existing.name)}, ${existing.passkeys} passkey(s), access to: ${existing.administrations.map((a) => JSON.stringify(a)).join(', ') || 'nothing'}.\n` +
         'Nobody checked that this address belongs to whoever made it. Run this again with\n' +
         '  --remove-passkeys  if you are not sure: only the new link gives access, the old passkeys, sessions and connected apps stop working\n' +
         '  --keep-passkeys    if you know that the passkeys are of this person',

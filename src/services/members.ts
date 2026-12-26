@@ -74,7 +74,8 @@ function requireRecentSignIn(session: OwnerSession): void {
 
 export const inviteMemberInput = z
   .object({
-    name: z.string().trim().min(1).max(200),
+    // Shown in a terminal too (scripts/create-user.ts), where control characters could hide something.
+    name: z.string().trim().min(1).max(200).refine((n) => !/\p{Cc}/u.test(n), 'De naam bevat tekens die niet kunnen.'),
     email: z.string().trim().toLowerCase().pipe(z.email().max(320)),
     role: z.enum(INVITABLE_ROLES),
   })
@@ -142,7 +143,7 @@ export async function removeMember(ctx: Ctx, session: OwnerSession, input: { use
   });
 }
 
-/** Accepts an invitation as the signed-in user, whose address it must be for. Returns the administration. */
+/** Accepts an invitation as the user who signed in a moment ago, whose address it must be for. Ends their other sessions. Returns the administration. */
 export async function acceptInvitation(session: { token: string }, input: { token: string }): Promise<{ administrationId: string }> {
   const { token } = parseInput(z.object({ token: z.string().min(1).max(200) }).strict(), input);
   try {

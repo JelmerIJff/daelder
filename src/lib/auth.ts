@@ -54,12 +54,14 @@ async function invitedWithoutAccount(token: string) {
   return invitation && !invitation.hasAccount ? invitation : null;
 }
 
-/** Before the passkey is stored an invitation is used up, so a name the database refuses must stop here. */
-function guardPasskeyName(ctx: HookContext): void {
+/** Before the passkey is stored an invitation is used up, so what the database would refuse must stop here. */
+function guardPasskeyFields(ctx: HookContext): void {
   if (ctx.path !== '/passkey/verify-registration') return;
-  const name = (ctx.body as { name?: unknown } | undefined)?.name;
-  // eslint-disable-next-line no-control-regex
-  if (name !== undefined && (typeof name !== 'string' || name.length > 100 || /[\u0000-\u001f]/.test(name))) throw new APIError('BAD_REQUEST', { message: 'Deze naam voor de passkey kan niet.' });
+  const body = ctx.body as { name?: unknown; response?: { response?: { transports?: unknown } } } | undefined;
+  const isText = (v: unknown, max: number) => typeof v === 'string' && v.length <= max && !/\p{Cc}/u.test(v);
+  const transports = body?.response?.response?.transports;
+  if (body?.name !== undefined && !isText(body.name, 100)) throw new APIError('BAD_REQUEST', { message: 'Deze naam voor de passkey kan niet.' });
+  if (transports !== undefined && !(Array.isArray(transports) && transports.length <= 10 && transports.every((t) => isText(t, 50)))) throw new APIError('BAD_REQUEST', { message: 'Deze passkey kan niet worden bewaard.' });
 }
 
 /** Better Auth remembers every client_id it was asked about for a while, so an address has a normal length. */
@@ -112,7 +114,7 @@ function createAuth() {
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         guardClientId(ctx);
-        guardPasskeyName(ctx);
+        guardPasskeyFields(ctx);
         await guardPasskeyRegistration(ctx);
         return guardConnecting(ctx);
       }),

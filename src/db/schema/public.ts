@@ -108,7 +108,7 @@ export const invitations = pgTable(
     unique('invitations_token_hash_key').on(t.tokenHash),
     check('invitations_role_check', sql`${t.role} in ('bookkeeper', 'preparer', 'viewer')`),
     check('invitations_token_hash_check', sql`${t.tokenHash} ~ '^[0-9a-f]{64}$'`),
-    check('invitations_name_check', sql`length(btrim(${t.name})) between 1 and 200`),
+    check('invitations_name_check', sql`length(btrim(${t.name})) between 1 and 200 and ${t.name} !~ '[[:cntrl:]]'`),
     check('invitations_email_check', sql`length(${t.email}) between 3 and 320 and ${t.email} = lower(btrim(${t.email}))`),
     check('invitations_accepted_check', sql`(${t.acceptedAt} is null) = (${t.acceptedByUserId} is null) and (${t.acceptedAt} is null or ${t.revokedAt} is null)`),
   ],
