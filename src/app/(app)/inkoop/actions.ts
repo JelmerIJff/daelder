@@ -16,6 +16,7 @@ import {
   extractPurchaseDocument,
   getPurchaseDocument,
   registerPrivatePayment,
+  reversePrivatePayment,
   reversePurchaseDocument,
   updatePurchaseDocumentDraft,
   uploadPurchaseDocument,
@@ -212,6 +213,21 @@ export async function privatePayment(id: string): Promise<ActionResult> {
   if (result.ok) {
     revalidatePath('/inkoop');
     revalidatePath(`/inkoop/${id}`);
+  }
+  return result;
+}
+
+export async function undoPrivatePayment(id: string, date: string): Promise<ActionResult> {
+  const ctx = await requireSessionCtx();
+  const result = await runAction(async () => {
+    if (!date) throw new ServiceError('validation', 'Vul de datum van de tegenboeking in.');
+    await reversePrivatePayment(ctx, { id, date });
+    return undefined;
+  });
+  if (result.ok) {
+    revalidatePath('/inkoop');
+    revalidatePath(`/inkoop/${id}`);
+    revalidatePath('/rapporten', 'layout');
   }
   return result;
 }
