@@ -20,6 +20,7 @@ import {
   buildTransactionEntries,
   deriveOpenItems,
   hasYearEndClosing,
+  movesResultOfEarlierYears,
   parseXaf,
   suggestAccountMapping,
   suggestVatCodeMapping,
@@ -288,17 +289,24 @@ function unallocatedWarning(u: { side: 'debtors' | 'creditors'; amountCents: num
   return `Een bedrag van ${formatEuro(Math.abs(u.amountCents))} op ${account} (${u.amountCents > 0 ? 'debet' : 'credit'}) hoort bij geen openstaand stuk; het blijft zonder stuk op ${account} staan.`;
 }
 
-/** Said in the preview and after the import: the imported year will show no result (B79). */
 const MAX_MESSAGES = 500;
 /** Thousands of messages help nobody and make the answer very large: the first ones, and how many there are more. */
 function firstOf(messages: string[]): string[] {
   return messages.length <= MAX_MESSAGES ? messages : [...messages.slice(0, MAX_MESSAGES), `En nog ${messages.length - MAX_MESSAGES} meldingen zoals deze.`];
 }
 
-function closingWarnings(file: XafFile): string[] {
-  if (!hasYearEndClosing(file)) return [];
+/** Said in the preview and after the import: the imported year will show no result, or a wrong one (B79). */
+function closingWarnings(file: XafFile, mapping: ImportMapping): string[] {
+  const year = file.header.fiscalYear;
+  const closed = hasYearEndClosing(file);
+  if (movesResultOfEarlierYears(file, (id) => mapping.targetTypes.get(mapping.accounts.get(id) ?? '') === 'equity')) {
+    return [
+      `De winst-en-verliesrekening van ${year} kan na deze import een verkeerde winst tonen. In de beginbalans staat nog resultaat van eerdere jaren, en ${closed ? `de afsluiting van ${year} in de auditfile` : 'een boeking in de auditfile'} haalt dat van de omzet- en kostenrekeningen af. De saldi op de balans kloppen wel. Neem de winst van ${year} over uit je vorige pakket, of importeer een auditfile van vóór die ${closed ? 'afsluiting' : 'boeking'}.`,
+    ];
+  }
+  if (!closed) return [];
   return [
-    `In deze auditfile is boekjaar ${file.header.fiscalYear} al afgesloten: alle omzet- en kostenrekeningen eindigen op nul. De winst-en-verliesrekening van ${file.header.fiscalYear} toont daarom EUR 0 resultaat; de balans klopt wel. Wil je de winst van dat jaar in Daelder zien, importeer dan een auditfile van vóór de jaarafsluiting.`,
+    `In deze auditfile is boekjaar ${year} al afgesloten: alle omzet- en kostenrekeningen eindigen op nul. De winst-en-verliesrekening van ${year} toont daarom EUR 0 resultaat; de balans klopt wel. Wil je de winst van dat jaar in Daelder zien, importeer dan een auditfile van vóór de jaarafsluiting.`,
   ];
 }
 
@@ -362,7 +370,7 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const balances = accountBalances(file);
   const used = usedAccountIds(file);
   const usedVat = usedVatCodes(file);
-  const warnings: string[] = closingWarnings(file);
+  const warnings: string[] = [];
 
   // Open items and relation use with the suggested mapping.
   const targetRoles = new Map<string, SystemRole | null>(activeAccounts.map((a) => [a.code, a.systemRole as SystemRole | null]));
@@ -380,6 +388,7 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const mapping: ImportMapping = { accounts, targetRoles, targetTypes, vatCodes: vatDefs };
   const roleOf = (xafAccountId: string) => targetRoles.get(accounts.get(xafAccountId) ?? '') ?? null;
   const problems = validateMapping(file, mapping);
+  warnings.push(...closingWarnings(file, mapping));
   warnings.push(...firstOf(problems.map((p) => `Voorstel: ${p.message}`)));
   let openItems: LedgerImportPreview['openItems'] = [];
   if (problems.length === 0) {
@@ -857,7 +866,7 @@ export async function confirmLedgerImport(ctx: Ctx, input: z.input<typeof confir
     if (bookkeepingStartDate !== adm?.start) await tx.update(administrations).set({ bookkeepingStartDate }).where(eq(administrations.id, ctx.administrationId));
 
     const warnings = [
-      ...closingWarnings(file),
+      ...closingWarnings(file, mapping),
       ...firstOf(vatNotes(file, mapping)),
       ...firstOf(open.unallocated.map(unallocatedWarning)),
       ...skippedBanks,

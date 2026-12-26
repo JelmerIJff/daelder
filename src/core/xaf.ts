@@ -441,6 +441,32 @@ export function hasYearEndClosing(file: XafFile): boolean {
   return file.transactions.some((t) => t.date === file.header.endDate && t.lines.some((l) => ids.has(l.accountId) && l.amountCents !== 0));
 }
 
+/**
+ * Result of earlier years in an opening balance on 1 January, per revenue or expense account. It is not in the
+ * profit and loss of the imported year (B79).
+ */
+function resultOfEarlierYears(file: XafFile): Map<string, bigint> {
+  const out = new Map<string, bigint>();
+  if (!file.opening?.date.endsWith('-01-01')) return out;
+  const result = new Set(file.accounts.filter((a) => a.kind === 'profit_loss').map((a) => a.id));
+  for (const l of file.opening.lines) if (result.has(l.accountId)) out.set(l.accountId, (out.get(l.accountId) ?? 0n) + BigInt(l.amountCents));
+  return out;
+}
+
+/**
+ * Whether the file itself takes result of earlier years off a revenue or expense account, to equity. That entry
+ * counts in the profit of the imported year and the opening balance does not, so that profit is not right (B79).
+ * The entries do not say which year an amount belongs to, so this can only be a warning. `isEquity` tells whether
+ * an account of the file is mapped to equity.
+ */
+export function movesResultOfEarlierYears(file: XafFile, isEquity: (xafAccountId: string) => boolean): boolean {
+  const old = resultOfEarlierYears(file);
+  // A closing takes everything off, also when it goes through another account than equity.
+  if (hasYearEndClosing(file)) return [...old.values()].reduce((a, v) => a + v, 0n) !== 0n;
+  const takesOff = (l: XafLine) => (l.amountCents > 0 && (old.get(l.accountId) ?? 0n) < 0n) || (l.amountCents < 0 && (old.get(l.accountId) ?? 0n) > 0n);
+  return file.transactions.some((t) => t.lines.some(takesOff) && t.lines.some((l) => l.amountCents !== 0 && isEquity(l.accountId)));
+}
+
 /** Opening balance, debit and credit movements and closing balance per account (all accounts). */
 export function accountBalances(file: XafFile): Map<string, XafAccountBalance> {
   const out = new Map<string, XafAccountBalance>(file.accounts.map((a) => [a.id, { accountId: a.id, openingCents: 0, debitCents: 0, creditCents: 0, closingCents: 0 }]));
