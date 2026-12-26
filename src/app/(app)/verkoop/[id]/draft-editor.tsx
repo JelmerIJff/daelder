@@ -60,6 +60,8 @@ export function DraftEditor({ invoice, vatCodes, withVat, accounts, products }: 
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
   const [saved, setSaved] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<'finalize' | 'delete' | null>(null);
+  // The question before a receipt counts twice, with the values it was asked about: a change makes it void.
+  const [directReceipt, setDirectReceipt] = useState<{ message: string; about: string } | null>(null);
   const [pending, start] = useTransition();
   // False in the server HTML: what is typed before React runs would show on screen but never be saved.
   const ready = useSyncExternalStore(noSubscription, () => true, () => false);
@@ -119,6 +121,7 @@ export function DraftEditor({ invoice, vatCodes, withVat, accounts, products }: 
     setDetails(undefined);
     setOutdated(false);
     setSaved(null);
+    setDirectReceipt(null);
   }
 
   function save() {
@@ -132,14 +135,16 @@ export function DraftEditor({ invoice, vatCodes, withVat, accounts, products }: 
     });
   }
 
-  function finalize() {
+  function finalize(confirmDirectReceipt?: boolean) {
     reset();
     setConfirming(null);
     start(async () => {
-      const r = await saveAndFinalize(invoice.id, values(), version);
+      const v = values();
+      const r = await saveAndFinalize(invoice.id, v, version, confirmDirectReceipt);
       // A refusal to finalize still leaves the draft saved.
       if (r.savedVersion) setVersion(r.savedVersion);
       if (r.ok) router.refresh();
+      else if (r.directReceipt) setDirectReceipt({ message: r.error, about: JSON.stringify(v) });
       else fail(r);
     });
   }
@@ -265,8 +270,21 @@ export function DraftEditor({ invoice, vatCodes, withVat, accounts, products }: 
           <AlertDescription className="flex flex-col gap-3">
             <p>Na definitief maken krijgt de factuur een nummer, wordt de journaalpost geboekt en kan de factuur niet meer worden gewijzigd. Wijzigingen worden eerst opgeslagen.</p>
             <div className="flex flex-wrap gap-x-4 gap-y-2">
-              <Button type="button" onClick={finalize} disabled={pending}>Ja, definitief maken</Button>
+              <Button type="button" onClick={() => finalize()} disabled={pending}>Ja, definitief maken</Button>
               <Button type="button" variant="link" onClick={() => setConfirming(null)}>Annuleren</Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+      {directReceipt && directReceipt.about === JSON.stringify(values()) && (
+        <Alert data-testid="confirm-direct-receipt" role="alert">
+          <AlertDescription className="flex flex-col gap-3">
+            <p className="font-semibold">Deze ontvangst lijkt al geboekt. Er is niets definitief gemaakt.</p>
+            <p>{directReceipt.message}</p>
+            <p><Link className="underline" href="/bank/verwerken">Naar de banktransacties</Link> (tabblad Verwerkt).</p>
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              <Button type="button" variant="outline" onClick={() => finalize(true)} disabled={pending}>Toch definitief maken</Button>
+              <Button type="button" variant="link" onClick={() => setDirectReceipt(null)}>Annuleren</Button>
             </div>
           </AlertDescription>
         </Alert>
