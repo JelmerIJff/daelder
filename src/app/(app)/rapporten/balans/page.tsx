@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { dateParam } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getBalanceSheet, todayInNetherlands } from '@/services/reports';
-import { DateInput, FilterForm, Money, ReportHeader, formatDateNl, parseDate } from '../shared';
+import { DateInput, FilterForm, Money, ReportHeader, formatDateNl } from '../shared';
 
 export const metadata: Metadata = { title: 'Balans' };
 
@@ -56,7 +57,7 @@ function Side({ title, rows, total, testId, extra, closes }: { title: string; ro
 export default async function BalansPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
-  const date = parseDate(sp, 'datum', todayInNetherlands());
+  const date = dateParam(sp, 'datum') ?? todayInNetherlands();
   const [b, { words }] = await Promise.all([getBalanceSheet(ctx, { date }), getLegalFormProfile(ctx)]);
   const resultRows = (
     <>

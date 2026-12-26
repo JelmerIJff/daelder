@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { dateParam, numberParam, searchParam, uuidParam } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
 import { listLedgerAccounts } from '@/services/ledger-accounts';
 import { getLegalFormProfile } from '@/services/legal-form';
@@ -11,28 +12,26 @@ import { DateInput, FilterField, FilterForm, Money, NextPageLink, ReportHeader, 
 
 export const metadata: Metadata = { title: 'Journaal' };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-
 export default async function JournalPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
-  const van = param(sp, 'van');
-  const tot = param(sp, 'tot');
+  // A period that ends before it starts is ignored as a whole.
+  const [from, to] = [dateParam(sp, 'van'), dateParam(sp, 'tot')];
+  const [van, tot] = from && to && from > to ? [undefined, undefined] : [from, to];
   const bron = param(sp, 'bron');
-  const rekening = param(sp, 'rekening');
-  const q = param(sp, 'q');
-  const cursor = param(sp, 'cursor');
+  const rekening = uuidParam(sp, 'rekening');
+  const q = searchParam(sp);
+  const cursor = numberParam(sp, 'cursor', 15);
   const [{ items: accounts }, { words }, vatPeriod] = await Promise.all([listLedgerAccounts(ctx, { includeArchived: true }), getLegalFormProfile(ctx), getVatPeriod(ctx)]);
   const withVat = vatPeriod !== 'none';
   const sources = SOURCE_TYPES.filter((s) => withVat || s !== 'vat_return');
   const r = await searchJournalEntries(ctx, {
-    ...(van && DATE.test(van) ? { from: van } : {}),
-    ...(tot && DATE.test(tot) ? { to: tot } : {}),
+    ...(van ? { from: van } : {}),
+    ...(tot ? { to: tot } : {}),
     ...(bron && (SOURCE_TYPES as readonly string[]).includes(bron) ? { sourceType: bron as (typeof SOURCE_TYPES)[number] } : {}),
-    ...(rekening && UUID.test(rekening) ? { ledgerAccountId: rekening } : {}),
+    ...(rekening ? { ledgerAccountId: rekening } : {}),
     ...(q ? { search: q } : {}),
-    ...(cursor && /^\d+$/.test(cursor) ? { cursor } : {}),
+    ...(cursor ? { cursor } : {}),
   });
   return (
     <div className="max-w-6xl">

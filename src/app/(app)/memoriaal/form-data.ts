@@ -1,7 +1,5 @@
-import { allLedgerAccounts, allVatCodes } from '@/lib/lookups';
+import { allBookedPurchases, allFinalInvoices, allLedgerAccounts, allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx } from '@/lib/session';
-import { listPurchaseDocuments } from '@/services/purchases';
-import { listSalesInvoices } from '@/services/sales-invoices';
 import { getVatPeriod } from '@/services/vat-period';
 
 export interface FormOptions {
@@ -18,15 +16,15 @@ export async function loadFormOptions(): Promise<FormOptions> {
   const [accounts, codes, sales, purchases, vatPeriod] = await Promise.all([
     allLedgerAccounts(ctx),
     allVatCodes(ctx),
-    listSalesInvoices(ctx, { status: 'final', limit: 100 }),
-    listPurchaseDocuments(ctx, { status: 'booked', limit: 100 }),
+    allFinalInvoices(ctx),
+    allBookedPurchases(ctx),
     getVatPeriod(ctx),
   ]);
   return {
     withVat: vatPeriod !== 'none',
     accounts: accounts.map((a) => ({ id: a.id, label: `${a.code} - ${a.name}`, role: a.systemRole })),
     vatCodes: codes.map((c) => ({ id: c.id, label: `${c.code} - ${c.name}` })),
-    salesInvoices: sales.items.map((s) => ({ id: s.id, label: `${s.number ?? 'Factuur'} - ${s.contactName}` })),
-    purchaseDocuments: purchases.items.map((p) => ({ id: p.id, label: `${p.invoiceNumber ?? 'Bon'} - ${p.contactName ?? 'onbekend'}` })),
+    salesInvoices: sales.map((s) => ({ id: s.id, label: `${s.number ?? 'Factuur'} - ${s.contactName}` })),
+    purchaseDocuments: purchases.map((p) => ({ id: p.id, label: `${p.invoiceNumber ?? 'Bon'} - ${p.contactName ?? 'onbekend'}` })),
   };
 }
