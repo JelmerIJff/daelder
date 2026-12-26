@@ -11,7 +11,8 @@ interface FieldProps {
 /**
  * What someone fills in before React is active on the page stays visible, but React does not report it: the
  * form would save the old value while showing the new one. This gives that value to onChange as if it was
- * typed now. For controlled fields; a field without `value` or `checked` is read from the page anyway.
+ * typed now. For controlled fields and for files; another field without `value` or `checked` is read from the
+ * page anyway.
  */
 export function useEarlyInput<T extends FieldElement>(ref: Ref<T> | undefined, props: FieldProps): RefCallback<T> {
   const element = useRef<T>(null);
@@ -21,6 +22,8 @@ export function useEarlyInput<T extends FieldElement>(ref: Ref<T> | undefined, p
 
   useEffect(() => {
     const replay = element.current && first.current.hydrating && earlyInput(element.current, first.current);
+    // Once: in development React runs an effect twice.
+    first.current.hydrating = false;
     // Not during this commit: React would put the old value back before the form has seen the new one.
     if (replay) queueMicrotask(replay);
   }, []);
@@ -44,7 +47,7 @@ function assign<T>(ref: Ref<T> | undefined, node: T | null): void | (() => void)
 }
 
 /** Reads what is on the page now, since the next render puts the old value back; the result replays it. */
-function earlyInput(el: FieldElement, { value, checked }: FieldProps): (() => void) | null {
+function earlyInput(el: FieldElement, { value, checked }: FieldProps): (() => unknown) | null {
   if (el.disabled) return null;
   if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
     // Of a radio group only the chosen one counts; its change turns the others off.
@@ -53,6 +56,9 @@ function earlyInput(el: FieldElement, { value, checked }: FieldProps): (() => vo
       el.checked = checked;
       el.click();
     };
+  }
+  if (el instanceof HTMLInputElement && el.type === 'file') {
+    return el.files?.length ? () => el.dispatchEvent(new Event('change', { bubbles: true })) : null;
   }
   if (value === undefined || value === null || el.value === String(value)) return null;
   // Without a matching option the browser shows the first one; that is not a choice.

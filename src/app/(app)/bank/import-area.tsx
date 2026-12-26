@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useRef, useState, useTransition } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { useEarlyInput } from '@/components/ui/early-input';
 import { formatDateNl } from '@/core/sales-invoice';
 import { type ImportOutcome, importFile } from './actions';
 
@@ -15,6 +16,7 @@ export function ImportArea() {
   const [outcomes, setOutcomes] = useState<ImportOutcome[]>([]);
   const [pending, start] = useTransition();
   const input = useRef<HTMLInputElement>(null);
+  const inputRef = useEarlyInput(input, {});
 
   function upload(files: FileList | File[] | null | undefined) {
     const list = files ? Array.from(files) : [];
@@ -55,7 +57,7 @@ export function ImportArea() {
         <p className="text-sm text-muted-foreground">{pending ? 'Bezig met importeren...' : 'Sleep een bankbestand hierheen (CAMT.053 xml of ING-csv, maximaal 10 MB).'}</p>
         <Button type="button" variant="outline" disabled={pending} onClick={() => input.current?.click()}>Bestand kiezen</Button>
         <input
-          ref={input}
+          ref={inputRef}
           data-testid="import-input"
           aria-label="Bankbestand importeren"
           className="sr-only"

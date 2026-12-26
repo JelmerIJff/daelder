@@ -1,7 +1,7 @@
 'use client';
 
 import { cn } from 'cn';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { FormError, PageHeader } from '@/components/form-bits';
 import { ChevronRightIcon, CloseIcon } from '@/components/icons';
@@ -289,8 +289,9 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
     void book({ type: 'direct', ledgerAccountId: accountId, vatCodeId: vatId || null }, 'Direct geboekt');
   }
 
-  // Keyboard handling. Typing in fields is never intercepted.
-  useEffect(() => {
+  // Keyboard handling. Typing in fields is never intercepted. A layout effect, so that the keys act on what is
+  // on screen: after a normal effect a key pressed right when a transaction appears would be lost.
+  useLayoutEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape' && directOpen) {
