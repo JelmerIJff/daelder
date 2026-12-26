@@ -7,6 +7,7 @@ import { getAdministration } from '@/services/administration';
 import { getInvoiceNumbering } from '@/services/sales-invoices';
 import { getLogoDocumentId } from '@/services/settings';
 import { isVatPeriodFixed } from '@/services/vat-period';
+import { BackupStatus } from './backup-status';
 import { CompanyForm } from './company-form';
 import { LogoForm } from './logo-form';
 import { NumberingForm } from './numbering-form';
@@ -35,6 +36,7 @@ export default async function InstellingenPage() {
       <CompanyForm administration={administration} vatPeriodFixed={vatPeriodFixed} />
       <LogoForm hasLogo={logoId !== null} />
       <NumberingForm numbering={numbering} />
+      <BackupStatus />
     </div>
   );
 }
