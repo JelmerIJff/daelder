@@ -77,6 +77,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
               <div className="text-muted-foreground">
                 <SourceLink sourceType={e.sourceType} sourceId={e.salesInvoiceId ?? e.purchaseDocumentId ?? e.bankTransactionId} privatePayment={words.privatePayment} />
                 {e.reversedByEntryId && <span className="ml-2">(teruggedraaid)</span>}
+                {e.createdByName && <span className="ml-2 text-xs">door {e.createdByName}</span>}
               </div>
             </div>
             <Table className="table-fixed">
