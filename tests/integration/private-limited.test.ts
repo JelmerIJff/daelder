@@ -52,6 +52,17 @@ describe('the setup of a bv', () => {
     expect(r.rows.map((a) => [a.code, a.archived])).toEqual([...['0500', '0510', '0520', '0530'].map((c) => [c, true]), ...['0600', '0610', '0620', '0630', '0640', '0650', '0660'].map((c) => [c, false])]);
   });
 
+  it('an equity account from before the choice of a bv keeps its balance at the year closing (issue 26)', async () => {
+    const t = await createTenant('Agio van voor de keuze');
+    await createLedgerAccount(t.ctx, { code: '0540', name: 'Agio', type: 'equity' });
+    await completeOnboarding(t.ctx, { legalForm: 'private_limited', vatPeriod: 'none' });
+    await post(t.ctx, '2024-02-01', [['1000', 1000000], ['0540', -1000000]]);
+    await post(t.ctx, '2024-03-01', [['4930', 5000], ['1000', -5000]]);
+    await closeFiscalYear(t.ctx, { year: 2024 });
+    const cents = Object.fromEntries((await getBalanceSheet(t.ctx, { date: '2024-12-31' })).equity.map((a) => [a.code, a.amountCents]));
+    expect(cents).toMatchObject({ '0540': 1000000, '0660': -5000 });
+  });
+
   it('an equity account of the user stays after the year closing', async () => {
     const ctx = await bv('Eigen reserve');
     const own = await createLedgerAccount(ctx, { code: '0655', name: 'Reserve onderhoud', type: 'equity' });

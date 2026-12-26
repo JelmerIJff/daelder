@@ -1,6 +1,6 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { type LedgerAccountDef } from '@/core/ledger-chart';
-import { type LegalFormProfile, legalFormProfile, planEquityAccounts } from '@/core/legal-form-profiles';
+import { type LegalFormProfile, legalFormProfile, ownEquityToChange, planEquityAccounts } from '@/core/legal-form-profiles';
 import { administrations, journalEntries, ledgerAccounts } from '@/db/schema/public';
 import { insertAccounts } from '@/db/seed';
 import { type Tx } from '@/db/types';
@@ -26,14 +26,18 @@ export function missingAccount(name: string, isSetUp: boolean): ServiceError {
 
 /**
  * Brings the equity accounts in line with the chosen legal form: adds what is missing and, when nothing is booked
- * yet, archives the equity part of the form before it. The caller holds the period guard, so nothing is booked meanwhile.
+ * yet, archives the equity part of the form before it and lets the user's own equity accounts close as the chosen
+ * form does. The caller holds the period guard, so nothing is booked meanwhile.
  */
 export async function applyLegalForm(tx: Tx, administrationId: string, chosen: LegalFormProfile, previous: LegalFormProfile): Promise<{ added: LedgerAccountDef[]; archived: string[] }> {
   const existing = await tx
     .select({ id: ledgerAccounts.id, code: ledgerAccounts.code, type: ledgerAccounts.type, systemRole: ledgerAccounts.systemRole, closesAtYearEnd: ledgerAccounts.closesAtYearEnd })
     .from(ledgerAccounts)
     .where(eq(ledgerAccounts.administrationId, administrationId));
-  const { add, archive } = planEquityAccounts({ chosen, previous, existing, booked: await hasBookings(tx, administrationId) });
+  const input = { chosen, previous, existing, booked: await hasBookings(tx, administrationId) };
+  const { add, archive } = planEquityAccounts(input);
+  const own = ownEquityToChange(input).map((a) => a.id);
+  if (own.length > 0) await tx.update(ledgerAccounts).set({ closesAtYearEnd: chosen.ownEquityClosesAtYearEnd }).where(and(eq(ledgerAccounts.administrationId, administrationId), inArray(ledgerAccounts.id, own)));
   // An account with a system role cannot be archived, so it gives that up; the database allows it only here (0015).
   for (const a of archive) await tx.update(ledgerAccounts).set({ systemRole: null, archivedAt: new Date() }).where(and(eq(ledgerAccounts.administrationId, administrationId), eq(ledgerAccounts.id, a.id)));
   if ((await insertAccounts(tx, administrationId, add)) !== add.length) throw new ServiceError('conflict', 'Er liep tegelijk een andere wijziging. Probeer het opnieuw.');
