@@ -5,6 +5,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { ownerBooking } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
+import { today } from '@/core/today';
 import { allLedgerAccounts } from '@/lib/lookups';
 import type { Ctx } from '@/services/context';
 import { getJournalEntry } from '@/services/journal';
@@ -30,7 +31,6 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
   const withVat = vatPeriod !== 'none';
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const foreign = doc.currency !== 'EUR';
-  const today = new Date().toISOString().slice(0, 10);
 
   return (
     <div className="flex max-w-7xl flex-col gap-5">
@@ -99,7 +99,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
 
           <WarningList warnings={doc.warnings} />
 
-          <BookedActions id={doc.id} canPay={ownerBooking(profile) !== null && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} canReverse={doc.status === 'booked'} defaultDate={today} />
+          <BookedActions id={doc.id} canPay={ownerBooking(profile) !== null && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} canReverse={doc.status === 'booked'} defaultDate={today()} />
           <div><Link className="inline-flex min-h-10 items-center underline underline-offset-4" href="/inkoop">Terug naar inkoop</Link></div>
         </div>
       </div>

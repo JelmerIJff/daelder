@@ -14,6 +14,7 @@ import {
   validateNumberFormat,
 } from '@/core/sales-invoice';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
 import {
   administrations,
@@ -134,10 +135,6 @@ export const updateSalesInvoiceDraftInput = z
   .strict();
 
 // ===== Helpers =====
-
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 type VatRow = typeof vatCodes.$inferSelect;
 
