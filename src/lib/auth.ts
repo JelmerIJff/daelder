@@ -148,7 +148,8 @@ function createAuth() {
             const user = context ? await resolveRegistrationToken(context) : null;
             if (!user) {
               const invitation = context ? await invitedWithoutAccount(context) : null;
-              if (!invitation) throw new Error('Deze registratielink is ongeldig of verlopen.');
+              // The link can be used up since the check before (guardPasskeyRegistration): a refusal, not a server error.
+              if (!invitation) throw new APIError('BAD_REQUEST', { message: 'Deze registratielink is ongeldig of verlopen.' });
               // The user does not exist until the passkey is verified (afterVerification).
               return { id: newInvitedUserId(), name: invitation.email, displayName: invitation.name };
             }

@@ -8,6 +8,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GET as download } from '../../src/app/api/documenten/[id]/route';
 import { closePools } from '../../src/db/pools';
+import { getAuth } from '../../src/lib/auth';
 import { resolveInvitation } from '../../src/lib/invitations';
 import { printable, removeWaysIn } from '../../src/lib/known-user';
 import { createRegistrationToken } from '../../src/lib/registration-tokens';
@@ -128,6 +129,17 @@ describe('an invitation', () => {
     expect((await browser().register(createSoftPasskey(), i.token)).status).toBe(400);
     expect((await listMembers(o.ctx)).members).toHaveLength(2);
     expect((await asOwner('select 1 from auth.passkeys p join auth.users u on u.id = p.user_id where u.email = $1', [i.email])).rowCount).toBe(1);
+  });
+
+  it('refuses politely when somebody else finishes right after the first check of the link', async () => {
+    const o = await ownerOf('Net te laat');
+    const i = await invite(o);
+    // The first check (guardPasskeyRegistration) has passed; this is the second, inside Better Auth.
+    const plugin = getAuth().options.plugins.find((p) => p.id === 'passkey') as unknown as { options: { registration: { resolveUser: (a: { context: string }) => Promise<{ name: string }> } } };
+    const { resolveUser } = plugin.options.registration;
+    expect((await resolveUser({ context: i.token })).name).toBe(i.email);
+    await join(i.token);
+    await expect(resolveUser({ context: i.token })).rejects.toMatchObject({ statusCode: 400 });
   });
 
   it('does not work once expired, revoked or replaced, also with the page already open', async () => {
