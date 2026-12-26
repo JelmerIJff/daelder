@@ -31,6 +31,12 @@ export async function findKnownUser(db: Queryable, email: string): Promise<Known
 /** Whether a new link needs an explicit choice about the passkeys that are there. */
 export const needsChoice = (u: KnownUser) => !u.verified && u.passkeys > 0;
 
+/** Whoever runs the script vouches for the address; from then on an invitation never adds a passkey (0018_access.sql). */
+export const vouchFor = (db: Queryable, userId: string) => db.query('update auth.users set email_verified = true where id = $1', [userId]);
+
+/** For a terminal: shows characters that would do something there, or hide something, as their code. */
+export const printable = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+
 /** Ends every way in to the account: passkeys, sessions, connected apps and links. The access itself stays. */
 export async function removeWaysIn(db: Queryable, userId: string): Promise<void> {
   await db.query('begin');
@@ -44,8 +50,11 @@ export async function removeWaysIn(db: Queryable, userId: string): Promise<void>
     await db.query('delete from auth.oauth_refresh_tokens where user_id = $1', [userId]);
     // Codes of apps, and earlier registration links (the value is then the user id).
     await db.query(`delete from auth.verifications where value = $1 or case when value like '{"type":"authorization_code"%' then value::jsonb ->> 'userId' = $1 else false end`, [userId]);
-    await db.query('update auth.users set email_verified = true where id = $1', [userId]);
+    await vouchFor(db, userId);
     await db.query('commit');
+    // A sign-in that had just looked for the passkey may still have stored its session (auth.ts refuses later ones).
+    await new Promise((r) => setTimeout(r, 1000));
+    await db.query('delete from auth.sessions where user_id = $1', [userId]);
   } catch (e) {
     await db.query('rollback').catch(() => undefined);
     throw e;

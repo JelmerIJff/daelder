@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GET as download } from '../../src/app/api/documenten/[id]/route';
 import { closePools } from '../../src/db/pools';
 import { resolveInvitation } from '../../src/lib/invitations';
-import { removeWaysIn } from '../../src/lib/known-user';
+import { printable, removeWaysIn } from '../../src/lib/known-user';
 import { createRegistrationToken } from '../../src/lib/registration-tokens';
 import { signDocumentUrl } from '../../src/lib/signed-url';
 import { getStorage } from '../../src/lib/storage';
@@ -624,6 +624,31 @@ describe('after the review', () => {
   it('a name has no control characters', async () => {
     const o = await ownerOf('Stuurtekens');
     await expect(invite(o, { name: 'x\u001b[2Jy' })).rejects.toMatchObject({ code: 'validation' });
+  });
+
+  it('a sign-in during the removal of the passkeys does not end in a session', async () => {
+    const p = await join((await invite(await ownerOf('Net op tijd'))).token);
+    const db = new pg.Client({ connectionString: ownerUrl() });
+    await db.connect();
+    let busy = true;
+    const loops = [1, 2, 3, 4].map(async () => {
+      const web = browser();
+      while (busy) await web.signIn(p.passkey);
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 200));
+      await removeWaysIn(db, p.userId);
+      busy = false;
+      await Promise.all(loops);
+      expect((await db.query('select 1 from auth.sessions where user_id = $1', [p.userId])).rowCount).toBe(0);
+    } finally {
+      busy = false;
+      await db.end();
+    }
+  });
+
+  it('shows names in a terminal without what they could do there', () => {
+    expect(printable('Jan\u001b[2J\u009b\u202e é')).toBe('"Jan\\u001b[2J\\u{9b}\\u{202e} é"');
   });
 
   it('create-user asks what to do with an account from an invitation', async () => {

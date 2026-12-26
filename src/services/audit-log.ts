@@ -93,12 +93,16 @@ const roleName = (v: unknown): string | null => ((ROLES as readonly unknown[]).i
 function detailsOf(summary: unknown): string | null {
   const s = (summary && typeof summary === 'object' ? summary : {}) as Record<string, unknown>;
   const text = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  // Closing a quarter keeps it as 2025-Q1.
+  const quarter = /^(\d{4})-Q([1-4])$/.exec(text(s.period) ?? '');
   const parts = [
     text(s.name),
     s.previousRole ? [roleName(s.previousRole), roleName(s.role)].filter(Boolean).join(' wordt ') : roleName(s.role),
     text(s.filename),
     text(s.number),
     typeof s.year === 'number' ? `${typeof s.quarter === 'number' ? `kwartaal ${s.quarter} van ` : ''}${s.year}` : null,
+    quarter && `kwartaal ${quarter[2]} van ${quarter[1]}`,
+    text(s.filedOn) && `ingediend op ${text(s.filedOn)!.split('-').reverse().join('-')}`,
     text(s.reason),
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(', ').slice(0, 300) : null;

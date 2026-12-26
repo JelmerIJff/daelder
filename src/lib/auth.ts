@@ -119,6 +119,17 @@ function createAuth() {
         return guardConnecting(ctx);
       }),
     },
+    databaseHooks: {
+      session: {
+        create: {
+          // A sign-in that was under way when the passkeys were removed (known-user.ts) must not end in a session.
+          before: async (session) => {
+            const r = await authPool().query('select 1 from auth.passkeys where user_id = $1 limit 1', [session.userId]);
+            if (r.rowCount === 0) throw new APIError('UNAUTHORIZED', { message: 'Deze passkey is niet meer geldig.' });
+          },
+        },
+      },
+    },
     session: {
       expiresIn: SESSION_TTL_SECONDS,
       disableSessionRefresh: true,
@@ -143,7 +154,9 @@ function createAuth() {
             }
             return { id: user.id, name: user.email, displayName: user.name };
           },
-          afterVerification: async ({ context, user }) => {
+          afterVerification: async ({ context, user, verification }) => {
+            // The column is an integer. Refused here, because after this the link is used up.
+            if ((verification.registrationInfo?.credential.counter ?? 0) > 2_147_483_647) throw new APIError('BAD_REQUEST', { message: 'Deze passkey kan niet worden bewaard.' });
             // Two registrations may have started with the same link: only the first to finish counts.
             if (!context || (await consumeRegistrationToken(context))) return;
             const used = new APIError('BAD_REQUEST', { message: 'Deze registratielink is al gebruikt.' });
