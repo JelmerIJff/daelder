@@ -73,6 +73,7 @@ export const extractedSupplierSchema = z.object({
 export const extractionSummarySchema = z.object({
   id: z.uuid(),
   status: z.enum(['pending', 'succeeded', 'failed']),
+  /** The model that answered; without an answer the model that was asked. */
   model: z.string(),
   error: z.string().nullable(),
   /** The supplier as read from the document, to create or check the contact. */
@@ -462,7 +463,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
       ? {
           id: ext.id,
           status: ext.status,
-          model: ext.model,
+          model: ext.answeredModel ?? ext.model,
           error: ext.error,
           supplier: parsed?.supplier ?? null,
           documentType: parsed?.documentType ?? null,
@@ -629,11 +630,13 @@ async function extractOnce(ctx: Ctx, id: string): Promise<void> {
 
   const extractor = getExtractor((await getLegalFormProfile(ctx)).words.buyer);
   let outcome: { ok: true; raw: unknown; parsed: ParsedExtraction } | { ok: false; error: string };
+  let answeredModel: string | null = null;
   let tokens: { input: number | null; output: number | null } = { input: null, output: null };
   try {
     const file = await readDocument(ctx, pending.documentId);
     const prepared = await prepareForExtraction(file.bytes, file.meta.mimeType);
     const res = await extractor.extract(prepared);
+    answeredModel = res.model;
     tokens = { input: res.inputTokens, output: res.outputTokens };
     const parsed = parseExtraction(res.raw);
     outcome = parsed.ok ? { ok: true, raw: res.raw, parsed: parsed.value } : { ok: false, error: `Antwoord voldoet niet aan het schema: ${parsed.error}` };
@@ -648,6 +651,7 @@ async function extractOnce(ctx: Ctx, id: string): Promise<void> {
         status: outcome.ok ? 'succeeded' : 'failed',
         result: outcome.ok ? (outcome.raw as object) : null,
         error: outcome.ok ? null : outcome.error,
+        answeredModel,
         inputTokens: tokens.input,
         outputTokens: tokens.output,
         completedAt: new Date(),
