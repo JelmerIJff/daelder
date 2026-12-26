@@ -65,7 +65,7 @@ export const administrations = pgTable(
     // B22: KOR is not supported in v1.
     check('administrations_kor_check', sql`${t.korEnabled} = false`),
     // Another legal form needs its own ledger schema and year closing first (B70). The same list as SUPPORTED_LEGAL_FORMS.
-    check('administrations_legal_form_check', sql`${t.legalForm} in ('sole_proprietorship', 'partnership', 'private_limited')`),
+    check('administrations_legal_form_check', sql`${t.legalForm} in ('sole_proprietorship', 'partnership', 'private_limited', 'foundation_or_association')`),
     check('administrations_payment_term_check', sql`${t.defaultPaymentTermDays} between 0 and 365`),
     check('administrations_country_check', sql`${t.countryCode} ~ '^[A-Z]{2}$'`),
   ],
@@ -224,7 +224,7 @@ export const ledgerAccounts = pgTable(
     check('ledger_accounts_type_check', sql`${t.type} in ('asset', 'liability', 'equity', 'revenue', 'expense')`),
     check(
       'ledger_accounts_system_role_check',
-      sql`${t.systemRole} is null or ${t.systemRole} in ('debtors','creditors','vat_receivable','vat_payable','vat_settlement','equity','private_deposits','private_withdrawals','transfers','suspense','payment_differences','fx_differences','vat_rounding','other_reserves','shareholder_current_account','group_current_account','corporate_tax_payable','dividend_payable','dividend_tax_payable','corporate_income_tax')`,
+      sql`${t.systemRole} is null or ${t.systemRole} in ('debtors','creditors','vat_receivable','vat_payable','vat_settlement','equity','private_deposits','private_withdrawals','transfers','suspense','payment_differences','fx_differences','vat_rounding','other_reserves','shareholder_current_account','group_current_account','corporate_tax_payable','dividend_payable','dividend_tax_payable','corporate_income_tax','advances_payable')`,
     ),
     check(
       'ledger_accounts_closes_at_year_end_check',
@@ -240,6 +240,7 @@ export const ledgerAccounts = pgTable(
             when ${t.systemRole} = 'corporate_income_tax' then ${t.type} = 'expense'
             else true end`,
     ),
+    check('ledger_accounts_advances_role_check', sql`${t.systemRole} is distinct from 'advances_payable' or ${t.type} = 'liability'`),
     check('ledger_accounts_code_check', sql`${t.code} ~ '^[0-9A-Za-z.-]{1,10}$'`),
     check('ledger_accounts_system_role_not_archived', sql`${t.systemRole} is null or ${t.archivedAt} is null`),
   ],

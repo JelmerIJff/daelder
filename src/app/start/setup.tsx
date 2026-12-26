@@ -162,7 +162,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
               })}
             </fieldset>
             <fieldset className="w-full border-t border-rule dark:[color-scheme:dark]">
-              <legend className="float-left w-full px-2 py-3 font-semibold">Doet deze onderneming btw-aangifte?</legend>
+              <legend className="float-left w-full px-2 py-3 font-semibold">Doet deze {v.legalForm === 'foundation_or_association' ? 'organisatie' : 'onderneming'} btw-aangifte?</legend>
               {VAT_CHOICES.map((choice) => (
                 <label key={choice.value} className="clear-left flex cursor-pointer items-center gap-3 border-b px-2 py-3 has-checked:bg-mark has-checked:text-mark-foreground">
                   <Choice
@@ -197,6 +197,20 @@ export function Setup({ initial }: { initial: SetupValues }) {
                 <p>Elke bv is een eigen administratie. Een holding en een werkmaatschappij zijn er dus twee.</p>
               </div>
             )}
+            {v.legalForm === 'foundation_or_association' && (
+              <div className="flex flex-col gap-2 text-sm" data-testid="foundation-limits">
+                <p className="font-semibold">Dit doe je buiten Daelder:</p>
+                <ul className="list-disc pl-5">
+                  <li>ledenadministratie en contributie innen</li>
+                  <li>de begroting</li>
+                  <li>de aangifte vennootschapsbelasting</li>
+                  <li>de publicatie voor een ANBI</li>
+                  <li>gedeeltelijke btw-aftrek</li>
+                </ul>
+                <p>Heeft je organisatie zowel belaste als vrijgestelde activiteiten? Daelder verdeelt de btw-aftrek niet. Dat bereken je zelf.</p>
+                <p>Drijft je organisatie een onderneming, dan kan vennootschapsbelasting spelen. Daelder rekent dat niet uit.</p>
+              </div>
+            )}
             {v.legalForm === 'partnership' && (
               <div className="flex flex-col gap-2 text-sm" data-testid="partnership-limits">
                 <p className="font-semibold">Dit kan niet met een vof of maatschap in Daelder:</p>
@@ -209,7 +223,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
               </div>
             )}
             <p className="text-sm">
-              Daelder werkt voor de eenmanszaak, de vof en maatschap, en de bv. De kleineondernemersregeling (KOR) wordt niet ondersteund; gebruik je die, dan is &quot;Nee&quot; daarvoor geen oplossing.
+              Daelder werkt voor de eenmanszaak, de vof en maatschap, de bv, en de stichting en vereniging. De kleineondernemersregeling (KOR) wordt niet ondersteund; gebruik je die, dan is &quot;Nee&quot; daarvoor geen oplossing.
             </p>
           </>
         )}

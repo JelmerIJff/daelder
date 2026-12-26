@@ -1,3 +1,4 @@
+import type { ResultWords } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { type AccountAmount, type BalanceSheet, type PeriodStatus, type ProfitAndLoss, RUBRIC_LABELS } from '@/core/reports';
 import { formatDateNl } from '@/core/sales-invoice';
@@ -14,6 +15,8 @@ interface PartnerCapitalPrint {
 /** Everything printed on the year overview (SPEC.md 9): profit and loss, balance sheet, VAT per quarter. */
 export interface YearOverviewView {
   year: number;
+  /** What the report of income and costs is called for the legal form. */
+  result: ResultWords;
   administrationName: string;
   generatedOn: string;
   profitAndLoss: ProfitAndLoss;
@@ -119,16 +122,16 @@ export function renderYearOverviewHtml(v: YearOverviewView): string {
 <h1>Jaaroverzicht ${v.year}</h1>
 <p class="sub">${esc(v.administrationName)} · gemaakt op ${esc(formatDateNl(v.generatedOn))}${v.periodStatus.yearClosed ? ' · boekjaar afgesloten' : ' · boekjaar niet afgesloten'}</p>
 
-<h2>Winst-en-verliesrekening ${esc(formatDateNl(pl.period.from))} t/m ${esc(formatDateNl(pl.period.to))}</h2>
+<h2>${esc(v.result.statement)} ${esc(formatDateNl(pl.period.from))} t/m ${esc(formatDateNl(pl.period.to))}</h2>
 <table>
-  <tr><th>Omzet</th><th class="num">Bedrag</th></tr>
+  <tr><th>${esc(v.result.revenue)}</th><th class="num">Bedrag</th></tr>
   ${accountRows(pl.revenue)}
-  <tr class="total"><td>Totaal omzet</td><td class="num">${eur(pl.revenueTotalCents)}</td></tr>
+  <tr class="total"><td>Totaal ${esc(v.result.revenue.toLowerCase())}</td><td class="num">${eur(pl.revenueTotalCents)}</td></tr>
 </table>
 <table>
-  <tr><th>Kosten</th><th class="num">Bedrag</th></tr>
+  <tr><th>${esc(v.result.expenses)}</th><th class="num">Bedrag</th></tr>
   ${accountRows(pl.expenses)}
-  <tr class="total"><td>Totaal kosten</td><td class="num">${eur(pl.expenseTotalCents)}</td></tr>
+  <tr class="total"><td>Totaal ${esc(v.result.expenses.toLowerCase())}</td><td class="num">${eur(pl.expenseTotalCents)}</td></tr>
 </table>
 ${resultTable(pl)}
 

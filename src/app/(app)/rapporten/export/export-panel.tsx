@@ -9,7 +9,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import type { ExportKind } from '@/services/export';
 import { startExport } from './actions';
 
-export function ExportPanel({ years, defaultYear, withVat }: { years: number[]; defaultYear: number; withVat: boolean }) {
+export function ExportPanel({ years, defaultYear, withVat, resultTitle }: { years: number[]; defaultYear: number; withVat: boolean; resultTitle: string }) {
   const [year, setYear] = useState(defaultYear);
   // A year that has not started has no books; `defaultYear` is this year.
   const auditYears = years.filter((y) => y <= defaultYear);
@@ -61,7 +61,7 @@ export function ExportPanel({ years, defaultYear, withVat }: { years: number[]; 
       </section>
       <section className="flex flex-col gap-3 border-t border-rule pt-4 pb-8">
         <h2 className="text-lg">Jaaroverzicht</h2>
-        <p className="text-sm text-muted-foreground">{withVat ? 'Winst en verlies, balans per 31 december en de btw per kwartaal.' : 'Winst en verlies en de balans per 31 december.'}</p>
+        <p className="text-sm text-muted-foreground">{withVat ? `${resultTitle}, balans per 31 december en de btw per kwartaal.` : `${resultTitle} en de balans per 31 december.`}</p>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div className="flex items-center gap-2">
             <Label htmlFor="export-year">Jaar</Label>

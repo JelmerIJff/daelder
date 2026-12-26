@@ -2,6 +2,7 @@ import { and, desc, eq, gte, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditLog } from '@/db/schema/public';
 import type { Ctx } from './context';
+import { loadProfile } from './legal-form';
 import { type Action, ROLES, ROLE_NAMES, type MembershipRole } from './permissions';
 import { parseInput, read } from './run';
 import { userNames } from './user-names';
@@ -74,6 +75,12 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'member.join': 'Uitnodiging geaccepteerd',
 };
 
+/** The same actions in a stichting or vereniging, where nothing is private (B147). */
+const ADVANCE_LABELS: Partial<Record<string, string>> = {
+  'purchase_document.private_payment': 'Bon als voorgeschoten geboekt',
+  'purchase_document.reverse_private_payment': 'Voorgeschoten bon teruggedraaid',
+};
+
 export const auditLogItemSchema = z.object({
   id: z.uuid(),
   occurredAt: z.string(),
@@ -139,6 +146,7 @@ export async function listAuditLog(ctx: Ctx, input: z.input<typeof listAuditLogI
       .limit(q.limit + 1);
     const page = rows.slice(0, q.limit);
     const names = await userNames(tx, page.map((r) => r.actorUserId));
+    const own = (await loadProfile(tx, ctx.administrationId)).advancesAccount ? ADVANCE_LABELS : {};
     const items = page.map((r) => ({
       id: r.id,
       occurredAt: r.occurredAt.toISOString(),
@@ -146,7 +154,7 @@ export async function listAuditLog(ctx: Ctx, input: z.input<typeof listAuditLogI
       source: r.source as AuditLogItem['source'],
       oauthClientId: r.oauthClientId,
       action: r.action,
-      description: ACTION_LABELS[r.action as Action] ?? r.action,
+      description: own[r.action] ?? ACTION_LABELS[r.action as Action] ?? r.action,
       details: detailsOf(r.summary),
       entityType: r.entityType,
       entityId: r.entityId,

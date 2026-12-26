@@ -1,5 +1,6 @@
 import { type AppIcon, BankIcon, ContactsIcon, DashboardIcon, JournalIcon, LedgerIcon, ProductsIcon, PurchaseIcon, ReportsIcon, SalesIcon, SettingsIcon } from '@/components/icons';
 
+import type { ResultWords } from '@/core/legal-form-profiles';
 import type { VatPeriod } from '@/core/vat-period';
 
 export interface NavItem {
@@ -47,10 +48,11 @@ const PARTNER_REPORT = { href: '/rapporten/vennoten', title: 'Kapitaal per venno
 
 /**
  * The reports of an administration; without VAT returns there is no VAT report and there are no quarters to close.
- * Only a vof or maatschap has the capital per partner.
+ * Only a vof or maatschap has the capital per partner. `result` names the report of income and costs for the legal form.
  */
-export function reportLinks(vatPeriod: VatPeriod, hasPartners = false) {
-  const links = hasPartners ? REPORT_LINKS.flatMap((r) => (r.href === '/rapporten/balans' ? [r, PARTNER_REPORT] : [r])) : REPORT_LINKS;
+export function reportLinks(vatPeriod: VatPeriod, hasPartners = false, result?: Pick<ResultWords, 'title' | 'summary'>) {
+  const named = result ? REPORT_LINKS.map((r) => (r.href === '/rapporten/winst-verlies' ? { ...r, title: result.title, text: result.summary } : r)) : REPORT_LINKS;
+  const links = hasPartners ? named.flatMap((r) => (r.href === '/rapporten/balans' ? [r, PARTNER_REPORT] : [r])) : named;
   if (vatPeriod === 'quarter') return links;
   return links.filter((r) => r.href !== '/rapporten/btw').map((r) => (r.href === '/rapporten/periodes' ? { ...r, text: 'Status per boekjaar: open of afgesloten.' } : r));
 }
