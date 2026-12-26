@@ -274,7 +274,7 @@ houdt de nieuwste `BACKUP_KEEP` backups, en altijd de laatste van voor een updat
 - `manifest.json`: datum en sha256 van de dump en van elk document, en onder `missing` de documenten die ontbreken.
 
 Een document dat niet te lezen is of niet bij zijn sha256 past, houdt de backup niet tegen: de rest wordt
-bewaard en het logboek noemt het document (`pnpm prod logs backup`). Zet het bestand terug in de opslag,
+bewaard, het dashboard toont een melding en het logboek noemt het document (`pnpm prod logs backup`). Zet het bestand terug in de opslag,
 bijvoorbeeld uit een oudere backup. De nieuwste backup waarin alle documenten zitten, blijft altijd staan.
 
 Dump en documentenlijst komen uit één snapshot. Een backup die halverwege stopt, krijgt nooit
