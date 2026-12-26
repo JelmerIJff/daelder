@@ -6,7 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
-import { requireSessionCtx } from '@/lib/session';
+import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { systemNotices } from '@/lib/system-notices';
 import { getDashboardView, listOpenItems, type OpenItemView } from '@/services/reports';
 
@@ -37,6 +37,7 @@ export default async function DashboardPage() {
   const ctx = await requireSessionCtx();
   const [d, receivables, notices] = await Promise.all([getDashboardView(ctx), listOpenItems(ctx, { kind: 'receivable', limit: 100 }), systemNotices()]);
   const invoices = [...receivables.items].sort(byDueDate).slice(0, MAX_ROWS);
+  const canBook = await sessionCan('bank_transaction.book');
   // Both are null in an administration without VAT returns.
   const vat = d.vat;
   const prev = d.previousQuarterVat;
@@ -110,7 +111,7 @@ export default async function DashboardPage() {
             </span>
           </span>
           <span className={FIGURE_NOTE}>
-            {d.bank.unprocessedCount === 0 ? 'Alles is verwerkt.' : 'Naar verwerken'}
+            {d.bank.unprocessedCount === 0 ? 'Alles is verwerkt.' : canBook ? 'Naar verwerken' : 'Bekijk de transacties'}
             {d.bank.unprocessedOnArchivedAccounts > 0 && <span className="block">waarvan {d.bank.unprocessedOnArchivedAccounts} op gearchiveerde rekeningen</span>}
           </span>
         </Link>

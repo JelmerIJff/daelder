@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
+import { useCan } from '@/components/access-provider';
 import { Field, FormError } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -45,6 +46,11 @@ const EMPTY: RuleValues = {
 export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, canBookPrivate, withVat }: Props) {
   const actionLabels: Record<BookingRule['action'], string> = { book: 'Boeken op rekening', private: privateLabel };
   const router = useRouter();
+  const may = useCan();
+  const canCreate = may('booking_rule.create');
+  const canUpdate = may('booking_rule.update');
+  const canDelete = may('booking_rule.delete');
+  const canManage = canUpdate || canDelete;
   const [editing, setEditing] = useState<string | null>(null);
   const [values, setValues] = useState<RuleValues>(EMPTY);
   const [error, setError] = useState<string | null>(null);
@@ -94,11 +100,11 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, ca
             <TableHead className="max-md:hidden">Voorwaarde</TableHead>
             <TableHead className="max-md:hidden">Actie</TableHead>
             <TableHead>Status</TableHead>
-            <TableHead><span className="flex justify-end">Beheer</span></TableHead>
+            {canManage && <TableHead><span className="flex justify-end">Beheer</span></TableHead>}
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rules.length === 0 && <TableRow><TableCell colSpan={6} className="text-muted-foreground">Nog geen boekingsregels.</TableCell></TableRow>}
+          {rules.length === 0 && <TableRow><TableCell colSpan={canManage ? 6 : 5} className="text-muted-foreground">Nog geen boekingsregels.</TableCell></TableRow>}
           {rules.map((r) => (
             <TableRow key={r.id} data-testid="rule-row">
               <TableCell className="tabular-nums max-md:hidden">{r.priority}</TableCell>
@@ -111,11 +117,11 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, ca
               </TableCell>
               <TableCell className="whitespace-normal max-md:hidden">{outcome(r)}</TableCell>
               <TableCell>{r.isActive ? <Badge variant="outline">Aan</Badge> : <Badge variant="secondary">Uit</Badge>}</TableCell>
-              <TableCell>
+              {canManage && <TableCell>
                 <div className="flex justify-end gap-x-4 max-md:flex-col max-md:items-end">
-                  <Button type="button" variant="link" className="px-0" disabled={pending} onClick={() => startEdit(r)}>Wijzigen</Button>
-                  <Button type="button" variant="link" className="px-0" disabled={pending} onClick={() => act(() => setRuleActive(r.id, !r.isActive))}>{r.isActive ? 'Uitzetten' : 'Aanzetten'}</Button>
-                  {deleting === r.id ? (
+                  {canUpdate && <Button type="button" variant="link" className="px-0" disabled={pending} onClick={() => startEdit(r)}>Wijzigen</Button>}
+                  {canUpdate && <Button type="button" variant="link" className="px-0" disabled={pending} onClick={() => act(() => setRuleActive(r.id, !r.isActive))}>{r.isActive ? 'Uitzetten' : 'Aanzetten'}</Button>}
+                  {!canDelete ? null : deleting === r.id ? (
                     <>
                       <Button type="button" variant="destructive" disabled={pending} onClick={() => act(() => removeRule(r.id), () => setDeleting(null))}>Ja, verwijderen</Button>
                       <Button type="button" variant="link" className="px-0" onClick={() => setDeleting(null)}>Annuleren</Button>
@@ -124,13 +130,13 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, ca
                     <Button type="button" variant="link" className="px-0 text-destructive" disabled={pending} onClick={() => setDeleting(r.id)}>Verwijderen</Button>
                   )}
                 </div>
-              </TableCell>
+              </TableCell>}
             </TableRow>
           ))}
         </TableBody>
       </Table>
 
-      <section className="flex flex-col gap-4 border-t border-rule pt-4" aria-labelledby="rule-form-heading">
+      {(editing ? canUpdate : canCreate) && <section className="flex flex-col gap-4 border-t border-rule pt-4" aria-labelledby="rule-form-heading">
           <h2 id="rule-form-heading" className="text-lg">{editing ? 'Regel wijzigen' : 'Nieuwe regel'}</h2>
         <form
           className="grid gap-4 @xl/main:grid-cols-2 @3xl/main:grid-cols-3"
@@ -192,7 +198,7 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, ca
           </div>
         </form>
         <FormError error={error} />
-      </section>
+      </section>}
     </div>
   );
 }

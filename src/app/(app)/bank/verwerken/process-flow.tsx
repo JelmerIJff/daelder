@@ -3,7 +3,9 @@
 import { cn } from 'cn';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { useCan } from '@/components/access-provider';
 import { FormError, PageHeader } from '@/components/form-bits';
+import { RoleNotice } from '@/components/role-notice';
 import { ChevronRightIcon, CloseIcon } from '@/components/icons';
 import { Money } from '@/components/money';
 import { Badge } from '@/components/ui/badge';
@@ -97,6 +99,10 @@ const UNDERLINE = 'underline-offset-4 group-hover/button:decoration-2 md:underli
 const ACTION = 'max-md:h-12 max-md:border-input max-md:px-2 max-md:whitespace-normal no-underline md:px-0';
 
 export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookPrivate, withVat }: FlowProps) {
+  const may = useCan();
+  // Without these the transactions can still be looked at, with nothing to click or press that books.
+  const canBook = may('bank_transaction.book');
+  const canReverse = may('bank_transaction.reverse');
   const [tab, setTab] = useState<Tab>('unprocessed');
   const [lists, setLists] = useState<Record<Tab, ListState>>({ unprocessed: initial, processed: { items: [], nextCursor: null } });
   const [selected, setSelected] = useState<Record<Tab, string | null>>({ unprocessed: initial.items[0]?.id ?? null, processed: null });
@@ -207,7 +213,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
   }
 
   async function book(booking: BankBookingInput, label: string) {
-    if (!detail || busy) return;
+    if (!detail || busy || !canBook) return;
     setBusy(true);
     setError(null);
     const r = await bookTransaction(detail.id, booking);
@@ -224,7 +230,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
   }
 
   async function reverse() {
-    if (!detail || busy) return;
+    if (!detail || busy || !canReverse) return;
     setBusy(true);
     setError(null);
     const r = await reverseTransaction(detail.id);
@@ -307,7 +313,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
 
       if (key === 'ArrowDown' || key === 'j') return handled(), move(1);
       if (key === 'ArrowUp' || key === 'k') return handled(), move(-1);
-      if (tab !== 'unprocessed' || !detail) return;
+      if (!canBook || tab !== 'unprocessed' || !detail) return;
       // On a narrow screen the list hides the details; never book what is not on screen.
       if (!root.current?.querySelector('[data-testid="tx-detail"]')?.checkVisibility()) return;
       if (/^[1-5]$/.test(key)) {
@@ -403,7 +409,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                   ))}
                 </TableBody>
               </Table>
-              {!reversing ? (
+              {!canReverse ? null : !reversing ? (
                 <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => setReversing(true)}>Tegenboeken</Button></div>
               ) : (
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="reverse-form">
@@ -424,13 +430,14 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                       key={s.items.map((x) => x.id).join('+')}
                       data-testid="suggestion"
                       aria-current={chosen === i}
-                      className={cn('flex min-h-11 cursor-pointer items-baseline gap-4 border-b py-2.5 text-sm max-md:gap-3 max-md:px-3', chosen === i && 'max-md:bg-mark max-md:text-mark-foreground')}
+                      className={cn('flex min-h-11 cursor-pointer items-baseline gap-4 border-b py-2.5 text-sm max-md:gap-3 max-md:px-3', chosen === i && 'max-md:bg-mark max-md:text-mark-foreground', !canBook && 'cursor-default')}
                       onClick={() => {
+                        if (!canBook) return;
                         setChosen(i);
                         setDifference('leave_open');
                       }}
                     >
-                      <Key className={cn('w-6.5 shrink-0 text-center text-sm leading-6.5 font-bold text-foreground', chosen === i && 'bg-mark text-mark-foreground')}>{i + 1}</Key>
+                      {canBook && <Key className={cn('w-6.5 shrink-0 text-center text-sm leading-6.5 font-bold text-foreground', chosen === i && 'bg-mark text-mark-foreground')}>{i + 1}</Key>}
                       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 gap-y-0.5">
                         <div className="w-44 max-md:w-full">
                           {s.items.map((it) => (
@@ -477,7 +484,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                   <span>
                     Regel &quot;{proposal.ruleName}&quot;:{' '}
                     {proposal.action === 'private' ? words.privateInline : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
-                    {suggestions.length === 0 && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
+                    {suggestions.length === 0 && canBook && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
                   </span>
                 </section>
               )}
@@ -515,20 +522,22 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                 </form>
               )}
 
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 max-md:mt-auto max-md:grid max-md:grid-cols-2 max-md:gap-2">
-                <Button
-                  type="button"
-                  className="max-md:order-last max-md:col-span-2 max-md:h-14 max-md:text-base"
-                  disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && proposal))}
-                  onClick={() => (chosenSuggestion ? bookChosen() : bookProposal())}
-                >
-                  {bookLabel(chosenSuggestion)} <Key className="text-sm font-normal text-primary-foreground">Enter</Key>
-                </Button>
-                {canBookPrivate && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'private' }, words.private)}><span className={UNDERLINE}>{words.private}</span> <Key>P</Key></Button>}
-                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}><span className={UNDERLINE}>Tussen eigen rekeningen</span> <Key>T</Key></Button>
-                {withVat && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}><span className={UNDERLINE}>Btw-betaling</span> <Key>B</Key></Button>}
-                <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={openDirect}><span className={UNDERLINE}>Direct boeken</span> <Key>D</Key></Button>
-              </div>
+              {canBook && (
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 max-md:mt-auto max-md:grid max-md:grid-cols-2 max-md:gap-2">
+                  <Button
+                    type="button"
+                    className="max-md:order-last max-md:col-span-2 max-md:h-14 max-md:text-base"
+                    disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && proposal))}
+                    onClick={() => (chosenSuggestion ? bookChosen() : bookProposal())}
+                  >
+                    {bookLabel(chosenSuggestion)} <Key className="text-sm font-normal text-primary-foreground">Enter</Key>
+                  </Button>
+                  {canBookPrivate && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'private' }, words.private)}><span className={UNDERLINE}>{words.private}</span> <Key>P</Key></Button>}
+                  <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}><span className={UNDERLINE}>Tussen eigen rekeningen</span> <Key>T</Key></Button>
+                  {withVat && <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}><span className={UNDERLINE}>Btw-betaling</span> <Key>B</Key></Button>}
+                  <Button type="button" variant="link" className={ACTION} disabled={busy} onClick={openDirect}><span className={UNDERLINE}>Direct boeken</span> <Key>D</Key></Button>
+                </div>
+              )}
             </>
           )}
 
@@ -587,6 +596,12 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
           >
             <CloseIcon />
           </Button>
+        </div>
+      )}
+
+      {!canBook && (
+        <div className={cn('mb-4', phoneOpen && 'max-md:hidden')}>
+          <RoleNotice back={{ href: '/bank', label: 'Terug naar bank' }}>Je rol mag niet boeken; je kunt de transacties wel bekijken.</RoleNotice>
         </div>
       )}
 
@@ -690,10 +705,14 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
         <p>Bedragen in EUR.{tab === 'unprocessed' ? ' De oudste transactie staat bovenaan.' : ''}</p>
         <p className="flex flex-wrap gap-x-4 max-md:hidden" data-testid="key-legend">
           <span>↑ ↓ of J K bladeren</span>
-          <span>1 t/m 5 kies suggestie</span>
-          <span>Enter boek</span>
-          <span>R V F bij een verschil</span>
-          <span>Esc sluit formulier</span>
+          {canBook && (
+            <>
+              <span>1 t/m 5 kies suggestie</span>
+              <span>Enter boek</span>
+              <span>R V F bij een verschil</span>
+              <span>Esc sluit formulier</span>
+            </>
+          )}
         </p>
       </div>
     </div>

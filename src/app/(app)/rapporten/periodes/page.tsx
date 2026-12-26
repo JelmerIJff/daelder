@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { appropriatesResult } from '@/core/legal-form-profiles';
-import { requireSessionCtx } from '@/lib/session';
+import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { type ClosingBlockers, getVatQuarter, listFiscalYearClosings } from '@/services/closing';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { type Reopening, getPeriodStatus } from '@/services/reports';
@@ -120,6 +120,12 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const { items: closings } = await listFiscalYearClosings(ctx);
   const yearClosing = closings.find((c) => c.year === year) ?? null;
   const allVatLocked = status.quarters.every((q) => q.vatLocked);
+  const [canCloseQuarter, canCloseYear, canSetFiledOn, canAppropriate] = await Promise.all([
+    sessionCan('vat_quarter.close'),
+    sessionCan('fiscal_year.close'),
+    sessionCan('vat_return.set_filed_on'),
+    sessionCan('result_appropriation.create_draft'),
+  ]);
 
   return (
     <div className="max-w-5xl">
@@ -165,17 +171,17 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                     {d.filedOn ? `; aangifte gedaan op ${formatDateNl(d.filedOn)}` : ''}.
                   </p>
                 )}
-                {d.closed && !d.filedOn && d.vatReturnId && <SetFiledOnButton vatReturnId={d.vatReturnId} quarter={q.quarter} />}
+                {d.closed && !d.filedOn && d.vatReturnId && canSetFiledOn && <SetFiledOnButton vatReturnId={d.vatReturnId} quarter={q.quarter} />}
                 {!d.closed && !q.vatLocked && (
                   <>
                     <p className="text-sm text-muted-foreground">Uiterste aangiftedatum: {formatDateNl(q.returnDueDate)}.</p>
                     {d.blockers && <Blockers b={d.blockers} year={year} quarter={q.quarter} />}
-                    <CloseQuarterButton
+                    {canCloseQuarter && <CloseQuarterButton
                       year={year}
                       quarter={q.quarter}
                       canClose={d.canClose}
                       payableLabel={`${(d.payableCents ?? 0) < 0 ? 'terug te vragen' : 'te betalen'}: ${new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' }).format(Math.abs(d.payableCents ?? 0) / 100)}`}
-                    />
+                    />}
                   </>
                 )}
                 <Reopenings items={status.reopenings.filter((r) => r.quarter === q.quarter)} />
@@ -202,13 +208,13 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
         )}
         {appropriates && status.yearClosed && (
           <Link className="inline-flex min-h-10 items-center self-start font-semibold underline underline-offset-4" href={`/rapporten/resultaatbestemming${qs({ jaar: year })}`}>
-            Resultaat bestemmen
+            {canAppropriate ? 'Resultaat bestemmen' : 'Resultaatbestemming bekijken'}
           </Link>
         )}
         {!status.yearClosed && (
           <>
             {!allVatLocked && <p className="text-sm text-muted-foreground">Het jaar sluit pas als alle kwartalen vanaf de start van de boekhouding zijn afgesloten.</p>}
-            <CloseYearButton year={year} disabled={false} explanation={words.closingExplanation} />
+            {canCloseYear && <CloseYearButton year={year} disabled={false} explanation={words.closingExplanation} />}
           </>
         )}
         <Reopenings items={status.reopenings.filter((r) => r.kind === 'year')} />
