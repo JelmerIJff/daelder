@@ -251,6 +251,13 @@ Trigger: `type`, `system_role` en `closes_at_year_end` wijzigen niet zodra er
 journaalregels zijn; verwijderen kan alleen zonder regels (foreign key). Zonder
 rekening met de rol `equity` weigert de database elke journaalpost.
 
+Een rekening van een vennoot heeft ook `partner_id` en `partner_role` (`capital`, `deposits`, `withdrawals`, `income_tax`),
+uniek per vennoot. Die liggen vast, en zo'n rekening kan niet weg.
+
+**partners** (alleen bij een vof of maatschap): `name` (uniek per administratie, hoofdletters tellen niet), `position` (1 t/m 9,
+ligt vast), `profit_share_ppm` (miljoensten). Bij het vastleggen van de transactie: twee tot negen vennoten, samen precies
+1.000.000, elk met vier rekeningen. Verwijderen kan niet.
+
 **vat_codes**: `code` (uniek per administratie), `name`, `direction` (`sales`,
 `purchase`), `rate_bps`, `mechanism` (`charged`, `reverse_charge`, `none`),
 `base_rubric`, `vat_rubric`, `deduction_rubric` (alle drie nullable),
@@ -393,7 +400,7 @@ later `psd2`), `period_start`, `period_end`, `opening_balance_cents`,
 **booking_rules**: `name`, `priority`, `match_field` (`counterparty_name`,
 `counterparty_iban`, `description`), `match_operator` (`contains`, `equals`),
 `match_value`, `direction` (`in`, `out`, `any`), `action` (`book`, `private`),
-`ledger_account_id`, `vat_code_id`, `is_active`.
+`ledger_account_id`, `vat_code_id`, `partner_id` (alleen bij `private`), `is_active`.
 
 **Ontdubbeling.** `dedupe_key` is de hash van rekening, boekdatum, bedrag met teken
 en tegenrekening. Een tegenrekening die geen IBAN is, telt niet mee: de CSV geeft
@@ -425,6 +432,10 @@ Btw-afdracht en het afrondingsverschil naar Afrondingsverschillen btw-aangifte
 **fiscal_year_closings**: `year` (uniek per administratie), `closed_at`. De
 afsluitpost per 31-12 brengt het resultaat en de priverekeningen naar het eigen
 vermogen; daarna volgt het volledige slot.
+
+**profit_distributions** (alleen bij een vof of maatschap): `fiscal_year_closing_id`, `partner_id`, `amount_cents`,
+`profit_share_ppm` (het percentage van dat moment). Ontstaat in de transactie van de afsluiting en verandert nooit. Bij het
+vastleggen is de som precies het resultaat en krijgt elke vennoot in de afsluitpost precies dat deel (B141).
 
 **ledger_imports**: `document_id`, `format` (`xaf_3_2`, `xaf_4_0`), `fiscal_year`,
 `period_start`, `period_end`, `account_mapping`, `vat_code_mapping` (jsonb),
@@ -506,6 +517,16 @@ Een bv krijgt in plaats van 0500 t/m 0530 (B116):
 | 8700 | Resultaat deelnemingen | omzet | |
 | 8800 | Rentebaten | omzet | |
 | 9000 | Vennootschapsbelasting | kosten | corporate_income_tax |
+
+Een vof of maatschap krijgt in plaats van 0500 t/m 0530 (B141, B142), met `n` het nummer van de vennoot (1 t/m 9):
+
+| Code | Naam | Type | Rol |
+|---|---|---|---|
+| 0900 | Onverdeeld resultaat | eigen vermogen | equity |
+| 09n0 | Kapitaal (naam) | eigen vermogen | capital, van de vennoot |
+| 09n1 | Privéstortingen (naam) | eigen vermogen | deposits, van de vennoot |
+| 09n2 | Privé-opnamen (naam) | eigen vermogen | withdrawals, van de vennoot |
+| 09n3 | Privé: inkomstenbelasting en Zvw (naam) | eigen vermogen | income_tax, van de vennoot |
 
 Het resultaat van een niet afgesloten jaar staat niet op een rekening; de balans
 berekent het als "Resultaat lopend boekjaar".

@@ -3,10 +3,13 @@
 import { revalidatePath } from 'next/cache';
 import { type ActionResult, runAction } from '@/lib/action';
 import type { VatPeriod } from '@/core/vat-period';
+import { validatePartners } from '@/core/partners';
+import { partnersFromRows } from '@/lib/partner-input';
 import { blank, parseCompanyIdentifiers } from '@/lib/company-input';
 import { requireActionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
 import { updateAdministration } from '@/services/administration';
+import { type Partner, updatePartners } from '@/services/partners';
 import { removeLogo, uploadLogo } from '@/services/settings';
 import { setInvoiceNumbering } from '@/services/sales-invoices';
 
@@ -95,5 +98,18 @@ export async function removeLogoAction(): Promise<ActionResult> {
     return undefined;
   });
   if (result.ok) revalidatePath('/instellingen');
+  return result;
+}
+
+export async function savePartners(rows: { id?: string; name: string; percentage: string }[]): Promise<ActionResult<Partner[]>> {
+  const ctx = await requireActionCtx();
+  const result = await runAction(async () => {
+    const partners = partnersFromRows(rows);
+    const errors = validatePartners(partners);
+    if (errors.length > 0) throw new ServiceError('validation', errors.join(' '));
+    return (await updatePartners(ctx, { partners })).items;
+  });
+  // The names are also on accounts, rules and reports.
+  if (result.ok) revalidatePath('/', 'layout');
   return result;
 }

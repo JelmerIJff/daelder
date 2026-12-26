@@ -10,7 +10,7 @@ import { fiscalYearClosings, journalEntries, ledgerAccounts, periodLocks, profit
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { loadProfile, missingAccount } from './legal-form';
-import { type Partner, loadDistribution, loadPartnerAccounts, loadPartners } from './partners';
+import { type Partner, loadDistribution, loadPartnerAccounts, loadPartners, loadYearShares } from './partners';
 import { mutate, parseInput, read } from './run';
 import { loadVatPeriod, requireVatReturns } from './vat-period';
 
@@ -517,9 +517,11 @@ export async function closeFiscalYear(ctx: Ctx, input: z.input<typeof closeFisca
     const priorYearsResultCents = await openingResult(tx, ctx, data.year);
     const resultCents = closing.resultCents - priorYearsResultCents;
 
+    // Before this closing exists: a year that was reopened keeps the percentages it had.
+    const shares = await loadYearShares(tx, ctx.administrationId, data.year, partners);
     const [row] = await tx.insert(fiscalYearClosings).values({ administrationId: ctx.administrationId, year: data.year, closedByUserId: ctx.userId, createdVia: ctx.source }).returning();
     if (!row) throw new Error('fiscal year closing insert returned nothing');
-    const distribution = partners.map((p) => ({ partnerId: p.id, name: p.name, amountCents: data.distribution!.find((d) => d.partnerId === p.id)!.amountCents, profitSharePpm: p.profitSharePpm }));
+    const distribution = partners.map((p) => ({ partnerId: p.id, name: p.name, amountCents: data.distribution!.find((d) => d.partnerId === p.id)!.amountCents, profitSharePpm: shares.get(p.id)! }));
     if (hasPartners) {
       await tx.insert(profitDistributions).values(distribution.map(({ name: _name, ...d }) => ({ administrationId: ctx.administrationId, fiscalYearClosingId: row.id, ...d })));
     }

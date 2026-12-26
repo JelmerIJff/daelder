@@ -2,7 +2,7 @@ import { type JournalLineDraft, validateJournalLines } from './journal';
 import { DEFAULT_LEGAL_FORM, type LegalFormProfile, equityCodes, otherCodes, legalFormProfile } from './legal-form-profiles';
 import { type Cents, formatEuro } from './money';
 import { SHARED_CHART } from './ledger-chart';
-import { type PartnerRole, type PartnerTarget, partnerRoleOfName, partnerTarget, rgsPartnerPosition } from './partners';
+import { type PartnerRole, type PartnerTarget, describedRole, partnerRoleOfName, partnerTarget, rgsPartnerPosition } from './partners';
 import { type AccountType, type SystemRole } from './seed-data';
 import { type Rubric, type VatCodeDef, vatOnBase } from './vat';
 import { type XmlElement, XmlError, child, children, parseXml, textAt } from './xml';
@@ -141,7 +141,8 @@ export interface XafFile {
 
 // ===== Reading =====
 
-const RGS_SHAPE = /^[BW][A-Z][a-z]{2}[A-Za-z]*$/;
+/** Letters only, except for the capital of the second to the fifth partner in a vof (BEivKa2Ond). */
+const RGS_SHAPE = /^(?:[BW][A-Z][a-z]{2}[A-Za-z]*|BEivKa[2-5][A-Za-z]*)$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Far more than an administration has. Every one of them is compared with the books and shown on the screen. */
@@ -574,12 +575,13 @@ function ruleFor(rules: readonly (readonly [string, string])[], rgs: string | nu
 function ownAccount(a: XafLedgerAccount, chart: readonly ChartAccount[], byCode: ReadonlyMap<string, ChartAccount>, balance: () => bigint): AccountSuggestion | null {
   const isResult = a.kind === 'profit_loss';
   // The accounts of a partner go by their name: another partner can have the same position here (B143).
-  if (!isResult && partnerRoleOfName(a.description) && a.id.startsWith('09')) {
-    const name = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const here = byCode.get(a.id);
+  const name = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const isOwnExtra = here && !here.partner && name(here.name) === name(a.description);
+  if (!isResult && !isOwnExtra && partnerRoleOfName(a.description) && chart.some((c) => c.partner)) {
     const same = chart.find((c) => c.partner && name(c.name) === name(a.description));
     return same ? { kind: 'existing', code: same.code } : { kind: 'new', code: a.id, name: a.description.slice(0, 200), type: 'equity' };
   }
-  const here = byCode.get(a.id);
   const sameKind = (type: AccountType) => (type === 'revenue' || type === 'expense') === isResult;
   if (!here) {
     // XAF only tells balance sheet from result. The numbering of our chart tells equity (05), revenue (8) and
@@ -636,7 +638,9 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
   const partnerTargets = chart.flatMap((c): PartnerTarget[] => (c.partner ? [{ code: c.code, position: c.partner.position, partnerName: c.partner.name, role: c.partner.role }] : []));
   const numberedPartners = new Set(file.accounts.filter((a) => used.has(a.id)).map((a) => rgsPartnerPosition(a.rgsCode)).filter((n) => n !== null)).size > 1;
   let bankUsed = false;
-  for (const a of file.accounts) {
+  for (const read of file.accounts) {
+    // Without partners here the number of a partner says nothing.
+    const a = partnerTargets.length === 0 && (rgsPartnerPosition(read.rgsCode) ?? 1) > 1 ? { ...read, rgsCode: null } : read;
     const nameRules = [...inChart(profile.xafEquity.names), ...otherNames.filter(([, code]) => isResult(code) === (a.kind === 'profit_loss')), ...NAME_RULES];
     if (!used.has(a.id)) continue;
     if (isOwnFile(file)) {
@@ -677,7 +681,7 @@ export function suggestAccountMapping(file: XafFile, chart: readonly ChartAccoun
         ? a.rgsCode?.startsWith('WOmz') || a.rgsCode?.startsWith('WOvb') || /omzet|opbrengst/i.test(a.description) || (profile.xafOther.creditIsRevenue && !a.rgsCode && closing < 0)
           ? 'revenue'
           : 'expense'
-        : a.rgsCode?.startsWith('BEiv')
+        : a.rgsCode?.startsWith('BEiv') || (partnerTargets.length > 0 && !a.rgsCode && describedRole(a.description))
           ? 'equity'
           : liabilities.some((prefix) => a.rgsCode?.startsWith(prefix)) || (!a.rgsCode && closing < 0)
             ? 'liability'

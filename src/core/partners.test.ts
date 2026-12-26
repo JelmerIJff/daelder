@@ -137,10 +137,10 @@ describe('the capital per partner', () => {
     { accountId: 'capA', partnerId: 'a', role: 'capital' }, { accountId: 'depA', partnerId: 'a', role: 'deposits' }, { accountId: 'wdA', partnerId: 'a', role: 'withdrawals' },
     { accountId: 'taxA', partnerId: 'a', role: 'income_tax' }, { accountId: 'capB', partnerId: 'b', role: 'capital' },
   ] as const;
-  const line = (date: string, accountId: string, amountCents: number, extra: { sourceType?: string; fiscalYearClosingId?: string } = {}) => ({ date, accountId, amountCents, sourceType: 'manual', ...extra });
+  const line = (date: string, accountId: string, amountCents: number, extra: { sourceType?: string; isClosing?: boolean } = {}) => ({ date, accountId, amountCents, sourceType: 'manual', ...extra });
 
   it('adds up from the opening to the closing balance', () => {
-    const closing = { sourceType: 'year_close', fiscalYearClosingId: 'c1' };
+    const closing = { sourceType: 'year_close', isClosing: true };
     const lines = [
       line('2023-06-01', 'depA', -100), line('2024-01-01', 'capA', -1000, { sourceType: 'opening_balance' }), line('2024-01-01', 'depA', -50), line('2024-02-01', 'wdA', 300), line('2024-03-01', 'taxA', 20),
       line('2024-04-01', 'capA', -400), line('2024-05-01', 'bank', 999), line('2025-01-01', 'capA', -7),
@@ -153,7 +153,7 @@ describe('the capital per partner', () => {
   });
 
   it('counts a reopened closing as nothing', () => {
-    const c = { sourceType: 'year_close', fiscalYearClosingId: 'c1' };
+    const c = { sourceType: 'year_close', isClosing: true };
     const [a] = partnerCapital(['a'], accounts, [line('2024-12-31', 'capA', -600, c), line('2024-12-31', 'capA', 600, c)], 2024);
     expect(a).toMatchObject({ profitShareCents: 0, closingCents: 0 });
   });
@@ -186,6 +186,22 @@ describe('the accounts of an auditfile', () => {
 
   it('of our own file go by their name, also when the partners are in another order', () => {
     expect(suggest([['0910', 'Kapitaal Bram', null], ['0911', 'Privéstortingen Bram', null], ['0920', 'Kapitaal Cas', null]], 'Daelder')).toEqual({ '0910': '0920', '0911': '0921', '0920': 'new X001 equity' });
+  });
+
+  it('without an RGS code are equity by their description, and a policy is not', () => {
+    expect(suggest([['a', 'Kapitaal vennoot 2', null], ['b', 'Kapitaalverzekering', null]])).toEqual({ a: 'new a equity', b: 'new b asset' });
+  });
+
+  it('change nothing for an account of the owner in an eenmanszaak', () => {
+    const own = { code: '0950', name: 'Kapitaal extra', type: 'equity' as const, systemRole: null };
+    const f = {
+      header: { softwareDesc: 'Daelder' }, accounts: [{ id: '0950', description: 'Kapitaal extra', kind: 'balance', rgsCode: null }], opening: null,
+      transactions: [{ journalId: 'M', lines: [{ accountId: '0950', amountCents: 1, vat: [] }] }],
+    } as unknown as XafFile;
+    for (const form of ['sole_proprietorship', 'partnership'] as const) {
+      const all = [...STANDARD_CHART.map((a) => ({ code: a.code, name: a.name, type: a.type, systemRole: a.systemRole ?? null })), own, ...(form === 'partnership' ? chart : [])];
+      expect(suggestAccountMapping(f, all, legalFormProfile(form)).get('0950')).toEqual({ kind: 'existing', code: '0950' });
+    }
   });
 });
 

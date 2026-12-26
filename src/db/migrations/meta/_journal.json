@@ -141,6 +141,13 @@
       "when": 1794430493000,
       "tag": "0019_partnerships",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1794430494000,
+      "tag": "0020_year_closing_lines",
+      "breakpoints": true
     }
   ]
 }

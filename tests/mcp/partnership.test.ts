@@ -3,7 +3,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeFiscalYear } from '../../src/services/closing';
 import { type Ctx } from '../../src/services/context';
-import { type Partner, type PartnerCapitalView } from '../../src/services/partners';
+import { type Partner, type PartnerCapitalView, getPartnerCapital } from '../../src/services/partners';
 import { type getBalanceSheet, type getProfitAndLoss } from '../../src/services/reports';
 import maatschap from '../fixtures/verwacht/maatschap-zonder-btw.json';
 import three from '../fixtures/verwacht/vof-drie-vennoten.json';
@@ -99,6 +99,9 @@ describe.each([
     const into = await createPartnership({ ...spec, name: `${spec.name} terug ${year}` });
     await importAuditfile(into, Buffer.from(xml, 'utf8'), `VOF${year}.XAF`);
     expect(await trialBalance(into, year)).toEqual(await trialBalance(ctx, year));
+    // The closing in the file is recognised, so the share of each partner is not something else.
+    const shares = async (c: Ctx) => (await getPartnerCapital(c, { year })).partners.map(({ name, openingCents, depositsCents, withdrawalsCents, incomeTaxCents, otherCents, profitShareCents, closingCents }) => ({ name, openingCents, depositsCents, withdrawalsCents, incomeTaxCents, otherCents, profitShareCents, closingCents }));
+    expect(await shares(into)).toEqual(await shares(ctx));
   }, 60_000);
 });
 

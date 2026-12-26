@@ -117,12 +117,14 @@ function rgsPartnerRole(rgs: string | null): PartnerRole | null {
   return /^(Pro|Poc|Png)/.test(ending) ? 'withdrawals' : 'capital';
 }
 
-function describedRole(description: string): PartnerRole | null {
-  if (!/priv[eé]|kapitaal|eigen vermogen/i.test(description)) return null;
+/** The role that a description says, for an account without an RGS code; a "Kapitaalverzekering" is no capital. */
+export function describedRole(description: string): PartnerRole | null {
+  const capital = /\bkapitaal(rekening)?\b|\beigen vermogen\b/i.test(description);
+  if (!capital && !/priv[eé]/i.test(description)) return null;
   if (/belasting|premie|zvw/i.test(description)) return 'income_tax';
   if (/storting/i.test(description)) return 'deposits';
   if (/opname|onttrekking/i.test(description)) return 'withdrawals';
-  return /kapitaal|eigen vermogen/i.test(description) ? 'capital' : null;
+  return capital ? 'capital' : null;
 }
 
 /**
@@ -222,7 +224,8 @@ export interface PartnerAccountRef {
 export interface CapitalLine {
   date: string;
   sourceType: string;
-  fiscalYearClosingId?: string | null;
+  /** A line of the entry that closed a year, also of one that came in with an auditfile. */
+  isClosing?: boolean;
   accountId: string;
   amountCents: Cents;
 }
@@ -258,7 +261,7 @@ export function partnerCapital(partnerIds: readonly string[], accounts: readonly
     const credit = -BigInt(l.amountCents);
     if (l.date < from || (l.sourceType === 'opening_balance' && l.date === from)) s.opening += credit;
     // Private to capital cancels out within the partner, so what is left of the closing entry is the share.
-    else if (l.fiscalYearClosingId) s.profit += credit;
+    else if (l.isClosing) s.profit += credit;
     else s[ref.role] += credit;
   }
   return partnerIds.map((partnerId) => {

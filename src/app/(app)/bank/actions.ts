@@ -121,12 +121,15 @@ export interface RuleValues {
   action: BookingRule['action'];
   ledgerAccountId: string | null;
   vatCodeId: string | null;
+  partnerId: string | null;
   isActive: boolean;
 }
 
 export async function saveRule(id: string | null, values: RuleValues): Promise<ActionResult<BookingRule>> {
   const ctx = await requireActionCtx();
-  const data = values.action === 'private' ? { ...values, ledgerAccountId: null, vatCodeId: null } : values;
+  const { partnerId, ...rest } = values;
+  // The partner only goes along with a private rule of a vof or maatschap.
+  const data = rest.action === 'private' ? { ...rest, ledgerAccountId: null, vatCodeId: null, ...(partnerId ? { partnerId } : {}) } : rest;
   const r = await runAction(() => (id ? updateBookingRule(ctx, { id, ...data }) : createBookingRule(ctx, data)));
   if (r.ok) revalidatePath('/bank/regels');
   return r;

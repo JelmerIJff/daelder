@@ -1,4 +1,5 @@
 import type { Administration } from '@/services/administration';
+import type { Partner } from '@/services/partners';
 import { SettingsSection } from './section';
 
 /** The settings only an owner changes, for everybody else to read. */
@@ -26,6 +27,21 @@ export function ReadOnlySettings({ administration: a, hasLogo, nextNumber }: { a
           <div key={label} className="grid gap-x-4 border-b py-2 @lg:grid-cols-[12rem_1fr]">
             <dt className="text-sm text-muted-foreground">{label}</dt>
             <dd className="min-w-0 whitespace-pre-line wrap-anywhere">{value || '-'}</dd>
+          </div>
+        ))}
+      </dl>
+    </SettingsSection>
+  );
+}
+
+export function ReadOnlyPartners({ partners }: { partners: Partner[] }) {
+  return (
+    <SettingsSection title="Vennoten" description="Alleen een eigenaar kan de vennoten en hun aandeel in het resultaat wijzigen.">
+      <dl className="border-t border-rule" data-testid="partner-facts">
+        {partners.map((p) => (
+          <div key={p.id} className="grid grid-cols-[1fr_auto] gap-x-4 border-b py-2">
+            <dt className="min-w-0 wrap-anywhere">{p.name}</dt>
+            <dd className="tabular-nums">{p.profitSharePercentage}%</dd>
           </div>
         ))}
       </dl>

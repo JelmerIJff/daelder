@@ -73,12 +73,30 @@ describe('changing partners', () => {
     const [a, b] = await ids(ctx);
     await expect(updatePartners(ctx, { partners: [{ id: a, name: 'Anna', profitSharePpm: 1000000 }] })).rejects.toThrow(/kan niet weg/);
     await expect(updatePartners(ctx, { partners: [{ id: a, name: 'Anna', profitSharePpm: 500000 }, { id: b, name: 'Bram', profitSharePpm: 400000 }] })).rejects.toThrow(/100/);
-    // Two partners that swap names, and a third.
+    // Another name and percentages, and a third partner.
     const { items } = await updatePartners(ctx, { partners: [{ id: a, name: 'Anna de Wit', profitSharePpm: 400000 }, { id: b, name: 'Bram', profitSharePpm: 350000 }, { name: 'Cas', profitSharePpm: 250000 }] });
     expect(items.map((p) => [p.position, p.name, p.profitSharePercentage])).toEqual([[1, 'Anna de Wit', '40'], [2, 'Bram', '35'], [3, 'Cas', '25']]);
     const names = (await listLedgerAccounts(ctx)).items.filter((x) => x.partnerId).map((x) => x.name);
     expect(names).toContain('Kapitaal Anna de Wit');
     expect(names).toContain('Privé-opnamen Cas');
+  });
+
+  it('lets two partners swap names', async () => {
+    const ctx = await vof('Namen wisselen');
+    const [a, b] = await ids(ctx);
+    const { items } = await updatePartners(ctx, { partners: [{ id: a, name: 'Bram', profitSharePpm: 500000 }, { id: b, name: 'Anna', profitSharePpm: 500000 }] });
+    expect(items.map((p) => [p.id, p.name])).toEqual([[a, 'Bram'], [b, 'Anna']]);
+    expect((await listLedgerAccounts(ctx)).items.find((x) => x.code === '0910')!.name).toBe('Kapitaal Bram');
+  });
+
+  it('closes a year with something on a private account from before the choice of a vof', async () => {
+    const t = await createTenant('Oude privérekening');
+    await completeOnboarding(t.ctx, { legalForm: 'partnership', partners: HALVES, vatPeriod: 'none' });
+    const id = await accountId(t.administrationId, '0530');
+    await updateLedgerAccount(t.ctx, { id, archived: false });
+    await post(t.ctx, '2024-03-01', [['0530', 700], ['1000', -700]]);
+    await closeFiscalYear(t.ctx, { year: 2024, distribution: await divide(t.ctx, 0, 0) });
+    expect(await getPartnerCapital(t.ctx, { year: 2024 })).toMatchObject({ yearClosed: true, otherEquityCents: -700, totals: { closingCents: 0 } });
   });
 
   it('leaves the accounts of a partner alone', async () => {
@@ -132,6 +150,21 @@ describe('closing with a division', () => {
     expect((await getPartnerCapital(ctx, { year: 2025 })).partners.map((p) => [p.profitSharePercentage, p.proposedShareCents])).toEqual([['70', 700], ['30', 300]]);
   });
 
+  it('keeps the percentages of the year when it is reopened after a partner joined', async () => {
+    const ctx = await vof('Later erbij');
+    await post(ctx, '2024-03-01', [['1000', 1000], ['8000', -1000]]);
+    await closeFiscalYear(ctx, { year: 2024, distribution: await divide(ctx, 600, 400) });
+    const [a, b] = await ids(ctx);
+    await updatePartners(ctx, { partners: [{ id: a, name: 'Anna', profitSharePpm: 400000 }, { id: b, name: 'Bram', profitSharePpm: 350000 }, { name: 'Cas', profitSharePpm: 250000 }] });
+    const shares = async (year: number) => (await getPartnerCapital(ctx, { year })).partners.map((p) => [p.name, p.profitSharePercentage, p.proposedShareCents]);
+    expect(await shares(2024)).toEqual([['Anna', '50', null], ['Bram', '50', null], ['Cas', '0', null]]);
+    await reopenYear(ctx, 2024);
+    expect(await shares(2024)).toEqual([['Anna', '50', 500], ['Bram', '50', 500], ['Cas', '0', 0]]);
+    const again = await closeFiscalYear(ctx, { year: 2024, distribution: await divide(ctx, 500, 500, 0) });
+    expect(again.distribution!.map((d) => d.profitSharePpm)).toEqual([500000, 500000, 0]);
+    expect(await shares(2025)).toEqual([['Anna', '40', 0], ['Bram', '35', 0], ['Cas', '25', 0]]);
+  });
+
   it('may be divided by the role Volledig, who may not change the partners', async () => {
     const T = await tenantWithRoles('Vof met rollen');
     await completeOnboarding(T.people.owner.ctx, { legalForm: 'partnership', partners: HALVES, vatPeriod: 'none' });
@@ -148,9 +181,9 @@ describe('closing with a division', () => {
 
 describe('the database', () => {
   /** A year closing written by hand as the app role; `parts` is the division, `lines` what the entry books on capital. */
-  async function rawClosing(ctx: Ctx, parts: number[], lines: [code: string, cents: number][]) {
+  async function rawClosing(ctx: Ctx, parts: number[], lines: [code: string, cents: number][], late: [code: string, cents: number][] = []) {
     const partners = await ids(ctx);
-    const accounts = new Map(await Promise.all(lines.map(async ([c]) => [c, await accountId(ctx.administrationId, c)] as const)));
+    const accounts = new Map(await Promise.all([...lines, ...late].map(async ([c]) => [c, await accountId(ctx.administrationId, c)] as const)));
     return inAppTransaction({ userId: ctx.userId, administrationId: ctx.administrationId }, async (c) => {
       const adm = ctx.administrationId;
       await c.query('select app.lock_periods_for_closing()');
@@ -163,8 +196,30 @@ describe('the database', () => {
         await c.query('insert into journal_lines (administration_id, entry_id, line_no, ledger_account_id, amount_cents) values ($1, $2, $3, $4, $5)', [adm, entry, i + 1, accounts.get(account), cents]);
       }
       await c.query(`insert into period_locks (administration_id, start_date, end_date, kind) values ($1, '2024-01-01', '2024-12-31', 'full')`, [adm]);
+      if (late.length === 0) return;
+      // The checks so far are done here; what follows in the same transaction must be checked again.
+      await c.query('set constraints all immediate');
+      const values = late.map(([account, cents], i) => `('${adm}', '${entry}', ${lines.length + i + 1}, '${accounts.get(account)}', ${cents})`);
+      await c.query(`insert into journal_lines (administration_id, entry_id, line_no, ledger_account_id, amount_cents) values ${values.join(', ')}`);
     });
   }
+
+  it('checks lines that are added to the closing entry after the other checks', async () => {
+    const ctx = await vof('Late regels');
+    await post(ctx, '2024-03-01', [['1000', 1000], ['8000', -1000]]);
+    const good: [string, number][] = [['8000', 1000], ['0910', -500], ['0920', -500]];
+    expect((await rawClosing(ctx, [500, 500], good, [['0910', 400], ['0920', -400]]))?.message).toMatch(/does not follow the division/);
+    expect((await rawClosing(ctx, [500, 500], good, [['1000', 400], ['0920', -400]]))?.message).toMatch(/may only have lines on revenue, expense and equity/);
+    expect((await rawClosing(ctx, [500, 500], good, [['8000', 400], ['0920', -400]]))?.message).toMatch(/are not 0 on 31-12/);
+    expect(await rawClosing(ctx, [500, 500], good)).toBeUndefined();
+
+    const sole = (await createTenant('Late regels eenmanszaak')).ctx;
+    await post(sole, '2024-03-01', [['1000', 1000], ['8000', -1000]]);
+    const closing: [string, number][] = [['8000', 1000], ['0500', -1000]];
+    expect((await rawClosing(sole, [], closing, [['1000', 400], ['0500', -400]]))?.message).toMatch(/may only have lines on revenue, expense and equity/);
+    expect((await rawClosing(sole, [], closing, [['8000', 400], ['0500', -400]]))?.message).toMatch(/are not 0 on 31-12/);
+    expect(await rawClosing(sole, [], closing)).toBeUndefined();
+  });
 
   it('refuses a division that is not exactly the result, or an entry that does not follow it', async () => {
     const ctx = await vof('Ruwe afsluiting');
@@ -271,6 +326,17 @@ describe('an auditfile of another package', () => {
     const file = await uploadLedgerFile(ctx, { filename: 'a.xaf', bytes: miniXaf({ year: 2024, txs: [{ date: '2024-02-01', lines: [['8000', -1000], ['0500', 1000]] }] }) });
     const { warnings } = await previewLedgerImport(ctx, { documentId: file.documentId });
     expect(warnings.join(' ')).toContain('de juiste vennoot');
+  });
+
+  it('finds the partner by the number in the RGS code', async () => {
+    const ctx = await vof('Import met firmanten');
+    const plain = new TextDecoder().decode(miniXaf({ year: 2024, txs: [{ date: '2024-02-01', lines: [['1300', 9000], ['0500', -5000], ['0600', -3000], ['0601', -1000]] }] }));
+    const account = (id: string, name: string, rgs: string) => `<ledgerAccount><accID>${id}</accID><accDesc>${name}</accDesc><accTp>B</accTp><RGScode>${rgs}</RGScode></ledgerAccount>`;
+    const xml = plain.replace('</generalLedger>', `${account('0600', 'Kapitaal vennoot 2', 'BEivKa2Ond')}${account('0601', 'Stortingen 2', 'BEivKa2Prs')}</generalLedger>`);
+    const file = await uploadLedgerFile(ctx, { filename: 'a.xaf', bytes: new TextEncoder().encode(xml) });
+    const { accounts } = await previewLedgerImport(ctx, { documentId: file.documentId });
+    const codes = Object.fromEntries(accounts.map((a) => [a.xafId, a.suggestion?.code]));
+    expect(codes).toMatchObject({ '0500': '0910', '0600': '0920', '0601': '0921' });
   });
 });
 

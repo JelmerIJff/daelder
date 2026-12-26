@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   type PartnerAccountRef, type PartnerAmount, type PartnerRole, MAX_PARTNERS, FULL_SHARE_PPM, formatSharePercentage, partnerAccountName, partnerAccounts, partnerCapital, proposeDistribution, validatePartners,
@@ -114,6 +114,10 @@ export async function updatePartners(ctx: Ctx, input: z.input<typeof updatePartn
     }
     assertValidPartners(data.partners);
     const accounts = await loadPartnerAccounts(tx, ctx.administrationId);
+    // Names are unique at every moment, so two partners that swap names first give up their own.
+    for (const p of kept) {
+      if (current.find((c) => c.id === p.id)!.name !== p.name) await tx.update(partners).set({ name: `~${p.id}` }).where(and(eq(partners.administrationId, ctx.administrationId), eq(partners.id, p.id!)));
+    }
     for (const p of kept) {
       const before = current.find((c) => c.id === p.id)!;
       if (before.name === p.name && before.profitSharePpm === p.profitSharePpm) continue;
@@ -194,7 +198,7 @@ export const partnerCapitalSchema = z.object({
         partnerId: z.uuid(),
         position: z.number().int(),
         name: z.string(),
-        profitSharePpm: z.number().int().describe('Winstpercentage in miljoensten; van een afgesloten jaar zoals het toen was.'),
+        profitSharePpm: z.number().int().describe('Winstpercentage in miljoensten; van een jaar dat al eens is afgesloten zoals het toen was.'),
         profitSharePercentage: z.string(),
         ...amounts,
         proposedShareCents: z.number().int().nullable().describe('Voorstel op percentage voor het nog niet verdeelde resultaat; null als het jaar is afgesloten.'),
@@ -213,22 +217,29 @@ export async function loadPartnerCapital(tx: Tx, administrationId: string, year:
   const accounts = await loadPartnerAccounts(tx, administrationId);
   const last = `${String(year).padStart(4, '0')}-12-31`;
   const lines = list.length === 0 ? [] : (
-    await tx.execute<{ date: string; source_type: string; closing_id: string | null; account_id: string; amount: string; type: string; system_role: string | null; closes: boolean }>(sql`
-      select e.date::text as date, e.source_type, e.fiscal_year_closing_id as closing_id, l.ledger_account_id as account_id, sum(l.amount_cents)::text as amount, a.type, a.system_role, a.closes_at_year_end as closes
+    await tx.execute<{ date: string; source_type: string; is_closing: boolean; account_id: string; amount: string; type: string; system_role: string | null; closes: boolean }>(sql`
+      select e.date::text as date, e.source_type, e.fiscal_year_closing_id is not null or i.id is not null as is_closing, l.ledger_account_id as account_id, sum(l.amount_cents)::text as amount, a.type, a.system_role, a.closes_at_year_end as closes
         from journal_entries e
         join journal_lines l on l.administration_id = e.administration_id and l.entry_id = e.id
         join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
+        -- A year closing that came in with an auditfile: on 31-12, from the result accounts to the partners only.
+        left join lateral (
+          select c.id from journal_entries c
+           where c.administration_id = e.administration_id and c.id = e.id and c.source_type = 'ledger_import' and c.date = ${last}::date
+             and (select bool_or(x.type in ('revenue', 'expense')) and bool_or(x.partner_role = 'capital') and bool_and(x.type in ('revenue', 'expense') or x.partner_id is not null)
+                    from journal_lines k join ledger_accounts x on x.administration_id = k.administration_id and x.id = k.ledger_account_id
+                   where k.administration_id = c.administration_id and k.entry_id = c.id)) i on true
        where e.administration_id = ${administrationId} and e.date <= ${last}::date and a.type in ('equity', 'revenue', 'expense')
-       group by e.date, e.source_type, e.fiscal_year_closing_id, l.ledger_account_id, a.type, a.system_role, a.closes_at_year_end`)
-  ).rows.map((r) => ({ date: r.date, sourceType: r.source_type, fiscalYearClosingId: r.closing_id, accountId: r.account_id, amountCents: Number(r.amount), type: r.type, systemRole: r.system_role, closesAtYearEnd: r.closes }));
+       group by e.date, e.source_type, e.fiscal_year_closing_id is not null or i.id is not null, l.ledger_account_id, a.type, a.system_role, a.closes_at_year_end`)
+  ).rows.map((r) => ({ date: r.date, sourceType: r.source_type, isClosing: r.is_closing, accountId: r.account_id, amountCents: Number(r.amount), type: r.type, systemRole: r.system_role, closesAtYearEnd: r.closes }));
   const [closing] = await tx
     .select({ id: fiscalYearClosings.id })
     .from(fiscalYearClosings)
     .where(and(eq(fiscalYearClosings.administrationId, administrationId), eq(fiscalYearClosings.year, year), isNull(fiscalYearClosings.reopenedAt)));
-  const divided = closing ? await loadDistribution(tx, administrationId, closing.id) : [];
+  const shares = await loadYearShares(tx, administrationId, year, list);
   const minus = (n: number) => (n === 0 ? 0 : -n);
   const result = minus(sumCents(lines.filter((l) => l.type !== 'equity' && isYearClosingAccount(l as Pick<AccountBalance, 'type' | 'systemRole' | 'closesAtYearEnd'>)).map((l) => l.amountCents)));
-  const proposal: PartnerAmount[] = closing || list.length === 0 ? [] : proposeDistribution(result, list.map((p) => ({ partnerId: p.id, profitSharePpm: p.profitSharePpm })));
+  const proposal: PartnerAmount[] = closing || list.length === 0 ? [] : proposeDistribution(result, list.map((p) => ({ partnerId: p.id, profitSharePpm: shares.get(p.id)! })));
   const capital = partnerCapital(list.map((p) => p.id), accounts, lines, year);
   const ofPartners = new Set(accounts.map((a) => a.accountId));
   const total = (key: keyof typeof amounts) => sumCents(capital.map((c) => c[key]));
@@ -237,7 +248,7 @@ export async function loadPartnerCapital(tx: Tx, administrationId: string, year:
     yearClosed: closing !== undefined,
     partners: list.map((p, i) => {
       const { partnerId, ...c } = capital[i]!;
-      const profitSharePpm = divided.find((d) => d.partnerId === p.id)?.profitSharePpm ?? p.profitSharePpm;
+      const profitSharePpm = shares.get(p.id)!;
       return { partnerId, position: p.position, name: p.name, profitSharePpm, profitSharePercentage: formatSharePercentage(profitSharePpm), ...c, proposedShareCents: proposal[i]?.amountCents ?? null };
     }),
     totals: {
@@ -252,6 +263,21 @@ export async function loadPartnerCapital(tx: Tx, administrationId: string, year:
 export function getPartnerCapital(ctx: Ctx, input: z.input<typeof partnerCapitalInput>): Promise<PartnerCapitalView> {
   const { year } = parseInput(partnerCapitalInput, input);
   return read(ctx, (tx) => loadPartnerCapital(tx, ctx.administrationId, year));
+}
+
+/**
+ * The percentages that count for a year: those of its last closing, also after reopening, else those of now. Who
+ * became a partner after that closing has no share in that year (B144).
+ */
+export async function loadYearShares(tx: Tx, administrationId: string, year: number, list: readonly Partner[]): Promise<Map<string, number>> {
+  const [last] = await tx
+    .select({ id: fiscalYearClosings.id })
+    .from(fiscalYearClosings)
+    .where(and(eq(fiscalYearClosings.administrationId, administrationId), eq(fiscalYearClosings.year, year)))
+    .orderBy(desc(fiscalYearClosings.closedAt))
+    .limit(1);
+  const divided = last ? await loadDistribution(tx, administrationId, last.id) : [];
+  return new Map(list.map((p) => [p.id, divided.length > 0 ? (divided.find((d) => d.partnerId === p.id)?.profitSharePpm ?? 0) : p.profitSharePpm]));
 }
 
 /** The division of the result that a year closing recorded, by position. */

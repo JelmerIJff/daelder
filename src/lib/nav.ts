@@ -43,10 +43,16 @@ export const REPORT_LINKS = [
   { href: '/rapporten/export', title: 'Export', text: 'Alle tabellen als CSV, alle documenten als zip en het jaaroverzicht als pdf.' },
 ];
 
-/** The reports of an administration; without VAT returns there is no VAT report and there are no quarters to close. */
-export function reportLinks(vatPeriod: VatPeriod) {
-  if (vatPeriod === 'quarter') return REPORT_LINKS;
-  return REPORT_LINKS.filter((r) => r.href !== '/rapporten/btw').map((r) => (r.href === '/rapporten/periodes' ? { ...r, text: 'Status per boekjaar: open of afgesloten.' } : r));
+const PARTNER_REPORT = { href: '/rapporten/vennoten', title: 'Kapitaal per vennoot', text: 'Begin, stortingen, opnamen, winstaandeel en eind van elke vennoot.' };
+
+/**
+ * The reports of an administration; without VAT returns there is no VAT report and there are no quarters to close.
+ * Only a vof or maatschap has the capital per partner.
+ */
+export function reportLinks(vatPeriod: VatPeriod, hasPartners = false) {
+  const links = hasPartners ? REPORT_LINKS.flatMap((r) => (r.href === '/rapporten/balans' ? [r, PARTNER_REPORT] : [r])) : REPORT_LINKS;
+  if (vatPeriod === 'quarter') return links;
+  return links.filter((r) => r.href !== '/rapporten/btw').map((r) => (r.href === '/rapporten/periodes' ? { ...r, text: 'Status per boekjaar: open of afgesloten.' } : r));
 }
 
 export function isActive(item: Pick<NavItem, 'href'>, pathname: string): boolean {

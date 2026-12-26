@@ -1,9 +1,11 @@
 'use server';
 
 import type { LegalForm } from '@/core/legal-forms';
+import { validatePartners } from '@/core/partners';
 import type { VatPeriod } from '@/core/vat-period';
 import { type ActionResult, runAction } from '@/lib/action';
 import { blank, parseCompanyIdentifiers } from '@/lib/company-input';
+import { partnersFromRows } from '@/lib/partner-input';
 import { requireActionCtx } from '@/lib/session';
 import { completeOnboarding } from '@/services/administration';
 import { getVatPeriod } from '@/services/vat-period';
@@ -20,6 +22,8 @@ export interface SetupValues {
   iban: string;
   email: string;
   bookkeepingStartDate: string;
+  /** Only sent along for a vof or maatschap. */
+  partners: { name: string; percentage: string }[];
 }
 
 /** `step` is the step of the setup screen that holds the field that was refused. */
@@ -32,6 +36,9 @@ export async function completeSetup(values: SetupValues): Promise<SetupResult> {
   const parsed = parseCompanyIdentifiers(withoutVat ? { ...values, vatId: '' } : values);
   if (!parsed.ok) return { ok: false, error: parsed.error, step: 2 };
   const { vatId, ...identifiers } = parsed.data;
+  const partners = values.legalForm === 'partnership' ? partnersFromRows(values.partners) : undefined;
+  const partnerErrors = partners ? validatePartners(partners) : [];
+  if (partnerErrors.length > 0) return { ok: false, error: partnerErrors.join(' '), step: 2 };
   const changesVatPeriod = values.vatPeriod !== (await getVatPeriod(ctx));
   const result = await runAction(async () => {
     await completeOnboarding(ctx, {
@@ -44,6 +51,7 @@ export async function completeSetup(values: SetupValues): Promise<SetupResult> {
       ...identifiers,
       ...(withoutVat ? {} : { vatId }),
       vatPeriod: values.vatPeriod,
+      ...(partners ? { partners } : {}),
       bookkeepingStartDate: blank(values.bookkeepingStartDate),
     });
     return undefined;
