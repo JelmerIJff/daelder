@@ -20,7 +20,7 @@ export class ResultAppropriationError extends Error {
  * result alone (B152), so the appropriation offers neither. By code in the chart of a bv, or by name for an own account.
  */
 export const isPaidInCapital = (a: { code: string; name: string }): boolean =>
-  a.code === '0600' || a.code === '0610' || /^(geplaatst (aandelen)?kapitaal|aandelenkapitaal|agio(reserve)?)$/i.test(a.name.trim());
+  a.code === '0600' || a.code === '0610' || /^agio|^kapitaal$|aandelenkapitaal|\b(geplaatst|gestort|opgevraagd)\b.*kapitaal/i.test(a.name.trim());
 
 /** Dividend tax in percent (WDB art. 5, B86). */
 export const DIVIDEND_TAX_PERCENT = 15;

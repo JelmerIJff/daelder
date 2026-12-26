@@ -137,6 +137,7 @@ test('a vof with two partners, from the first setup to an adjusted division of t
   await page.getByTestId('report-cards').getByRole('link', { name: /Kapitaal per vennoot/ }).click();
   await expect(page).toHaveURL(/\/rapporten\/vennoten$/, { timeout: 20_000 });
   await page.goto(`/rapporten/vennoten?jaar=${YEAR}`);
+  await expect(page.getByTestId('tax-profit-hint')).toContainText('inkomstenbelasting kan anders zijn');
   await expect(page.getByTestId('undivided-total')).toHaveText('EUR 9.900,00');
   await expect(page.getByTestId('undivided-result')).toContainText('EUR 5.940,00');
   await expect(page.getByTestId('undivided-result')).toContainText('EUR 3.960,00');

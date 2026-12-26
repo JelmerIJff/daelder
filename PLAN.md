@@ -37,7 +37,7 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   zonder btw-aangifte wordt er ook niets op de btw-rekeningen geboekt (B115), concepten worden bij het wisselen omgezet (B113), en
   migratie 0016. De boekhoud-reviewer heeft geen open bevindingen.
 - [x] Fase 11: bv en holding (26-12-2026). Afwijkingen staan onder "Fase 11: bv en holding" in paragraaf 9: de app weigert een
-  resultaat twee keer te verdelen (B117), de grens voor excessief lenen loopt tot en met 2027 (O15), de afronding van
+  resultaat twee keer te verdelen (B117), de grens voor excessief lenen loopt tot en met 2027 (O15, later aangevuld: B154), de afronding van
   dividendbelasting is een open vraag (O22), en migratie 0017. De boekhoud-reviewer heeft geen open bevindingen.
 - [x] Fase 12: toegang voor de boekhouder (26-12-2026). Afwijkingen staan onder "Fase 12: toegang voor de boekhouder" in
   paragraaf 9: wie uitnodigt, een rol wijzigt of accepteert, moet net hebben ingelogd (B124, B126), een uitnodiging geeft
@@ -1472,7 +1472,7 @@ Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B116-B120, migratie 001
   hetzelfde resultaat daardoor twee keer verdeeld zou worden, en waarschuwt als een memoriaalconcept niet meer klopt met de rekening
   of als het jaar is heropend. Dividend boven de reserves geeft een waarschuwing, geen weigering.
 - **Signalen** (B119, B120): de termijnen staan bij Periodes en op het dashboard, tot het resultaat is bestemd. De grens voor
-  excessief lenen staat in een tabel tot en met 2027; voor latere jaren zwijgt de app tot de wettekst is bevestigd (O15).
+  excessief lenen staat in een tabel tot en met 2027; voor latere jaren zweeg de app tot de wettekst was bevestigd (O15). Sinds 27-12-2026 loopt de tabel door (B154).
 - **Afronding van dividendbelasting** is nergens gevonden: open vraag O22. De app rondt af op de dichtstbijzijnde cent.
 - **Import:** de RGS-codes zijn vergeleken met RGS 3.9. Vermogen zonder herkende code of naam wordt een eigen rekening.
 - **MCP:** `create_result_appropriation_draft` staat ook bij een eenmanszaak in de lijst en geeft daar een melding, omdat de

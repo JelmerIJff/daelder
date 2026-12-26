@@ -258,6 +258,15 @@ describe('isolation', () => {
 });
 
 describe('the words and dates', () => {
+  it('uses the own words when an auditfile moves the result of an earlier year (B79)', async () => {
+    const ctx = await stichting('Oud saldo');
+    const file = miniXaf({ year: 2024, opening: [['1300', 1000], ['8000', -1000]], txs: [{ date: '2024-05-20', lines: [['8000', 1000], ['0500', -1000]] }] });
+    const { warnings } = await uploadLedgerFile(ctx, { filename: 'a.xaf', bytes: file });
+    const [warning] = warnings.filter((w) => w.includes('verkeerd'));
+    expect(warning).toMatch(/^De staat van baten en lasten van 2024 .*een verkeerd saldo.*rekeningen voor baten en lasten/);
+    expect(warning).not.toMatch(/winst|omzet/);
+  });
+
   it('warns about the annual documents until the year is closed, and names the report in the PDF', async () => {
     const ctx = await stichting('Jaarstukken');
     expect((await getDashboardView(ctx, { date: '2025-02-01' })).notices).toEqual([]);

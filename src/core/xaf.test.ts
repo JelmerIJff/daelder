@@ -436,12 +436,23 @@ describe('result of an earlier year that the file itself takes off (B79)', () =>
     expect(moves(old, [{ date: '2025-12-31', lines: [['8000', 1000], ['1300', -1000]] }])).toBe(true);
   });
 
+  it('sees it per account, as one amount, and through an account that is no equity', () => {
+    const both: Lines = [['1300', 800], ['8000', -1000], ['4000', 200]];
+    expect(moves(both, [{ date: '2025-05-20', lines: [['8000', 1000], ['4000', -200], ['0500', -800]] }])).toBe(true);
+    expect(moves(both, [{ date: '2025-05-20', lines: [['8000', 1000], ['0500', -1000]] }])).toBe(true);
+    expect(moves(both, [{ date: '2025-05-20', lines: [['8000', 800], ['0500', -800]] }])).toBe(true);
+    expect(moves(both, [{ date: '2025-05-20', lines: [['8000', 1000], ['4000', -200], ['1600', -800]] }])).toBe(true);
+  });
+
   it('is quiet when the profit of the year is right', () => {
     const toEquity = { date: '2025-05-20', lines: [['8000', 1000], ['0500', -1000]] as Lines };
     expect(moves(old, [])).toBe(false);
     // A credit note, more revenue, and private use of costs do not move the old result.
     expect(moves(old, [{ date: '2025-05-20', lines: [['8000', 400], ['1300', -400]] }])).toBe(false);
     expect(moves(old, [{ date: '2025-05-20', lines: [['8000', -400], ['0500', 400]] }, { date: '2025-06-01', lines: [['4000', -100], ['0500', 100]] }])).toBe(false);
+    // Private use and a private deposit booked as revenue, on accounts that do have an old amount.
+    const both: Lines = [['1300', 800], ['8000', -1000], ['4000', 200]];
+    expect(moves(both, [{ date: '2025-05-20', lines: [['4000', -1], ['0500', 1]] }, { date: '2025-06-01', lines: [['8000', 300], ['0500', -300]] }])).toBe(false);
     // Nothing old in the opening balance, or an opening balance during the year, which counts in that year.
     expect(moves([['1300', 1000], ['0500', -1000]], [toEquity])).toBe(false);
     expect(moves(old, [toEquity], '2025-04-01')).toBe(false);

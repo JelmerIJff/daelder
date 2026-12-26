@@ -34,7 +34,7 @@ async function setUp(page: Page, { withVat }: { withVat: boolean }): Promise<voi
 }
 
 /** Books a receipt of 121,00 and records that a new person paid it in advance. */
-async function advanceReceipt(page: Page, person: string): Promise<void> {
+async function advanceReceipt(page: Page, person: string, { withVat }: { withVat: boolean }): Promise<void> {
   await page.goto('/inkoop');
   await page.getByTestId('upload-input').setInputFiles({ name: 'bon.pdf', mimeType: 'application/pdf', buffer: pdf() });
   await expect(page.getByTestId('extraction-succeeded')).toBeVisible({ timeout: 30_000 });
@@ -47,6 +47,7 @@ async function advanceReceipt(page: Page, person: string): Promise<void> {
   await page.getByRole('button', { name: 'Voorgeschoten', exact: true }).click();
   const form = page.getByTestId('advance-form');
   await expect(form.getByLabel('Datum')).toHaveValue(`${YEAR}-05-02`);
+  await expect(form.getByTestId('advance-vat-hint')).toHaveCount(withVat ? 1 : 0);
   await form.getByLabel('Voorgeschoten door').selectOption({ label: 'Nieuwe persoon' });
   await expect(form.getByRole('button', { name: 'Vastleggen' })).toBeDisabled();
   await form.getByLabel('Naam').fill(person);
@@ -171,7 +172,7 @@ test('a stichting without VAT returns, from the first setup to closing the year'
   await page.getByRole('button', { name: /^Terugbetaling voorschot/ }).click();
   await expect(page.getByTestId('advance-choice')).toContainText('Aan niemand staat nog een bedrag open.');
 
-  await advanceReceipt(page, 'Joke Proef');
+  await advanceReceipt(page, 'Joke Proef', { withVat: false });
   await expectOwed(page, 'Joke Proef', '121,00');
   await page.goto(`/rapporten/balans?datum=${YEAR}-12-31`);
   await expect(page.getByRole('row').filter({ hasText: 'Terug te betalen voorgeschoten bedragen' })).toContainText('121,00');
@@ -199,7 +200,7 @@ test('a vereniging with VAT returns, from the first setup to closing the year', 
   await setUp(page, { withVat: true });
   await expectRulesWithoutPrivate(page);
 
-  await advanceReceipt(page, 'Kees Proef');
+  await advanceReceipt(page, 'Kees Proef', { withVat: true });
   await expectOwed(page, 'Kees Proef', '121,00');
 
   // A memoriaal names the person on the account for advances.

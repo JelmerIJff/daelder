@@ -42,6 +42,7 @@ describe('which provider and model read a document', () => {
     ['only an OpenAI key, Claude chosen', { OPENAI_API_KEY: 'o', EXTRACTION_PROVIDER: 'anthropic' }, DEFAULT_EXTRACTION_MODEL],
     ['capitals and spaces in the choice', { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o', EXTRACTION_PROVIDER: ' OpenAI ' }, DEFAULT_OPENAI_MODEL],
     ['Claude chosen by its own name, which worked before', { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o', EXTRACTION_PROVIDER: 'claude' }, DEFAULT_EXTRACTION_MODEL],
+    ['quotes around the choice', { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o', EXTRACTION_PROVIDER: '"openai"' }, DEFAULT_OPENAI_MODEL],
     ['another Claude model', { ANTHROPIC_API_KEY: 'a', ANTHROPIC_MODEL: 'claude-test' }, 'claude-test'],
     ['another OpenAI model', { OPENAI_API_KEY: 'o', OPENAI_MODEL: 'gpt-test' }, 'gpt-test'],
     ['the mock', { ANTHROPIC_API_KEY: 'a', EXTRACTION_MOCK: '1' }, 'mock'],

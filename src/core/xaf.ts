@@ -474,9 +474,20 @@ function resultOfEarlierYears(file: XafFile): Map<string, bigint> {
 export function movesResultOfEarlierYears(file: XafFile, isEquity: (xafAccountId: string) => boolean): boolean {
   const old = resultOfEarlierYears(file);
   // A closing takes everything off, also when it goes through another account than equity.
-  if (hasYearEndClosing(file)) return [...old.values()].reduce((a, v) => a + v, 0n) !== 0n;
-  const takesOff = (l: XafLine) => (l.amountCents > 0 && (old.get(l.accountId) ?? 0n) < 0n) || (l.amountCents < 0 && (old.get(l.accountId) ?? 0n) > 0n);
-  return file.transactions.some((t) => t.lines.some(takesOff) && t.lines.some((l) => l.amountCents !== 0 && isEquity(l.accountId)));
+  const total = [...old.values()].reduce((a, v) => a + v, 0n);
+  if (hasYearEndClosing(file)) return total !== 0n;
+  return file.transactions.some((t) => {
+    // Per account that has an old amount: what this entry books on it.
+    const booked = new Map<string, bigint>();
+    for (const l of t.lines) if (old.get(l.accountId)) booked.set(l.accountId, (booked.get(l.accountId) ?? 0n) + BigInt(l.amountCents));
+    if (booked.size === 0) return false;
+    const cleared = [...booked].filter(([id, cents]) => cents === -old.get(id)!).length;
+    // All of it, whatever the other account is. With equity also one account, or the balance in one amount. A smaller
+    // amount says nothing: private use of costs looks the same.
+    if (cleared === [...old.values()].filter((v) => v !== 0n).length) return true;
+    const moved = [...booked.values()].reduce((a, v) => a + v, 0n);
+    return (cleared > 0 || (total !== 0n && moved === -total)) && t.lines.some((l) => l.amountCents !== 0 && isEquity(l.accountId));
+  });
 }
 
 /** Opening balance, debit and credit movements and closing balance per account (all accounts). */

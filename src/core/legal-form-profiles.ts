@@ -192,8 +192,8 @@ const PRIVATE_LIMITED: LegalFormProfile = {
       ['BEivOre', '0660'],
     ],
     names: [
-      [/^(geplaatst (aandelen)?kapitaal|aandelenkapitaal)$/i, '0600'],
-      [/^agio(reserve)?$/i, '0610'],
+      [/^((geplaatst|gestort|geplaatst en gestort|gestort en opgevraagd) (aandelen)?kapitaal|aandelenkapitaal)$/i, '0600'],
+      [/^agio( ?reserve)?$/i, '0610'],
       [/^herwaarderingsreserves?$/i, '0620'],
       [/^wettelijke reserves?$/i, '0630'],
       [/^statutaire reserves?$/i, '0640'],
