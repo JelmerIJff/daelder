@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useState, useTransition } from 'react';
 import { Field, FormError, FormSuccess } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
+import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import type { ErrorDetail } from '@/lib/action';
@@ -76,10 +77,10 @@ export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact;
         <Field label="Bedrijfsnaam" htmlFor="companyName" className="w-full max-w-md"><Input id="companyName" value={v.companyName} onChange={set('companyName')} required /></Field>
         <div className="flex w-full gap-6">
           <label className="flex min-h-10 items-center gap-2 text-sm" htmlFor="isCustomer">
-            <input id="isCustomer" type="checkbox" className="size-4" checked={v.isCustomer} onChange={(e) => setV((p) => ({ ...p, isCustomer: e.target.checked }))} /> Klant
+            <Choice id="isCustomer" type="checkbox" className="size-4" checked={v.isCustomer} onChange={(e) => setV((p) => ({ ...p, isCustomer: e.target.checked }))} /> Klant
           </label>
           <label className="flex min-h-10 items-center gap-2 text-sm" htmlFor="isSupplier">
-            <input id="isSupplier" type="checkbox" className="size-4" checked={v.isSupplier} onChange={(e) => setV((p) => ({ ...p, isSupplier: e.target.checked }))} /> Leverancier
+            <Choice id="isSupplier" type="checkbox" className="size-4" checked={v.isSupplier} onChange={(e) => setV((p) => ({ ...p, isSupplier: e.target.checked }))} /> Leverancier
           </label>
         </div>
         <Field label="T.a.v." htmlFor="attention" className="flex-[1_1_14rem]"><Input id="attention" value={v.attention} onChange={set('attention')} /></Field>

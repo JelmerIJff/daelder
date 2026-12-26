@@ -8,6 +8,7 @@ import { ChevronRightIcon, CloseIcon } from '@/components/icons';
 import { Money } from '@/components/money';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro } from '@/core/money';
@@ -459,7 +460,7 @@ export function ProcessFlow({ initial, ledgerAccounts, vatCodes, words, canBookP
                   </legend>
                   {(Object.keys(DIFFERENCE_LABELS) as Difference[]).map((d) => (
                     <label key={d} className="flex min-h-8 items-center gap-2 max-md:min-h-10">
-                      <input type="radio" name="difference" className="size-4 accent-primary" checked={difference === d} onChange={() => setDifference(d)} />
+                      <Choice type="radio" name="difference" className="size-4 accent-primary" checked={difference === d} onChange={() => setDifference(d)} />
                       {DIFFERENCE_LABELS[d]} <Key>{d === 'leave_open' ? 'R' : d === 'payment_difference' ? 'V' : 'F'}</Key>
                     </label>
                   ))}

@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { Field, FormError } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
+import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { isSupportedLegalForm, LEGAL_FORMS } from '@/core/legal-forms';
 import type { ErrorDetail } from '@/lib/action';
@@ -125,7 +126,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
                 const supported = isSupportedLegalForm(form.id);
                 return (
                   <label key={form.id} className="group flex items-start gap-3 border-b px-2 py-3 has-checked:bg-mark has-checked:text-mark-foreground has-enabled:cursor-pointer">
-                    <input
+                    <Choice
                       type="radio"
                       name="legalForm"
                       value={form.id}
@@ -153,7 +154,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
               <legend className="float-left w-full px-2 py-3 font-semibold">Doet deze onderneming btw-aangifte?</legend>
               {VAT_CHOICES.map((choice) => (
                 <label key={choice.value} className="clear-left flex cursor-pointer items-center gap-3 border-b px-2 py-3 has-checked:bg-mark has-checked:text-mark-foreground">
-                  <input
+                  <Choice
                     type="radio"
                     name="vatPeriod"
                     value={choice.value}

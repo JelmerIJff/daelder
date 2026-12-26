@@ -5,6 +5,7 @@ import { useState, useTransition } from 'react';
 import { Field, FormError } from '@/components/form-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -183,7 +184,7 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, ca
             </>
           )}
           <label className="flex min-h-10 items-center gap-2 self-end text-sm">
-            <input type="checkbox" className="size-4 accent-primary" checked={values.isActive} onChange={(e) => set('isActive', e.target.checked)} /> Regel is actief
+            <Choice type="checkbox" className="size-4 accent-primary" checked={values.isActive} onChange={(e) => set('isActive', e.target.checked)} /> Regel is actief
           </label>
           <div className="flex flex-wrap items-center gap-2 @xl/main:col-span-2 @3xl/main:col-span-3">
             <Button type="submit" disabled={pending}>{editing ? 'Regel opslaan' : 'Regel toevoegen'}</Button>
