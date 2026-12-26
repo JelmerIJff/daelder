@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { type ActionResult, runAction } from '@/lib/action';
 import type { VatPeriod } from '@/core/vat-period';
 import { blank, parseCompanyIdentifiers } from '@/lib/company-input';
-import { requireSessionCtx } from '@/lib/session';
+import { requireActionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
 import { updateAdministration } from '@/services/administration';
 import { removeLogo, uploadLogo } from '@/services/settings';
@@ -31,7 +31,7 @@ export interface CompanyValues {
 }
 
 export async function saveCompany(values: CompanyValues): Promise<ActionResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     const parsed = parseCompanyIdentifiers(values);
     if (!parsed.ok) throw new ServiceError('validation', parsed.error);
@@ -61,7 +61,7 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
 }
 
 export async function saveNumbering(values: { format: string; nextValue: string; includeNextValue: boolean }): Promise<ActionResult<{ nextNumber: string }>> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     const input: { format: string; nextValue?: number } = { format: values.format.trim() };
     if (values.includeNextValue) {
@@ -77,7 +77,7 @@ export async function saveNumbering(values: { format: string; nextValue: string;
 }
 
 export async function uploadLogoAction(formData: FormData): Promise<ActionResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const file = formData.get('logo');
   if (!(file instanceof File) || file.size === 0) return { ok: false, error: 'Kies eerst een bestand.' };
   const result = await runAction(async () => {
@@ -89,7 +89,7 @@ export async function uploadLogoAction(formData: FormData): Promise<ActionResult
 }
 
 export async function removeLogoAction(): Promise<ActionResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     await removeLogo(ctx);
     return undefined;

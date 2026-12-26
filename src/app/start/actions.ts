@@ -4,7 +4,7 @@ import type { LegalForm } from '@/core/legal-forms';
 import type { VatPeriod } from '@/core/vat-period';
 import { type ActionResult, runAction } from '@/lib/action';
 import { blank, parseCompanyIdentifiers } from '@/lib/company-input';
-import { requireSessionCtx } from '@/lib/session';
+import { requireActionCtx } from '@/lib/session';
 import { completeOnboarding } from '@/services/administration';
 import { getVatPeriod } from '@/services/vat-period';
 
@@ -26,7 +26,7 @@ export interface SetupValues {
 export type SetupResult = ActionResult & { step?: 1 | 2 | 3 };
 
 export async function completeSetup(values: SetupValues): Promise<SetupResult> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   // Without VAT returns the btw-id is not asked; leaving it out keeps a stored one.
   const withoutVat = values.vatPeriod === 'none';
   const parsed = parseCompanyIdentifiers(withoutVat ? { ...values, vatId: '' } : values);

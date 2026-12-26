@@ -2,28 +2,18 @@
 
 import { revalidatePath } from 'next/cache';
 import { type ActionResult, runAction } from '@/lib/action';
-import { requireOwnerSession, requireSessionCtx } from '@/lib/session';
-import type { Ctx } from '@/services/context';
-import { type OwnerSession, changeMemberRole, inviteMember, removeMember, revokeInvitation } from '@/services/members';
+import { requireOwnerSession, requireActionCtx } from '@/lib/session';
+import { changeMemberRole, inviteMember, removeMember, revokeInvitation } from '@/services/members';
 import type { MembershipRole } from '@/services/permissions';
 
-// The user and the administration always come from the session cookie, never from the client. The client only says which
-// administration its page is about: the active one belongs to the session, so another tab may have changed it since.
+// The user and the administration always come from the session cookie, never from the client.
 
 const PATH = '/instellingen/personen';
 const DATE = new Intl.DateTimeFormat('nl-NL', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Amsterdam' });
 
-async function sessionFor(administrationId: string): Promise<{ ctx: Ctx; session: OwnerSession } | { refused: ActionResult<never> }> {
-  const ctx = await requireSessionCtx();
+export async function inviteMemberAction(input: { name: string; email: string; role: string }): Promise<ActionResult<{ id: string; url: string; expiresOn: string }>> {
+  const ctx = await requireActionCtx();
   const session = await requireOwnerSession();
-  if (ctx.administrationId === administrationId) return { ctx, session };
-  return { refused: { ok: false, code: 'conflict', error: 'Je hebt intussen een andere administratie gekozen. Er is niets gewijzigd. Laad de pagina opnieuw.' } };
-}
-
-export async function inviteMemberAction(administrationId: string, input: { name: string; email: string; role: string }): Promise<ActionResult<{ id: string; url: string; expiresOn: string }>> {
-  const page = await sessionFor(administrationId);
-  if ('refused' in page) return page.refused;
-  const { ctx, session } = page;
   const result = await runAction(async () => {
     const made = await inviteMember(ctx, session, { name: input.name, email: input.email, role: input.role as 'viewer' });
     return { id: made.id, url: made.url, expiresOn: DATE.format(new Date(made.expiresAt)) };
@@ -32,10 +22,9 @@ export async function inviteMemberAction(administrationId: string, input: { name
   return result;
 }
 
-export async function revokeInvitationAction(administrationId: string, id: string): Promise<ActionResult> {
-  const page = await sessionFor(administrationId);
-  if ('refused' in page) return page.refused;
-  const { ctx, session } = page;
+export async function revokeInvitationAction(id: string): Promise<ActionResult> {
+  const ctx = await requireActionCtx();
+  const session = await requireOwnerSession();
   const result = await runAction(async () => {
     await revokeInvitation(ctx, session, { id });
     return undefined;
@@ -48,10 +37,9 @@ export async function revokeInvitationAction(administrationId: string, id: strin
  * `self`: the owner changed their own role. Then nothing is revalidated: rendering this page again for them
  * would redirect before the client can send them on.
  */
-export async function changeMemberRoleAction(administrationId: string, userId: string, role: MembershipRole): Promise<ActionResult<{ self: boolean }>> {
-  const page = await sessionFor(administrationId);
-  if ('refused' in page) return page.refused;
-  const { ctx, session } = page;
+export async function changeMemberRoleAction(userId: string, role: MembershipRole): Promise<ActionResult<{ self: boolean }>> {
+  const ctx = await requireActionCtx();
+  const session = await requireOwnerSession();
   const self = userId === ctx.userId;
   const result = await runAction(async () => {
     await changeMemberRole(ctx, session, { userId, role });
@@ -61,10 +49,9 @@ export async function changeMemberRoleAction(administrationId: string, userId: s
   return result;
 }
 
-export async function removeMemberAction(administrationId: string, userId: string): Promise<ActionResult<{ self: boolean }>> {
-  const page = await sessionFor(administrationId);
-  if ('refused' in page) return page.refused;
-  const { ctx, session } = page;
+export async function removeMemberAction(userId: string): Promise<ActionResult<{ self: boolean }>> {
+  const ctx = await requireActionCtx();
+  const session = await requireOwnerSession();
   const self = userId === ctx.userId;
   const result = await runAction(async () => {
     await removeMember(ctx, session, { userId });

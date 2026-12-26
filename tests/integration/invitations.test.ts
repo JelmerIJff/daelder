@@ -674,6 +674,11 @@ describe('after the review', () => {
     }
   });
 
+  it('gives no new link while somebody keeps coming back in', async () => {
+    const db = { query: async () => ({ rowCount: 1, rows: [{}] }) } as unknown as pg.Client;
+    await expect(removeWaysIn(db, 'usr_x', 0)).rejects.toThrow('Stop the app');
+  });
+
   it('shows names in a terminal without what they could do there', () => {
     expect(printable('Jan\u001b[2J\u009b\u202e é')).toBe('"Jan\\u001b[2J\\u{9b}\\u{202e} é"');
   });
