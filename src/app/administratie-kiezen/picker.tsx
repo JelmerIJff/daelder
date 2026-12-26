@@ -13,10 +13,13 @@ export function AdministrationPicker({
   administrations,
   activeId,
   oauth,
+  switched,
 }: {
   administrations: { id: string; name: string }[];
   activeId: string | null;
   oauth: boolean;
+  /** A change was refused, because another tab had chosen another administration (requireActionCtx). */
+  switched: boolean;
 }) {
   const router = useRouter();
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -72,6 +75,11 @@ export function AdministrationPicker({
     <AuthColumn>
       <h1 className={AUTH_TITLE}>Administratie kiezen</h1>
       <p className="mb-6">Met welke administratie wil je werken?</p>
+      {switched && !error && (
+        <Alert role="alert" className="mb-4">
+          <AlertDescription>Je hebt intussen in een ander tabblad een andere administratie gekozen. Je laatste wijziging is niet opgeslagen.</AlertDescription>
+        </Alert>
+      )}
       {error && (
         <Alert variant="destructive" role="alert" className="mb-4">
           <AlertDescription>{error}</AlertDescription>

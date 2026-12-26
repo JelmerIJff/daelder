@@ -39,7 +39,9 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
 - [x] Fase 11: bv en holding (26-12-2026). Afwijkingen staan onder "Fase 11: bv en holding" in paragraaf 9: de app weigert een
   resultaat twee keer te verdelen (B117), de grens voor excessief lenen loopt tot en met 2027 (O15), de afronding van
   dividendbelasting is een open vraag (O22), en migratie 0017. De boekhoud-reviewer heeft geen open bevindingen.
-- [ ] Fase 12: toegang voor de boekhouder
+- [x] Fase 12: toegang voor de boekhouder (26-12-2026). Afwijkingen staan onder "Fase 12: toegang voor de boekhouder" in
+  paragraaf 9: wie uitnodigt, een rol wijzigt of accepteert, moet net hebben ingelogd (B124, B126), een uitnodiging geeft
+  hooguit Volledig (B127), en migratie 0018. De beveiligingsreview heeft geen open bevindingen van hoog of middel niveau.
 - [ ] Fase 13: auditfile-export
 - [ ] Fase 14: vof en maatschap
 - [ ] Fase 15: stichting en vereniging
@@ -1478,6 +1480,24 @@ Op te leveren:
 
 Tests: elke actie met elke rol, via service en MCP; iemand met een lagere rol kan zichzelf niet ophogen, ook niet met directe SQL
 onder de app-rol; een link werkt een keer, niet na intrekken en niet voor een andere administratie.
+
+Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B124-B130, migratie 0018):
+- **Database** (B124): de functies die toegang wijzigen vragen het token van een geldige sessie van een eigenaar, omdat de app-rol
+  `app.user_id` zelf zet. Uitnodigen, een rol wijzigen en accepteren vragen een inlog van hooguit 10 minuten geleden;
+  intrekken niet, want dat moet altijd meteen kunnen.
+- **Rollen:** een bankrekening toevoegen of wijzigen hoort bij Volledig (B125). Een uitnodiging geeft hooguit Volledig; mede-eigenaar
+  wordt iemand door daarna de rol te wijzigen (B127).
+- **Uitnodigen** (B126): een account dat al een passkey of toegang heeft, of dat op de server is gemaakt, krijgt er via een link nooit
+  een passkey bij. Accepteren beëindigt de andere sessies van die persoon.
+- **Intrekken** (B128) verwijdert ook de gekoppelde apps van die persoon voor die administratie.
+- **`create-user`** vraagt een keuze (`--remove-passkeys` of `--keep-passkeys`) voor een account dat met een uitnodiging is gemaakt.
+- **Export:** de CSV-export laat de hash van uitnodigingen en opgeslagen antwoorden met tijdelijke links weg (B129).
+- **Bestaande tests:** alleen de regel over exporteren door een `viewer` in `tests/integration/connecting.test.ts` is aangepast, en
+  0.4.0 is toegevoegd aan `tests/docker/update.spec.ts`, zoals in de opdracht stond.
+- **Oud tabblad** (B130, niet in het plan): elke wijziging in de app controleert of de administratie op het scherm nog de actieve
+  is. Dat werd nodig nu iemand bij meer administraties kan. Een nieuwe server action gebruikt daarom `requireActionCtx`.
+- **Beveiligingsreview:** zes rondes door een subagent die de code niet had geschreven. Wat laag is en open blijft staat in
+  SECURITY.md.
 
 ```text
 /goal Fase 12 uit PLAN.md is af: een eigenaar nodigt via een link iemand uit als Volledig, Klaarzetten of Alleen lezen, wijzigt die rol en trekt de toegang in, de rechten kloppen exact met de tabel bij fase 12 en zijn voor elke actie en elke rol getest via service en MCP, de app-rol kan zichzelf in de database geen toegang of hogere rol geven, intrekken werkt direct voor sessies en MCP-tokens, en een Playwright-test loopt van uitnodiging tot een door de boekhouder afgesloten kwartaal. Een onafhankelijke beveiligingsreview door een verse subagent heeft geen open bevindingen van hoog of middel niveau. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 12 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd, behalve het fasecijfer in tests/mcp/mcp.test.ts als fase 11 dat nog niet deed. Of stop na 50 beurten en vat samen wat nog open staat.

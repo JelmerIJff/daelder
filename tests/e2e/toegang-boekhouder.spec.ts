@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { ageSessions, expectNoSidewaysScroll, fillInvitation, invite, invitedPerson, joinWithNewPasskey, newOwner, newPerson, shownLink } from './access';
-import { addVirtualAuthenticator, createUserWithAdministration, registerAndSignIn } from './helpers';
+import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 // "Mensen met toegang", the link of an invitation and "Wie deed wat" (PLAN.md fase 12).
 
@@ -157,8 +157,19 @@ test('somebody with an administration of their own accepts an invitation and swi
   await tab.getByRole('button', { name: first.administration }).click();
   await expect(tab.getByTestId('administration-name')).toHaveText(first.administration, { timeout: 20_000 });
   await fillInvitation(other, invitedPerson('Verkeerde plek'));
-  await expect(other.getByText('Je hebt intussen een andere administratie gekozen.')).toBeVisible({ timeout: 20_000 });
-  await expect(other.getByTestId('invite-result')).toHaveCount(0);
+  await expect(other).toHaveURL(/\/administratie-kiezen\?gewisseld=1/, { timeout: 20_000 });
+  await expect(other.getByText('Je laatste wijziging is niet opgeslagen.')).toBeVisible();
+  // The same for every other form.
+  await other.getByRole('button', { name: second.administration }).click();
+  await expect(other.getByTestId('administration-name')).toHaveText(second.administration, { timeout: 20_000 });
+  await other.goto('/instellingen');
+  await expect(other.getByLabel('Naam', { exact: true })).toHaveValue(second.administration);
+  await tab.goto('/administratie-kiezen');
+  await tab.getByRole('button', { name: first.administration }).click();
+  await expect(tab.getByTestId('administration-name')).toHaveText(first.administration, { timeout: 20_000 });
+  await other.getByRole('button', { name: /opslaan/i }).first().click();
+  await expect(other).toHaveURL(/\/administratie-kiezen\?gewisseld=1/, { timeout: 20_000 });
+  expect(await ownerQuery('select 1 from invitations where name like $1', ['Verkeerde plek%'])).toEqual([]);
   await other.context().close();
 });
 

@@ -58,11 +58,15 @@ async function deleteWaysIn(db: Queryable, userId: string): Promise<void> {
 }
 
 /**
- * Ends every way in to the account: passkeys, sessions, connected apps and links. The access itself stays. Twice,
- * because a request that had just been let in may still store a passkey or session after the first time.
+ * Ends every way in to the account: passkeys, sessions, connected apps and links. The access itself stays. A request that
+ * had just been let in may still store a passkey or session, so it looks again after a second, until nothing came back.
  */
-export async function removeWaysIn(db: Queryable, userId: string): Promise<void> {
-  await deleteWaysIn(db, userId);
-  await new Promise((r) => setTimeout(r, 1000));
-  await deleteWaysIn(db, userId);
+export async function removeWaysIn(db: Queryable, userId: string, pauseMs = 1000): Promise<void> {
+  for (let round = 0; round < 5; round++) {
+    await deleteWaysIn(db, userId);
+    await new Promise((r) => setTimeout(r, pauseMs));
+    const left = await db.query('select 1 from auth.passkeys where user_id = $1 union all select 1 from auth.sessions where user_id = $1', [userId]);
+    if (left.rowCount === 0) return;
+  }
+  throw new Error('Somebody keeps signing in to this account while its passkeys are removed. Stop the app, run this again and start the app after that.');
 }

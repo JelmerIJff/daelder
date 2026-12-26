@@ -2,6 +2,7 @@ import { cache } from 'react';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getAuth } from '@/lib/auth';
+import { ADMINISTRATION_HEADER } from '@/lib/shown-administration';
 import { type Ctx, newRequestId } from '@/services/context';
 import { listMyAdministrations } from '@/services/administration';
 import { type AccessSession } from '@/services/access';
@@ -19,7 +20,7 @@ export async function requireSession() {
 }
 
 /**
- * Ctx for server components and server actions. Redirects to /login without a session and to
+ * Ctx for server components and route handlers; server actions use requireActionCtx. Redirects to /login without a session and to
  * /administratie-kiezen without an active administration (or when the user is no longer a member).
  */
 export async function requireSessionCtx(): Promise<Ctx> {
@@ -29,6 +30,16 @@ export async function requireSessionCtx(): Promise<Ctx> {
   const mine = await listMyAdministrationsCached(session.user.id);
   if (!mine.some((a) => a.id === active)) redirect('/administratie-kiezen');
   return { userId: session.user.id, administrationId: active, source: 'ui', requestId: newRequestId() };
+}
+
+/**
+ * Ctx for server actions: as requireSessionCtx, but only for the administration the page shows. When another tab chose
+ * another one since, nothing is changed and the user chooses again. Without the header it refuses too.
+ */
+export async function requireActionCtx(): Promise<Ctx> {
+  const ctx = await requireSessionCtx();
+  if ((await headers()).get(ADMINISTRATION_HEADER) !== ctx.administrationId) redirect('/administratie-kiezen?gewisseld=1');
+  return ctx;
 }
 
 export const listMyAdministrationsCached = cache((userId: string) => listMyAdministrations(userId));

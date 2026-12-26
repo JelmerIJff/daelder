@@ -4,6 +4,7 @@ import { AccessProvider } from '@/components/access-provider';
 import { AppSidebar, MobileHeader } from '@/components/app-sidebar';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { getSession, getSessionRole, requireSessionCtx } from '@/lib/session';
+import { shownAdministration } from '@/lib/shown-administration';
 import { getAdministration, needsOnboarding } from '@/services/administration';
 import { getWorkCounts } from '@/services/reports';
 
@@ -18,7 +19,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <AppSidebar administrationName={administration.name} vatPeriod={administration.vatPeriod} userName={session?.user.name ?? ''} role={role} counts={{ bank: counts.unprocessedCount, purchases: counts.purchaseDraftCount }} />
       <SidebarInset>
         <MobileHeader />
-        <div className="@container/main flex-1 px-4 pt-5 pb-10 md:px-8">
+        <div className="@container/main flex-1 px-4 pt-5 pb-10 md:px-8" {...shownAdministration(ctx.administrationId)}>
           <AccessProvider role={role}>{children}</AccessProvider>
         </div>
       </SidebarInset>

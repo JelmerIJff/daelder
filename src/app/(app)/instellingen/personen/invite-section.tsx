@@ -30,7 +30,7 @@ interface Made {
   expiresOn: string;
 }
 
-export function InviteSection({ administration, invitations, sessionId }: { administration: { id: string; name: string }; invitations: InvitationRow[]; sessionId: string }) {
+export function InviteSection({ administration, invitations, sessionId }: { administration: string; invitations: InvitationRow[]; sessionId: string }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<MembershipRole>(DEFAULT_INVITED_ROLE);
@@ -50,7 +50,7 @@ export function InviteSection({ administration, invitations, sessionId }: { admi
     setMade(null);
     setCopied(null);
     try {
-      const r = await inviteMemberAction(administration.id, values);
+      const r = await inviteMemberAction(values);
       if (!r.ok) {
         if (needsRecentSignIn(r)) return identity.ask(() => invite(values));
         setDetails(r.details);
@@ -71,7 +71,7 @@ export function InviteSection({ administration, invitations, sessionId }: { admi
     setPending(true);
     setRevokeError(null);
     try {
-      const r = await revokeInvitationAction(administration.id, id);
+      const r = await revokeInvitationAction(id);
       if (!r.ok) return setRevokeError(r.error);
       setRevoking(null);
       // Its link does not work any more.
@@ -130,7 +130,7 @@ export function InviteSection({ administration, invitations, sessionId }: { admi
           {made && (
             <div className="flex flex-col gap-3 border-t border-rule pt-4" data-testid="invite-result">
               <p>
-                Uitnodiging van {made.name} voor {administration.name} gemaakt. De app verstuurt geen e-mail: stuur deze link zelf, en alleen aan deze persoon. Hij werkt één keer, tot en met {made.expiresOn}, en je ziet hem hierna niet meer.
+                Uitnodiging van {made.name} voor {administration} gemaakt. De app verstuurt geen e-mail: stuur deze link zelf, en alleen aan deze persoon. Hij werkt één keer, tot en met {made.expiresOn}, en je ziet hem hierna niet meer.
               </p>
               <Input aria-label="Uitnodigingslink" value={made.url} readOnly onFocus={(e) => e.target.select()} />
               <div className="flex flex-wrap items-center gap-3">
@@ -173,7 +173,7 @@ export function InviteSection({ administration, invitations, sessionId }: { admi
                   {revoking === i.id && (
                     <ConfirmBox
                       testId="confirm-revoke-invitation"
-                      question={`Uitnodiging van ${i.name} voor ${administration.name} intrekken? De link werkt dan niet meer.`}
+                      question={`Uitnodiging van ${i.name} voor ${administration} intrekken? De link werkt dan niet meer.`}
                       confirmLabel="Ja, uitnodiging intrekken"
                       pending={pending}
                       onConfirm={() => void revoke(i.id)}

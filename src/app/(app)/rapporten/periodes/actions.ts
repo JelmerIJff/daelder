@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { type ActionResult, runAction } from '@/lib/action';
-import { requireSessionCtx } from '@/lib/session';
+import { requireActionCtx } from '@/lib/session';
 import { closeFiscalYear, closeVatQuarter, setVatReturnFiledOn } from '@/services/closing';
 
 function refresh() {
@@ -11,7 +11,7 @@ function refresh() {
 }
 
 export async function closeQuarterAction(year: number, quarter: number, filedOn: string | null): Promise<ActionResult<void>> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const r = await runAction(async () => {
     await closeVatQuarter(ctx, { year, quarter, filedOn: filedOn || null });
   });
@@ -20,7 +20,7 @@ export async function closeQuarterAction(year: number, quarter: number, filedOn:
 }
 
 export async function closeYearAction(year: number): Promise<ActionResult<void>> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const r = await runAction(async () => {
     await closeFiscalYear(ctx, { year });
   });
@@ -29,7 +29,7 @@ export async function closeYearAction(year: number): Promise<ActionResult<void>>
 }
 
 export async function setFiledOnAction(vatReturnId: string, filedOn: string): Promise<ActionResult<void>> {
-  const ctx = await requireSessionCtx();
+  const ctx = await requireActionCtx();
   const r = await runAction(async () => {
     await setVatReturnFiledOn(ctx, { vatReturnId, filedOn });
   });
