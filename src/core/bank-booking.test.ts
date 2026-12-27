@@ -190,11 +190,19 @@ describe('bankBookingWarnings', () => {
 
   it.each([
     ['sales invoice paid less, written off', { differenceCents: -100, purchase: false }, ['sales_underpaid']],
-    ['sales invoice paid more', { differenceCents: 100, purchase: false }, []],
+    ['sales invoice paid more', { differenceCents: 100, purchase: false, received: true }, ['sales_overpaid']],
+    ['sales credit note paid back less', { differenceCents: 100, purchase: false, received: false }, []],
     ['purchase paid less, written off', { differenceCents: 100, purchase: true }, ['purchase_underpaid']],
     ['purchase paid more (fx)', { differenceCents: -250, purchase: true }, []],
   ] as const)('payment difference: %s', (_n, writtenOff, expected) => {
     expect(bankBookingWarnings({ type: 'match', vatCode: null, codes, writtenOff }).map((w) => w.code)).toEqual(expected);
+  });
+
+  it('says when the VAT of a payment difference changes (B158)', () => {
+    const message = (writtenOff: { differenceCents: number; purchase: boolean; received?: boolean }) => bankBookingWarnings({ type: 'match', vatCode: null, codes, writtenOff })[0]!.message;
+    expect(message({ differenceCents: 100, purchase: true })).toContain('uiterlijk een jaar nadat je had moeten betalen');
+    expect(message({ differenceCents: 100, purchase: true })).toContain('korting voor snel betalen');
+    expect(message({ differenceCents: 100, purchase: false, received: true })).toContain('ook btw verschuldigd');
   });
 
   it('match, private, transfer and VAT payment give no warning', () => {

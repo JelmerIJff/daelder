@@ -16,7 +16,7 @@ export function registerResultAppropriationTools(server: McpServer, ctx: Ctx): v
       inputSchema: z
         .object({
           year: z.number().int().min(2000).max(2999).describe('Het boekjaar waarover is besloten; dat moet zijn afgesloten.'),
-          date: z.iso.date().describe('Datum van het besluit (jjjj-mm-dd), in een open periode na het boekjaar.'),
+          date: z.iso.date().describe('Datum van het besluit (jjjj-mm-dd), in een open periode na het boekjaar. Bij dividend: de dag waarop ook het bestuur de uitkering heeft goedgekeurd, als die later is.'),
           dividend_with_tax_cents: z.number().int().min(0).default(0).describe('Bruto dividend in eurocent waarop 15% dividendbelasting wordt ingehouden.'),
           dividend_without_tax_cents: z.number().int().min(0).default(0).describe('Dividend in eurocent zonder inhouding, aan een moeder-bv met deelnemingsvrijstelling.'),
           reserves: z

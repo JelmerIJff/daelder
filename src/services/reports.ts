@@ -805,7 +805,7 @@ export const periodStatusSchema = z.object({
       vatLocked: z.boolean().describe('Btw-slot: boekingen met btw in dit kwartaal worden geweigerd.'),
       fullLocked: z.boolean().describe('Volledig slot: elke boeking in dit kwartaal wordt geweigerd.'),
       vatReturn: z.object({ id: z.uuid(), periodStart: z.string(), periodEnd: z.string(), payableCents: z.number().int(), filedOn: z.string().nullable() }).nullable(),
-      returnDueDate: z.string().describe('Uiterste aangiftedatum (laatste dag van de maand na het kwartaal, O9).'),
+      returnDueDate: z.string().describe('Uiterste datum voor de aangifte en voor de bijschrijving van de betaling: de laatste dag van de maand na het kwartaal, ook in een weekend.'),
     }),
   ).describe('Leeg in een administratie zonder btw-aangifte.'),
   reopenings: z

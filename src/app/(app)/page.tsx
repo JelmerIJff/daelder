@@ -89,7 +89,7 @@ export default async function DashboardPage() {
             )}
           </h2>
           <p className="text-muted-foreground md:text-lg">
-            Aangifte uiterlijk {formatDateNl(vat.returnDueDate)}. Het bedrag is exact en nog niet afgerond.{' '}
+            Aangifte uiterlijk {formatDateNl(vat.returnDueDate)}, ook in een weekend. Een betaling moet dan al zijn bijgeschreven. Het bedrag is exact en nog niet afgerond.{' '}
             <Link href={`/rapporten/btw?jaar=${vat.year}&kwartaal=${vat.quarter}`} className="text-foreground underline underline-offset-4 hover:decoration-2 max-md:flex max-md:min-h-10 max-md:items-center">
               Bekijk het btw-rapport
             </Link>

@@ -25,6 +25,8 @@ async function setUp(page: Page, { withVat }: { withVat: boolean }): Promise<voi
   await page.getByRole('radio', { name: 'Stichting of vereniging', exact: true }).check();
   for (const text of ['ledenadministratie en contributie innen', 'begroting', 'aangifte vennootschapsbelasting', 'ANBI', 'gedeeltelijke btw-aftrek']) await expect(limits).toContainText(text);
   await expect(limits).toContainText('Daelder verdeelt de btw-aftrek niet. Dat bereken je zelf.');
+  await expect(limits).toContainText('met de cijfers van het hele jaar');
+  await expect(limits).toContainText('binnen zes maanden na het boekjaar op internet');
   await expect(limits).toContainText('Daelder rekent dat niet uit.');
   if (!withVat) await page.getByRole('radio', { name: 'Nee', exact: true }).check();
   await noPrivate(page);

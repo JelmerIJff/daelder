@@ -137,7 +137,7 @@ export function buildBankBookingEntry(input: {
 }
 
 export interface BankBookingWarning {
-  code: 'vat_without_document' | 'revenue_without_invoice' | 'sales_underpaid' | 'purchase_underpaid';
+  code: 'vat_without_document' | 'revenue_without_invoice' | 'sales_underpaid' | 'sales_overpaid' | 'purchase_underpaid';
   message: string;
 }
 
@@ -149,17 +149,20 @@ export function bankBookingWarnings(input: {
   type: BankBookingSpec['type'];
   vatCode: string | null;
   codes: ReadonlyMap<string, VatCodeDef>;
-  /** For a match: the written-off difference (bank direction) and whether the items are purchases. */
-  writtenOff?: { differenceCents: Cents; purchase: boolean };
+  /** For a match: the written-off difference (bank direction), whether the items are purchases, and whether money came in. */
+  writtenOff?: { differenceCents: Cents; purchase: boolean; received?: boolean };
 }): BankBookingWarning[] {
-  // B27: a payment difference changes no VAT. Less received or paid than invoiced: the VAT stays as booked.
+  // B27: a payment difference is booked without VAT. When the VAT does change, the user corrects it (B158).
   if (input.type === 'match' && input.writtenOff) {
-    const { differenceCents, purchase } = input.writtenOff;
+    const { differenceCents, purchase, received } = input.writtenOff;
     if (!purchase && differenceCents < 0) {
       return [{ code: 'sales_underpaid', message: 'Het verschil is zonder btw afgeboekt. Moet de btw over het niet betaalde deel omlaag, maak dan een creditfactuur (B27).' }];
     }
+    if (!purchase && received && differenceCents > 0) {
+      return [{ code: 'sales_overpaid', message: 'Het verschil is zonder btw afgeboekt. Betaalde de klant bewust meer voor deze levering of dienst, dan ben je over dat bedrag ook btw verschuldigd: maak er een aanvullende factuur voor. Was het een vergissing, betaal het dan terug.' }];
+    }
     if (purchase && differenceCents > 0) {
-      return [{ code: 'purchase_underpaid', message: 'Er is minder betaald dan op het inkoopstuk staat. Wordt het restant nooit betaald, dan moet de voorbelasting daarover mogelijk worden terugbetaald; vraag een creditnota aan de leverancier (B27, O11).' }];
+      return [{ code: 'purchase_underpaid', message: 'Er is minder betaald dan op het inkoopstuk staat. Betaal je het restant niet, dan moet je de btw die je daarover hebt afgetrokken terugbetalen, uiterlijk een jaar nadat je had moeten betalen. Vraag de leverancier om een creditnota. Was het een korting voor snel betalen, dan is dat alleen nodig als je er een creditnota voor krijgt.' }];
     }
     return [];
   }

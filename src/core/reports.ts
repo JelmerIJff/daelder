@@ -98,7 +98,7 @@ export function yearPeriod(year: number): Period {
   return { from: `${pad(year, 4)}-01-01`, to: `${pad(year, 4)}-12-31` };
 }
 
-/** Deadline of the quarterly VAT return: the last day of the month after the quarter, without weekend shift (O9). */
+/** Deadline of the quarterly VAT return: the last day of the month after the quarter, also on a weekend day (B159). */
 export function vatReturnDueDate(year: number, quarter: number): string {
   const end = quarterPeriod(year, quarter).to;
   const month = Number(end.slice(5, 7)) + 1;
