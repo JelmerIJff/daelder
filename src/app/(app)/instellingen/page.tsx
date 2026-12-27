@@ -20,7 +20,8 @@ export const metadata: Metadata = { title: 'Instellingen' };
 export default async function InstellingenPage() {
   const ctx = await requireSessionCtx();
   const [administration, numbering, logoId, vatPeriodFixed] = await Promise.all([getAdministration(ctx), getInvoiceNumbering(ctx), getLogoDocumentId(ctx), isVatPeriodFixed(ctx)]);
-  const [owner, mayImport, mayChangePartners, partners] = await Promise.all([sessionCan('administration.update'), sessionCan('ledger_file.upload'), sessionCan('partner.update'), listPartners(ctx)]);
+  const [mayChange, mayRevoke, mayImport, mayChangePartners, partners] = await Promise.all([sessionCan('administration.update'), sessionCan('member.remove'), sessionCan('ledger_file.upload'), sessionCan('partner.update'), listPartners(ctx)]);
+  const frozen = administration.readOnlySince !== undefined;
   return (
     <div className="flex max-w-4xl flex-col">
       <PageHeader
@@ -28,7 +29,7 @@ export default async function InstellingenPage() {
         description="Bedrijfsgegevens, logo en factuurnummers."
         actions={
           <ButtonGroup>
-            {owner && (
+            {mayRevoke && (
               <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/personen" />}>
                 Mensen met toegang
               </Button>
@@ -47,17 +48,17 @@ export default async function InstellingenPage() {
           </ButtonGroup>
         }
       />
-      {owner ? (
+      {mayChange ? (
         <>
           <CompanyForm administration={administration} vatPeriodFixed={vatPeriodFixed} />
           <LogoForm hasLogo={logoId !== null} />
           <NumberingForm numbering={numbering} />
         </>
       ) : (
-        <ReadOnlySettings administration={administration} hasLogo={logoId !== null} nextNumber={numbering.nextNumber} />
+        <ReadOnlySettings administration={administration} hasLogo={logoId !== null} nextNumber={numbering.nextNumber} frozen={frozen} />
       )}
       {/* Only a vof or maatschap has partners. */}
-      {partners.items.length > 0 && (mayChangePartners ? <PartnersForm partners={partners.items} /> : <ReadOnlyPartners partners={partners.items} />)}
+      {partners.items.length > 0 && (mayChangePartners ? <PartnersForm partners={partners.items} /> : <ReadOnlyPartners partners={partners.items} frozen={frozen} />)}
       <BackupStatus />
     </div>
   );
