@@ -187,7 +187,7 @@ from, and the database itself refuses changes to final documents, closed periods
 - **Receipts leave your computer when you set an API key.** With `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, each uploaded PDF or
   photo is sent to that provider for extraction. E-invoices never are.
 - An MCP client you connect can read your books and passes what it reads to its model provider.
-- Backups are not encrypted.
+- Backups are not encrypted, unless you [set a key for them](docs/deploy.md#backups-versleutelen) (Dutch).
 
 ## License
 
