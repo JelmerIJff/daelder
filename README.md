@@ -47,7 +47,7 @@ Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your i
 
 **Bank transactions, processed with a few keys.** Pick a suggestion with a number, press Enter, on to the next one.
 
-![Processing bank transactions: the selected row is marked and opens with two suggested purchase invoices](docs/images/bank.png)
+![Processing bank transactions: the selected row is marked and opens with two suggested purchase invoices, the first one chosen](docs/images/bank.png)
 
 | Invoices | VAT return |
 |---|---|

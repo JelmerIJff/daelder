@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { Field, FormError, FormSuccess } from '@/components/form-bits';
+import { Field, FieldSheet, FormError, FormSuccess } from '@/components/form-bits';
+import { RemoveIcon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
@@ -105,11 +106,13 @@ export function InviteSection({ administration, invitations, sessionId }: { admi
               identity.cancel();
               void invite({ name, email, role });
             }}
-            className="grid gap-4 @lg:grid-cols-2"
+            className="flex flex-col gap-4"
           >
-            <Field label="Naam" htmlFor="invite-name"><Input id="invite-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} autoComplete="off" required /></Field>
-            <Field label="E-mailadres" htmlFor="invite-email"><Input id="invite-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={320} autoComplete="off" required /></Field>
-            <fieldset className="flex flex-col gap-1 @lg:col-span-2">
+            <FieldSheet>
+              <Field label="Naam" htmlFor="invite-name" className="flex-[1_1_14rem]"><Input id="invite-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} autoComplete="off" required /></Field>
+              <Field label="E-mailadres" htmlFor="invite-email" className="flex-[1_1_14rem]"><Input id="invite-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={320} autoComplete="off" required /></Field>
+            </FieldSheet>
+            <fieldset className="flex flex-col gap-1">
               <legend className="mb-1 text-sm font-medium">Rol</legend>
               {INVITABLE_ROLES.map((r) => (
                 <label key={r} className="flex min-h-11 items-start gap-3 py-1.5">
@@ -121,7 +124,7 @@ export function InviteSection({ administration, invitations, sessionId }: { admi
                 </label>
               ))}
             </fieldset>
-            <div className="flex flex-col gap-3 @lg:col-span-2">
+            <div className="flex flex-col gap-3">
               <FormError error={error} details={details} />
               <div><Button type="submit" disabled={pending}>{pending ? 'Bezig...' : 'Uitnodigen'}</Button></div>
             </div>
@@ -165,8 +168,8 @@ export function InviteSection({ administration, invitations, sessionId }: { admi
                     </>
                   }
                   action={
-                    <Button type="button" variant="link" className="px-0 text-destructive" disabled={pending} onClick={() => setRevoking(i.id)}>
-                      Intrekken
+                    <Button type="button" variant="remove" size="sm" disabled={pending} onClick={() => setRevoking(i.id)}>
+                      <RemoveIcon className="size-4.5" /> Intrekken
                     </Button>
                   }
                 >
