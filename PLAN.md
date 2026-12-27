@@ -51,6 +51,8 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   toevoegt boekt dat zelf (B148), en migratie 0021. De boekhoud-reviewer heeft geen open bevindingen.
 
 - [x] Fase 16: alleen-lezen stand, administratie verwijderen en beheerkoppeling. Uitgewerkt en gebouwd op 27-12-2026.
+- [x] Fase 17: inkoop lezen zonder AI (27-12-2026). E-facturen (UBL) en pdf's met tekst. Foto's en scans vult de gebruiker zelf in
+  als er geen AI is ingesteld. Geen migratie. Zie "Fase 17" in paragraaf 9.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -136,7 +138,7 @@ keuze heb gemaakt die je anders kunt willen.
 | UI | shadcn CLI 4 met `-b base` (Base UI), Tailwind 4, cmdk, TanStack Table 9 | Base UI gebruikt `render={...}` in plaats van `asChild`. |
 | Tests | Vitest 5, Playwright 1.65 | Integratietests tegen een echte Postgres 18. Passkey in e2e via de virtuele WebAuthn-authenticator van Chromium. |
 | Pdf | Playwright (Chromium) rendert een HTML-sjabloon | Chromium moet in het Docker-image. |
-| Extractie | Anthropic SDK, model via `ANTHROPIC_MODEL` (standaard `claude-sonnet-5-5`), uitvoer volgens een strikt Zod-schema | Heic wordt eerst naar jpeg omgezet; de API-details opzoeken aan het begin van fase 4. |
+| Extractie | Anthropic SDK, model via `ANTHROPIC_MODEL` (standaard `claude-sonnet-5-5`), uitvoer volgens een strikt Zod-schema | Heic wordt eerst naar jpeg omgezet; de API-details opzoeken aan het begin van fase 4. Zonder sleutel leest de app zelf (fase 17), met `unpdf` voor de tekst in een pdf. |
 | Opslag | S3-compatibel met een lokale-map-adapter | Sleutels onder `adm/{administration_id}/`. |
 
 Mappen:
@@ -1807,6 +1809,28 @@ Tests:
 ```text
 /goal Fase 16 uit PLAN.md is af: een administratie die op alleen-lezen staat weigert elke wijziging in de UI, via MCP en met rechtstreekse SQL als app-rol, terwijl alle rapporten en exports dezelfde cijfers geven als ervoor; een verwijderde administratie laat geen rij en geen bestand achter en de andere administraties zijn exact gelijk gebleven; en de beheerkoppeling staat standaard uit, kan alleen de vier opdrachten, geeft geen boekhoudgegevens terug en geeft nooit toegang tot een bestaand account. Een onafhankelijke beveiligingsreview (een verse subagent die de code niet heeft geschreven, op de databaserol, de databasefuncties, de startlink, de sleutel en het verwijderen) heeft geen open bevindingen van hoog of middel niveau. De updatetest slaagt vanaf elke uitgebrachte versie met ongewijzigde instellingen. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 16 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 16 noemt. Zet niets online en push niets. Of stop na 50 beurten en vat samen wat nog open staat.
 ```
+
+### Fase 17: inkoop lezen zonder AI
+
+Gebouwd op 27-12-2026. Aanleiding: zonder sleutel van een AI-aanbieder mislukte het uitlezen bij elke upload, met een foutmelding.
+Nu leest de app zelf wat zonder model te lezen is. Er gaat niets naar buiten en het kost niets.
+
+- **E-factuur (UBL)**, ook in een Peppol-envelop: uit de velden (`src/core/ubl.ts`). Zit er een pdf in, dan staat die naast het
+  formulier. Een e-factuur gaat ook met een sleutel nooit naar een AI. Ander xml wordt geweigerd.
+- **Pdf met tekst**: met vaste regels (`src/core/purchase-text.ts`). De tekst komt uit een aparte thread met een tijd- en
+  geheugengrens (`src/lib/pdf-text.ts`), want het bestand komt van een ander.
+- **Foto, scan of pdf zonder factuur**: geen uitlezing en geen foutmelding. De gebruiker vult de velden in.
+- **Is er een sleutel**, dan gaan pdf's en foto's naar de AI, zoals voorheen. `EXTRACTION_PROVIDER=local` zet dat uit.
+- **Bij twijfel blijft het leeg** (B180-B182). Een totaal kan nu dus ontbreken; de regel krijgt dan geen bedrag, en boeken wordt geweigerd.
+- **Aftrek alleen met bewijs:** er moet een Nederlands btw-id of KVK-nummer van de leverancier op staan (B181). Dit kwam uit de review
+  door de boekhoud-reviewer, net als de grenzen aan grote pdf's en de controle op onbekende valuta's.
+- De velden, het voorstel en de MCP-tools zijn dezelfde als bij de AI. In `extractions.model` staat `daelder-ubl` of `daelder-pdf`.
+
+Getest op de eigen inkoopstukken uit `fixtures/` (12 e-facturen en 25 pdf's, 11 leveranciers): totaal en datum overal goed, 2 keer geen
+factuurnummer. De regels zijn op diezelfde stukken gemaakt en twee leveranciers zijn samen driekwart, dus nieuwe stukken kunnen slechter
+uitvallen. `EXTRACTION_PROVIDER=local pnpm eval:extractie` meet het op stukken met bekende bedragen.
+
+Nog niet gebouwd: tekst uit foto's en scans halen zonder AI.
 
 ## 10. Risico's
 

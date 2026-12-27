@@ -126,7 +126,7 @@ function unknownProvider(provider: string): Extractor {
     model: 'onbekend',
     promptVersion: EXTRACTION_PROMPT_VERSION,
     async extract() {
-      throw new ExtractionError(`EXTRACTION_PROVIDER moet anthropic of openai zijn, niet "${provider}".`);
+      throw new ExtractionError(`EXTRACTION_PROVIDER moet anthropic, openai of local zijn, niet "${provider}".`);
     },
   };
 }
@@ -166,14 +166,21 @@ export function setExtractor(e: Extractor | null): void {
   override = e;
 }
 
-/** `buyer` describes whose books these are, from the profile of the legal form. */
-export function getExtractor(buyer: string): Extractor {
+/**
+ * The AI that reads documents; null when none is chosen, and then the app reads what it can by itself (services/
+ * purchase-reader.ts). `buyer` describes whose books these are, from the profile of the legal form.
+ */
+export function getExtractor(buyer: string): Extractor | null {
   if (override) return override;
   if (process.env.EXTRACTION_MOCK === '1') return mockExtractor();
   // Claude is the default (SPEC.md); OpenAI when chosen, or when only an OpenAI key is set.
   // Quotes stay in the value when they are in a Compose list.
   const chosen = process.env.EXTRACTION_PROVIDER?.replace(/["']/g, '').trim().toLowerCase();
-  const provider = chosen || (!process.env.ANTHROPIC_API_KEY && process.env.OPENAI_API_KEY ? 'openai' : 'anthropic');
+  if (chosen === 'local') return null;
+  // A choice without its key is a mistake in the settings, and every upload says so. No choice and no key is not.
+  const anthropic = process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN;
+  if (!chosen && !anthropic && !process.env.OPENAI_API_KEY) return null;
+  const provider = chosen || (anthropic ? 'anthropic' : 'openai');
   if (provider === 'openai') return openAiExtractor(process.env.OPENAI_MODEL || DEFAULT_OPENAI_MODEL, buyer);
   // "claude" worked in the versions up to 0.4.0 and is clear, so it keeps working (B93).
   if (provider !== 'anthropic' && provider !== 'claude') return unknownProvider(provider);

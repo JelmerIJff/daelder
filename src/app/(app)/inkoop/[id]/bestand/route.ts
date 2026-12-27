@@ -18,7 +18,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     return new Response(Buffer.from(bytes), {
       headers: {
         'content-type': meta.mimeType,
-        'content-disposition': contentDisposition('inline', meta.originalFilename),
+        // An e-invoice is a file to save: a browser would open the xml as a page of this site.
+        'content-disposition': contentDisposition(meta.mimeType === 'application/xml' ? 'attachment' : 'inline', meta.originalFilename),
         'cache-control': 'private, no-store',
         'x-content-type-options': 'nosniff',
       },

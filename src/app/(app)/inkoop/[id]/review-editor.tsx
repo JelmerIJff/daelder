@@ -86,7 +86,8 @@ export function ReviewEditor({
       vatCodeId: l.vatCodeId,
       amount: (() => {
         const v = doc.currency === 'EUR' ? l.amountCents : (l.foreignAmountCents ?? l.amountCents);
-        return v === null ? '' : plainEuro(v);
+        // Nothing was read for this line: an empty field asks for an amount, 0,00 looks like one.
+        return v === null || (v === 0 && doc.extraction?.totalCents === null) ? '' : plainEuro(v);
       })(),
       vat: l.vatCents === null ? '' : plainEuro(l.vatCents),
     })),
@@ -278,12 +279,15 @@ export function ReviewEditor({
   });
 
   const ext = doc.extraction;
+  /** Read, but without an amount that is certain. */
+  const partlyRead = ext?.status === 'succeeded' && ext.totalCents === null;
+  const byHand = !ext && !doc.replacesId;
   const amountOf = (cents: number) => <Money cents={cents} bare />;
   const amountLabel = withVat ? 'Bedrag excl. btw' : 'Bedrag incl. btw';
 
   return (
     <div className="flex max-w-7xl flex-col gap-5">
-      <TitleRow title="Inkoopstuk controleren" description={canBook ? 'Controleer het voorstel uit het stuk. Er wordt niets geboekt voordat je op Boeken klikt.' : canEdit ? 'Controleer het voorstel uit het stuk.' : 'Dit stuk is nog niet geboekt.'}>
+      <TitleRow title="Inkoopstuk controleren" description={!canEdit ? 'Dit stuk is nog niet geboekt.' : `${byHand ? 'Neem de gegevens over van het stuk.' : 'Controleer het voorstel uit het stuk.'}${canBook ? ' Er wordt niets geboekt voordat je op Boeken klikt.' : ''}`}>
         <PurchaseStatusBadge status="draft" paid={false} />
         <ExtractionBadge status={ext?.status ?? null} />
       </TitleRow>
@@ -308,7 +312,12 @@ export function ReviewEditor({
               <AlertDescription>Uitlezen is mislukt: {ext.error ?? 'onbekende fout'}.{canEdit && ' Vul het stuk zelf in, of verwijder het concept en upload het opnieuw.'}</AlertDescription>
             </Alert>
           )}
-          {ext?.status === 'succeeded' && <p className="text-sm text-muted-foreground" data-testid="extraction-succeeded">Voorstel uit het stuk ingevuld.{canEdit && ' Controleer alle velden.'}</p>}
+          {ext?.status === 'succeeded' && !partlyRead && <p className="text-sm text-muted-foreground" data-testid="extraction-succeeded">Voorstel uit het stuk ingevuld.{canEdit && ' Controleer alle velden.'}</p>}
+          {partlyRead && (
+            <Alert data-testid="extraction-partial">
+              <AlertDescription>Het totaalbedrag was niet met zekerheid te lezen.{canEdit && ' Vul de bedragen zelf in en controleer de andere velden.'}</AlertDescription>
+            </Alert>
+          )}
 
           <WarningList warnings={doc.warnings} />
 

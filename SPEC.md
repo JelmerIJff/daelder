@@ -55,9 +55,11 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 5. Verkoopfacturen: concept > definitief > betaald. Nummer pas bij definitief maken,
    doorlopend zonder gaten. Voldoet aan de Nederlandse factuureisen. Pdf-generatie.
    Creditfacturen.
-6. Inkoop: upload van pdf of foto (ook via telefooncamera). Extractie van
-   leverancier, datum, totaal, btw-bedrag en -tarief, omschrijving via de Claude API
-   met een strikt schema. Gebruiker bevestigt en kiest de kostencategorie; de app
+6. Inkoop: upload van pdf, foto (ook via telefooncamera) of e-factuur (UBL). De app leest een
+   e-factuur en een pdf met tekst zelf, met vaste regels. Is er een sleutel van Claude of OpenAI
+   ingesteld, dan leest die de pdf's en foto's uit, met een strikt schema; een e-factuur gaat
+   nooit naar buiten. Het gaat om leverancier, datum, totaal, btw-bedrag en -tarief. Bij twijfel
+   blijft een veld leeg. Gebruiker bevestigt en kiest de kostencategorie; de app
    onthoudt de categorie per leverancier. Een factuurnummer dat bij die leverancier al is
    geboekt, vraagt om bevestiging.
 7. Bank: import van CAMT.053 (xml) en CSV (ING-formaat, begin met de bestanden
@@ -118,8 +120,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     de app en niet via MCP. In oude backups blijven de gegevens staan tot die zijn opgeruimd.
 
 ## Buiten scope v1
-PSD2-bankkoppeling, btw-aangifte indienen via Digipoort, Peppol/UBL, offertes,
-periodieke facturen, herinneringen, urenregistratie, activa/afschrijvingen,
+PSD2-bankkoppeling, btw-aangifte indienen via Digipoort, e-facturen versturen of via Peppol
+ontvangen, offertes, periodieke facturen, herinneringen, urenregistratie, activa/afschrijvingen,
 ICP-opgave, publieke aanmelding, abonnementen en billing (ook niet via de beheerkoppeling: die kent geen
 prijzen of betalingen), online betalen.
 Voor de bv: salarisadministratie, aangiften vennootschapsbelasting, dividendbelasting en
