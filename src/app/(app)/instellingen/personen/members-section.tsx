@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { FormError, FormSuccess } from '@/components/form-bits';
+import { RemoveIcon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -84,7 +85,7 @@ export function MembersSection({ administration, members, sessionId }: { adminis
                   </>
                 }
                 action={
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <NativeSelect
                       aria-label={`Rol van ${m.name}`}
                       className="w-40"
@@ -97,8 +98,8 @@ export function MembersSection({ administration, members, sessionId }: { adminis
                     >
                       {ROLES.toReversed().map((role) => <option key={role} value={role}>{ROLE_NAMES[role]}</option>)}
                     </NativeSelect>
-                    <Button type="button" variant="link" className="px-0 text-destructive" disabled={locked || pending} onClick={() => ask({ kind: 'remove', userId: m.userId })}>
-                      Toegang intrekken
+                    <Button type="button" variant="remove" disabled={locked || pending} onClick={() => ask({ kind: 'remove', userId: m.userId })}>
+                      <RemoveIcon className="size-4.5" /> Toegang intrekken
                     </Button>
                   </div>
                 }

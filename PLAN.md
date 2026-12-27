@@ -1661,6 +1661,18 @@ Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B145-B151, open vragen 
 /goal Fase 15 uit PLAN.md is af: een stichting zonder btw en een vereniging met btw werken van onboarding tot jaarafsluiting in de UI en via MCP, het resultaat gaat naar het vrije vermogen terwijl bestemmingsreserves en fondsen blijven staan, privé boeken is onmogelijk, een voorgeschoten bon staat als schuld op de balans, en de staat van baten en lasten en de balans kloppen met met de hand uitgerekende testadministraties in tests/fixtures/verwacht. Andere rechtsvormen geven dezelfde cijfers als ervoor. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 15 is afgevinkt in PLAN.md. Van de bestaande tests zijn alleen de regels aangepast die het plan bij fase 15 noemt. Of stop na 40 beurten en vat samen wat nog open staat.
 ```
 
+### Velden en knoppen (27-12-2026)
+
+Alle formulieren en knoppen zijn omgezet naar één stijl, als een kasboek. Voor nieuwe schermen:
+
+- **Velden** die bij elkaar horen staan samen in een `FieldSheet`, met het label in het vak (`Field`). In een `Field` staat één veld,
+  geen selectievakje of knop. Regels met bedragen staan met hun totalen in een `LineSheet`.
+- **Knoppen:** één gevulde knop per formulier. Andere acties zijn `outline`, en staan samen in een `ButtonGroup`. Verwijderen is
+  `remove`, met prullenbak. Onderstreept (`link`) is alleen voor wie naar een andere pagina gaat.
+- **In lange lijsten** hebben de knoppen per regel geen kader (`ghost`), anders wordt de lijst te druk.
+- Wat de knoppen doen en de tests zijn gelijk gebleven. Op de bankpagina zegt de hoofdknop nu wat er nog moet gebeuren ("Kies eerst waar
+  dit bij hoort"), en hij ontbreekt als er niets te kiezen is.
+
 ## 10. Risico's
 
 | Risico | Gevolg | Waar opgelost |

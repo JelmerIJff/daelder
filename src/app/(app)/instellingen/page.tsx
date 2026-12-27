@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { PageHeader } from '@/components/form-bits';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonGroup } from '@/components/ui/button';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { getAdministration } from '@/services/administration';
 import { listPartners } from '@/services/partners';
@@ -27,7 +27,7 @@ export default async function InstellingenPage() {
         title="Instellingen"
         description="Bedrijfsgegevens, logo en factuurnummers."
         actions={
-          <>
+          <ButtonGroup>
             {owner && (
               <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/personen" />}>
                 Mensen met toegang
@@ -44,7 +44,7 @@ export default async function InstellingenPage() {
                 Boekhouding importeren
               </Button>
             )}
-          </>
+          </ButtonGroup>
         }
       />
       {owner ? (
