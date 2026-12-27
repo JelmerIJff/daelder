@@ -171,7 +171,8 @@ export function getExtractor(buyer: string): Extractor {
   if (override) return override;
   if (process.env.EXTRACTION_MOCK === '1') return mockExtractor();
   // Claude is the default (SPEC.md); OpenAI when chosen, or when only an OpenAI key is set.
-  const chosen = process.env.EXTRACTION_PROVIDER?.trim().toLowerCase();
+  // Quotes stay in the value when they are in a Compose list.
+  const chosen = process.env.EXTRACTION_PROVIDER?.replace(/["']/g, '').trim().toLowerCase();
   const provider = chosen || (!process.env.ANTHROPIC_API_KEY && process.env.OPENAI_API_KEY ? 'openai' : 'anthropic');
   if (provider === 'openai') return openAiExtractor(process.env.OPENAI_MODEL || DEFAULT_OPENAI_MODEL, buyer);
   // "claude" worked in the versions up to 0.4.0 and is clear, so it keeps working (B93).

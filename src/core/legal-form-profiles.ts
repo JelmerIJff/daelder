@@ -25,6 +25,8 @@ export interface LegalFormProfile {
    * who does that. Every line on it names the person (journal_lines.contact_id).
    */
   advancesAccount: SystemRole | null;
+  /** Whether the statement of a year ends with where its result went (B170). */
+  showsAllocation: boolean;
   /** The accounts besides the shared chart and the equity, added with the legal form. */
   otherAccounts: readonly LedgerAccountDef[];
   /** Where the equity of an audit file goes: RGS prefixes (longest wins) and names, to codes of equityAccounts. */
@@ -104,14 +106,18 @@ const SOLE_PROPRIETORSHIP: LegalFormProfile = {
   ownerCurrentAccount: null,
   hasPartners: false,
   advancesAccount: null,
+  showsAllocation: false,
   otherAccounts: [],
   xafEquity: {
     rgs: [
       ['BEivKapOnd', '0500'],
-      ['BEivKapPrsOps', '0510'],
-      ['BEivKapProOvp', '0520'],
-      ['BEivKapProPri', '0530'],
+      ['BEivKapPrs', '0510'],
+      ['BEivKapPoc', '0520'],
+      ['BEivKapPng', '0520'],
       ['BEivKapPro', '0520'],
+      ['BEivKapPbe', '0530'],
+      ['BEivKapPpr', '0530'],
+      ['BEivKapProPri', '0530'],
       ['BEiv', '0500'],
     ],
     names: [[/resultaat (openstaande|vorige|voorgaande) boekja/i, '0500']],
@@ -159,6 +165,7 @@ const PRIVATE_LIMITED: LegalFormProfile = {
   ownerCurrentAccount: 'shareholder_current_account',
   hasPartners: false,
   advancesAccount: null,
+  showsAllocation: false,
   otherAccounts: other([
     { code: '0300', name: 'Deelnemingen', type: 'asset', systemRole: null },
     { code: '0310', name: 'Verstrekte leningen', type: 'asset', systemRole: null },
@@ -189,8 +196,8 @@ const PRIVATE_LIMITED: LegalFormProfile = {
       ['BEivOre', '0660'],
     ],
     names: [
-      [/^(geplaatst (aandelen)?kapitaal|aandelenkapitaal)$/i, '0600'],
-      [/^agio(reserve)?$/i, '0610'],
+      [/^((geplaatst|gestort|geplaatst en gestort|gestort en opgevraagd) (aandelen)?kapitaal|aandelenkapitaal)$/i, '0600'],
+      [/^agio( ?reserve)?$/i, '0610'],
       [/^herwaarderingsreserves?$/i, '0620'],
       [/^wettelijke reserves?$/i, '0630'],
       [/^statutaire reserves?$/i, '0640'],
@@ -272,6 +279,7 @@ const PARTNERSHIP: LegalFormProfile = {
   ownerCurrentAccount: null,
   hasPartners: true,
   advancesAccount: null,
+  showsAllocation: false,
   otherAccounts: [],
   // The accounts per partner are matched in xaf.ts; other equity becomes an account of its own.
   xafEquity: {
@@ -314,6 +322,7 @@ const FOUNDATION_OR_ASSOCIATION: LegalFormProfile = {
   ownerCurrentAccount: null,
   hasPartners: false,
   advancesAccount: 'advances_payable',
+  showsAllocation: true,
   otherAccounts: other([
     { code: '1650', name: 'Terug te betalen voorgeschoten bedragen', type: 'liability', systemRole: 'advances_payable' },
     { code: '4750', name: 'Kosten van activiteiten', type: 'expense', systemRole: null },
@@ -383,7 +392,7 @@ const FOUNDATION_OR_ASSOCIATION: LegalFormProfile = {
       profit: 'Saldo van baten en lasten',
       loss: 'Saldo van baten en lasten',
       summary: 'Baten en lasten per rekening over een periode.',
-      mcp: 'Staat van baten en lasten: baten en lasten per grootboekrekening over een periode (op boekdatum), met totalen en saldo. Baten en lasten zijn positief.',
+      mcp: 'Staat van baten en lasten: baten en lasten per grootboekrekening over een periode (op boekdatum), met totalen en saldo. Baten en lasten zijn positief. Over een heel jaar ook de bestemming van het saldo (allocation).',
     },
     mcp: {
       privateBooking: '',

@@ -304,14 +304,15 @@ function closingWarnings(file: XafFile, mapping: ImportMapping, result: ResultWo
   const closed = hasYearEndClosing(file);
   const statement = result.statement.toLowerCase();
   const profit = result.profit === 'Winst' ? 'de winst' : 'het saldo';
+  const accounts = result.profit === 'Winst' ? 'omzet- en kostenrekeningen' : 'rekeningen voor baten en lasten';
   if (movesResultOfEarlierYears(file, (id) => mapping.targetTypes.get(mapping.accounts.get(id) ?? '') === 'equity')) {
     return [
-      `De ${statement} van ${year} kan na deze import ${result.profit === 'Winst' ? 'een verkeerde winst' : 'een verkeerd saldo'} tonen. In de beginbalans staat nog resultaat van eerdere jaren, en ${closed ? `de afsluiting van ${year} in de auditfile` : 'een boeking in de auditfile'} haalt dat van de omzet- en kostenrekeningen af. De saldi op de balans kloppen wel. Neem ${profit} van ${year} over uit je vorige pakket, of importeer een auditfile van vóór die ${closed ? 'afsluiting' : 'boeking'}.`,
+      `De ${statement} van ${year} kan na deze import ${result.profit === 'Winst' ? 'een verkeerde winst' : 'een verkeerd saldo'} tonen. In de beginbalans staat nog resultaat van eerdere jaren, en ${closed ? `de afsluiting van ${year} in de auditfile` : 'een boeking in de auditfile'} haalt dat van de ${accounts} af. De saldi op de balans kloppen wel. Neem ${profit} van ${year} over uit je vorige pakket, of importeer een auditfile van vóór die ${closed ? 'afsluiting' : 'boeking'}.`,
     ];
   }
   if (!closed) return [];
   return [
-    `In deze auditfile is boekjaar ${year} al afgesloten: alle omzet- en kostenrekeningen eindigen op nul. De ${statement} van ${year} toont daarom EUR 0 resultaat; de balans klopt wel. Wil je ${profit} van dat jaar in Daelder zien, importeer dan een auditfile van vóór de jaarafsluiting.`,
+    `In deze auditfile is boekjaar ${year} al afgesloten: alle ${accounts} eindigen op nul. De ${statement} van ${year} toont daarom EUR 0 resultaat; de balans klopt wel. Wil je ${profit} van dat jaar in Daelder zien, importeer dan een auditfile van vóór de jaarafsluiting.`,
   ];
 }
 

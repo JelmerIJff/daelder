@@ -190,6 +190,12 @@ describe('mapping suggestions', () => {
     expect([...s.keys()].sort()).toEqual([...usedAccountIds(f)].sort());
   });
 
+  it('puts every private RGS code on the private account it belongs to', () => {
+    const on5503 = (rgsCode: string) => suggestAccountMapping({ ...f, accounts: f.accounts.map((a) => (a.id === '5503' ? { ...a, description: 'Rekening eigenaar', rgsCode } : a)) }, STANDARD_CHART).get('5503');
+    const codes = { BEivKapOnd: '0500', BEivKapPrs: '0510', BEivKapPrsOps: '0510', BEivKapPoc: '0520', BEivKapPng: '0520', BEivKapPro: '0520', BEivKapProOvp: '0520', BEivKapPbe: '0530', BEivKapPpr: '0530', BEivKapProPri: '0530' };
+    for (const [rgs, code] of Object.entries(codes)) expect([rgs, on5503(rgs)]).toEqual([rgs, { kind: 'existing', code }]);
+  });
+
   it('suggests new accounts when the chart has no match, with a free code', () => {
     // A broader RGS group when the specific account is missing: Software (WBedKanKoa) to Kantoorkosten.
     expect(suggestAccountMapping(f, STANDARD_CHART.filter((a) => a.code !== '4210')).get('46150')).toEqual({ kind: 'existing', code: '4200' });
@@ -430,12 +436,23 @@ describe('result of an earlier year that the file itself takes off (B79)', () =>
     expect(moves(old, [{ date: '2025-12-31', lines: [['8000', 1000], ['1300', -1000]] }])).toBe(true);
   });
 
+  it('sees it per account, as one amount, and through an account that is no equity', () => {
+    const both: Lines = [['1300', 800], ['8000', -1000], ['4000', 200]];
+    expect(moves(both, [{ date: '2025-05-20', lines: [['8000', 1000], ['4000', -200], ['0500', -800]] }])).toBe(true);
+    expect(moves(both, [{ date: '2025-05-20', lines: [['8000', 1000], ['0500', -1000]] }])).toBe(true);
+    expect(moves(both, [{ date: '2025-05-20', lines: [['8000', 800], ['0500', -800]] }])).toBe(true);
+    expect(moves(both, [{ date: '2025-05-20', lines: [['8000', 1000], ['4000', -200], ['1600', -800]] }])).toBe(true);
+  });
+
   it('is quiet when the profit of the year is right', () => {
     const toEquity = { date: '2025-05-20', lines: [['8000', 1000], ['0500', -1000]] as Lines };
     expect(moves(old, [])).toBe(false);
     // A credit note, more revenue, and private use of costs do not move the old result.
     expect(moves(old, [{ date: '2025-05-20', lines: [['8000', 400], ['1300', -400]] }])).toBe(false);
     expect(moves(old, [{ date: '2025-05-20', lines: [['8000', -400], ['0500', 400]] }, { date: '2025-06-01', lines: [['4000', -100], ['0500', 100]] }])).toBe(false);
+    // Private use and a private deposit booked as revenue, on accounts that do have an old amount.
+    const both: Lines = [['1300', 800], ['8000', -1000], ['4000', 200]];
+    expect(moves(both, [{ date: '2025-05-20', lines: [['4000', -1], ['0500', 1]] }, { date: '2025-06-01', lines: [['8000', 300], ['0500', -300]] }])).toBe(false);
     // Nothing old in the opening balance, or an opening balance during the year, which counts in that year.
     expect(moves([['1300', 1000], ['0500', -1000]], [toEquity])).toBe(false);
     expect(moves(old, [toEquity], '2025-04-01')).toBe(false);

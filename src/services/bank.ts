@@ -894,7 +894,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
   };
   let spec: BankBookingSpec;
   let vatCode: string | null = null;
-  let writtenOff: { differenceCents: number; purchase: boolean } | undefined;
+  let writtenOff: Parameters<typeof bankBookingWarnings>[0]['writtenOff'];
   const itemRefs = new Map<string, { kind: OpenItem['kind']; id: string; contactId: string | null }>();
   let matchedContacts = new Set<string>();
   let person: Person | null = null;
@@ -941,7 +941,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       difference: differenceAccount ? { accountId: differenceAccount, amountCents: alloc.differenceCents } : undefined,
     };
     // B24/B27: a currency difference changes no VAT and needs no warning; a payment difference may.
-    if (alloc.differenceCents !== 0 && booking.difference === 'payment_difference') writtenOff = { differenceCents: alloc.differenceCents, purchase: ordered.every((i) => i.kind === 'purchase_document') };
+    if (alloc.differenceCents !== 0 && booking.difference === 'payment_difference') writtenOff = { differenceCents: alloc.differenceCents, purchase: ordered.every((i) => i.kind === 'purchase_document'), received: t.amountCents > 0 };
   } else if (booking.type === 'direct') {
     const account = books.accountById.get(booking.ledgerAccountId);
     if (!account) throw notFound('Grootboekrekening');

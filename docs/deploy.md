@@ -196,7 +196,13 @@ Een passkey hoort bij een adres. Een boekhouder met klanten die elk zelf een Dae
 passkey. Staan er meer administraties op dezelfde installatie, dan is een passkey genoeg en wissel je onderin het menu.
 
 Verwerkt iemand persoonsgegevens voor jou, zoals namen op facturen en bonnen, dan kan een verwerkersovereenkomst nodig zijn. Dat hangt
-af van wat je hebt afgesproken; vraag het na bij je boekhouder. Daelder geeft daar geen oordeel over.
+af van de dienst. Volgens de beroepsorganisaties is een boekhouder die zelf de administratie voert en adviseert meestal zelf
+verantwoordelijk, en is zo'n overeenkomst dan niet nodig, ook als die persoon in jouw Daelder werkt. Wie alleen gegevens verwerkt volgens
+jouw instructies is een verwerker, en dan is ze verplicht. Twijfel je, vraag de boekhouder dan om zijn of haar standpunt op papier. Dat geldt meestal ook voor je hostingpartij en voor de dienst die bonnen uitleest. Spreek het af en leg het vast;
+Daelder geeft er geen oordeel over.
+
+Je administratie moet zeven jaar leesbaar en controleerbaar blijven, en voor onroerende zaken negen jaar na het jaar
+waarin je ze ging gebruiken. Dat blijft jouw taak, ook als een ander haar bijhoudt. Maak dus back-ups, test het terugzetten, en trek toegang in zodra iemand die niet meer nodig heeft.
 
 Heb je de app alleen zelf nodig, dan is een VPN zoals WireGuard of Tailscale veiliger dan een openbaar adres. Wat is
 nagekeken en door wie staat in [SECURITY.md](../SECURITY.md).

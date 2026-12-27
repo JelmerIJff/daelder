@@ -17,8 +17,8 @@ interface Props {
   canPay: boolean;
   privatePaidLabel: string;
   partners: { id: string; name: string }[];
-  /** In a stichting or vereniging: who can have paid in advance, and the date of the document. Null elsewhere. */
-  advance: { people: { id: string; name: string }[]; date: string } | null;
+  /** In a stichting or vereniging: who can have paid in advance, the date of the document and whether it has VAT. Null elsewhere. */
+  advance: { people: { id: string; name: string }[]; date: string; hasVat: boolean } | null;
   canUndoPayment: boolean;
   canReverse: boolean;
   defaultDate: string;
@@ -140,6 +140,11 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
           </div>
           <Button type="submit" disabled={pending || !paidOn || !personId || (personId === NEW_PERSON && !personName.trim())}>Vastleggen</Button>
           <Button type="button" variant="link" onClick={() => setAsking(false)}>Annuleren</Button>
+          {advance.hasVat && (
+            <p className="w-full max-w-2xl text-sm text-muted-foreground" data-testid="advance-vat-hint">
+              De btw is alleen aftrekbaar als de organisatie de koper is, ook al betaalde iemand anders. Staat op een factuur boven EUR 100 de naam van deze persoon, boek het stuk dan zonder btw of vraag een nieuwe factuur op naam van de organisatie.
+            </p>
+          )}
         </form>
       )}
       {reversing && (

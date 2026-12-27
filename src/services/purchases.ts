@@ -19,6 +19,7 @@ import {
   toEuroCents,
 } from '@/core/purchase';
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
+import { formatDateNl } from '@/core/sales-invoice';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import type { VatPeriod } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -353,6 +354,16 @@ export class DuplicatePurchaseError extends ServiceError {
   constructor(public readonly duplicates: PurchaseWarning[]) {
     super('conflict', duplicates.map((w) => w.message).join(' '), duplicates);
   }
+}
+
+/** Why VAT cannot go on this date: closed, imported, or before the start of the bookkeeping. Null when it can. */
+async function vatClosedOn(tx: Tx, ctx: Ctx, date: string): Promise<string | null> {
+  const r = await tx.execute<{ closed: boolean; imported: boolean; early: boolean }>(sql`
+    select exists (select 1 from period_locks where administration_id = ${ctx.administrationId} and released_at is null and ${date}::date between start_date and end_date) as closed,
+           exists (select 1 from ledger_imports where administration_id = ${ctx.administrationId} and ${date}::date between period_start and period_end) as imported,
+           exists (select 1 from administrations where id = ${ctx.administrationId} and ${date}::date < bookkeeping_start_date) as early`);
+  const { closed, imported, early } = r.rows[0]!;
+  return closed ? 'de btw van die periode is al afgesloten' : imported ? 'die periode is geïmporteerd uit een auditfile' : early ? 'die datum ligt voor de start van je boekhouding in Daelder' : null;
 }
 
 /** Whether the reversed document had VAT in a VAT period that is closed (B78). */
@@ -898,10 +909,17 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     try {
       totals = purchaseTotals(lines, books.defs);
       entryLines = buildPurchaseEntry({ kind: 'invoice', lines, codes: books.defs, accounts: { creditors, vatPayable, vatReceivable } });
-      vatDate = purchaseVatDate({ invoiceDate: d.invoiceDate, deliveryDate: d.deliveryDate, vatCodes: lines.map((l) => l.vatCode), codes: books.defs });
+      vatDate = purchaseVatDate({ invoiceDate: d.invoiceDate, deliveryDate: d.deliveryDate, vatCodes: lines.map((l) => l.vatCode), codes: books.defs, creditNote: totals.totalCents < 0 });
     } catch (e) {
       if (e instanceof Error && /afwijkende leverdatum/.test(e.message)) throw new ServiceError('validation', e.message);
       mapCoreError(e);
+    }
+    const closed = vatDate === d.invoiceDate ? null : await vatClosedOn(tx, ctx, vatDate);
+    if (closed) {
+      throw new ServiceError(
+        'conflict',
+        `De btw van deze dienst hoort bij de leverdatum ${formatDateNl(vatDate)}, en ${closed}. Is die btw al aangegeven, kies dan de code zonder btw. Zo niet, en scheelt het hooguit EUR 1.000 aan btw, maak de leverdatum dan leeg: de btw gaat dan mee in de aangifte van de factuurdatum. Scheelt het meer, dan is een suppletie nodig.`,
+      );
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');
