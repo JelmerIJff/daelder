@@ -142,7 +142,7 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
           <Button type="button" variant="link" onClick={() => setAsking(false)}>Annuleren</Button>
           {advance.hasVat && (
             <p className="w-full max-w-2xl text-sm text-muted-foreground" data-testid="advance-vat-hint">
-              De btw is alleen aftrekbaar als de organisatie de koper is, ook al betaalde iemand anders. Vraag boven EUR 100 een factuur op naam van de organisatie. Kocht deze persoon het voor zichzelf, trek de btw dan niet af.
+              De btw is alleen aftrekbaar als de organisatie de koper is, ook al betaalde iemand anders. Staat op een factuur boven EUR 100 de naam van deze persoon, boek het stuk dan zonder btw of vraag een nieuwe factuur op naam van de organisatie.
             </p>
           )}
         </form>

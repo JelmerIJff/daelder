@@ -1,6 +1,6 @@
 import type { ResultWords } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
-import { type AccountAmount, type BalanceSheet, type PeriodStatus, type ProfitAndLoss, RUBRIC_LABELS } from '@/core/reports';
+import { type AccountAmount, type BalanceSheet, type PeriodStatus, type ProfitAndLoss, RUBRIC_LABELS, type ResultAllocation } from '@/core/reports';
 import { formatDateNl } from '@/core/sales-invoice';
 import { type Rubric } from '@/core/vat';
 
@@ -44,6 +44,17 @@ function resultTable(pl: ProfitAndLoss): string {
   <tr class="total"><td>Resultaat voor belasting</td><td class="num">${eur(pl.resultBeforeTaxCents)}</td></tr>
   <tr><td>Vennootschapsbelasting</td><td class="num">${eur(pl.corporateIncomeTaxCents ?? 0)}</td></tr>
   <tr class="total"><td>Resultaat na belasting</td><td class="num">${eur(pl.resultCents)}</td></tr>
+</table>`;
+}
+
+/** Where the result of a stichting or vereniging went (B170). */
+function allocationTable(a: ResultAllocation, resultCents: number): string {
+  return `<table>
+  <tr><th>Bestemming van het saldo</th><th class="num">Bedrag</th></tr>
+  ${a.accounts.map((r) => `<tr><td>${esc(r.code)} ${esc(r.name)}</td><td class="num">${eur(r.amountCents)}</td></tr>`).join('')}
+  ${a.pendingCents !== 0 ? `<tr><td>Nog niet bestemd</td><td class="num">${eur(a.pendingCents)}</td></tr>` : ''}
+  ${a.earlierYearsCents !== 0 ? `<tr><td>Af: saldo van eerdere jaren</td><td class="num">${eur(-a.earlierYearsCents)}</td></tr>` : ''}
+  <tr class="total"><td>Totaal bestemd en nog te bestemmen</td><td class="num">${eur(resultCents)}</td></tr>
 </table>`;
 }
 
@@ -134,6 +145,7 @@ export function renderYearOverviewHtml(v: YearOverviewView): string {
   <tr class="total"><td>Totaal ${esc(v.result.expenses.toLowerCase())}</td><td class="num">${eur(pl.expenseTotalCents)}</td></tr>
 </table>
 ${resultTable(pl)}
+${pl.allocation ? allocationTable(pl.allocation, pl.resultCents) : ''}
 
 <h2>Balans per ${esc(formatDateNl(b.date))}</h2>
 ${b.beforeAppropriation ? '<p>Deze balans is van voor de resultaatbestemming.</p>' : ''}

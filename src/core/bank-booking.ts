@@ -155,8 +155,10 @@ export function bankBookingWarnings(input: {
   // B27: a payment difference is booked without VAT. When the VAT does change, the user corrects it (B158).
   if (input.type === 'match' && input.writtenOff) {
     const { differenceCents, purchase, received } = input.writtenOff;
+    // The VAT in it is less than half a cent, also at 21% (B158).
+    if (Math.abs(differenceCents) <= 2) return [];
     if (!purchase && differenceCents < 0) {
-      return [{ code: 'sales_underpaid', message: 'Het verschil is zonder btw afgeboekt. Moet de btw over het niet betaalde deel omlaag, maak dan een creditfactuur (B27).' }];
+      return [{ code: 'sales_underpaid', message: 'Het verschil is zonder btw afgeboekt. Dat klopt als een bank kosten inhield. Gaf je korting of betaalt de klant de rest niet, dan mag de btw daarover omlaag: maak een creditfactuur.' }];
     }
     if (!purchase && received && differenceCents > 0) {
       return [{ code: 'sales_overpaid', message: 'Het verschil is zonder btw afgeboekt. Betaalde de klant bewust meer voor deze levering of dienst, dan ben je over dat bedrag ook btw verschuldigd: maak er een aanvullende factuur voor. Was het een vergissing, betaal het dan terug.' }];

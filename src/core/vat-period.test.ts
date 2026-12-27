@@ -99,6 +99,7 @@ describe('the warning that a separate return may be needed (B83)', () => {
     expect(warn(['US'], 'none', 'unknown')).toMatch(/buiten de EU/);
     expect(warn(['US'], 'none', 'services')).toContain('ook zonder btw-id');
     expect(warn(['DE'], 'none', 'services')).toContain('gebouw of grond in Nederland');
+    expect(warn(['DE'], 'charged', 'services')).toContain('al Nederlandse btw op de factuur');
     expect(warn(['US'], 'none', 'goods')).toBeNull();
   });
 

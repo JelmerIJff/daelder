@@ -22,6 +22,7 @@ import {
   openItems,
   periodStatus,
   profitAndLoss,
+  resultAllocation,
   quarterOf,
   quarterPeriod,
   resolvePeriod,
@@ -188,6 +189,15 @@ export const profitAndLossSchema = z.object({
   resultCents: z.number().int().describe('Omzet min kosten (bij een bv na vennootschapsbelasting); positief is winst.'),
   resultBeforeTaxCents: z.number().int().optional().describe('Alleen bij een bv: resultaat voor belasting.'),
   corporateIncomeTaxCents: z.number().int().optional().describe('Alleen bij een bv: vennootschapsbelasting, zoals zelf geboekt; negatief is een bate. Zit niet in expenses.'),
+  allocation: z
+    .object({
+      accounts: z.array(accountAmountSchema).describe('Per rekening van het vermogen de toevoeging; negatief is een onttrekking.'),
+      pendingCents: z.number().int().describe('Saldo dat nog niet is bestemd, omdat het jaar niet is afgesloten.'),
+      earlierYearsCents: z.number().int().describe('Saldo van eerdere jaren dat met deze afsluiting is meegenomen. De rekeningen samen, plus pendingCents, min dit bedrag is resultCents.'),
+      directCents: z.number().int().describe('Rechtstreeks op het vermogen geboekt, dus niet in deze staat. Een uitgave uit een reserve of fonds hoort eerst als last in de staat.'),
+    })
+    .optional()
+    .describe('Alleen bij een stichting of vereniging en een heel kalenderjaar dat niet is geïmporteerd: de bestemming van het saldo.'),
 });
 
 /** Winst-en-verliesrekening over a period, by entry date (the year-end closing entry left out). */
@@ -195,6 +205,12 @@ export async function getProfitAndLoss(ctx: Ctx, input: PeriodInput): Promise<Pr
   const p = period(parseInput(periodInput, input));
   return read(ctx, async (tx) => {
     const books = await loadBooks(tx, ctx.administrationId);
+    const year = Number(p.from.slice(0, 4));
+    if (p.from === `${year}-01-01` && p.to === `${year}-12-31` && (await loadProfile(tx, ctx.administrationId)).showsAllocation) {
+      const lines = await loadLines(tx, ctx.administrationId, { dateFrom: p.from, dateTo: p.to });
+      const allocation = resultAllocation(books.accounts, lines, year);
+      return { ...profitAndLoss(books.accounts, lines, p), ...(allocation ? { allocation } : {}) };
+    }
     const ids = books.accounts.filter((a) => a.type === 'revenue' || a.type === 'expense').map((a) => a.id);
     return profitAndLoss(books.accounts, await loadLines(tx, ctx.administrationId, { dateFrom: p.from, dateTo: p.to, accountIds: ids }), p);
   });
@@ -1092,11 +1108,13 @@ export async function getYearOverview(ctx: Ctx, input: { year: number }): Promis
     const quarters = (await loadVatPeriod(tx, ctx.administrationId)) === 'quarter' ? [1, 2, 3, 4] : [];
     const vatLines = await loadLines(tx, ctx.administrationId, { vatDateFrom: y.from, vatDateTo: y.to, withRubric: true });
     const partnerCapital = await loadPartnerCapital(tx, ctx.administrationId, year);
+    const profile = await loadProfile(tx, ctx.administrationId);
+    const allocation = profile.showsAllocation ? resultAllocation(books.accounts, lines, year) : undefined;
     return {
       year,
-      result: (await loadProfile(tx, ctx.administrationId)).words.result,
+      result: profile.words.result,
       administrationName: adm?.name ?? '',
-      profitAndLoss: profitAndLoss(books.accounts, lines, y),
+      profitAndLoss: { ...profitAndLoss(books.accounts, lines, y), ...(allocation ? { allocation } : {}) },
       balanceSheet: balanceSheet(books.accounts, lines, y.to),
       vatQuarters: quarters.map((quarter) => {
         const r = vatReport(vatLines, quarterPeriod(year, quarter));

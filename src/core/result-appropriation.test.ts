@@ -7,7 +7,7 @@ const build = (over: Partial<AppropriationInput>) => buildResultAppropriation({ 
 const amounts = (r: ReturnType<typeof build>) => Object.fromEntries(r.lines.map((l) => [l.accountId, l.amountCents]));
 
 describe('dividendTax', () => {
-  it.each([[0, 0], [100000, 15000], [1, 0], [3, 0], [4, 1], [10, 2], [333, 50], [9007199254740991, 1351079888211149]])('is 15%% of %i cents: %i', (gross, tax) => {
+  it.each([[0, 0], [100000, 15000], [666, 0], [667, 100], [1333, 100], [1334, 200], [123456, 18500], [9007199254740991, 1351079888211100]])('is 15%% of %i cents, down to whole euros: %i', (gross, tax) => {
     expect(dividendTax(gross)).toBe(tax);
   });
 });

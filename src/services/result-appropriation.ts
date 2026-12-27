@@ -166,8 +166,8 @@ export async function createResultAppropriationDraft(ctx: Ctx, input: z.input<ty
     if (dividend > 0 && reservesBefore + built.otherReservesCents < 0) {
       warnings.push({ code: 'dividend_exceeds_reserves', message: `Na dit dividend staat ${a.otherReserves.name} ${formatEuro(-(reservesBefore + built.otherReservesCents))} onder nul. Een bv mag niet uitkeren wat ze volgens de wet of de statuten moet aanhouden, en het bestuur moet de uitkering goedkeuren. Overleg met je boekhouder.` });
     }
-    if (built.dividendTaxCents > 0) {
-      warnings.push({ code: 'dividend_tax_due', message: `Er is ${formatEuro(built.dividendTaxCents)} dividendbelasting ingehouden (15%). Aangifte en betaling moeten binnen een maand nadat het dividend beschikbaar is gesteld; dat doe je buiten Daelder.` });
+    if (data.dividendWithTaxCents > 0) {
+      warnings.push({ code: 'dividend_tax_due', message: `Er is ${formatEuro(built.dividendTaxCents)} dividendbelasting ingehouden: 15%, naar beneden afgerond op hele euro's zoals in de aangifte. Aangifte en betaling moeten binnen een maand nadat het dividend beschikbaar is gesteld; dat doe je buiten Daelder.` });
     }
     if (data.dividendWithoutTaxCents > 0) {
       warnings.push({ code: 'dividend_without_tax', message: 'Dividend zonder inhouding kan meestal alleen aan een Nederlandse moeder-bv met minstens 5% van de aandelen. Daelder controleert dat niet.' });

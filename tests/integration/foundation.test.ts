@@ -13,7 +13,7 @@ import { createLedgerAccount, listLedgerAccounts, updateLedgerAccount } from '..
 import { confirmLedgerImport, previewLedgerImport, uploadLedgerFile } from '../../src/services/ledger-import';
 import { createManualEntryDraft, postManualEntry, reverseManualEntry } from '../../src/services/manual-entries';
 import { bookPurchaseDocument, registerPrivatePayment, reversePrivatePayment, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
-import { getBalanceSheet, getDashboardView, getYearOverview, listOpenItems } from '../../src/services/reports';
+import { getBalanceSheet, getDashboardView, getProfitAndLoss, getYearOverview, listOpenItems } from '../../src/services/reports';
 import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, inAppTransaction, vatCodeId } from '../helpers/db';
 import { createFoundation } from '../helpers/foundation';
@@ -112,6 +112,25 @@ describe('the year closing', () => {
     await closeFiscalYear(ctx, { year: 2024 });
     const sheet = await getBalanceSheet(ctx, { date: '2024-12-31' });
     expect(sheet.equity.filter((r) => r.amountCents !== 0).map((r) => [r.code, r.amountCents])).toEqual([['0800', -17000], ['0810', 4000], ['0820', 3000]]);
+  });
+
+  it('shows where the result of the year went, before and after closing (B170)', async () => {
+    const ctx = await stichting('Bestemming');
+    const shown = async () => {
+      const { allocation, resultCents } = await getProfitAndLoss(ctx, { year: 2024 });
+      return { rows: allocation!.accounts.map((a) => [a.code, a.amountCents]), pending: allocation!.pendingCents, earlier: allocation!.earlierYearsCents, direct: allocation!.directCents, resultCents };
+    };
+    await post(ctx, '2024-03-01', [['1000', 90000], ['8210', -90000]]);
+    await post(ctx, '2024-12-31', [['0800', 70000], ['0810', -40000], ['0820', -30000]]);
+    // Spent straight from the reserve: not a cost in the statement, so it is pointed out.
+    await post(ctx, '2024-06-01', [['0810', 500], ['1000', -500]]);
+    expect(await shown()).toEqual({ rows: [['0800', -70000], ['0810', 40000], ['0820', 30000]], pending: 90000, earlier: 0, direct: -500, resultCents: 90000 });
+    await closeFiscalYear(ctx, { year: 2024 });
+    expect(await shown()).toEqual({ rows: [['0800', 20000], ['0810', 40000], ['0820', 30000]], pending: 0, earlier: 0, direct: -500, resultCents: 90000 });
+    expect((await getYearOverview(ctx, { year: 2024 })).profitAndLoss.allocation).toMatchObject({ pendingCents: 0, directCents: -500 });
+    // Not over a quarter, and not for another legal form.
+    expect(await getProfitAndLoss(ctx, { year: 2024, quarter: 1 })).not.toHaveProperty('allocation');
+    expect(await getProfitAndLoss((await createTenant('Zaak')).ctx, { year: 2024 })).not.toHaveProperty('allocation');
   });
 });
 

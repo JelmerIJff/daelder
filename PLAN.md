@@ -38,7 +38,7 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   migratie 0016. De boekhoud-reviewer heeft geen open bevindingen.
 - [x] Fase 11: bv en holding (26-12-2026). Afwijkingen staan onder "Fase 11: bv en holding" in paragraaf 9: de app weigert een
   resultaat twee keer te verdelen (B117), de grens voor excessief lenen loopt tot en met 2027 (O15, later aangevuld: B154), de afronding van
-  dividendbelasting is een open vraag (O22), en migratie 0017. De boekhoud-reviewer heeft geen open bevindingen.
+  dividendbelasting is later uitgezocht (B165), en migratie 0017. De boekhoud-reviewer heeft geen open bevindingen.
 - [x] Fase 12: toegang voor de boekhouder (26-12-2026). Afwijkingen staan onder "Fase 12: toegang voor de boekhouder" in
   paragraaf 9: wie uitnodigt, een rol wijzigt of accepteert, moet net hebben ingelogd (B124, B126), een uitnodiging geeft
   hooguit Volledig (B127), en migratie 0018. De beveiligingsreview heeft geen open bevindingen van hoog of middel niveau.
@@ -1405,7 +1405,7 @@ Op te leveren:
 - Het jaar sluit af zonder btw-kwartalen. De database weigert in zo'n administratie elke journaalregel met een btw-rubriek.
 - Bij een inkoop uit een ander EU-land, of met verlegde btw, waarschuwt de app dat een losse aangifte nodig kan zijn, met uitleg
   over de grens van EUR 10.000 voor goederen. De app maakt die aangifte niet (B83).
-- De keuze ligt vast na de eerste boeking. Later wel of niet btw-plichtig worden is een open vraag (O13).
+- De keuze ligt vast na de eerste boeking. Later wel of niet btw-plichtig worden is een bewuste beperking, met een route (B176).
 
 Tests: een tweede vaste testadministratie zonder btw met met de hand uitgerekende uitkomsten; van bon tot jaarafsluiting;
 bestaande administraties met btw veranderen niet.
@@ -1420,7 +1420,7 @@ Uitgevoerd (25-12-2026), met deze afwijkingen en keuzes (B109-B115, migratie 001
 - **Vaste btw-codes** van producten, contacten, boekingsregels en rekeningen worden genegeerd en niet getoond, maar niet gewist (B114).
 - **Facturen** noemen geen btw. Een tekst over een vrijstelling zet de gebruiker zelf in de voettekst (B110).
 - **De waarschuwing** (B109) houdt niets tegen en telt de grens niet bij. Betaalde btw van een losse aangifte boek je op de
-  kostenrekening. Of een organisatie zonder btw-id ook bij diensten aangifte moet doen, is open vraag O21.
+  kostenrekening. Of een organisatie zonder btw-id ook bij diensten aangifte moet doen, staat in B155 en B169.
 - **MCP:** geen nieuwe tool. `vat_code_id` is optioneel geworden op inkoopregels en producten; met btw-aangifte geeft weglaten een
   melding van de service in plaats van een schemafout. In `get_dashboard` is `vat` leeg zonder btw-aangifte.
 - **Voor fase 11 en verder:** `getDashboard` houdt zijn oude type, omdat bestaande tests dat gebruiken; schermen en MCP gebruiken
@@ -1473,7 +1473,7 @@ Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B116-B120, migratie 001
   of als het jaar is heropend. Dividend boven de reserves geeft een waarschuwing, geen weigering.
 - **Signalen** (B119, B120): de termijnen staan bij Periodes en op het dashboard, tot het resultaat is bestemd. De grens voor
   excessief lenen staat in een tabel tot en met 2027; voor latere jaren zweeg de app tot de wettekst was bevestigd (O15). Sinds 27-12-2026 loopt de tabel door (B154).
-- **Afronding van dividendbelasting** is nergens gevonden: open vraag O22. De app rondt af op de dichtstbijzijnde cent.
+- **Afronding van dividendbelasting** is later alsnog gevonden op het aangifteformulier: naar beneden op hele euro's (B165).
 - **Import:** de RGS-codes zijn vergeleken met RGS 3.9. Vermogen zonder herkende code of naam wordt een eigen rekening.
 - **MCP:** `create_result_appropriation_draft` staat ook bij een eenmanszaak in de lijst en geeft daar een melding, omdat de
   bestaande catalogustest de lijst exact met het manifest vergelijkt. Nieuwe uitvoervelden zijn optioneel en ontbreken bij een
@@ -1565,7 +1565,7 @@ Op te leveren:
 - Een jaar dat nog niet is afgesloten mag ook; het scherm meldt dat het dan nog kan veranderen.
 
 Tests: geldig volgens de officiële XSD; onze eigen import leest het bestand terug met dezelfde kolommenbalans; namen met `&`, `<`
-en accenten; een jaar met een heropening en tegenboekingen. Laat daarna een boekhouder een testbestand inlezen (O17).
+en accenten; een jaar met een heropening en tegenboekingen. Haal daarna een testbestand door de ValidatieTestService van de Belastingdienst (O17).
 
 Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B131-B137, open vragen O23-O25, geen migratie):
 - **Controle op de XSD:** de officiële XSD (4.0.3) staat ongewijzigd in `tests/fixtures/xaf/xsd` en de tests controleren elk bestand
@@ -1580,7 +1580,7 @@ Uitgevoerd (26-12-2026), met deze afwijkingen en keuzes (B131-B137, open vragen 
 - **MCP:** de uitleg over de auditfile staat bij de parameter `kind`, niet in de omschrijving van de tool. Een bestaande test keurt
   het woord daar af, omdat de import niet via MCP mag.
 - **Scherm:** de jaarkeuze heet "Periode", omdat een bestaande e2e-test het veld "Jaar" op een deel van de tekst zoekt.
-- **Nog te doen:** een boekhouder een testbestand laten inlezen (O17).
+- **Nog te doen:** een testbestand door de ValidatieTestService van de Belastingdienst halen (O17).
 
 ```text
 /goal Fase 13 uit PLAN.md is af: request_export levert in de UI en via MCP een auditfile XAF 4.0 per boekjaar, het bestand is geldig volgens de officiële XSD van odb.belastingdienst.nl, onze eigen import leest het terug in een lege administratie met exact dezelfde kolommenbalans, en er staat niets in van een andere administratie. De boekhoud-reviewer heeft geen open bevindingen meer. De updatetest slaagt vanaf elke uitgebrachte versie. Bewijs: pnpm typecheck, pnpm lint, pnpm test en pnpm test:e2e tonen exit 0 in dit gesprek en fase 13 is afgevinkt in PLAN.md. Geen bestaande tests aangepast of verwijderd. Of stop na 30 beurten en vat samen wat nog open staat.

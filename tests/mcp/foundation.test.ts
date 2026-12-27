@@ -77,6 +77,7 @@ describe.each([
     }
     const pl = await callTool<ProfitAndLoss>(client, 'get_profit_and_loss', { year });
     expect([amounts(pl.revenue), amounts(pl.expenses), pl.resultCents]).toEqual([e.revenue, e.expenses, e.resultCents]);
+    expect(pl.allocation).toMatchObject({ pendingCents: e.resultCents, earlierYearsCents: 0 });
     const before = await sheet();
     expect([amounts(before.equity), before.currentYearResultCents, before.balanced]).toEqual([e.equityBefore, e.resultCents, true]);
 

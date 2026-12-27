@@ -25,9 +25,9 @@ export const isPaidInCapital = (a: { code: string; name: string }): boolean =>
 /** Dividend tax in percent (WDB art. 5, B86). */
 export const DIVIDEND_TAX_PERCENT = 15;
 
-/** The dividend tax on a gross dividend, rounded to the nearest cent (O22). */
+/** The dividend tax on a gross dividend, down to whole euros: the return has no cents (B165). */
 export function dividendTax(grossCents: Cents): Cents {
-  return Number((BigInt(grossCents) * BigInt(DIVIDEND_TAX_PERCENT) + 50n) / 100n);
+  return Number((BigInt(grossCents) * BigInt(DIVIDEND_TAX_PERCENT)) / 10_000n) * 100;
 }
 
 export interface AppropriationInput {

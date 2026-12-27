@@ -136,6 +136,13 @@ async function closeYearAndCheck(page: Page, result: string, equity: string, res
   await expect(page.getByRole('row').filter({ hasText: 'Bestemmingsreserves' })).toContainText(reserves);
   await expect(page.getByTestId('balance-status')).toBeVisible();
   await noPrivate(page);
+  await page.goto(`/rapporten/winst-verlies?jaar=${YEAR}`);
+  const allocation = page.getByTestId('pl-allocation');
+  await expect(allocation.getByRole('row').filter({ hasText: 'Vrij vermogen' })).toContainText(equity);
+  await expect(allocation.getByRole('row').filter({ hasText: 'Bestemmingsreserves' })).toContainText(reserves);
+  await expect(allocation.getByRole('row').filter({ hasText: 'Totaal' })).toContainText(result);
+  await expect(allocation).not.toContainText('Nog niet bestemd');
+  await expect(page.getByTestId('pl-allocation-direct')).toHaveCount(0);
 }
 
 async function expectAnnualDocuments(page: Page): Promise<void> {

@@ -44,7 +44,7 @@ test('a vof with two partners, from the first setup to an adjusted division of t
   await page.getByRole('button', { name: 'Verder' }).click();
   await expect(page.getByTestId('form-error')).toContainText('dat moet precies 100% zijn');
   await page.getByLabel('Aandeel vennoot 2 (%)').fill('0');
-  await expect(page.getByTestId('partner-zero-hint')).toContainText('laat nagaan of je contract dat mag bepalen');
+  await expect(page.getByTestId('partner-zero-hint')).toContainText('niet blijvend van alle winst uitsluiten');
   await page.getByLabel('Aandeel vennoot 2 (%)').fill('40');
   await expect(page.getByTestId('partner-total')).toHaveText('Samen 100%.');
   await expect(page.getByTestId('partner-zero-hint')).toHaveCount(0);

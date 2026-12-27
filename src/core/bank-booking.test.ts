@@ -192,6 +192,8 @@ describe('bankBookingWarnings', () => {
     ['sales invoice paid less, written off', { differenceCents: -100, purchase: false }, ['sales_underpaid']],
     ['sales invoice paid more', { differenceCents: 100, purchase: false, received: true }, ['sales_overpaid']],
     ['sales credit note paid back less', { differenceCents: 100, purchase: false, received: false }, []],
+    ['a difference without a cent of VAT in it', { differenceCents: -2, purchase: false }, []],
+    ['one cent more', { differenceCents: -3, purchase: false }, ['sales_underpaid']],
     ['purchase paid less, written off', { differenceCents: 100, purchase: true }, ['purchase_underpaid']],
     ['purchase paid more (fx)', { differenceCents: -250, purchase: true }, []],
   ] as const)('payment difference: %s', (_n, writtenOff, expected) => {

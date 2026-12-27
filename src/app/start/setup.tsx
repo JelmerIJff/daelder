@@ -180,7 +180,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
             </fieldset>
             {v.vatPeriod === 'none' && (
               <p id="without-vat-hint" className="text-sm">
-                Btw op je inkopen hoort dan bij de kosten en je facturen hebben geen btw. Deze keuze ligt vast na de eerste boeking. Daelder beoordeelt niet of je btw-plichtig bent.
+                Btw op je inkopen hoort dan bij de kosten en je facturen hebben geen btw. Deze keuze ligt vast na de eerste boeking. Verwacht je binnenkort btw te moeten rekenen, kies dan nu al Ja: je kunt daar ook zonder btw boeken. Daelder beoordeelt niet of je btw-plichtig bent.
               </p>
             )}
             {v.legalForm === 'private_limited' && (
@@ -195,7 +195,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
                   Buiten Daelder doe je de salarisadministratie, de aangiften vennootschapsbelasting, dividendbelasting en loonheffingen, en het opstellen en deponeren van de jaarrekening.
                 </p>
                 <p>Elke bv is een eigen administratie. Een holding en een werkmaatschappij zijn er dus twee.</p>
-                <p>Een deelneming staat in Daelder tegen de aankoopprijs. Heb je minstens 20% van de stemmen in een dochter-bv, dan vraagt de wet in de jaarrekening meestal een andere waardering. Overleg met je boekhouder.</p>
+                <p>Een deelneming staat in Daelder tegen de aankoopprijs. Heb je minstens 20% van de stemmen in een dochter-bv, dan vraagt de wet in de jaarrekening meestal een andere waardering. Die maak je buiten Daelder.</p>
               </div>
             )}
             {v.legalForm === 'foundation_or_association' && (
@@ -208,7 +208,8 @@ export function Setup({ initial }: { initial: SetupValues }) {
                   <li>de publicatie voor een ANBI</li>
                   <li>gedeeltelijke btw-aftrek</li>
                 </ul>
-                <p>Heeft je organisatie zowel belaste als vrijgestelde activiteiten? Daelder verdeelt de btw-aftrek niet. Dat bereken je zelf. Reken het bij de laatste btw-aangifte van het jaar opnieuw uit met de cijfers van het hele jaar.</p>
+                <p>Heeft je organisatie naast belaste activiteiten ook vrijgestelde, of gratis werk uit subsidie of giften? Daelder verdeelt de btw-aftrek niet. Dat bereken je zelf. Reken het bij de laatste btw-aangifte van het jaar opnieuw uit met de cijfers van het hele jaar.</p>
+                <p>Kunnen leden voor hun contributie iets concreets opeisen, zoals het gebruik van een baan? Dan kan er btw op zitten, tenzij een vrijstelling geldt, zoals voor sport. Zo niet, dan is contributie meestal geen vergoeding en komt er geen btw op.</p>
                 <p>Is je organisatie een ANBI, dan zet je de balans en de staat van baten en lasten binnen zes maanden na het boekjaar op internet, met een toelichting. Daelder levert de cijfers; de toelichting en de andere gegevens maak je zelf.</p>
                 <p>Drijft je organisatie een onderneming, dan kan vennootschapsbelasting spelen. Daelder rekent dat niet uit.</p>
               </div>

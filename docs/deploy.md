@@ -197,8 +197,8 @@ passkey. Staan er meer administraties op dezelfde installatie, dan is een passke
 
 Verwerkt iemand persoonsgegevens voor jou, zoals namen op facturen en bonnen, dan kan een verwerkersovereenkomst nodig zijn. Dat hangt
 af van de dienst. Volgens de beroepsorganisaties is een boekhouder die zelf de administratie voert en adviseert meestal zelf
-verantwoordelijk, en is zo'n overeenkomst dan niet nodig. Wie alleen gegevens verwerkt volgens jouw instructies is een verwerker, en dan
-is ze verplicht. Dat geldt meestal ook voor je hostingpartij en voor de dienst die bonnen uitleest. Spreek het af en leg het vast;
+verantwoordelijk, en is zo'n overeenkomst dan niet nodig, ook als die persoon in jouw Daelder werkt. Wie alleen gegevens verwerkt volgens
+jouw instructies is een verwerker, en dan is ze verplicht. Twijfel je, vraag de boekhouder dan om zijn of haar standpunt op papier. Dat geldt meestal ook voor je hostingpartij en voor de dienst die bonnen uitleest. Spreek het af en leg het vast;
 Daelder geeft er geen oordeel over.
 
 Je administratie moet zeven jaar leesbaar en controleerbaar blijven, en voor onroerende zaken negen jaar na het jaar
