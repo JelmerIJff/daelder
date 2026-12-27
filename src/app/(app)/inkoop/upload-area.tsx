@@ -52,12 +52,12 @@ export function UploadArea() {
         className={`flex flex-wrap items-center gap-x-4 gap-y-3 border border-dashed px-4 py-3 transition-colors ${dragging ? 'border-rule bg-muted' : 'border-input'}`}
       >
         <UploadIcon className="size-5 text-muted-foreground max-md:hidden" aria-hidden />
-        <p className="min-w-0 flex-[1_1_16rem] text-sm text-muted-foreground">{pending ? 'Bezig met uploaden en uitlezen...' : 'Sleep een bon of factuur hierheen (pdf of foto, maximaal 20 MB).'}</p>
+        <p className="min-w-0 flex-[1_1_16rem] text-sm text-muted-foreground">{pending ? 'Bezig met uploaden en uitlezen...' : 'Sleep een bon of factuur hierheen: pdf, foto of e-factuur (UBL), maximaal 20 MB.'}</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" disabled={pending} onClick={() => fileInput.current?.click()}>Bestand kiezen</Button>
           <Button type="button" variant="outline" className="md:hidden" disabled={pending} onClick={() => cameraInput.current?.click()}><CameraIcon /> Foto maken</Button>
         </div>
-        <input ref={fileRef} data-testid="upload-input" aria-label="Bestand uploaden" className="sr-only" type="file" accept="application/pdf,image/*" onChange={onPick} disabled={pending} />
+        <input ref={fileRef} data-testid="upload-input" aria-label="Bestand uploaden" className="sr-only" type="file" accept="application/pdf,image/*,.xml,application/xml,text/xml" onChange={onPick} disabled={pending} />
         <input ref={cameraRef} data-testid="camera-input" aria-label="Foto maken" className="sr-only" type="file" accept="image/*" capture="environment" onChange={onPick} disabled={pending} tabIndex={-1} />
       </div>
       <FormError error={error} />

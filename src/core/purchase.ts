@@ -85,6 +85,16 @@ export const extractionAnswerSchema = z
   .strict();
 export type ExtractionAnswer = z.infer<typeof extractionAnswerSchema>;
 
+/**
+ * What the app itself reads from an e-invoice or from the text in a pdf (ubl.ts, purchase-text.ts). The same
+ * fields, but it may leave the total and the customer open: it never guesses, and the user fills in the rest.
+ */
+export const readingSchema = extractionAnswerSchema.extend({
+  total_amount: amount.nullable(),
+  customer_details_on_document: z.boolean().nullable(),
+});
+export type Reading = z.infer<typeof readingSchema>;
+
 export type VatTreatment = ExtractionAnswer['vat_treatment'];
 
 export interface ParsedExtraction {
@@ -95,12 +105,13 @@ export interface ParsedExtraction {
   deliveryDate: string | null;
   dueDate: string | null;
   currency: string;
-  totalCents: Cents;
+  /** null when the app could not read it with certainty. */
+  totalCents: Cents | null;
   amountDueCents: Cents | null;
   vatLines: { rateBps: number; baseCents: Cents; vatCents: Cents }[];
   vatTreatment: VatTreatment;
   supplyType: ExtractionAnswer['supply_type'];
-  /** null when unknown (no extraction). */
+  /** null when unknown. */
   customerDetailsOnDocument: boolean | null;
   description: string;
 }
@@ -109,7 +120,16 @@ export type ExtractionParseResult = { ok: true; value: ParsedExtraction } | { ok
 
 /** Validates an API answer with the strict schema and converts amounts to cents. */
 export function parseExtraction(raw: unknown): ExtractionParseResult {
-  const r = extractionAnswerSchema.safeParse(raw);
+  return parseWith(extractionAnswerSchema, raw);
+}
+
+/** Validates what the app itself read, or any stored result: every API answer is also a valid reading. */
+export function parseReading(raw: unknown): ExtractionParseResult {
+  return parseWith(readingSchema, raw);
+}
+
+function parseWith(schema: z.ZodType<Reading>, raw: unknown): ExtractionParseResult {
+  const r = schema.safeParse(raw);
   if (!r.success) {
     return { ok: false, error: r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ') };
   }
@@ -131,7 +151,7 @@ export function parseExtraction(raw: unknown): ExtractionParseResult {
       deliveryDate: a.delivery_date,
       dueDate: a.due_date,
       currency: a.currency,
-      totalCents: decimalToCents(a.total_amount),
+      totalCents: a.total_amount === null ? null : decimalToCents(a.total_amount),
       amountDueCents: a.amount_due === null ? null : decimalToCents(a.amount_due),
       vatLines: a.vat_lines.map((l) => ({ rateBps: percentToBps(l.rate_percent), baseCents: decimalToCents(l.base_amount), vatCents: decimalToCents(l.vat_amount) })),
       vatTreatment: a.vat_treatment,
@@ -152,7 +172,7 @@ export function emptyExtraction(): ParsedExtraction {
     deliveryDate: null,
     dueDate: null,
     currency: 'EUR',
-    totalCents: 0,
+    totalCents: null,
     amountDueCents: null,
     vatLines: [],
     vatTreatment: 'charged',
@@ -250,7 +270,8 @@ function reverseChargeCode(e: ParsedExtraction, codes: ReadonlyMap<string, VatCo
  * The proposed lines for an extraction: one line per VAT rate, VAT code from the treatment and the
  * supplier's country, account from the remembered category or the fallback. Amounts are in the
  * document currency; a credit note gets negative lines. Without VAT returns (`vatPeriod` none) it is one line
- * with the total including VAT, whatever the document says about VAT.
+ * with the total including VAT, whatever the document says about VAT. Without a known total it is one line to
+ * fill in by hand.
  */
 export function proposePurchase(input: {
   extraction: ParsedExtraction;
@@ -263,7 +284,8 @@ export function proposePurchase(input: {
   accounts: { fallbackExpense: string; prepayment: string };
   vatPeriod?: VatPeriod;
 }): { currency: string; lines: PurchaseLineDraft[]; warnings: PurchaseWarning[] } {
-  const { extraction: e, codes } = input;
+  const { extraction, codes } = input;
+  const e = { ...extraction, totalCents: extraction.totalCents ?? 0 };
   const warnings: PurchaseWarning[] = [];
   const sign = e.documentType === 'credit_note' ? -1 : 1;
   const signed = (c: Cents) => (e.documentType === 'credit_note' ? -Math.abs(c) : c);
@@ -288,7 +310,7 @@ export function proposePurchase(input: {
           lines = [{ description, accountId, vatCode: findCode(codes, 'I21', (c) => c.mechanism === 'charged') ?? noVat, amountCents: 0 }];
         } else {
           lines = [gross(e.totalCents, 0)];
-          warnings.push({ code: 'vat_not_found', message: 'Er is geen btw gevonden op het stuk; het bedrag is zonder aftrek voorgesteld. Vul de btw in als die er wel op staat.' });
+          warnings.push({ code: 'vat_not_found', message: 'Er is geen Nederlandse btw gevonden op het stuk; het bedrag is zonder aftrek voorgesteld. Vul de btw in als die er wel op staat.' });
         }
         break;
       }

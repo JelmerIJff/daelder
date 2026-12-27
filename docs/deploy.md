@@ -160,7 +160,7 @@ hetzelfde e-mailadres en zonder `--administration`; je krijgt een nieuwe registr
   `.env` en `backups/` in staan.
 - **Een backup buiten de server.** Kopieer `backups/` en `.env` naar een andere plek, en zet er af en toe een terug om te
   controleren of het werkt.
-- **Een limiet bij de AI-provider.** Laat je bonnen uitlezen, stel dan bij de provider een maximumbedrag per maand in.
+- **Een limiet bij de AI-provider.** Laat je bonnen uitlezen met AI, stel dan bij de provider een maximumbedrag per maand in.
 - **Toegang tot de server.** Wie daar in kan, kan bij alle boekingen en kan een registratielink maken.
 
 ### Iemand toegang geven, zoals je boekhouder
@@ -231,7 +231,7 @@ scripts/init-prod-env.sh
 
 Dit schrijft `.env.prod` met willekeurige wachtwoorden voor de vijf databaserollen en een
 `BETTER_AUTH_SECRET`. Een andere poort: `scripts/init-prod-env.sh 3200`. Vul eventueel
-`ANTHROPIC_API_KEY` in voor het uitlezen van bonnen. `.env.prod` staat in `.gitignore`.
+`ANTHROPIC_API_KEY` in om foto's en scans te laten uitlezen. `.env.prod` staat in `.gitignore`.
 
 ```bash
 pnpm prod up -d --build
@@ -300,7 +300,8 @@ is van een tabel.
 | `BACKUP_KEEP` | aantal backups dat blijft staan (standaard 30) |
 | `DATABASE_MANAGEMENT_URL`, `MANAGEMENT_KEY` | alleen voor de [beheerkoppeling](beheerkoppeling.md); de app zelf krijgt ze niet te zien |
 | `READ_ONLY_HELP_URL` | adres waar iemand verder kan als de administratie [op alleen-lezen staat](#een-administratie-op-alleen-lezen-zetten) (optioneel) |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | bon-extractie (optioneel) |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | pdf's en foto's uitlezen met AI (optioneel). Zonder sleutel leest de app zelf e-facturen (UBL) en pdf's met tekst |
+| `EXTRACTION_PROVIDER` | `anthropic`, `openai`, of `local`: niets naar een AI sturen, ook niet als er een sleutel staat (optioneel) |
 | `DAELDER_BACKUP_DIR` | backupmap op de computer (standaard `./backups`) |
 | `DAELDER_ENV_FILE` | ander env-bestand voor de containers (standaard `.env.prod`) |
 

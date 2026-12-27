@@ -8,8 +8,10 @@ import {
   type ParsedExtraction,
   type PurchaseLineDraft,
   type PurchaseWarning,
+  type Reading,
   matchSupplier,
   parseExtraction,
+  parseReading,
   proposePurchase,
   purchaseTotals,
   purchaseVatDate,
@@ -36,6 +38,7 @@ import { ownerAccounts, requirePartner } from './partners';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
+import { LOCAL_READERS, READER_VERSION, isLocalType, readLocally } from './purchase-reader';
 import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { consume } from '@/lib/rate-limit';
 
@@ -274,7 +277,7 @@ async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Pro
 
 function parsedResult(result: unknown): ParsedExtraction | null {
   if (result === null || result === undefined) return null;
-  const r = parseExtraction(result);
+  const r = parseReading(result);
   return r.ok ? r.value : null;
 }
 
@@ -395,7 +398,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     .orderBy(asc(journalEntries.entryNo));
   const [replacement] = await tx.select({ id: purchaseDocuments.id }).from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.replacesId, id)));
   const [preview] = d.documentId
-    ? await tx.select({ id: documents.id }).from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.derivedFromDocumentId, d.documentId)))
+    ? await tx.select({ id: documents.id }).from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.derivedFromDocumentId, d.documentId))).orderBy(asc(documents.createdAt), asc(documents.id)).limit(1)
     : [];
   const open = await openAmounts(tx, ctx.administrationId, [id]);
   const parsed = ext?.status === 'succeeded' ? parsedResult(ext.result) : null;
@@ -423,7 +426,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
       if (e instanceof StatedVatError) warnings.push({ code: 'totals_mismatch', message: 'Het btw-bedrag op een regel wijkt meer af dan een afrondingsverschil van de berekende btw. Controleer de btw.' });
     }
   }
-  if (parsed && d.currency === 'EUR' && parsed.currency === 'EUR' && d.totalCents !== null) {
+  if (parsed && parsed.totalCents !== null && d.currency === 'EUR' && parsed.currency === 'EUR' && d.totalCents !== null) {
     const expected = parsed.documentType === 'credit_note' ? -Math.abs(parsed.amountDueCents ?? parsed.totalCents) : (parsed.amountDueCents ?? parsed.totalCents);
     if (expected !== 0 && expected !== d.totalCents) {
       warnings.push({ code: 'totals_mismatch', message: 'Het totaal van de regels wijkt af van het totaal op het stuk. Controleer de bedragen.' });
@@ -555,47 +558,58 @@ export const uploadPurchaseDocumentInput = z
   .strict();
 
 /**
- * Stores a receipt or purchase invoice (pdf or photo) and creates a draft. The same bytes give the
- * same document and the same draft. A HEIC photo is kept and converted to JPEG. Then the extraction
- * fills the draft with a proposal; nothing is booked.
+ * Stores a receipt or purchase invoice (pdf, photo or e-invoice) and creates a draft. The same bytes give the
+ * same document and the same draft. A HEIC photo is kept and converted to JPEG. Then the draft is filled with a
+ * proposal; nothing is booked. An e-invoice is always read here. A pdf or photo goes to the AI, if one is set up;
+ * otherwise the app reads the text in a pdf, and a photo has no extraction: the user fills it in.
  */
 export async function uploadPurchaseDocument(ctx: Ctx, input: z.input<typeof uploadPurchaseDocumentInput>): Promise<PurchaseDocument & { duplicate: boolean }> {
   const { idempotencyKey: key, extract, ...data } = parseInput(uploadPurchaseDocumentInput, input);
   if (data.bytes.byteLength > MAX_UPLOAD_BYTES) throw new ServiceError('validation', 'Het bestand is groter dan 20 MB.');
   limitUploads(ctx);
-  const out = await inUploadTurn(ctx, () => storePurchaseFile(ctx, data, key));
+  const out = await inUploadTurn(ctx, () => storePurchaseFile(ctx, data, extract, key));
   // Past the limit the file is kept and waits as 'Wordt uitgelezen', to be read later or filled in by hand.
-  if (extract && !out.duplicate && !extractionWait(ctx)) await runExtraction(ctx, out.id);
+  if (extract && !out.duplicate && (out.reading || (out.usesAi && !extractionWait(ctx)))) await runExtraction(ctx, out.id, out.reading);
   return { ...(await getPurchaseDocument(ctx, out.id)), duplicate: out.duplicate };
 }
 
-async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint8Array }, key: string | undefined): Promise<{ id: string; duplicate: boolean }> {
+async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint8Array }, extract: boolean, key: string | undefined): Promise<{ id: string; duplicate: boolean; reading: Reading | null; usesAi: boolean }> {
   await requirePermission(ctx, 'purchase_document.upload');
   const type = detectUploadType(data.bytes);
-  if (!type) throw new ServiceError('validation', 'Upload een pdf of een foto (jpeg, png, webp of heic).');
+  if (!type) throw new ServiceError('validation', 'Upload een pdf, een foto (jpeg, png, webp of heic) of een e-factuur (UBL, xml).');
   const jpeg = type === 'image/heic' ? await heicToJpeg(data.bytes) : null;
+  const ai = type === 'application/xml' ? null : getExtractor((await getLegalFormProfile(ctx)).words.buyer);
+  const local = !ai && isLocalType(type) ? { type, ...(await readLocally(ctx, data.bytes, type)) } : null;
+  // What nothing can read has no extraction, so it also has nothing that failed. When it is too busy it waits as 'Wordt uitgelezen'.
+  const extractor = ai ?? (local && (local.answer || local.busy) ? { model: LOCAL_READERS[local.type], promptVersion: READER_VERSION } : null);
   const sha256 = createHash('sha256').update(data.bytes).digest('hex');
-  return mutate<{ id: string; duplicate: boolean }>(ctx, { action: 'purchase_document.upload', entityType: 'purchase_document', input: { sha256, filename: data.filename }, idempotencyKey: key }, async (tx) => {
-    const extractor = getExtractor((await loadProfile(tx, ctx.administrationId)).words.buyer);
+  const stored = await mutate<{ id: string; duplicate: boolean }>(ctx, { action: 'purchase_document.upload', entityType: 'purchase_document', input: { sha256, filename: data.filename }, idempotencyKey: key }, async (tx) => {
     const base = data.filename.replace(/\.[^.]*$/, '') || 'bon';
     const original = await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.${UPLOAD_EXTENSIONS[type]}`, mimeType: type, bytes: data.bytes });
     let extractDocId = original.id;
     if (jpeg) extractDocId = (await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.jpg`, mimeType: 'image/jpeg', bytes: jpeg, derivedFromDocumentId: original.id })).id;
+    const inside = local?.pdf ? await storeDocument(tx, ctx, { kind: 'purchase', filename: `${base}.pdf`, mimeType: 'application/pdf', bytes: local.pdf, derivedFromDocumentId: original.id }) : null;
+    // The pdf from an e-invoice and that e-invoice are the same purchase, whichever came first.
+    const [source] = await tx.select({ id: documents.derivedFromDocumentId }).from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.id, original.id)));
+    const sameFile = [original.id, source?.id, inside?.id].filter((x): x is string => !!x);
     const [existing] = await tx
       .select({ id: purchaseDocuments.id })
       .from(purchaseDocuments)
-      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.documentId, original.id), ne(purchaseDocuments.status, 'reversed')));
+      .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), inArray(purchaseDocuments.documentId, sameFile), ne(purchaseDocuments.status, 'reversed')));
     if (existing) return { result: { id: existing.id, duplicate: true }, entityId: existing.id, summary: { duplicate: true, documentId: original.id } };
-    const [ext] = await tx
-      .insert(extractions)
-      .values({ administrationId: ctx.administrationId, documentId: extractDocId, model: extractor.model, promptVersion: extractor.promptVersion })
-      .returning({ id: extractions.id });
+    const [ext] = extractor
+      ? await tx
+          .insert(extractions)
+          .values({ administrationId: ctx.administrationId, documentId: extractDocId, model: extractor.model, promptVersion: extractor.promptVersion })
+          .returning({ id: extractions.id })
+      : [];
     const [doc] = await tx
       .insert(purchaseDocuments)
-      .values({ administrationId: ctx.administrationId, documentId: original.id, extractionId: ext!.id })
+      .values({ administrationId: ctx.administrationId, documentId: original.id, extractionId: ext?.id ?? null })
       .returning({ id: purchaseDocuments.id });
     return { result: { id: doc!.id, duplicate: false }, entityId: doc!.id, summary: { documentId: original.id, filename: data.filename } };
   });
+  return { ...stored, reading: extract ? (local?.answer ?? null) : null, usesAi: ai !== null };
 }
 
 /**
@@ -606,12 +620,16 @@ async function storePurchaseFile(ctx: Ctx, data: { filename: string; bytes: Uint
 export async function extractPurchaseDocument(ctx: Ctx, input: { id: string }): Promise<PurchaseDocument> {
   const { id } = parseInput(z.object({ id: z.uuid() }).strict(), input);
   await requirePermission(ctx, 'purchase_document.extract');
-  const wait = extractionWait(ctx);
+  const xml = await read(ctx, async (tx) => {
+    const [d] = await tx.select({ type: documents.mimeType }).from(purchaseDocuments).innerJoin(documents, and(eq(documents.administrationId, purchaseDocuments.administrationId), eq(documents.id, purchaseDocuments.documentId))).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
+    return d?.type === 'application/xml';
+  });
+  const wait = !xml && getExtractor((await getLegalFormProfile(ctx)).words.buyer) ? extractionWait(ctx) : 0;
   if (wait) throw new ServiceError('rate_limited', `Er zijn te veel bonnen achter elkaar uitgelezen. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw of vul de gegevens zelf in.`);
   return runExtraction(ctx, id);
 }
 
-/** Counts one extraction. Reading a receipt costs money, so there is a limit per administration. */
+/** Counts one extraction by an AI. That costs money, so there is a limit per administration. */
 function extractionWait(ctx: Ctx): number {
   return consume('extractionHour', ctx.administrationId) || consume('extractionDay', ctx.administrationId);
 }
@@ -619,18 +637,19 @@ function extractionWait(ctx: Ctx): number {
 /** Receipts being read at this moment. One process serves the app, so asking twice does not pay twice. */
 const extracting = new Map<string, Promise<void>>();
 
-async function runExtraction(ctx: Ctx, id: string): Promise<PurchaseDocument> {
+async function runExtraction(ctx: Ctx, id: string, reading: Reading | null = null): Promise<PurchaseDocument> {
   const key = `${ctx.administrationId} ${id}`;
   let busy = extracting.get(key);
   if (!busy) {
-    busy = extractOnce(ctx, id).finally(() => extracting.delete(key));
+    busy = extractOnce(ctx, id, reading).finally(() => extracting.delete(key));
     extracting.set(key, busy);
   }
   await busy;
   return getPurchaseDocument(ctx, id);
 }
 
-async function extractOnce(ctx: Ctx, id: string): Promise<void> {
+/** `reading` is what the app already read while it stored the file. */
+async function extractOnce(ctx: Ctx, id: string, reading: Reading | null): Promise<void> {
   const pending = await read(ctx, async (tx) => {
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
     if (!d) throw notFound('Inkoopstuk');
@@ -640,18 +659,34 @@ async function extractOnce(ctx: Ctx, id: string): Promise<void> {
   });
   if (!pending) return;
 
-  const extractor = getExtractor((await getLegalFormProfile(ctx)).words.buyer);
   let outcome: { ok: true; raw: unknown; parsed: ParsedExtraction } | { ok: false; error: string };
   let answeredModel: string | null = null;
   let tokens: { input: number | null; output: number | null } = { input: null, output: null };
   try {
-    const file = await readDocument(ctx, pending.documentId);
-    const prepared = await prepareForExtraction(file.bytes, file.meta.mimeType);
-    const res = await extractor.extract(prepared);
-    answeredModel = res.model;
-    tokens = { input: res.inputTokens, output: res.outputTokens };
-    const parsed = parseExtraction(res.raw);
-    outcome = parsed.ok ? { ok: true, raw: res.raw, parsed: parsed.value } : { ok: false, error: `Antwoord voldoet niet aan het schema: ${parsed.error}` };
+    let raw: unknown = reading;
+    let parse = parseReading;
+    if (!reading) {
+      const file = await readDocument(ctx, pending.documentId);
+      const type = file.meta.mimeType;
+      const ai = type === 'application/xml' ? null : getExtractor((await getLegalFormProfile(ctx)).words.buyer);
+      if (ai) {
+        const res = await ai.extract(await prepareForExtraction(file.bytes, type));
+        answeredModel = res.model;
+        tokens = { input: res.inputTokens, output: res.outputTokens };
+        raw = res.raw;
+        parse = parseExtraction;
+      } else {
+        // The file waited for its turn, or for an AI that is no longer set up.
+        const local = isLocalType(type) ? await readLocally(ctx, file.bytes, type) : null;
+        // Too busy again: it keeps waiting.
+        if (local?.busy) return;
+        raw = local?.answer ?? null;
+        if (raw === null) throw new Error('er staat geen tekst in die Daelder zelf kan lezen');
+        answeredModel = isLocalType(type) ? LOCAL_READERS[type] : null;
+      }
+    }
+    const parsed = parse(raw);
+    outcome = parsed.ok ? { ok: true, raw, parsed: parsed.value } : { ok: false, error: `Antwoord voldoet niet aan het schema: ${parsed.error}` };
   } catch (e) {
     outcome = { ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 1000) };
   }
@@ -721,7 +756,7 @@ export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: 
         uploadUrl: signed.url,
         method: 'POST' as const,
         expiresAt: signed.expiresAt,
-        instructions: 'POST de bytes van de pdf of foto als body naar deze URL, met de bestandsnaam in de query-parameter filename. Het antwoord bevat het inkoopstuk. De URL werkt voor één bestand.',
+        instructions: 'POST de bytes van de pdf, foto of e-factuur (UBL) als body naar deze URL, met de bestandsnaam in de query-parameter filename. Het antwoord bevat het inkoopstuk. De URL werkt voor één bestand.',
       },
       summary: { expiresAt: signed.expiresAt },
     };
