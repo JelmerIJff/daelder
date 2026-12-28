@@ -69,8 +69,9 @@ test('sales invoice from draft to final with journal entry, pdf and credit note'
   await page.getByRole('button', { name: 'Opslaan', exact: true }).click();
   await expect(page.getByTestId('form-success')).toHaveText('Concept opgeslagen.');
 
-  // Finalize, with confirmation
+  // Finalize, with confirmation. The company has no IBAN yet: that is allowed, but not without a word.
   await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('confirm-finalize')).toContainText('Er staat geen IBAN op deze factuur');
   await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
   await expect(page.getByTestId('invoice-number')).toHaveText(`${YEAR}-0001`, { timeout: 20_000 });
 
@@ -100,6 +101,8 @@ test('sales invoice from draft to final with journal entry, pdf and credit note'
   await expect(page.getByTestId('credited-invoice')).toContainText(`Creditering van factuur ${YEAR}-0001`);
   await expect(page.getByTestId('total-total')).toHaveText('EUR -242,00');
   await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('confirm-finalize')).toBeVisible();
+  await expect(page.getByTestId('confirm-finalize')).not.toContainText('IBAN');
   await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
   await expect(page.getByTestId('invoice-number')).toHaveText(`${YEAR}-0002`, { timeout: 20_000 });
 

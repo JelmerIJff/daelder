@@ -41,7 +41,7 @@ const lineLabel = 'px-3 pt-2 text-xs @4xl/main:sr-only';
 const control = `${LINE_CONTROL} @4xl/main:h-11 @4xl/main:pb-0`;
 const head = 'h-10 px-3 first:pl-3';
 
-export function DraftEditor({ invoice, vatCodes, withVat, accounts, products, revenueWord, sellerDetails }: { invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps }) {
+export function DraftEditor({ invoice, vatCodes, withVat, accounts, products, revenueWord, sellerDetails, withoutIban }: { invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; withoutIban: boolean }) {
   const router = useRouter();
   const may = useCan();
   const canEdit = may('sales_invoice.update_draft');
@@ -282,6 +282,7 @@ export function DraftEditor({ invoice, vatCodes, withVat, accounts, products, re
         <Alert data-testid="confirm-finalize">
           <AlertDescription className="flex flex-col gap-3">
             <p>Na definitief maken krijgt de factuur een nummer, wordt de journaalpost geboekt en kan de factuur niet meer worden gewijzigd. Wijzigingen worden eerst opgeslagen.</p>
+            {withoutIban && <p className="font-semibold">Er staat geen IBAN op deze factuur, dus je klant ziet niet waar het geld heen moet. Wil je het erop? Sla dan het concept op en vul het IBAN in bij Instellingen.</p>}
             <div className="flex flex-wrap gap-2.5">
               <Button type="button" onClick={() => finalize()} disabled={pending}>Ja, definitief maken</Button>
               <Button type="button" variant="outline" onClick={() => setConfirming(null)}>Annuleren</Button>
