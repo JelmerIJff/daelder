@@ -72,7 +72,7 @@ export async function postJournalEntry(ctx: Ctx, input: z.input<typeof postJourn
     for (const l of data.lines) {
       if (!l.vatRubric || !l.vatComponent) continue;
       const def = codes.find((c) => c.id === l.vatCodeId);
-      if (!def || !isRubricAllowed({ baseRubric: def.baseRubric as never, vatRubric: def.vatRubric as never, deductionRubric: def.deductionRubric as never }, l.vatRubric, l.vatComponent)) {
+      if (!def || !isRubricAllowed({ direction: def.direction as never, mechanism: def.mechanism as never, baseRubric: def.baseRubric as never, vatRubric: def.vatRubric as never, deductionRubric: def.deductionRubric as never }, l.vatRubric, l.vatComponent)) {
         throw new ServiceError('validation', 'De rubriek hoort niet bij de btw-code van de regel.', { line: l });
       }
     }

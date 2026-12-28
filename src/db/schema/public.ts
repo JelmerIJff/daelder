@@ -15,7 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import type { LegalForm } from '../../core/legal-forms';
+import type { DutchLegalForm } from '../../core/legal-forms';
 import type { PartnerRole } from '../../core/partners';
 import type { VatPeriod } from '../../core/vat-period';
 import { users } from './auth';
@@ -55,7 +55,7 @@ export const administrations = pgTable(
     vatPeriod: text('vat_period').$type<VatPeriod>().notNull().default('quarter'),
     korEnabled: boolean('kor_enabled').notNull().default(false),
     bookkeepingStartDate: date('bookkeeping_start_date'),
-    legalForm: text('legal_form').$type<LegalForm>().notNull().default('sole_proprietorship'),
+    legalForm: text('legal_form').$type<DutchLegalForm>().notNull().default('sole_proprietorship'),
     /** When the owner finished the first setup; null shows the onboarding. */
     onboardedAt: timestamp('onboarded_at', { withTimezone: true }),
     createdAt: createdAt(),

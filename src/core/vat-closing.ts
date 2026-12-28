@@ -2,7 +2,7 @@ import { type JournalLineDraft, assertValidJournalLines, mergeLines } from './jo
 import { type AccountType } from './ledger-chart';
 import { DEFAULT_LEGAL_FORM, closesAtYearEnd, legalFormProfile } from './legal-form-profiles';
 import { type Cents, assertCents } from './money';
-import { RUBRICS, type Rubric, type VatComponent } from './vat';
+import { RUBRICS, type Rubric, type VatComponent, type VatTag } from './vat';
 import { type RubricTotals, sumByRubric } from './vat-report';
 
 /**
@@ -85,7 +85,7 @@ export function roundVatReturn(totals: RubricTotals): VatReturn {
 
 export interface VatClosingLineInput {
   amountCents: Cents;
-  vatRubric?: Rubric | null;
+  vatRubric?: VatTag | null;
   vatComponent?: VatComponent | null;
   /** The system role of the line's account, as far as it matters here. */
   account: 'vat_payable' | 'vat_receivable' | 'other';

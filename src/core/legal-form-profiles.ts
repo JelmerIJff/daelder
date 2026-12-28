@@ -1,5 +1,7 @@
 import { type AccountType, type LedgerAccountDef, SHARED_CHART, type SystemRole } from './ledger-chart';
-import { type LegalForm } from './legal-forms';
+import { BELGIAN_PROFILES } from './belgium/legal-form-profiles';
+import { type BookkeepingCountry } from './countries';
+import { type DutchLegalForm, type LegalForm } from './legal-forms';
 
 /**
  * What differs per legal form (PLAN.md fase 9): the equity part of the chart of accounts, where a private
@@ -402,18 +404,18 @@ const FOUNDATION_OR_ASSOCIATION: LegalFormProfile = {
   },
 };
 
-const PROFILES: Record<LegalForm, LegalFormProfile> = {
-  sole_proprietorship: SOLE_PROPRIETORSHIP,
-  partnership: PARTNERSHIP,
-  private_limited: PRIVATE_LIMITED,
-  foundation_or_association: FOUNDATION_OR_ASSOCIATION,
+const PROFILES: Record<BookkeepingCountry, Partial<Record<LegalForm, LegalFormProfile>>> = {
+  NL: { sole_proprietorship: SOLE_PROPRIETORSHIP, partnership: PARTNERSHIP, private_limited: PRIVATE_LIMITED, foundation_or_association: FOUNDATION_OR_ASSOCIATION },
+  BE: BELGIAN_PROFILES,
 };
 
 /** The profile of an administration that did not choose a legal form (yet), and of everything from before the choice existed. */
-export const DEFAULT_LEGAL_FORM: LegalForm = 'sole_proprietorship';
+export const DEFAULT_LEGAL_FORM: DutchLegalForm = 'sole_proprietorship';
 
-export function legalFormProfile(legalForm: LegalForm): LegalFormProfile {
-  return PROFILES[legalForm];
+export function legalFormProfile(legalForm: LegalForm, country: BookkeepingCountry = 'NL'): LegalFormProfile {
+  const profile = PROFILES[country][legalForm];
+  if (!profile) throw new Error(`No profile for legal form ${legalForm} in ${country}`);
+  return profile;
 }
 
 /** The accounts (by role) of money to or from the owner: the private accounts, or one current account for both. */

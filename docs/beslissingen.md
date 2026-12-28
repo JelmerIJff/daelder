@@ -3,6 +3,8 @@
 Fiscale en boekhoudkundige keuzes met bron. Opgezocht op 11-11-2026. Een regel die
 hier niet staat is niet opgezocht: eerst opzoeken, dan hier vastleggen, dan bouwen.
 
+De keuzes voor een Belgische administratie staan in [beslissingen-belgie.md](beslissingen-belgie.md).
+
 Bronnen (afkortingen):
 
 - **T26** Toelichting bij de btw-aangifte 2026 (versie oktober 2026):

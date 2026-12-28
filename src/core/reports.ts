@@ -1,7 +1,7 @@
 import { EITHER_SIDE_ROLES } from './ledger-chart';
 import { type Cents } from './money';
 import { type AccountType } from './seed-data';
-import { type Rubric, type VatComponent } from './vat';
+import { type Rubric, type VatComponent, type VatTag, isDutchRubric } from './vat';
 import { type RubricTotals, reportedCents, sumByRubric } from './vat-report';
 
 /**
@@ -37,7 +37,7 @@ export interface ReportLine {
   amountCents: Cents;
   description?: string | null;
   vatCodeId?: string | null;
-  vatRubric?: Rubric | null;
+  vatRubric?: VatTag | null;
   vatComponent?: VatComponent | null;
   contactId?: string | null;
   salesInvoiceId?: string | null;
@@ -437,7 +437,7 @@ export function vatReport(lines: readonly ReportLine[], period: Period): VatRepo
   assertPeriod(period);
   const selected: VatDrillLine[] = [];
   for (const l of lines) {
-    if (!l.vatRubric || !l.vatComponent || !inPeriod(l.vatDate, period)) continue;
+    if (!l.vatRubric || !isDutchRubric(l.vatRubric) || !l.vatComponent || !inPeriod(l.vatDate, period)) continue;
     selected.push({ ...l, vatRubric: l.vatRubric, vatComponent: l.vatComponent, reportedCents: reportedCents(l) });
   }
   selected.sort((a, b) => (a.vatDate !== b.vatDate ? (a.vatDate < b.vatDate ? -1 : 1) : a.entryNo !== b.entryNo ? a.entryNo - b.entryNo : a.lineNo - b.lineNo));
@@ -461,7 +461,7 @@ export interface IcpCustomer {
 export interface IcpLine {
   amountCents: Cents;
   vatDate: string;
-  vatRubric?: Rubric | null;
+  vatRubric?: VatTag | null;
   vatComponent?: VatComponent | null;
   customer: IcpCustomer | null;
 }

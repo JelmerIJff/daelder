@@ -1,6 +1,6 @@
 'use server';
 
-import type { LegalForm } from '@/core/legal-forms';
+import type { DutchLegalForm } from '@/core/legal-forms';
 import { validatePartners } from '@/core/partners';
 import { VAT_PERIODS, type VatPeriod } from '@/core/vat-period';
 import { type ActionResult, runAction } from '@/lib/action';
@@ -41,7 +41,7 @@ export async function completeSetup(values: SetupValues): Promise<SetupResult> {
     // The company details are asked on the first invoice. Left out here, so stored values stay.
     await completeOnboarding(ctx, {
       // The service refuses a legal form that is not supported.
-      legalForm: values.legalForm as LegalForm,
+      legalForm: values.legalForm as DutchLegalForm,
       name: values.name,
       vatPeriod,
       ...(partners ? { partners } : {}),

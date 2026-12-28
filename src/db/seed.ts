@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { type LedgerAccountDef, SHARED_CHART } from '@/core/ledger-chart';
 import { DEFAULT_LEGAL_FORM, chartOf, legalFormProfile } from '@/core/legal-form-profiles';
-import { type LegalForm } from '@/core/legal-forms';
+import { type DutchLegalForm } from '@/core/legal-forms';
 import { STANDARD_VAT_CODES } from '@/core/seed-data';
 import { buildTestAdministrationEntries } from '@/core/test-administration';
 import { insertJournalEntry } from './journal-store';
@@ -12,7 +12,7 @@ import { type Tx } from './types';
  * Loads the standard chart of accounts of a legal form and the VAT codes into an administration (owner role).
  * Without a legal form the equity accounts are left out: the onboarding adds them. Idempotent.
  */
-export async function seedStandardSchema(tx: Tx, administrationId: string, legalForm: LegalForm | null): Promise<void> {
+export async function seedStandardSchema(tx: Tx, administrationId: string, legalForm: DutchLegalForm | null): Promise<void> {
   await tx
     .insert(vatCodes)
     .values(
@@ -68,7 +68,7 @@ export async function insertAccounts(tx: Tx, administrationId: string, accounts:
  */
 export async function createAdministration(
   tx: Tx,
-  input: { id?: string; name: string; ownerUserId?: string; bookkeepingStartDate?: string; legalForm?: LegalForm | null },
+  input: { id?: string; name: string; ownerUserId?: string; bookkeepingStartDate?: string; legalForm?: DutchLegalForm | null },
 ): Promise<string> {
   const legalForm = input.legalForm === undefined ? DEFAULT_LEGAL_FORM : input.legalForm;
   const [row] = await tx
