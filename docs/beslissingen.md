@@ -284,7 +284,7 @@ Wetten: **BW2** https://wetten.overheid.nl/BWBR0003045, **BW7A** https://wetten.
 | O16 | Opgelost: zie B160. | |
 | O17 | Of een ander boekhoudpakket een auditfile uit Daelder goed inleest. AFAS Profit noemt XAF 4.0 als leesbaar; Yuki en Speedbooks noemen meer versies zonder 4.0 te noemen (help.afas.nl, support.yuki.nl, speedbooks.nl). De Belastingdienst heeft een gratis controle voor softwaremakers, de ValidatieTestService (https://vts.belastingdienst.nl/TestWeb), waarvoor je je aanmeldt bij https://odb.belastingdienst.nl/aanmelden/. | Onze tests controleren het bestand met de officiële XSD en de regels uit de Toelichting. Nog te doen: een verzonnen administratie door de ValidatieTestService halen, met en zonder btw-id. Van geen pakket is bevestigd dat het een bestand uit Daelder inleest. |
 | O18 | Opgelost: zie B164 en B177. | |
-| O19 | Een fiscale eenheid voor de btw doet in beginsel samen aangifte en rekent onderling geen btw. | Niet ondersteund; de onboarding van een bv meldt dat. |
+| O19 | Een fiscale eenheid voor de btw doet in beginsel samen aangifte en rekent onderling geen btw. | Niet ondersteund; staat in `docs/rechtsvormen.md`. |
 | O20 | Opgelost: zie B162, B163 en B171. | |
 | O21 | Opgelost: zie B155 en B169. | |
 | O22 | Opgelost: zie B165. | |

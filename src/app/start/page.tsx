@@ -22,13 +22,6 @@ export default async function StartPage() {
             legalForm: a.legalForm,
             vatPeriod: a.vatPeriod,
             name: a.name === UNNAMED_ADMINISTRATION ? '' : a.name,
-            kvkNumber: a.kvkNumber ?? '',
-            vatId: a.vatId ?? '',
-            addressLine1: a.addressLine1 ?? '',
-            postalCode: a.postalCode ?? '',
-            city: a.city ?? '',
-            iban: a.iban ?? '',
-            email: a.email ?? '',
             bookkeepingStartDate: a.bookkeepingStartDate ?? `${year}-01-01`,
             partners: [
               { name: '', percentage: '50' },

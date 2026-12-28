@@ -29,6 +29,7 @@ import { type DraftValues, type LineValues, deleteDraft, saveAndFinalize, saveDr
 import { StatusBadge } from '../status-badge';
 import { TitleRow } from '../title-row';
 import { TotalRow, Totals } from '../totals';
+import { SellerDetails, type SellerDetailsProps } from './seller-details';
 
 const noSubscription = () => () => {};
 
@@ -40,7 +41,7 @@ const lineLabel = 'px-3 pt-2 text-xs @4xl/main:sr-only';
 const control = `${LINE_CONTROL} @4xl/main:h-11 @4xl/main:pb-0`;
 const head = 'h-10 px-3 first:pl-3';
 
-export function DraftEditor({ invoice, vatCodes, withVat, accounts, products, revenueWord }: { invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; accounts: LedgerAccount[]; products: Product[]; revenueWord: string }) {
+export function DraftEditor({ invoice, vatCodes, withVat, accounts, products, revenueWord, sellerDetails }: { invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps }) {
   const router = useRouter();
   const may = useCan();
   const canEdit = may('sales_invoice.update_draft');
@@ -270,6 +271,8 @@ export function DraftEditor({ invoice, vatCodes, withVat, accounts, products, re
         </LineSheetFooter>
         </LineSheet>
       </section>
+
+      {sellerDetails && <SellerDetails {...sellerDetails} onSaved={reset} />}
 
       <FormError error={error} details={details} />
       {outdated && <div><Button type="button" variant="outline" onClick={() => window.location.reload()}>Nieuwste versie laden</Button></div>}
