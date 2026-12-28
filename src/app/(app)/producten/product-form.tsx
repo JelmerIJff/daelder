@@ -63,7 +63,7 @@ export function ProductForm({ product, vatCodes, withVat, accounts, revenueWord 
       <FieldSheet>
         <Field label="Naam" htmlFor="name" className="flex-[2_1_16rem]"><Input id="name" value={v.name} onChange={set('name')} required /></Field>
         <Field label="Eenheid" htmlFor="unit" className="flex-[1_1_11rem]" hint="Bijvoorbeeld uur of stuk."><Input id="unit" value={v.unit} onChange={set('unit')} /></Field>
-        <Field label="Omschrijving" htmlFor="description" className="w-full"><Textarea id="description" value={v.description} onChange={set('description')} /></Field>
+        <Field label="Omschrijving" htmlFor="description" className="w-full" hint="Komt op de factuurregel. Met {maand}, {kwartaal} of {jaar} vult de factuurdatum de tekst aan, bijvoorbeeld: Hosting {maand}."><Textarea id="description" value={v.description} onChange={set('description')} /></Field>
       </FieldSheet>
       <div className="flex flex-col gap-3 border-t border-rule pt-4">
         <h2 className="text-lg font-semibold">Prijs en boeking</h2>

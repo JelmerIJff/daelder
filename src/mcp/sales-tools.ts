@@ -1,3 +1,4 @@
+import { PLACEHOLDER_NAMES } from '@/core/invoice-text';
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { type Ctx, ServiceError } from '@/services/context';
@@ -77,10 +78,12 @@ function contactToService(a: ContactArgs) {
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
 }
 
+const PLACEHOLDERS = `Invulvelden worden bij definitief maken ingevuld op basis van de factuurdatum: ${PLACEHOLDER_NAMES.join(' ')}. {maand} en {kwartaal} hebben het jaar er al bij.`;
+
 const lineInput = z
   .object({
     product_id: uuid.nullable().optional().describe('Product: vult omschrijving, prijs, btw-code en omzetrekening aan.'),
-    description: z.string().max(2000).optional(),
+    description: z.string().max(2000).optional().describe(`Standaard de omschrijving van het product. ${PLACEHOLDERS}`),
     quantity_milli: z.number().int().optional().describe('Aantal in duizendsten: 1 stuk = 1000, 1,5 uur = 1500. Standaard 1000.'),
     unit_price_cents: z.number().int().optional().describe('Prijs per eenheid excl. btw in centen.'),
     vat_code_id: uuid.optional().describe('Btw-code voor verkoop (list_vat_codes). Weglaten in een administratie zonder btw-aangifte.'),
@@ -209,7 +212,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
 
   const productFields = {
     name: z.string().min(1).max(200),
-    description: z.string().max(2000).nullable().optional(),
+    description: z.string().max(2000).nullable().optional().describe(`Komt op de factuurregel; zonder omschrijving is dat de naam. ${PLACEHOLDERS}`),
     unit: z.string().max(20).nullable().optional(),
     unit_price_cents: z.number().int().describe('Prijs per eenheid excl. btw in centen.'),
     vat_code_id: uuid.optional().describe('Btw-code voor verkoop. Verplicht, behalve in een administratie zonder btw-aangifte: laat hem daar weg.'),
@@ -280,8 +283,8 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
           contact_id: uuid,
           invoice_date: z.iso.date().optional().describe('Factuurdatum (jjjj-mm-dd), standaard vandaag.'),
           delivery_date: z.iso.date().nullable().optional(),
-          reference: z.string().max(200).nullable().optional(),
-          notes: z.string().max(2000).nullable().optional(),
+          reference: z.string().max(200).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
+          notes: z.string().max(2000).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
           lines: z.array(lineInput).max(200).default([]),
           idempotency_key: idempotencyKey,
         })
@@ -315,8 +318,8 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
           contact_id: uuid.optional(),
           invoice_date: z.iso.date().optional(),
           delivery_date: z.iso.date().nullable().optional(),
-          reference: z.string().max(200).nullable().optional(),
-          notes: z.string().max(2000).nullable().optional(),
+          reference: z.string().max(200).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
+          notes: z.string().max(2000).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
           lines: z.array(lineInput).max(200).optional(),
           expected_version: z.string().max(50).optional().describe('version uit get_sales_invoice: weigert als het concept daarna is gewijzigd.'),
           idempotency_key: idempotencyKey,

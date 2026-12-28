@@ -227,6 +227,18 @@ test('settings, ledger schema, products and the refusal of a draft without lines
   await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
   await expect(page.getByTestId('form-error')).toBeVisible();
   await expect(page.getByTestId('invoice-lines')).toBeVisible();
+
+  // Placeholders: the filled-in text follows the invoice date, a typing error is named
+  await page.getByRole('button', { name: 'Regel toevoegen' }).click();
+  await page.getByLabel('Omschrijving regel 1').fill('Hosting {maand} {mand}');
+  await page.getByLabel('Factuurdatum').fill(`${YEAR}-01-15`);
+  await expect(page.locator('#line-0-description-filled')).toHaveText(`Op de factuur: Hosting januari ${YEAR} {mand}`);
+  await page.getByLabel('Factuurdatum').fill(`${YEAR}-02-15`);
+  await expect(page.locator('#line-0-description-filled')).toContainText(`februari ${YEAR}`);
+  await expect(page.getByTestId('unknown-placeholders')).toContainText('{mand}');
+  await page.getByLabel('Omschrijving regel 1').fill('Hosting');
+  await expect(page.locator('#line-0-description-filled')).toHaveCount(0);
+  await expect(page.getByTestId('unknown-placeholders')).toHaveCount(0);
   await page.getByRole('button', { name: 'Concept verwijderen' }).click();
   await page.getByRole('button', { name: 'Ja, concept verwijderen' }).click();
   await expect(page).toHaveURL(/\/verkoop$/);

@@ -4,9 +4,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePdfBrowser } from '../../src/lib/pdf/render';
 import { ServiceError } from '../../src/services/context';
 import { getAdministration, updateAdministration } from '../../src/services/administration';
+import { createProduct } from '../../src/services/products';
 import { getJournalEntry, reverseJournalEntry } from '../../src/services/journal';
 import {
   createCreditNoteDraft,
+  createSalesInvoiceDraft,
   deleteSalesInvoiceDraft,
   finalizeSalesInvoice,
   getInvoiceNumbering,
@@ -389,6 +391,54 @@ describe('PDF', () => {
     const pdf = await getSalesInvoicePdf(T.ctx, d.id);
     expect(pdf.documentId).toBeNull();
     expect(await text(pdf.bytes)).toContain('CONCEPT');
+  });
+});
+
+describe('placeholders in invoice texts (B195)', () => {
+  let T: Awaited<ReturnType<typeof createTenant>>;
+  let customer: string;
+  let productId: string;
+  const text = async (id: string) => (await extractText(new Uint8Array((await getSalesInvoicePdf(T.ctx, id)).bytes), { mergePages: true })).text.replace(/\s+/g, ' ');
+  beforeAll(async () => {
+    T = await createTenant('Invulvelden BV');
+    await completeSeller(T.ctx, 'Invul Studio');
+    await updateAdministration(T.ctx, { invoiceFooter: 'Vragen over {factuurnummer}? Betaal voor {vervaldatum}.' });
+    customer = (await dutchCustomer(T.ctx, { attention: 'Kim', paymentTermDays: 30 })).id;
+    productId = (await createProduct(T.ctx, { name: 'Hosting', description: 'Hosting {maand}', unitPriceCents: 1000, vatCodeId: await vatCodeId(T.administrationId, 'V21'), revenueAccountId: await accountId(T.administrationId, '8000') })).id;
+  });
+
+  it('a draft keeps them, follows a new invoice date in the preview and names the unknown ones', async () => {
+    const d = await createSalesInvoiceDraft(T.ctx, { contactId: customer, invoiceDate: '2026-01-15', reference: 'Order {vorig_kwartaal}', notes: 'Voor {contactpersoon}, {mand}', lines: [{ productId }] });
+    expect(d.lines[0]!.description).toBe('Hosting {maand}');
+    expect(d.unknownPlaceholders).toEqual(['{mand}']);
+    expect(await text(d.id)).toContain('Hosting januari 2026');
+    const moved = await updateSalesInvoiceDraft(T.ctx, { id: d.id, invoiceDate: '2026-02-15' });
+    expect(moved.lines[0]!.description).toBe('Hosting {maand}');
+    const t = await text(d.id);
+    expect(t).toContain('Hosting februari 2026');
+    expect(t).toContain('Vragen over concept? Betaal voor 17-03-2026.');
+  });
+
+  it('finalizing fills them in for good, and a credit note keeps the original month', async () => {
+    const d = await createSalesInvoiceDraft(T.ctx, { contactId: customer, invoiceDate: '2026-01-15', reference: 'Order {vorig_kwartaal}', notes: 'Voor {contactpersoon}, {mand}', lines: [{ productId }] });
+    const f = await finalizeSalesInvoice(T.ctx, { id: d.id });
+    expect(f).toMatchObject({ reference: 'Order 4e kwartaal 2025', notes: 'Voor Kim, {mand}', dueDate: '2026-02-14', unknownPlaceholders: [] });
+    expect(f.lines[0]!.description).toBe('Hosting januari 2026');
+    await updateAdministration(T.ctx, { invoiceFooter: 'Later {maand}' });
+    const t = await text(f.id);
+    expect(t).toContain(`Vragen over ${f.number}? Betaal voor 14-02-2026.`);
+    expect(t).not.toContain('Later');
+    const cn = await createCreditNoteDraft(T.ctx, { invoiceId: f.id, invoiceDate: '2026-05-01' });
+    expect(cn.lines[0]!.description).toBe('Hosting januari 2026');
+  });
+
+  it('refuses a line that is empty once filled in, without using a number', async () => {
+    const nobody = (await dutchCustomer(T.ctx, { companyName: 'Zonder contactpersoon' })).id;
+    const next = (await getInvoiceNumbering(T.ctx, { invoiceDate: '2026-01-15' })).nextNumber;
+    const d = await createSalesInvoiceDraft(T.ctx, { contactId: nobody, invoiceDate: '2026-01-15', lines: [{ productId, description: '{contactpersoon}' }] });
+    await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toThrow('Regel 1 heeft geen omschrijving.');
+    expect((await getInvoiceNumbering(T.ctx, { invoiceDate: '2026-01-15' })).nextNumber).toBe(next);
+    expect((await getSalesInvoice(T.ctx, d.id)).lines[0]!.description).toBe('{contactpersoon}');
   });
 });
 
