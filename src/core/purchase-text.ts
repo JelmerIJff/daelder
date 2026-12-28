@@ -112,9 +112,12 @@ const NOT_TOTAL = /sub\s*-?\s*tota|excl|ex\.?\s*(btw|vat)|zonder btw|before tax|
 /** What must be paid in the end. A different amount here than the total: a credit or prepayment was settled. */
 const END_LABEL = /factuurbedrag|invoice (amount|total)|amount (due|payable)|te betalen|te voldoen|balance due|openstaand/i;
 
+/** `under`: on the line below the label. That can be the header of a column, and then it is the amount of one item. */
+interface Labelled extends Found { under: boolean }
+
 /** The amounts that belong to a label: the last one on the line, else the one under it in the same column. */
-function amountsAtLabels(lines: readonly TextLine[], label: RegExp, not: RegExp | null = NOT_TOTAL): Found[] {
-  const out: Found[] = [];
+function amountsAtLabels(lines: readonly TextLine[], label: RegExp, not: RegExp | null = NOT_TOTAL): Labelled[] {
+  const out: Labelled[] = [];
   lines.forEach((line, i) => {
     if (!label.test(line.text)) return;
     const otherOnLine = not?.test(line.text);
@@ -127,8 +130,9 @@ function amountsAtLabels(lines: readonly TextLine[], label: RegExp, not: RegExp 
       const found = otherOnLine
         ? inCell ?? amountBehind(line.cells[c + 1]?.text ?? '')
         : PART_OF_TOTAL.test(cell.text) && inCell ? inCell : amountBehind(`${cell.text.slice(m.index)}   ${behind}`);
-      const value = found ?? amountBehind(below(lines, i, cell)?.text ?? '');
-      if (value) out.push(value);
+      const under = found ? undefined : amountBehind(below(lines, i, cell)?.text ?? '');
+      if (found) out.push({ ...found, under: false });
+      else if (under) out.push({ ...under, under: true });
     });
   });
   return out;
@@ -192,17 +196,24 @@ function totalAndVat(lines: readonly TextLine[], credit: boolean): Totals {
   const open: Totals = { total: null, due: null, vat: [] };
 
   // Zero to pay: already paid, which says nothing about the total.
-  const signed = (found: Found[]) => found.map((f) => ({ ...f, cents: sign(f.cents) })).filter((f) => f.cents !== 0);
+  const signed = (found: Labelled[]) => found.map((f) => ({ ...f, cents: sign(f.cents) })).filter((f) => f.cents !== 0);
   const tiers = TOTAL_LABELS.map((label) => signed(amountsAtLabels(lines, label)));
-  const candidates = [...new Set([...signed(amountsAtLabels(lines, TOTAL_BEFORE_SETTLEMENT, null)), ...tiers.flat()].map((f) => f.cents))];
-  if (candidates.length > MAX_LABELLED) return open;
+  const beforeSettlement = signed(amountsAtLabels(lines, TOTAL_BEFORE_SETTLEMENT, null));
+  const labelled = tiers.flat();
+  if (new Set([...beforeSettlement, ...labelled].map((f) => f.cents)).size > MAX_LABELLED) return open;
   let total: Cents | null = null;
   let vat: VatLine[] = [];
-  for (const c of candidates) {
-    const proof = c > 0 ? provenVat(c, all, withRate) : null;
-    if (proof) {
-      total = c;
-      vat = proof;
+  // An amount next to its label goes before one under it.
+  for (const group of [beforeSettlement, labelled.filter((f) => !f.under), labelled.filter((f) => f.under)]) {
+    const proven = [...new Set(group.map((f) => f.cents))].flatMap((cents) => {
+      const proof = cents > 0 ? provenVat(cents, all, withRate) : null;
+      return proof ? [{ cents, proof }] : [];
+    });
+    // The totals of parts of the document: which one is the whole is not certain.
+    if (proven.length > 1) return open;
+    if (proven[0]) {
+      total = proven[0].cents;
+      vat = proven[0].proof;
       break;
     }
   }
@@ -211,6 +222,8 @@ function totalAndVat(lines: readonly TextLine[], credit: boolean): Totals {
     const best = tiers.find((t) => t.length > 0) ?? [];
     if (new Set(best.map((f) => f.cents)).size !== 1 || !best.every((f) => f.sure)) return open;
     total = best[0]!.cents;
+    // Only under a label, while another total has its amount next to it: probably the first item.
+    if (best.every((f) => f.under) && labelled.some((f) => !f.under && f.cents !== total)) return open;
   }
   if (total <= 0) return open;
 
