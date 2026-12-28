@@ -69,6 +69,9 @@ hem niet openen. Zet daarna in `.env` de versie die je had, bijvoorbeeld `DAELDE
 [Terugzetten na verlies van de database](#terugzetten-na-verlies-van-de-database) met die backup. Een oudere versie op een nieuwere
 database zetten zonder de backup terug te zetten kan niet.
 
+Veranderde de update niets aan de database, zoals van 0.6.0 naar 0.6.1, dan is er geen backup van vlak voor de update. Zet dan alleen
+`DAELDER_VERSION` op de vorige versie en start opnieuw; je bent dan niets kwijt.
+
 ### Vanaf andere apparaten en op internet
 
 Passkeys werken alleen op `localhost` of via HTTPS, dus niet op `http://192.168.x.x`. Gebruik op internet versie 0.3.0 of
