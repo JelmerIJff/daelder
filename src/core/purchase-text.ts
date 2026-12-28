@@ -145,20 +145,26 @@ function below(lines: readonly TextLine[], line: number, cell: TextCell): TextCe
 
 // ===== Total and VAT =====
 
-/** VAT for this total that the document proves: per rate a base and a VAT amount that add up to it. */
-function provenVat(total: Cents, all: ReadonlySet<Cents>, withRate: ReadonlyMap<number, ReadonlySet<Cents>>): VatLine[] | null {
-  const single = new Map<string, VatLine[]>();
+/** The rates at which the document proves a base and VAT that add up to this total. */
+function singleRates(total: Cents, all: ReadonlySet<Cents>, withRate: ReadonlyMap<number, ReadonlySet<Cents>>): VatLine[] {
+  const out: VatLine[] = [];
   for (const rate of DUTCH_RATES) {
     for (const d of ROUNDING) {
       const vat = vatIn(total, rate) + d;
       // Without the base on it, the VAT must be right to the cent on a line that names the rate.
       if (vat > 0 && total - vat > 0 && ((all.has(vat) && all.has(total - vat)) || (d === 0 && withRate.get(rate)!.has(vat)))) {
-        single.set(String(rate), [{ rate, base: total - vat, vat }]);
+        out.push({ rate, base: total - vat, vat });
         break;
       }
     }
   }
-  if (single.size > 0) return single.size === 1 ? [...single.values()][0]! : null;
+  return out;
+}
+
+/** VAT for this total that the document proves: per rate a base and a VAT amount that add up to it. */
+function provenVat(total: Cents, all: ReadonlySet<Cents>, withRate: ReadonlyMap<number, ReadonlySet<Cents>>): VatLine[] | null {
+  const single = singleRates(total, all, withRate);
+  if (single.length > 0) return single.length === 1 ? single : null;
 
   const pairs = (rate: number) => {
     const out = new Map<Cents, VatLine>();
@@ -212,8 +218,13 @@ function totalAndVat(lines: readonly TextLine[], credit: boolean): Totals {
     // The totals of parts of the document: which one is the whole is not certain.
     if (proven.length > 1) return open;
     if (proven[0]) {
-      total = proven[0].cents;
-      vat = proven[0].proof;
+      const { cents, proof } = proven[0];
+      // A larger total on the document: then this is a part of it, such as one item or one group. Under a label that
+      // total does not need proof. Without a known label only one rate is tried, because there can be many amounts.
+      const larger = labelled.some((f) => f.cents > cents && (group.every((g) => g.under) || provenVat(f.cents, all, withRate)));
+      if (larger || [...all].some((c) => c > cents && singleRates(c, all, withRate).length > 0)) return open;
+      total = cents;
+      vat = proof;
       break;
     }
   }
