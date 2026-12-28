@@ -89,6 +89,10 @@ test('a new owner goes through the first setup once, on one screen', async ({ pa
   await page.getByRole('button', { name: 'Gegevens opslaan' }).click();
   await expect(details).toHaveCount(0);
   await expect(page.getByLabel('Omschrijving regel 1')).toHaveValue('Advieswerk');
+  // With an IBAN there is nothing to warn about.
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('confirm-finalize')).toBeVisible();
+  await expect(page.getByTestId('confirm-finalize')).not.toContainText('IBAN');
 
   await page.goto('/instellingen');
   for (const [label, value] of Object.entries(values)) await expect(page.getByLabel(label, { exact: true })).toHaveValue(value);
