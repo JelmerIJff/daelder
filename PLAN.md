@@ -1962,6 +1962,22 @@ zijn boekhouding zag.
 Tests: `tests/e2e/onboarding.spec.ts` (herschreven), de bestaande e2e-tests die door de inrichting gaan, en `administrationName` in
 `tests/integration/management.test.ts`.
 
+### Fase 21: betere facturen
+
+Aanleiding: vijf voorstellen van gebruikers over de verkoopfactuur, issues 40, 43, 44, 48 en 49. Elk onderdeel is een eigen pull request, in deze
+volgorde. Voor alle vijf geldt: wat een definitieve factuur nodig heeft staat in haar momentopname, dus bestaande facturen en pdf's veranderen niet.
+De instellingen gaan niet via MCP, net als de andere bedrijfsgegevens.
+
+- [x] **SEPA-QR-code (43).** Een instelling, standaard uit, die op een definitieve factuur een QR-code met naam, IBAN, bedrag en factuurnummer zet
+  (EPC069-12 v3.1, B193). De betaalgegevens blijven als tekst staan.
+- [ ] **BIC en banknaam (48).** Twee optionele velden naast het IBAN, voor klanten buiten Nederland. Geen eigen sjabloon voor de hele factuur: de app
+  kan dan niet meer instaan voor de verplichte gegevens, en latere verbeteringen komen niet in een aangepast sjabloon.
+- [ ] **Invulvelden (44).** `{maand}`, `{vorige_maand}`, `{kwartaal}`, `{factuurnummer}` en dergelijke in omschrijvingen, referentie, opmerkingen en
+  voettekst. De factuurdatum beslist. Definitief maken vult ze voorgoed in; een onbekend veld blijft staan, met een waarschuwing.
+- [ ] **Factuur in het Engels (40).** Taal op het contact en op de factuur; alleen de pdf, de app blijft Nederlands. "Btw verlegd" staat er altijd bij.
+- [ ] **Klant- en productnummers (49).** Per soort aan te zetten, met een eigen voorvoegsel en eerste nummer. Een nieuwe kolom, want "Eigen
+  referentie" is van de auditfile-import. Het klantnummer op de factuur is een aparte keuze.
+
 ## 10. Risico's
 
 | Risico | Gevolg | Waar opgelost |

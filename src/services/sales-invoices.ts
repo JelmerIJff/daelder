@@ -138,6 +138,26 @@ export const updateSalesInvoiceDraftInput = z
 
 // ===== Helpers =====
 
+/** What an invoice shows of the seller. A final invoice keeps this, so a later change of the settings does not touch it. */
+function sellerOf(adm: typeof administrations.$inferSelect): SellerSnapshot {
+  return {
+    name: adm.legalName ?? adm.name,
+    addressLine1: adm.addressLine1,
+    addressLine2: adm.addressLine2,
+    postalCode: adm.postalCode,
+    city: adm.city,
+    countryCode: adm.countryCode,
+    kvkNumber: adm.kvkNumber,
+    vatId: adm.vatId,
+    iban: adm.iban,
+    email: adm.email,
+    phone: adm.phone,
+    invoiceFooter: adm.invoiceFooter,
+    logoDocumentId: adm.logoDocumentId,
+    ...(adm.paymentQr ? { paymentQr: true as const } : {}),
+  };
+}
+
 type VatRow = typeof vatCodes.$inferSelect;
 
 function toDef(c: VatRow): VatCodeDef {
@@ -578,21 +598,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       if (orig.number) creditedRef = { number: orig.number, invoiceDate: orig.invoiceDate };
     }
 
-    const seller: SellerSnapshot = {
-      name: adm.legalName ?? adm.name,
-      addressLine1: adm.addressLine1,
-      addressLine2: adm.addressLine2,
-      postalCode: adm.postalCode,
-      city: adm.city,
-      countryCode: adm.countryCode,
-      kvkNumber: adm.kvkNumber,
-      vatId: adm.vatId,
-      iban: adm.iban,
-      email: adm.email,
-      phone: adm.phone,
-      invoiceFooter: adm.invoiceFooter,
-      logoDocumentId: adm.logoDocumentId,
-    };
+    const seller = sellerOf(adm);
     const buyer: BuyerSnapshot = {
       companyName: contact.companyName,
       attention: contact.attention,
@@ -796,7 +802,7 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
     const [adm] = await tx.select().from(administrations).where(eq(administrations.id, ctx.administrationId));
     const contact = await loadContact(tx, ctx.administrationId, inv.contactId);
     if (!adm) throw notFound('Administratie');
-    seller = { name: adm.legalName ?? adm.name, addressLine1: adm.addressLine1, addressLine2: adm.addressLine2, postalCode: adm.postalCode, city: adm.city, countryCode: adm.countryCode, kvkNumber: adm.kvkNumber, vatId: adm.vatId, iban: adm.iban, email: adm.email, phone: adm.phone, invoiceFooter: adm.invoiceFooter, logoDocumentId: adm.logoDocumentId };
+    seller = sellerOf(adm);
     buyer = { companyName: contact.companyName, attention: contact.attention, addressLine1: contact.addressLine1, addressLine2: contact.addressLine2, postalCode: contact.postalCode, city: contact.city, countryCode: contact.countryCode, vatId: contact.vatId, kvkNumber: contact.kvkNumber };
     const codes = vatCodeMap(lineRows.map((r) => toDef(r.code)));
     const totals = invoiceTotals(lines, codes, await loadCreditedBefore(tx, ctx.administrationId, inv.creditedInvoiceId));

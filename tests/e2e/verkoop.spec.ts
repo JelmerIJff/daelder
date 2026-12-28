@@ -178,6 +178,15 @@ test('settings, ledger schema, products and the refusal of a draft without lines
   await page.getByRole('button', { name: 'Nummering opslaan' }).click();
   await expect(page.getByTestId('next-invoice-number')).toHaveText(`F${YEAR}-0007`);
 
+  // The QR code is off until somebody turns it on; without an IBAN there is nothing to pay to
+  await expect(page.getByLabel('QR-code om te betalen')).not.toBeChecked();
+  await expect(page.getByText('anders komt er geen code op de factuur')).toBeVisible();
+  await page.getByLabel('QR-code om te betalen').check();
+  await page.getByRole('button', { name: 'Factuurinstellingen opslaan' }).click();
+  await expect(page.getByText('Factuurinstellingen opgeslagen.')).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('QR-code om te betalen')).toBeChecked();
+
   // Ledger account: add, rename, archive, delete
   await page.goto('/instellingen/grootboekschema');
   await page.getByLabel('Code').fill('8777');

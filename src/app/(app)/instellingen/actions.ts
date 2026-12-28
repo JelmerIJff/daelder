@@ -63,6 +63,17 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
   return result;
 }
 
+/** What is printed on an invoice next to the company details. */
+export async function saveInvoiceSettings(values: { paymentQr: boolean }): Promise<ActionResult> {
+  const ctx = await requireActionCtx();
+  const result = await runAction(async () => {
+    await updateAdministration(ctx, { paymentQr: values.paymentQr });
+    return undefined;
+  });
+  if (result.ok) revalidatePath('/', 'layout');
+  return result;
+}
+
 export async function saveNumbering(values: { format: string; nextValue: string; includeNextValue: boolean }): Promise<ActionResult<{ nextNumber: string }>> {
   const ctx = await requireActionCtx();
   const result = await runAction(async () => {
