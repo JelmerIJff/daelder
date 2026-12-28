@@ -46,6 +46,9 @@ export const administrations = pgTable(
     kvkNumber: text('kvk_number'),
     vatId: text('vat_id'),
     iban: text('iban'),
+    /** Printed with the IBAN on invoices to another country (B194). */
+    bic: text('bic'),
+    bankName: text('bank_name'),
     email: text('email'),
     phone: text('phone'),
     logoDocumentId: uuid('logo_document_id'),

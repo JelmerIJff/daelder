@@ -4,6 +4,7 @@ import { legalFormProfile } from '@/core/legal-form-profiles';
 import { SUPPORTED_LEGAL_FORMS } from '@/core/legal-forms';
 import { VAT_PERIODS } from '@/core/vat-period';
 import { administrations } from '@/db/schema/public';
+import { BIC_PATTERN } from '@/lib/company-input';
 import { withUser } from '@/db/tenant';
 import { type Ctx, notFound, ServiceError } from './context';
 import { applyLegalForm, hasBookings } from './legal-form';
@@ -24,6 +25,9 @@ export const administrationSchema = z.object({
   kvkNumber: z.string().nullable(),
   vatId: z.string().nullable(),
   iban: z.string().nullable(),
+  /** The BIC and the name of the bank are printed with the IBAN on invoices to another country (B194). */
+  bic: z.string().nullable(),
+  bankName: z.string().nullable(),
   email: z.string().nullable(),
   phone: z.string().nullable(),
   invoiceNumberFormat: z.string(),
@@ -52,6 +56,8 @@ const columns = {
   kvkNumber: administrations.kvkNumber,
   vatId: administrations.vatId,
   iban: administrations.iban,
+  bic: administrations.bic,
+  bankName: administrations.bankName,
   email: administrations.email,
   phone: administrations.phone,
   invoiceNumberFormat: administrations.invoiceNumberFormat,
@@ -85,6 +91,8 @@ export const updateAdministrationInput = z
     kvkNumber: z.string().regex(/^\d{8}$/).nullable().optional(),
     vatId: z.string().regex(/^[A-Z]{2}[0-9A-Z+*.]{2,13}$/).nullable().optional(),
     iban: z.string().regex(/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/).nullable().optional(),
+    bic: z.string().regex(BIC_PATTERN).nullable().optional(),
+    bankName: optionalText(100),
     email: z.email().nullable().optional(),
     phone: optionalText(40),
     invoiceNumberFormat: z.string().includes('{nnnn}').max(40).optional(),

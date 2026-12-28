@@ -1970,7 +1970,7 @@ De instellingen gaan niet via MCP, net als de andere bedrijfsgegevens.
 
 - [x] **SEPA-QR-code (43).** Een instelling, standaard uit, die op een definitieve factuur een QR-code met naam, IBAN, bedrag en factuurnummer zet
   (EPC069-12 v3.1, B193). De betaalgegevens blijven als tekst staan.
-- [ ] **BIC en banknaam (48).** Twee optionele velden naast het IBAN, voor klanten buiten Nederland. Geen eigen sjabloon voor de hele factuur: de app
+- [x] **BIC en banknaam (48).** Twee optionele velden naast het IBAN, voor klanten buiten Nederland. Geen eigen sjabloon voor de hele factuur: de app
   kan dan niet meer instaan voor de verplichte gegevens, en latere verbeteringen komen niet in een aangepast sjabloon.
 - [ ] **Invulvelden (44).** `{maand}`, `{vorige_maand}`, `{kwartaal}`, `{factuurnummer}` en dergelijke in omschrijvingen, referentie, opmerkingen en
   voettekst. De factuurdatum beslist. Definitief maken vult ze voorgoed in; een onbekend veld blijft staan, met een waarschuwing.
