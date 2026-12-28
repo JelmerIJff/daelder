@@ -55,6 +55,8 @@ export interface BuyerSnapshot {
   countryCode: string;
   vatId: string | null;
   kvkNumber: string | null;
+  /** Only when it is printed (B197). */
+  customerNumber?: string;
 }
 
 export interface VatSnapshot {
@@ -168,6 +170,7 @@ ${v.status === 'draft' ? `<div class="draft">${esc(t.draft.toUpperCase())}</div>
     <dt>${esc(t.invoiceDate)}</dt><dd>${esc(date(v.invoiceDate))}</dd>
     <dt>${esc(t.deliveryDate)}</dt><dd>${esc(date(v.deliveryDate ?? v.invoiceDate))}</dd>
     ${v.dueDate && v.kind === 'invoice' ? `<dt>${esc(t.dueDate)}</dt><dd>${esc(date(v.dueDate))}</dd>` : ''}
+    ${b.customerNumber ? `<dt>${esc(t.customerNumber)}</dt><dd>${esc(b.customerNumber)}</dd>` : ''}
     ${v.reference ? `<dt>${esc(t.reference)}</dt><dd>${esc(v.reference)}</dd>` : ''}
   </dl>
 </div>

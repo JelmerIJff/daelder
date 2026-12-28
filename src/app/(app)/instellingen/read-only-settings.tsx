@@ -1,9 +1,11 @@
+import type { RecordKind } from '@/core/record-number';
+import type { RecordNumberingState } from '@/services/record-numbers';
 import type { Administration } from '@/services/administration';
 import type { Partner } from '@/services/partners';
 import { SettingsSection } from './section';
 
 /** The settings only an owner changes, to read: for everybody else, and for the owner too while the administration is read-only. */
-export function ReadOnlySettings({ administration: a, hasLogo, nextNumber, frozen }: { administration: Administration; hasLogo: boolean; nextNumber: string; frozen: boolean }) {
+export function ReadOnlySettings({ administration: a, hasLogo, nextNumber, recordNumbering, frozen }: { administration: Administration; hasLogo: boolean; nextNumber: string; recordNumbering: Record<RecordKind, RecordNumberingState>; frozen: boolean }) {
   const facts: [string, string | null][] = [
     ['Naam', a.name],
     ['Juridische naam', a.legalName],
@@ -21,11 +23,14 @@ export function ReadOnlySettings({ administration: a, hasLogo, nextNumber, froze
     ['Factuurvoettekst', a.invoiceFooter],
     ['Voettekst op Engelse facturen', a.invoiceFooterEn],
     ['QR-code op facturen', a.paymentQr ? 'Aan' : 'Uit'],
+    ['Klantnummer op facturen', a.customerNumberOnInvoice ? 'Aan' : 'Uit'],
     ['Volgend factuurnummer', nextNumber],
+    ['Volgend klantnummer', recordNumbering.customer.nextNumber],
+    ['Volgend productnummer', recordNumbering.product.nextNumber],
     ['Logo', hasLogo ? 'Ingesteld' : 'Niet ingesteld'],
   ];
   return (
-    <SettingsSection title="Bedrijfsgegevens" description={frozen ? undefined : 'Alleen een eigenaar kan deze gegevens, het logo en de factuurnummering wijzigen.'}>
+    <SettingsSection title="Bedrijfsgegevens" description={frozen ? undefined : 'Alleen een eigenaar kan deze gegevens, het logo en de nummering wijzigen.'}>
       <dl className="border-t border-rule" data-testid="company-facts">
         {facts.map(([label, value]) => (
           <div key={label} className="grid gap-x-4 border-b py-2 @lg:grid-cols-[12rem_1fr]">

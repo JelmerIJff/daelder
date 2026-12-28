@@ -3,6 +3,7 @@ import { PageHeader } from '@/components/form-bits';
 import { allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { RoleNotice } from '@/components/role-notice';
+import { getRecordNumbering } from '@/services/record-numbers';
 import { getVatPeriod } from '@/services/vat-period';
 import { ContactForm } from '../contact-form';
 
@@ -18,11 +19,11 @@ export default async function NieuwContactPage() {
       </div>
     );
   }
-  const [items, vatPeriod] = await Promise.all([allVatCodes(ctx), getVatPeriod(ctx)]);
+  const [items, vatPeriod, numbering] = await Promise.all([allVatCodes(ctx), getVatPeriod(ctx), getRecordNumbering(ctx)]);
   return (
     <div>
       <PageHeader title="Nieuw contact" />
-      <ContactForm vatCodes={items} withVat={vatPeriod !== 'none'} />
+      <ContactForm vatCodes={items} withVat={vatPeriod !== 'none'} numbered={numbering.customer.enabled} />
     </div>
   );
 }

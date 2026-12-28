@@ -24,7 +24,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact; vatCodes: VatCode[]; withVat: boolean }) {
+export function ContactForm({ contact, vatCodes, withVat, numbered }: { contact?: Contact; vatCodes: VatCode[]; withVat: boolean; /** New customers get a number by themselves. */ numbered: boolean }) {
   const [v, setV] = useState<ContactValues>({
     companyName: contact?.companyName ?? '',
     isCustomer: contact?.isCustomer ?? true,
@@ -42,8 +42,10 @@ export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact;
     paymentTermDays: contact?.paymentTermDays === null || contact?.paymentTermDays === undefined ? '' : String(contact.paymentTermDays),
     defaultSalesVatCodeId: contact?.defaultSalesVatCodeId ?? '',
     externalRef: contact?.externalRef ?? '',
+    customerNumber: contact?.customerNumber ?? '',
     language: contact?.language ?? 'nl',
   });
+  const [isKnownCustomer, setIsKnownCustomer] = useState(contact?.isCustomer ?? false);
   const [archived, setArchived] = useState(contact?.archived ?? false);
   const [error, setError] = useState<string | null>(null);
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
@@ -63,7 +65,12 @@ export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact;
       if (r && !r.ok) {
         setError(r.error);
         setDetails(r.details);
-      } else if (r?.ok) setSaved('Contact opgeslagen.');
+      } else if (r?.ok) {
+        setSaved('Contact opgeslagen.');
+        // Somebody who became a customer just got a number.
+        setIsKnownCustomer(v.isCustomer);
+        setV((p) => ({ ...p, customerNumber: r.data.customerNumber ?? '' }));
+      }
     });
   }
 
@@ -82,7 +89,12 @@ export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact;
       <ReadOnly when={!canSave}>
       <Section title="Bedrijf">
         <FieldSheet>
-          <Field label="Bedrijfsnaam" htmlFor="companyName" className="w-full"><Input id="companyName" value={v.companyName} onChange={set('companyName')} required /></Field>
+          <Field label="Bedrijfsnaam" htmlFor="companyName" className="flex-[3_1_16rem]"><Input id="companyName" value={v.companyName} onChange={set('companyName')} required /></Field>
+          {v.isCustomer && (
+            <Field label="Klantnummer" htmlFor="customerNumber" className="flex-[1_1_9rem]" hint={numbered && !isKnownCustomer ? 'Leeg: het volgende nummer.' : undefined}>
+              <Input id="customerNumber" value={v.customerNumber} onChange={set('customerNumber')} maxLength={30} />
+            </Field>
+          )}
         </FieldSheet>
         <div className="flex gap-6">
           <label className="flex min-h-10 items-center gap-2 text-sm" htmlFor="isCustomer">

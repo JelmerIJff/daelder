@@ -58,6 +58,12 @@ export const administrations = pgTable(
     invoiceFooter: text('invoice_footer'),
     /** On invoices in English; null prints invoiceFooter. */
     invoiceFooterEn: text('invoice_footer_en'),
+    /** Numbers of customers and products (B197); without a first number they get none. */
+    customerNumberPrefix: text('customer_number_prefix').notNull().default('K'),
+    customerNumberStart: text('customer_number_start'),
+    productNumberPrefix: text('product_number_prefix').notNull().default('P'),
+    productNumberStart: text('product_number_start'),
+    customerNumberOnInvoice: boolean('customer_number_on_invoice').notNull().default(false),
     /** Print a SEPA QR code on final invoices (B193). */
     paymentQr: boolean('payment_qr').notNull().default(false),
     vatPeriod: text('vat_period').$type<VatPeriod>().notNull().default('quarter'),
@@ -69,6 +75,7 @@ export const administrations = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    check('administrations_number_start_check', sql`(${t.customerNumberStart} is null or ${t.customerNumberStart} ~ '^[0-9]{1,9}$') and (${t.productNumberStart} is null or ${t.productNumberStart} ~ '^[0-9]{1,9}$')`),
     check('administrations_vat_period_check', sql`${t.vatPeriod} in ('quarter', 'none')`),
     // B22: KOR is not supported in v1.
     check('administrations_kor_check', sql`${t.korEnabled} = false`),
@@ -304,7 +311,7 @@ export const numberSequences = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.administrationId, t.kind, t.seriesKey] }),
-    check('number_sequences_kind_check', sql`${t.kind} in ('sales_invoice', 'journal_entry')`),
+    check('number_sequences_kind_check', sql`${t.kind} in ('sales_invoice', 'journal_entry', 'customer', 'product')`),
     check('number_sequences_next_value_check', sql`${t.nextValue} >= 1`),
   ],
 );
@@ -522,6 +529,8 @@ export const contacts = pgTable(
     defaultPurchaseVatCodeId: uuid('default_purchase_vat_code_id'),
     defaultSalesVatCodeId: uuid('default_sales_vat_code_id'),
     externalRef: text('external_ref'),
+    /** Own or automatic number (B197); external_ref is of the audit file import. */
+    customerNumber: text('customer_number'),
     /** For the invoices to this customer (B196). */
     language: text('language').$type<InvoiceLanguage>().notNull().default('nl'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
@@ -532,6 +541,8 @@ export const contacts = pgTable(
     foreignKey({ name: 'contacts_default_expense_account_fk', columns: [t.administrationId, t.defaultExpenseAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
     foreignKey({ name: 'contacts_default_purchase_vat_code_fk', columns: [t.administrationId, t.defaultPurchaseVatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
     foreignKey({ name: 'contacts_default_sales_vat_code_fk', columns: [t.administrationId, t.defaultSalesVatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+    uniqueIndex('contacts_customer_number_key').on(t.administrationId, sql`lower(${t.customerNumber})`),
+    check('contacts_customer_number_check', sql`${t.customerNumber} is null or length(${t.customerNumber}) between 1 and 30`),
     check('contacts_language_check', sql`${t.language} ~ '^[a-z]{2}$'`),
     check('contacts_country_check', sql`${t.countryCode} ~ '^[A-Z]{2}$'`),
     check('contacts_payment_term_check', sql`${t.paymentTermDays} is null or ${t.paymentTermDays} between 0 and 365`),
@@ -550,6 +561,7 @@ export const products = pgTable(
     unitPriceCents: money('unit_price_cents').notNull(),
     vatCodeId: uuid('vat_code_id').notNull(),
     revenueAccountId: uuid('revenue_account_id').notNull(),
+    productNumber: text('product_number'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
@@ -557,6 +569,8 @@ export const products = pgTable(
     unique('products_administration_id_id_key').on(t.administrationId, t.id),
     foreignKey({ name: 'products_vat_code_fk', columns: [t.administrationId, t.vatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
     foreignKey({ name: 'products_revenue_account_fk', columns: [t.administrationId, t.revenueAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
+    uniqueIndex('products_product_number_key').on(t.administrationId, sql`lower(${t.productNumber})`),
+    check('products_product_number_check', sql`${t.productNumber} is null or length(${t.productNumber}) between 1 and 30`),
     check('products_name_check', sql`length(${t.name}) between 1 and 200`),
   ],
 );

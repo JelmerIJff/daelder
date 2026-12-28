@@ -51,6 +51,7 @@ const contactFields = {
   default_purchase_vat_code_id: uuid.nullable().optional(),
   default_expense_account_id: uuid.nullable().optional(),
   external_ref: z.string().max(100).nullable().optional(),
+  customer_number: z.string().max(30).nullable().optional().describe('Klantnummer, uniek binnen de administratie. Weglaten bij een nieuwe klant: die krijgt het volgende nummer als de nummering aan staat.'),
   language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van nieuwe facturen aan deze klant: nl (standaard) of en.'),
 };
 
@@ -76,6 +77,7 @@ function contactToService(a: ContactArgs) {
     defaultPurchaseVatCodeId: a.default_purchase_vat_code_id,
     defaultExpenseAccountId: a.default_expense_account_id,
     externalRef: a.external_ref,
+    customerNumber: a.customer_number,
     language: a.language,
   };
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
@@ -116,7 +118,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
     'list_contacts',
     {
       title: 'Contacten',
-      description: 'Klanten en leveranciers. Zoek op naam, plaats, e-mail of btw-id.',
+      description: 'Klanten en leveranciers. Zoek op naam, klantnummer, plaats, e-mail of btw-id.',
       inputSchema: z.object({ ...listBase, search: z.string().max(100).optional(), role: z.enum(['customer', 'supplier']).optional(), include_archived: z.boolean().default(false) }).strict(),
       outputSchema: page(contactSchema),
       annotations: readOnly,
@@ -134,7 +136,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
     'list_products',
     {
       title: 'Producten',
-      description: 'Producten en diensten met prijs (centen excl. btw), btw-code en omzetrekening.',
+      description: 'Producten en diensten met prijs (centen excl. btw), btw-code en omzetrekening. Zoek op naam of productnummer.',
       inputSchema: z.object({ ...listBase, search: z.string().max(100).optional(), include_archived: z.boolean().default(false) }).strict(),
       outputSchema: page(productSchema),
       annotations: readOnly,
@@ -215,6 +217,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
 
   const productFields = {
     name: z.string().min(1).max(200),
+    product_number: z.string().max(30).nullable().optional().describe('Productnummer, uniek binnen de administratie. Weglaten bij een nieuw product: dat krijgt het volgende nummer als de nummering aan staat.'),
     description: z.string().max(2000).nullable().optional().describe(`Komt op de factuurregel; zonder omschrijving is dat de naam. ${PLACEHOLDERS}`),
     unit: z.string().max(20).nullable().optional(),
     unit_price_cents: z.number().int().describe('Prijs per eenheid excl. btw in centen.'),
@@ -234,7 +237,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
     (a) =>
       run(() => {
         requireWrite(ctx);
-        return createProduct(ctx, { name: a.name, description: a.description, unit: a.unit, unitPriceCents: a.unit_price_cents, vatCodeId: a.vat_code_id, revenueAccountId: a.revenue_account_id, idempotencyKey: a.idempotency_key });
+        return createProduct(ctx, { name: a.name, productNumber: a.product_number, description: a.description, unit: a.unit, unitPriceCents: a.unit_price_cents, vatCodeId: a.vat_code_id, revenueAccountId: a.revenue_account_id, idempotencyKey: a.idempotency_key });
       }),
   );
 
@@ -247,6 +250,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
         .object({
           id: uuid,
           name: productFields.name.optional(),
+          product_number: productFields.product_number,
           description: productFields.description,
           unit: productFields.unit,
           unit_price_cents: productFields.unit_price_cents.optional(),
@@ -265,6 +269,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
         return updateProduct(ctx, {
           id: a.id,
           name: a.name,
+          productNumber: a.product_number,
           description: a.description,
           unit: a.unit,
           unitPriceCents: a.unit_price_cents,

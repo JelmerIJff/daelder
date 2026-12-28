@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { type ActionResult, runAction } from '@/lib/action';
+import type { RecordKind } from '@/core/record-number';
 import type { VatPeriod } from '@/core/vat-period';
 import { validatePartners } from '@/core/partners';
 import { partnersFromRows } from '@/lib/partner-input';
@@ -11,6 +12,7 @@ import { ServiceError } from '@/services/context';
 import { updateAdministration } from '@/services/administration';
 import { type Partner, updatePartners } from '@/services/partners';
 import { removeLogo, uploadLogo } from '@/services/settings';
+import { type RecordNumberingState, numberExisting, setRecordNumbering } from '@/services/record-numbers';
 import { setInvoiceNumbering } from '@/services/sales-invoices';
 
 export interface CompanyValues {
@@ -64,12 +66,12 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
 }
 
 /** What is printed on an invoice next to the company details. */
-export async function saveInvoiceSettings(values: { invoiceFooterEn: string; bic: string; bankName: string; paymentQr: boolean }): Promise<ActionResult> {
+export async function saveInvoiceSettings(values: { invoiceFooterEn: string; bic: string; bankName: string; paymentQr: boolean; customerNumberOnInvoice: boolean }): Promise<ActionResult> {
   const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     const parsed = parseBic(values.bic);
     if (!parsed.ok) throw new ServiceError('validation', parsed.error);
-    await updateAdministration(ctx, { bic: parsed.bic, bankName: blank(values.bankName), invoiceFooterEn: blank(values.invoiceFooterEn), paymentQr: values.paymentQr });
+    await updateAdministration(ctx, { bic: parsed.bic, bankName: blank(values.bankName), invoiceFooterEn: blank(values.invoiceFooterEn), paymentQr: values.paymentQr, customerNumberOnInvoice: values.customerNumberOnInvoice });
     return undefined;
   });
   if (result.ok) revalidatePath('/', 'layout');
@@ -89,6 +91,20 @@ export async function saveNumbering(values: { format: string; nextValue: string;
     return { nextNumber: r.nextNumber };
   });
   if (result.ok) revalidatePath('/instellingen');
+  return result;
+}
+
+export async function saveRecordNumbering(values: { kind: RecordKind; enabled: boolean; prefix: string; start: string }): Promise<ActionResult<RecordNumberingState>> {
+  const ctx = await requireActionCtx();
+  const result = await runAction(() => setRecordNumbering(ctx, values));
+  if (result.ok) revalidatePath('/', 'layout');
+  return result;
+}
+
+export async function numberExistingRecords(kind: RecordKind): Promise<ActionResult<RecordNumberingState>> {
+  const ctx = await requireActionCtx();
+  const result = await runAction(() => numberExisting(ctx, { kind }));
+  if (result.ok) revalidatePath('/', 'layout');
   return result;
 }
 
