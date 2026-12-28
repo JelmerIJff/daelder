@@ -73,14 +73,14 @@ function address(p: { addressLine1: string | null; addressLine2: string | null; 
 
 const pct = (bps: number) => `${(bps / 100).toLocaleString('nl-NL', { maximumFractionDigits: 2 })}%`;
 
-/** The SEPA QR code with its caption, or nothing: only a final invoice has a number to pay under, and a credit note asks for no payment. */
-function paymentQr(v: InvoiceView): string {
+/** The SEPA QR code next to the payment line, or nothing: only a final invoice has a number to pay under, and a credit note asks for no payment. */
+function paymentQr(v: InvoiceView, payLine: string): string {
   if (!v.seller.paymentQr || v.kind !== 'invoice' || v.status !== 'final' || !v.number) return '';
   const text = paymentQrText({ name: v.seller.name, iban: v.seller.iban, amountCents: v.totalCents, description: v.number });
   if (!text) return '';
   // Level M and at most version 13 are fixed by the standard; four modules of white is what a scanner needs around it.
   const svg = renderSVG(text, { ecc: 'M', maxVersion: 13, border: 4 });
-  return `<div class="qr">${svg}<p>Betalen door te scannen met een bankapp, als de bank dit ondersteunt.</p></div>`;
+  return `<div class="qr">${svg}<p>${payLine}<br>Betalen door te scannen met een bankapp, als de bank dit ondersteunt.</p></div>`;
 }
 
 /** A self-contained HTML page (no external resources) that Chromium prints to A4. */
@@ -111,6 +111,8 @@ export function renderInvoiceHtml(v: InvoiceView): string {
     .join('');
   const s = v.seller;
   const b = v.buyer;
+  const payLine = v.kind === 'invoice' && v.dueDate ? `Graag betaling van ${money(v.totalCents)} voor ${esc(formatDateNl(v.dueDate))}${s.iban ? ` op ${esc(s.iban)} t.n.v. ${esc(s.name)}` : ''}, onder vermelding van ${esc(v.number ?? 'het factuurnummer')}.` : '';
+  const qr = paymentQr(v, payLine);
   return `<!doctype html>
 <html lang="nl"><head><meta charset="utf-8"><title>${esc(title)} ${esc(v.number ?? 'concept')}</title>
 <style>
@@ -136,7 +138,8 @@ export function renderInvoiceHtml(v: InvoiceView): string {
   .draft { position: fixed; top: 40%; left: 10%; font-size: 72pt; color: rgba(200,0,0,.12); transform: rotate(-25deg); }
   .qr { display: flex; align-items: center; gap: 4mm; margin-top: 8mm; break-inside: avoid; }
   .qr svg { width: 34mm; height: 34mm; flex: none; }
-  .qr p { margin: 0; max-width: 60mm; color: #555; font-size: 9pt; }
+  .qr p { margin: 0; color: #555; font-size: 9pt; line-height: 1.5; }
+  .qr + footer { margin-top: 4mm; }
   footer { margin-top: 12mm; color: #555; font-size: 9pt; line-height: 1.5; }
 </style></head>
 <body>
@@ -169,9 +172,9 @@ ${v.vat.credited ? `<p>Creditering van factuur ${esc(v.vat.credited.number)} van
 </table>
 ${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}<br>Btw-id afnemer: ${esc(b.vatId)}<br>Btw-id leverancier: ${esc(s.vatId)}</div>` : ''}
 ${v.notes ? `<p>${esc(v.notes).replace(/\n/g, '<br>')}</p>` : ''}
-${paymentQr(v)}
+${qr}
 <footer>
-  ${v.kind === 'invoice' && v.dueDate ? `Graag betaling van ${money(v.totalCents)} voor ${esc(formatDateNl(v.dueDate))}${s.iban ? ` op ${esc(s.iban)} t.n.v. ${esc(s.name)}` : ''}, onder vermelding van ${esc(v.number ?? 'het factuurnummer')}.<br>` : ''}
+  ${payLine && !qr ? `${payLine}<br>` : ''}
   ${s.invoiceFooter ? esc(s.invoiceFooter).replace(/\n/g, '<br>') : ''}
 </footer>
 </body></html>`;
