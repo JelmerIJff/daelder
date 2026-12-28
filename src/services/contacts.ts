@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, ilike, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
+import { INVOICE_LANGUAGES } from '@/core/invoice-language';
 import { contacts } from '@/db/schema/public';
 import { type Ctx, notFound } from './context';
 import { type Page } from './pagination';
@@ -26,6 +27,8 @@ export const contactSchema = z.object({
   defaultPurchaseVatCodeId: z.uuid().nullable(),
   defaultSalesVatCodeId: z.uuid().nullable(),
   externalRef: z.string().nullable(),
+  /** The language of new invoices to this customer. */
+  language: z.enum(INVOICE_LANGUAGES),
   archived: z.boolean(),
 });
 export type Contact = z.infer<typeof contactSchema>;
@@ -50,6 +53,7 @@ const columns = {
   defaultPurchaseVatCodeId: contacts.defaultPurchaseVatCodeId,
   defaultSalesVatCodeId: contacts.defaultSalesVatCodeId,
   externalRef: contacts.externalRef,
+  language: contacts.language,
   archivedAt: contacts.archivedAt,
 };
 
@@ -87,6 +91,7 @@ const contactFields = {
   defaultPurchaseVatCodeId: z.uuid().nullable(),
   defaultSalesVatCodeId: z.uuid().nullable(),
   externalRef: text(100),
+  language: z.enum(INVOICE_LANGUAGES),
 };
 
 export const createContactInput = z
@@ -109,6 +114,7 @@ export const createContactInput = z
     defaultPurchaseVatCodeId: contactFields.defaultPurchaseVatCodeId.optional(),
     defaultSalesVatCodeId: contactFields.defaultSalesVatCodeId.optional(),
     externalRef: contactFields.externalRef.optional(),
+    language: contactFields.language.default('nl'),
     idempotencyKey: z.string().min(1).max(200).optional(),
   })
   .strict();

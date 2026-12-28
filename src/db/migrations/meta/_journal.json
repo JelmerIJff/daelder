@@ -204,6 +204,13 @@
       "when": 1798390800000,
       "tag": "0028_bic",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798394400000,
+      "tag": "0029_invoice_language",
+      "breakpoints": true
     }
   ]
 }

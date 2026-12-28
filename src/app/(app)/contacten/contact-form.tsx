@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
+import { INVOICE_LANGUAGES, LANGUAGE_NAMES } from '@/core/invoice-language';
 import type { ErrorDetail } from '@/lib/action';
 import type { Contact } from '@/services/contacts';
 import type { VatCode } from '@/services/vat-codes';
@@ -41,6 +42,7 @@ export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact;
     paymentTermDays: contact?.paymentTermDays === null || contact?.paymentTermDays === undefined ? '' : String(contact.paymentTermDays),
     defaultSalesVatCodeId: contact?.defaultSalesVatCodeId ?? '',
     externalRef: contact?.externalRef ?? '',
+    language: contact?.language ?? 'nl',
   });
   const [archived, setArchived] = useState(contact?.archived ?? false);
   const [error, setError] = useState<string | null>(null);
@@ -111,6 +113,11 @@ export function ContactForm({ contact, vatCodes, withVat }: { contact?: Contact;
           <Field label="Btw-id" htmlFor="vatId" className="flex-[1_1_12rem]"><Input id="vatId" value={v.vatId} onChange={set('vatId')} /></Field>
           <Field label="Eigen referentie" htmlFor="externalRef" className="flex-[1_1_12rem]"><Input id="externalRef" value={v.externalRef} onChange={set('externalRef')} /></Field>
           <Field label="Betaaltermijn (dagen)" htmlFor="paymentTermDays" className="flex-[1_1_14rem]" hint="Leeg: de betaaltermijn uit de instellingen."><Input id="paymentTermDays" value={v.paymentTermDays} onChange={set('paymentTermDays')} inputMode="numeric" /></Field>
+          <Field label="Taal van facturen" htmlFor="language" className="flex-[1_1_11rem]">
+            <NativeSelect id="language" value={v.language} onChange={set('language')}>
+              {INVOICE_LANGUAGES.map((l) => <option key={l} value={l}>{LANGUAGE_NAMES[l]}</option>)}
+            </NativeSelect>
+          </Field>
           {withVat && (
             <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId" className="flex-[1_1_14rem]">
               <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>

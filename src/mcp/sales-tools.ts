@@ -1,3 +1,4 @@
+import { INVOICE_LANGUAGES } from '@/core/invoice-language';
 import { PLACEHOLDER_NAMES } from '@/core/invoice-text';
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -50,6 +51,7 @@ const contactFields = {
   default_purchase_vat_code_id: uuid.nullable().optional(),
   default_expense_account_id: uuid.nullable().optional(),
   external_ref: z.string().max(100).nullable().optional(),
+  language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van nieuwe facturen aan deze klant: nl (standaard) of en.'),
 };
 
 type ContactArgs = { [K in keyof typeof contactFields]?: z.infer<(typeof contactFields)[K]> };
@@ -74,6 +76,7 @@ function contactToService(a: ContactArgs) {
     defaultPurchaseVatCodeId: a.default_purchase_vat_code_id,
     defaultExpenseAccountId: a.default_expense_account_id,
     externalRef: a.external_ref,
+    language: a.language,
   };
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
 }
@@ -285,6 +288,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
           delivery_date: z.iso.date().nullable().optional(),
           reference: z.string().max(200).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
           notes: z.string().max(2000).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
+          language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van de pdf: nl of en. Standaard de taal van de klant. Eigen teksten worden niet vertaald.'),
           lines: z.array(lineInput).max(200).default([]),
           idempotency_key: idempotencyKey,
         })
@@ -301,6 +305,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
           deliveryDate: a.delivery_date,
           reference: a.reference,
           notes: a.notes,
+          language: a.language,
           lines: linesToService(a.lines),
           idempotencyKey: a.idempotency_key,
         });
@@ -320,6 +325,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
           delivery_date: z.iso.date().nullable().optional(),
           reference: z.string().max(200).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
           notes: z.string().max(2000).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
+          language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van de pdf: nl of en. Standaard de taal van de klant. Eigen teksten worden niet vertaald.'),
           lines: z.array(lineInput).max(200).optional(),
           expected_version: z.string().max(50).optional().describe('version uit get_sales_invoice: weigert als het concept daarna is gewijzigd.'),
           idempotency_key: idempotencyKey,
@@ -339,6 +345,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
           deliveryDate: a.delivery_date,
           reference: a.reference,
           notes: a.notes,
+          language: a.language,
           lines: linesToService(a.lines),
           idempotencyKey: a.idempotency_key,
         });

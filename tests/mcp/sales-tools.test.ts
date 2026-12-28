@@ -149,6 +149,11 @@ describe('sales flow via MCP', () => {
     const hosting = await call<{ id: string }>(client, 'create_product', { name: 'Hosting', description: 'Hosting {maand}', unit_price_cents: 1000, vat_code_id: await vatCodeId(A.administrationId, 'V21'), revenue_account_id: await accountId(A.administrationId, '8000'), idempotency_key: 'product-hosting' });
     const texts = await call<{ lines: { description: string }[]; unknownPlaceholders: string[] }>(client, 'create_sales_invoice_draft', { contact_id: contact.id, notes: '{mand}', lines: [{ product_id: hosting.id }], idempotency_key: 'draft-texts' });
     expect(texts).toMatchObject({ lines: [{ description: 'Hosting {maand}' }], unknownPlaceholders: ['{mand}'] });
+    // The language of the customer, unless the draft says otherwise (B196).
+    await call(client, 'update_contact', { id: contact.id, language: 'en', idempotency_key: 'contact-1-language' });
+    expect(await call(client, 'create_sales_invoice_draft', { contact_id: contact.id, idempotency_key: 'draft-english' })).toMatchObject({ language: 'en' });
+    const other = await call<{ id: string }>(client, 'create_sales_invoice_draft', { contact_id: contact.id, language: 'nl', idempotency_key: 'draft-dutch' });
+    expect(await call(client, 'update_sales_invoice_draft', { id: other.id, language: 'en', idempotency_key: 'draft-dutch-english' })).toMatchObject({ language: 'en' });
     const list = await call<{ items: { id: string }[] }>(client, 'list_sales_invoices', { status: 'draft' });
     expect(list.items.map((i) => i.id)).toContain(draft.id);
     // Nothing is booked for a draft.

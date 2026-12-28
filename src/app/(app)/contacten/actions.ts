@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
+import type { InvoiceLanguage } from '@/core/invoice-language';
 import { type ActionResult, runAction } from '@/lib/action';
 import { requireActionCtx } from '@/lib/session';
 import { createContact, updateContact } from '@/services/contacts';
@@ -24,6 +25,7 @@ export interface ContactValues {
   paymentTermDays: string;
   defaultSalesVatCodeId: string;
   externalRef: string;
+  language: InvoiceLanguage;
 }
 
 function toInput(v: ContactValues, withVat: boolean) {
@@ -46,6 +48,7 @@ function toInput(v: ContactValues, withVat: boolean) {
     // Without VAT returns a stored code stays as it is.
     ...(withVat ? { defaultSalesVatCodeId: v.defaultSalesVatCodeId === '' ? null : v.defaultSalesVatCodeId } : {}),
     externalRef: v.externalRef,
+    language: v.language,
   };
 }
 
