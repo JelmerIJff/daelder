@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type Reading, parseReading, proposePurchase } from './purchase';
-import { type TextItem, readPurchaseText, textLines } from './purchase-text';
+import { type TextItem, ibansIn, readPurchaseText, textLines } from './purchase-text';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { vatCodeMap } from './vat';
 
@@ -44,6 +44,16 @@ Hosting maart                2         50,00       100,00
                                        Totaal      121,00
 
 Te betalen voor 16 maart 2026 op NL91 ABNA 0417 1643 00`;
+
+describe('IBANs in a text', () => {
+  it('finds them with and without spaces, also next to words and on another line', () => {
+    expect(ibansIn('Betaal op NL91 ABNA 0417 1643 00 t.n.v. Test\nof NL20INGB0001234567.')).toEqual(['NL91ABNA0417164300', 'NL20INGB0001234567']);
+  });
+
+  it('a number with a typing error, or none, is not one', () => {
+    for (const text of ['', 'Bedankt voor je opdracht', 'NL92 ABNA 0417 1643 00']) expect(ibansIn(text), text).toEqual([]);
+  });
+});
 
 describe('reading the text of a purchase invoice', () => {
   it('a Dutch invoice: every field that is on it', () => {

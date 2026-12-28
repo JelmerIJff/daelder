@@ -1,4 +1,5 @@
 import { type Page, expect, test } from '@playwright/test';
+import { invite, invitedPerson, joinWithNewPasskey, newOwner, newPerson } from './access';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 // From draft to final sales invoice through the UI: company data, contact, one line of 2 x EUR 100,00 at 21%,
@@ -122,6 +123,46 @@ test('sales invoice from draft to final with journal entry, pdf and credit note'
   await expect(originalRow).toContainText('Betaald');
   await expect(originalRow).toContainText('EUR 242,00');
   await expect(page.getByTestId('invoice-list').getByRole('row').filter({ hasText: `${YEAR}-0002` })).toContainText('EUR -242,00');
+});
+
+test('the warning without an IBAN says where this user can add it, and is not there with one in the footer', async ({ page, browser }) => {
+  test.slow();
+  const { administration } = await newOwner(page);
+  await page.goto('/contacten/nieuw');
+  await page.getByLabel('Bedrijfsnaam').fill('Klant BV');
+  await page.getByRole('button', { name: 'Contact aanmaken' }).click();
+  await expect(page).toHaveURL(/\/contacten$/);
+  await page.goto('/verkoop/nieuw');
+  await page.getByLabel('Klant').selectOption({ label: 'Klant BV' });
+  await page.getByRole('button', { name: 'Concept maken' }).click();
+  await expect(page).toHaveURL(/\/verkoop\/[0-9a-f-]{36}$/);
+  const draft = page.url();
+  const confirm = page.getByTestId('confirm-finalize');
+
+  // The field is on this screen as long as the company details are asked here.
+  await expect(page.getByTestId('seller-details')).toBeVisible();
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(confirm).toContainText('Vul het dan hierboven in bij Jouw gegevens op de factuur.');
+
+  await ownerQuery("update administrations set kvk_number = '12345678', vat_id = 'NL123456789B01', address_line1 = 'Teststraat 1', postal_code = '1234 AB', city = 'Utrecht' where name = $1", [administration]);
+  await page.goto(draft);
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(confirm).toContainText('vul het IBAN in bij Instellingen.');
+
+  // A bookkeeper can make the invoice final, but not change the company details.
+  const person = await invite(page, invitedPerson('Bea Boekhouder'));
+  const bookkeeper = await newPerson(browser);
+  await joinWithNewPasskey(bookkeeper, person.path, administration);
+  await bookkeeper.goto(draft);
+  await bookkeeper.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(bookkeeper.getByTestId('confirm-finalize')).toContainText('vraag de eigenaar om het IBAN in te vullen');
+  await bookkeeper.context().close();
+
+  await ownerQuery("update administrations set invoice_footer = 'Betaal op NL91 ABNA 0417 1643 00 t.n.v. Test' where name = $1", [administration]);
+  await page.goto(draft);
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(confirm).toBeVisible();
+  await expect(confirm).not.toContainText('IBAN');
 });
 
 test('settings, ledger schema, products and the refusal of a draft without lines', async ({ page }) => {

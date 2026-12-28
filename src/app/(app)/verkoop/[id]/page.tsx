@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { ibansIn } from '@/core/purchase-text';
 import { validateFinalization } from '@/core/sales-invoice';
 import type { VatPeriod } from '@/core/vat-period';
 import { allLedgerAccounts, allProducts, allVatCodes } from '@/lib/lookups';
@@ -9,7 +10,7 @@ import { ServiceError } from '@/services/context';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getSalesInvoice } from '@/services/sales-invoices';
 import { getVatPeriod } from '@/services/vat-period';
-import { DraftEditor } from './draft-editor';
+import { DraftEditor, type MissingIban } from './draft-editor';
 import { FinalView } from './final-view';
 
 export const metadata: Metadata = { title: 'Factuur' };
@@ -24,9 +25,11 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
   if (invoice.status === 'final') return <FinalView ctx={ctx} invoice={invoice} />;
   const [vatCodes, accounts, products, vatPeriod, { words }, administration] = await Promise.all([allVatCodes(ctx), allLedgerAccounts(ctx), allProducts(ctx), getVatPeriod(ctx), getLegalFormProfile(ctx), getAdministration(ctx)]);
   const sellerDetails = await missingSellerDetails(administration, invoice.invoiceDate, vatPeriod);
-  // Not required, but without it the customer cannot see where to pay. A credit note asks for no payment.
-  const withoutIban = invoice.kind === 'invoice' && !administration.iban;
-  return <DraftEditor sellerDetails={sellerDetails} withoutIban={withoutIban} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
+  // Not required, but without it the customer cannot see where to pay. A credit note asks for no payment, and
+  // somebody can have put the IBAN in the footer.
+  const withoutIban = invoice.kind === 'invoice' && !administration.iban && ibansIn(administration.invoiceFooter ?? '').length === 0;
+  const missingIban: MissingIban | undefined = !withoutIban ? undefined : sellerDetails ? 'here' : (await sessionCan('administration.update')) ? 'settings' : 'owner';
+  return <DraftEditor sellerDetails={sellerDetails} missingIban={missingIban} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
 }
 
 /**

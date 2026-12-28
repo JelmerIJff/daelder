@@ -357,13 +357,17 @@ function isIban(s: string): boolean {
   return rest === 1;
 }
 
-function ibans(lines: readonly TextLine[], own: string | null): string[] {
-  const found = lines.flatMap((l) => [...l.text.matchAll(/\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b/g)].flatMap((m) => {
+/** The valid IBANs in a text, without spaces. */
+export function ibansIn(text: string): string[] {
+  return [...text.matchAll(/\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b/g)].flatMap((m) => {
     // A word behind the number can look like its last group.
     for (let s = m[0]; s.length >= 15; s = s.slice(0, Math.max(s.lastIndexOf(' '), 0))) if (compact(s).length >= 15 && isIban(compact(s))) return [compact(s)];
     return [];
-  }));
-  return [...new Set(found)].filter((i) => i !== (own ? compact(own) : ''));
+  });
+}
+
+function ibans(lines: readonly TextLine[], own: string | null): string[] {
+  return [...new Set(lines.flatMap((l) => ibansIn(l.text)))].filter((i) => i !== (own ? compact(own) : ''));
 }
 
 const words = (s: string) => ` ${s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\./g, '').split(/[^a-z0-9]+/).filter(Boolean).join(' ')} `;
