@@ -122,7 +122,7 @@ Run these in the folder `daelder`:
 | To | Run |
 |---|---|
 | Update | `docker compose pull && docker compose up -d` |
-| Stay on one version | Set `DAELDER_VERSION=0.5.0` in `.env` |
+| Stay on one version | Set `DAELDER_VERSION=0.6.0` in `.env` |
 | Make a backup now | `docker compose exec backup daelder backup` |
 | Read photos and scans with AI | Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`, then `docker compose up -d` |
 | Sign in with a password too, recover access and invite people by mail | Set `SMTP_URL` and `MAIL_FROM` in `.env` ([how](docs/deploy.md#mail-instellen), Dutch) |
