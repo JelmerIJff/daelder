@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { appendFile, cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -19,6 +20,8 @@ function composeWithInput(i: Installation, args: string[], input: string, versio
   run.child.stdin!.end(input);
   return run.then((r) => r.stdout);
 }
+
+const asRoot = (folder: string, command: string) => exec('docker', ['run', '--rm', '-v', `${folder}:/folder`, 'postgres:18', 'sh', '-c', command]);
 
 async function emptyDatabase(i: Installation, version: string): Promise<void> {
   await i.compose(['stop', 'app', 'backup']);
@@ -62,14 +65,18 @@ test('encrypted from the update on: restored with the key, and back to the previ
     await i.compose(['up', '-d', '--wait', '--pull', 'never']);
     await signsIn();
 
-    await mkdir(i.file('leesbaar'), { mode: 0o700 });
-    const mount = ['-v', `${i.file('leesbaar')}:/leesbaar`];
+    const readable = i.file('leesbaar');
+    await mkdir(readable, { mode: 0o700 });
+    // `sudo chown 1000 leesbaar` of the manual: the container runs as that user, whoever runs this test.
+    await asRoot(readable, 'chown 1000 /folder');
+    const mount = ['-v', `${readable}:/leesbaar`];
     await composeWithInput(i, ['run', '--rm', '-T', ...mount, 'app', 'decrypt-backup', '--from', `/backups/${before.name}`, '--to', '/leesbaar/backup', '--key', '-'], key);
     await emptyDatabase(i, VERSION);
     await i.compose(['run', '--rm', ...mount, 'app', 'restore', '--from', '/leesbaar/backup'], VERSION);
     await i.compose(['up', '-d', '--wait'], VERSION);
     await signsIn();
   } finally {
+    if (existsSync(i.file('leesbaar'))) await asRoot(i.file('leesbaar'), `rm -rf /folder/* && chown ${process.getuid!()} /folder`);
     await i.remove();
   }
 });

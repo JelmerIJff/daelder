@@ -389,8 +389,9 @@ mkdir -m 700 leesbaar
 docker compose run --rm -T -v "$PWD/leesbaar:/leesbaar" app decrypt-backup --from /backups/<naam> --to /leesbaar/backup --key - < daelder-backup-key.txt
 ```
 
-Meldt hij dat hij niet mag schrijven, voer dan `sudo chown 1000 leesbaar` uit. Terugzetten gaat met dezelfde `-v` en `restore --from /leesbaar/backup`.
-De kopie wordt niet vanzelf opgeruimd: verwijder de map `leesbaar` als je klaar bent, ook als het maken halverwege is gestopt.
+Meldt hij op Linux `EACCES: permission denied`, voer dan `sudo chown 1000 leesbaar` uit en probeer het opnieuw. Terugzetten gaat met dezelfde `-v` en `restore --from /leesbaar/backup`.
+De kopie wordt niet vanzelf opgeruimd: verwijder de map `leesbaar` als je klaar bent (op Linux met `sudo`), ook als het maken halverwege is
+gestopt.
 
 De bestanden zijn gewone [age](https://age-encryption.org)-bestanden. Ook zonder Daelder open je ze dus, met
 `age --decrypt -i daelder-backup-key.txt database.dump.age > database.dump`. In `contents.age` staat welk document welk bestand is.
