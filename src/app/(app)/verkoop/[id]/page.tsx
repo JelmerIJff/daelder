@@ -1,8 +1,11 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { validateFinalization } from '@/core/sales-invoice';
+import type { VatPeriod } from '@/core/vat-period';
 import { allLedgerAccounts, allProducts, allVatCodes } from '@/lib/lookups';
-import { requireSessionCtx } from '@/lib/session';
-import { ServiceError } from '@/services/context';
+import { requireSessionCtx, sessionCan } from '@/lib/session';
+import { getAdministration } from '@/services/administration';
+import { type Ctx, ServiceError } from '@/services/context';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getSalesInvoice } from '@/services/sales-invoices';
 import { getVatPeriod } from '@/services/vat-period';
@@ -20,5 +23,29 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
   });
   if (invoice.status === 'final') return <FinalView ctx={ctx} invoice={invoice} />;
   const [vatCodes, accounts, products, vatPeriod, { words }] = await Promise.all([allVatCodes(ctx), allLedgerAccounts(ctx), allProducts(ctx), getVatPeriod(ctx), getLegalFormProfile(ctx)]);
-  return <DraftEditor revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
+  const sellerDetails = await missingSellerDetails(ctx, invoice.invoiceDate, vatPeriod);
+  return <DraftEditor sellerDetails={sellerDetails} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
+}
+
+/**
+ * The company details to ask on the draft: given when the invoice misses one and this user may fill them in.
+ * What is missing follows from the same check as making the invoice final.
+ */
+async function missingSellerDetails(ctx: Ctx, invoiceDate: string, vatPeriod: VatPeriod) {
+  if (!(await sessionCan('administration.update'))) return undefined;
+  const a = await getAdministration(ctx);
+  const nobody = { name: '', addressLine1: null, postalCode: null, city: null, countryCode: null, vatId: null };
+  const errors = validateFinalization({ kind: 'invoice', invoiceDate, deliveryDate: null, seller: a, buyer: nobody, lines: [], codes: new Map(), vatPeriod });
+  // The name is asked at the first setup.
+  if (!errors.some((e) => e.code.startsWith('seller_') && e.code !== 'seller_name')) return undefined;
+  const initial = {
+    kvkNumber: a.kvkNumber ?? '',
+    vatId: a.vatId ?? '',
+    addressLine1: a.addressLine1 ?? '',
+    postalCode: a.postalCode ?? '',
+    city: a.city ?? '',
+    iban: a.iban ?? '',
+    email: a.email ?? '',
+  };
+  return { initial, withVat: vatPeriod !== 'none' };
 }

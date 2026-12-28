@@ -66,7 +66,8 @@ Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your i
 The names and amounts in the pictures are invented.
 
 Not supported: filing the VAT return, bank connections (PSD2), the small businesses scheme (KOR), quotes, recurring
-invoices and payroll. [SPEC.md](SPEC.md) has the full scope (Dutch).
+invoices and payroll. [SPEC.md](SPEC.md) has the full scope and
+[docs/rechtsvormen.md](docs/rechtsvormen.md) what you do yourself for each legal form (both Dutch).
 
 ## Status and disclaimer
 

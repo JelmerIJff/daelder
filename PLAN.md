@@ -53,6 +53,8 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
 - [x] Fase 16: alleen-lezen stand, administratie verwijderen en beheerkoppeling. Uitgewerkt en gebouwd op 27-12-2026.
 - [x] Fase 17: inkoop lezen zonder AI (27-12-2026). E-facturen (UBL) en pdf's met tekst. Foto's en scans vult de gebruiker zelf in
   als er geen AI is ingesteld. Geen migratie. Zie "Fase 17" in paragraaf 9.
+- [x] Fase 20: kortere start (28-12-2026). Eén scherm in plaats van drie; de gegevens voor de factuur vraagt de app bij de eerste factuur.
+  Geen migratie. Zie "Fase 20" in paragraaf 9.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -1941,6 +1943,25 @@ sleutels die niet samen kunnen, lieten de backup eeuwig wachten.
 
 Nog niet gebouwd: een kopie naar een andere plek, en een melding als backups een tijd niet lukken.
 
+### Fase 20: kortere start
+
+Gebouwd op 28-12-2026. Aanleiding: iemand die Daelder voor het eerst opende, ging door drie schermen met vijftien vragen en lange lijsten voor hij
+zijn boekhouding zag.
+
+- **Eén scherm op `/start`:** naam, rechtsvorm en of je btw-aangifte doet. De startdatum staat ingevuld op 1 januari en is aan te passen. Bij een
+  vof of maatschap ook de vennoten.
+- **KVK, btw-id, adres, IBAN en e-mail** vraagt de app op het concept van een verkoopfactuur, zolang er iets ontbreekt om hem definitief te maken.
+  Daar worden ze één keer ingevuld; aanpassen kan bij Instellingen.
+- **Wat Daelder niet kan** staat niet meer op het scherm maar in `docs/rechtsvormen.md`. Dit vervangt de regel "de onboarding zegt vooraf wat niet
+  kan" van fase 11 en 15 en de melding uit O19 en O20. Keuze van de eigenaar op 28-12-2026. Wie btw per maand of per jaar aangeeft of de KOR
+  gebruikt, kan dat kiezen en krijgt dan te horen dat het nog niet kan: anders kloppen de cijfers niet.
+- **Beheerkoppeling:** een ander programma mag de naam van de administratie meesturen (`administrationName`). Die staat dan al ingevuld.
+- Geen migratie en geen nieuwe MCP-tool: de eerste inrichting gaat niet via MCP (SPEC.md punt 0), en de bedrijfsgegevens past ook nu alleen de
+  eigenaar aan, in de app.
+
+Tests: `tests/e2e/onboarding.spec.ts` (herschreven), de bestaande e2e-tests die door de inrichting gaan, en `administrationName` in
+`tests/integration/management.test.ts`.
+
 ## 10. Risico's
 
 | Risico | Gevolg | Waar opgelost |
@@ -1956,4 +1977,4 @@ Nog niet gebouwd: een kopie naar een andere plek, en een melding als backups een
 | Een update maakt een bestaande installatie stuk | Iemand kan niet bij zijn boekhouding | Regels voor bestaande installaties (paragraaf 9) en de updatetest van fase 8 |
 | Een nieuwe rechtsvorm verandert de cijfers van bestaande eenmanszaken | Verkeerde balans na een update | Fase 9: vergelijking voor en na de migratie, op elke volgende fase herhaald |
 | Via de beheerkoppeling worden administraties gewist die nog in gebruik zijn, door een fout of een gestolen sleutel | Klanten zijn hun boekhouding kwijt | Fase 16: pas na 30 dagen alleen-lezen, zichtbaar in de app, en een backup |
-| Een bv-eigenaar denkt dat de app ook de Vpb-aangifte en de jaarrekening doet | Te late of ontbrekende aangifte | Fase 11: vooraf melden in onboarding en README |
+| Een bv-eigenaar denkt dat de app ook de Vpb-aangifte en de jaarrekening doet | Te late of ontbrekende aangifte | Fase 11: vooraf melden in onboarding en README; sinds fase 20 in `docs/rechtsvormen.md` en README |
