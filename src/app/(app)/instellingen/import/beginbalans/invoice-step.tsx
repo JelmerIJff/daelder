@@ -34,6 +34,7 @@ export function InvoiceStep({ side, state, setState, setup, problems }: Props) {
           {sales ? `Vul de verkoopfacturen in die klanten op 31 december ${state.startYear - 1} nog moesten betalen.` : `Vul de inkoopfacturen in die je op 31 december ${state.startYear - 1} nog moest betalen.`} Je koppelt de betaling later bij Bank. Staat er niets open, ga dan verder.
         </p>
         <p>Is een deel al betaald of verrekend met een creditfactuur, vul dan bij Nog open in wat er overblijft. Een creditfactuur zelf vul je niet in: staat die nog open, dan blijft dat bedrag zonder factuur op {account} staan.</p>
+        {sales && !setup.withVat && <p>Stond er btw op een factuur, omdat je toen nog btw-aangifte deed? Vul die dan in bij Waarvan btw.</p>}
         {sales && setup.withVat && (
           <p data-testid="cash-scheme">
             <strong>Gebruik je het kasstelsel?</strong> Dan is de btw op deze facturen nog niet aangegeven. Daelder neemt die btw niet op in je aangifte en ondersteunt het kasstelsel niet. Je moet die btw dan zelf aangeven in het tijdvak waarin de klant betaalt.
@@ -44,7 +45,7 @@ export function InvoiceStep({ side, state, setState, setup, problems }: Props) {
 
       <datalist id="opening-contacts">{names.map((n) => <option key={n} value={n} />)}</datalist>
       {rows.map((r, i) => (
-        <Invoice key={r.key} row={r} n={i + 1} side={side} withVat={setup.withVat} messages={problemsOf(problems, side, r)} set={(p) => setRows((all) => all.map((x) => (x.key === r.key ? { ...x, ...p } : x)))} onRemove={() => setRows((all) => all.filter((x) => x.key !== r.key))} />
+        <Invoice key={r.key} row={r} n={i + 1} side={side} withVat={setup.withVat || sales} messages={problemsOf(problems, side, r)} set={(p) => setRows((all) => all.map((x) => (x.key === r.key ? { ...x, ...p } : x)))} onRemove={() => setRows((all) => all.filter((x) => x.key !== r.key))} />
       ))}
       <div><Button type="button" variant="outline" onClick={() => setRows((all) => [...all, newRow(all)])}><PlusIcon /> Factuur toevoegen</Button></div>
 

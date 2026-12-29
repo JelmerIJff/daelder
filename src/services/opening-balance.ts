@@ -1,11 +1,11 @@
-import { and, eq, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, lt, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { MoneyError, assertCents, formatEuro, sumCents } from '@/core/money';
 import { type OpeningAccount, OpeningBalanceError, type OpeningCheck, type OpeningItem, buildOpeningLines, checkOpening, openVatCents, openingAccountRefusal, positionInNumbering } from '@/core/opening-balance';
 import { addDays, formatDateNl } from '@/core/sales-invoice';
 import { insertJournalEntry } from '@/db/journal-store';
-import { administrations, contacts, journalEntries, ledgerImports, purchaseDocuments, salesInvoices } from '@/db/schema/public';
+import { administrations, bankAccounts, contacts, journalEntries, ledgerImports, purchaseDocuments, salesInvoices } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { importedAdvancesWarnings } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
@@ -222,6 +222,8 @@ interface Prepared {
   check: OpeningCheck;
   problems: OpeningProblem[];
   warnings: string[];
+  /** What only helps before booking: nothing can be done about it afterwards, or it is said again with the result. */
+  warningsBefore: string[];
 }
 
 /** The contacts that a typed name can mean: the same name, or else one that differs in capitals, punctuation or legal form (as with an auditfile). */
@@ -269,8 +271,92 @@ async function numberingWarnings(tx: Tx, ctx: Ctx, numbers: readonly string[], s
   return out;
 }
 
+/** New names that differ only in punctuation or legal form: two contacts (B203), unless one of them is a typing error. */
+function alikeWarnings(invoices: readonly PreparedInvoice[]): string[] {
+  const names = new Map<string, Map<string, string>>();
+  for (const i of invoices) {
+    const alike = normalizeName(i.contactName);
+    if (i.contact || !alike) continue;
+    const group = names.get(alike) ?? new Map<string, string>();
+    if (!group.has(i.contactKey)) group.set(i.contactKey, i.contactName);
+    names.set(alike, group);
+  }
+  return [...names.values()]
+    .filter((g) => g.size > 1)
+    .map((g) => `Deze namen lijken op elkaar, maar worden aparte nieuwe contacten: ${[...g.values()].join(', ')}. Is het hetzelfde bedrijf, schrijf de naam dan overal hetzelfde.`);
+}
+
+type LinkedBank = Awaited<ReturnType<typeof linkedBanks>>[number];
+
+/** The bank accounts with their ledger account, and their balance on the evening before the start as far as a bank file says it. */
+async function linkedBanks(tx: Tx, ctx: Ctx, start: string) {
+  const banks = await tx
+    .select({ id: bankAccounts.id, iban: bankAccounts.iban, ledgerAccountId: bankAccounts.ledgerAccountId, importStartDate: bankAccounts.importStartDate, archivedAt: bankAccounts.archivedAt })
+    .from(bankAccounts)
+    .where(eq(bankAccounts.administrationId, ctx.administrationId))
+    .orderBy(asc(bankAccounts.iban));
+  // The opening balance of a file that reaches the start, with its transactions of before the start.
+  const known = await tx.execute<{ bank_account_id: string; cents: string }>(sql`
+    select distinct on (i.bank_account_id) i.bank_account_id,
+           (i.opening_balance_cents + (select coalesce(sum(t.amount_cents), 0) from bank_transactions t
+              where t.administration_id = i.administration_id and t.bank_account_id = i.bank_account_id and t.booking_date >= i.period_start and t.booking_date < ${start}::date))::text as cents
+      from bank_imports i
+     where i.administration_id = ${ctx.administrationId} and i.opening_balance_cents is not null and i.warnings = '[]'::jsonb
+       and i.period_start <= ${start}::date and i.period_end >= ${start}::date - 1
+     order by i.bank_account_id, i.period_start desc, i.created_at desc`);
+  const balanceOf = new Map(known.rows.map((r) => [r.bank_account_id, Number(r.cents)]));
+  return banks.map((b) => ({ ...b, statementCents: balanceOf.get(b.id) ?? null }));
+}
+
+/**
+ * The balance of a bank account cannot be corrected after the start: its ledger account only moves through its
+ * transactions (0004_bank.sql). So say it before, for every account that is not the same as in a bank file we have.
+ */
+function bankWarnings(banks: readonly LinkedBank[], accounts: readonly OpeningAccount[], amountOf: ReadonlyMap<string, number>, start: string): string[] {
+  return banks.flatMap((b) => {
+    const a = accounts.find((x) => x.id === b.ledgerAccountId);
+    const typed = amountOf.get(b.ledgerAccountId) ?? 0;
+    if (!a || (b.archivedAt && typed === 0 && !b.statementCents) || b.statementCents === typed) return [];
+    const account = `${a.code} ${a.name} (${b.iban}) ${typed === 0 ? 'heeft geen saldo' : `staat op ${formatEuro(typed)}`}`;
+    const day = formatDateNl(addDays(start, -1));
+    return b.statementCents === null
+      ? [`${account}. Vergelijk dat met je bankafschrift van ${day}: na het boeken kan het saldo van een bankrekening niet meer worden verbeterd.`]
+      : [`${account}, maar volgens het ingelezen bankbestand was het op ${day} ${formatEuro(b.statementCents)}: een verschil van ${formatEuro(Math.abs(b.statementCents - typed))}. Zoek dat eerst uit: na het boeken kan het saldo van een bankrekening niet meer worden verbeterd.`];
+  });
+}
+
+/** Whether this account follows the start of the bookkeeping: it got that date when it was made, and nobody changed it. */
+const followsStart = (b: { importStartDate: string | null }, bookkeepingStart: string | null) => b.importStartDate === bookkeepingStart;
+
+/** Daelder was set up, and maybe used, from a later day than the balance: what lies between them must come in as well. */
+function startDateWarnings(banks: readonly LinkedBank[], before: string | null, start: string): string[] {
+  const out: string[] = [];
+  const day = formatDateNl(start);
+  if (before && before > start) {
+    out.push(
+      `Je boekhouding begint nu op ${formatDateNl(before)} en gaat naar ${day}. Alles vanaf ${day} hoort dan in Daelder: boek ook wat er tussen die twee datums is gebeurd.` +
+        (banks.some((b) => !b.archivedAt && followsStart(b, before)) ? ` De bankbestanden lees je bij Bank opnieuw in, vanaf ${day}: transacties van voor ${formatDateNl(before)} zijn toen overgeslagen. Wat er al staat komt niet dubbel.` : ''),
+    );
+  }
+  for (const b of banks) {
+    if (!b.archivedAt && !followsStart(b, before) && b.importStartDate !== null && b.importStartDate > start) {
+      out.push(`Bankrekening ${b.iban} slaat transacties van voor ${formatDateNl(b.importStartDate)} over. Zet bij Bank de importstartdatum op ${day} en lees de bestanden vanaf die dag in.`);
+    }
+  }
+  return out;
+}
+
 /** Every check, for the preview and again inside the transaction of confirm. */
 async function prepare(tx: Tx, ctx: Ctx, data: Data): Promise<Prepared> {
+  try {
+    return await checkAll(tx, ctx, data);
+  } catch (e) {
+    if (e instanceof MoneyError) throw new ServiceError('validation', 'De bedragen zijn bij elkaar opgeteld te groot.');
+    throw e;
+  }
+}
+
+async function checkAll(tx: Tx, ctx: Ctx, data: Data): Promise<Prepared> {
   const start = `${data.startYear}-01-01`;
   const problems: OpeningProblem[] = [];
   const problem = (step: OpeningProblem['step'], key: string | null, message: string) => problems.push({ step, key, message });
@@ -280,16 +366,23 @@ async function prepare(tx: Tx, ctx: Ctx, data: Data): Promise<Prepared> {
   const books = await loadBooks(tx, ctx.administrationId);
   const withVat = (await loadVatPeriod(tx, ctx.administrationId)) !== 'none';
   const adm = await loadAdministration(tx, ctx);
+  if (problems.length === 0 && adm.bookkeepingStartDate && adm.bookkeepingStartDate > start) {
+    const locks = await tx.execute(sql`select 1 from period_locks where administration_id = ${ctx.administrationId} and released_at is null limit 1`);
+    if (locks.rows.length > 0) {
+      problem('start', null, `Je boekhouding in Daelder begint op ${formatDateNl(adm.bookkeepingStartDate)}, en er is al een periode afgesloten. Met een beginbalans per ${formatDateNl(start)} zou ze eerder beginnen, terwijl de tijd daartussen al met je vorige pakket is verwerkt en aangegeven.`);
+    }
+  }
   const { accounts, refusalOf } = await openingAccounts(tx, ctx, books, withVat);
   const accountById = new Map(accounts.map((a) => [a.id, a]));
 
-  const balances = data.balances.filter((b) => b.amountCents !== 0).map((b) => ({ accountId: b.ledgerAccountId, amountCents: b.amountCents }));
+  const typed = data.balances.map((b) => ({ accountId: b.ledgerAccountId, amountCents: b.amountCents }));
+  const balances = typed.filter((b) => b.amountCents !== 0);
   const seen = new Set<string>();
-  for (const b of balances) {
+  for (const b of typed) {
     const a = accountById.get(b.accountId);
     if (!a) throw new ServiceError('validation', 'Een grootboekrekening uit de beginbalans bestaat niet in deze administratie.');
     const refusal = a.archivedAt ? `${a.code} ${a.name} is gearchiveerd.` : refusalOf(a);
-    if (refusal) problem('balance', a.id, refusal);
+    if (refusal && b.amountCents !== 0) problem('balance', a.id, refusal);
     if (seen.has(a.id)) problem('balance', a.id, `${a.code} ${a.name} staat twee keer in de beginbalans.`);
     seen.add(a.id);
   }
@@ -313,15 +406,14 @@ async function prepare(tx: Tx, ctx: Ctx, data: Data): Promise<Prepared> {
       if (i.totalCents <= 0) wrong(`Het totaal van ${name} is meer dan EUR 0,00.`);
       else if (i.openCents <= 0 || i.openCents > i.totalCents) wrong(`Het openstaande bedrag van ${name} is meer dan EUR 0,00 en hoogstens ${formatEuro(i.totalCents)}.`);
       if (i.vatCents < 0 || (i.totalCents > 0 && i.vatCents > i.totalCents)) wrong(`De btw van ${name} is hoogstens het totaal.`);
-      if (!withVat && side === 'sales' && i.vatCents !== 0) wrong(`Op ${name} staat btw, en deze administratie doet geen btw-aangifte. Zo'n factuur kan Daelder hier niet overnemen.`);
       return [
         {
           key, number: i.invoiceNumber, date: i.invoiceDate,
           // A purchase invoice without a due date has none, as after an auditfile.
           dueDate: i.dueDate ?? (side === 'sales' ? addDays(i.invoiceDate, contact?.paymentTermDays ?? adm.defaultPaymentTermDays) : null),
-          contactName: i.contactName, contact, contactKey: contact?.id ?? `new:${normalizeName(i.contactName) || i.contactName.toLowerCase()}`,
-          // Without VAT returns the VAT is part of the costs (B111).
-          vatCents: withVat ? i.vatCents : 0, totalCents: i.totalCents, openCents: i.openCents,
+          contactName: i.contactName, contact, contactKey: contact?.id ?? `new:${i.contactName.toLowerCase()}`,
+          // Without VAT returns the VAT on a bill is part of the costs (B111). What we charged ourselves was VAT, also then.
+          vatCents: withVat || side === 'sales' ? i.vatCents : 0, totalCents: i.totalCents, openCents: i.openCents,
         },
       ];
     });
@@ -353,10 +445,16 @@ async function prepare(tx: Tx, ctx: Ctx, data: Data): Promise<Prepared> {
   const check = checkOpening(balances, accounts, items);
   if (check.differenceCents !== 0) problem('balance', null, `De beginbalans is niet in evenwicht: debet is ${formatEuro(check.debitCents)} en credit ${formatEuro(check.creditCents)}, een verschil van ${formatEuro(Math.abs(check.differenceCents))}.`);
 
-  const warnings = await numberingWarnings(tx, ctx, sales.map((s) => s.number), start);
+  const banks = await linkedBanks(tx, ctx, start);
+  const warnings = [...startDateWarnings(banks, adm.bookkeepingStartDate, start), ...(await numberingWarnings(tx, ctx, sales.map((s) => s.number), start))];
   // Under the cash accounting scheme this VAT still has to be declared, and Daelder does not know (B202).
+  const vat = sumCents(sales.filter((s) => s.openCents > 0 && s.openCents <= s.totalCents).map(openVatCents));
+  if (!withVat && vat > 0) {
+    warnings.push(
+      `In het openstaande bedrag van de verkoopfacturen zit volgens je invoer ongeveer ${formatEuro(vat)} btw. Die hoort bij een aangifte over de tijd voor de start. Gebruikte je toen het kasstelsel, dan is ze nog niet aangegeven. Betaalt een klant niet of crediteer je zo'n factuur, dan regel je de teruggaaf van die btw zelf met de Belastingdienst: deze administratie doet geen btw-aangifte, dus een creditfactuur gaat hier helemaal van de omzet af.`,
+    );
+  }
   if (withVat && sales.length > 0) {
-    const vat = sumCents(sales.filter((s) => s.openCents > 0 && s.openCents <= s.totalCents).map(openVatCents));
     warnings.push(
       `${vat > 0 ? `In het openstaande bedrag van de verkoopfacturen zit volgens je invoer ongeveer ${formatEuro(vat)} btw.` : 'In het openstaande bedrag van de verkoopfacturen kan btw zitten.'} Daelder gaat ervan uit dat je die al op de factuurdatum hebt aangegeven (factuurstelsel) en neemt die niet op in je aangiftes. Gebruikte je tot nu toe het kasstelsel, dan is die btw nog niet aangegeven: je doet dat zelf, in het tijdvak waarin de klant betaalt. Daelder ondersteunt het kasstelsel niet en rekent dit niet voor je uit.`,
     );
@@ -365,11 +463,12 @@ async function prepare(tx: Tx, ctx: Ctx, data: Data): Promise<Prepared> {
     const rest = check[side].restCents;
     if (rest !== 0) warnings.push(`${formatEuro(Math.abs(rest))} op ${name} (${rest > 0 ? 'debet' : 'credit'}) hoort bij geen factuur; het blijft zonder factuur op ${name} staan.`);
   }
-  if (balances.some((b) => accountById.get(b.accountId)?.systemRole === 'advances_payable')) warnings.push(ADVANCES_WARNING);
-  return { start, accounts, sales, purchases, items, check, problems, warnings };
+  const warningsBefore = [...bankWarnings(banks, accounts, new Map(balances.map((b) => [b.accountId, b.amountCents])), start), ...alikeWarnings([...sales, ...purchases])];
+  if (balances.some((b) => accountById.get(b.accountId)?.systemRole === 'advances_payable')) warningsBefore.push(ADVANCES_WARNING);
+  return { start, accounts, sales, purchases, items, check, problems, warnings, warningsBefore };
 }
 
-/** Before booking; after it, importedAdvancesWarnings names the amount. */
+/** After booking, importedAdvancesWarnings names the amount. */
 const ADVANCES_WARNING = 'Het saldo op de rekening voor voorgeschoten bedragen heeft nog geen persoon. Verdeel het na de start met een memoriaal over de personen.';
 
 const toView = (p: PreparedInvoice): OpeningInvoiceView => ({ key: p.key, number: p.number, date: p.date, dueDate: p.dueDate, contactName: p.contactName, existingContactName: p.contact?.companyName ?? null, totalCents: p.totalCents, openCents: p.openCents });
@@ -380,7 +479,7 @@ export async function previewOpeningBalance(ctx: Ctx, input: OpeningBalanceInput
   await requirePermission(ctx, 'opening_balance.confirm');
   return read(ctx, async (tx) => {
     const p = await prepare(tx, ctx, data);
-    return { startDate: p.start, check: p.check, problems: p.problems, warnings: p.warnings, sales: p.sales.map(toView), purchases: p.purchases.map(toView) };
+    return { startDate: p.start, check: p.check, problems: p.problems, warnings: [...p.warningsBefore, ...p.warnings], sales: p.sales.map(toView), purchases: p.purchases.map(toView) };
   });
 }
 
@@ -494,8 +593,15 @@ export async function confirmOpeningBalance(ctx: Ctx, input: z.input<typeof conf
       throw e;
     }
 
-    // Bank files skip what came before; reports and closing begin here.
-    if (adm.bookkeepingStartDate !== p.start) await tx.update(administrations).set({ bookkeepingStartDate: p.start }).where(eq(administrations.id, ctx.administrationId));
+    // Reports and closing begin here, and bank files skip what came before: also for the bank accounts that got the old
+    // start date when they were made (bank.ts). A date that somebody chose stays, with a warning if it is too late.
+    if (adm.bookkeepingStartDate !== p.start) {
+      await tx.update(administrations).set({ bookkeepingStartDate: p.start }).where(eq(administrations.id, ctx.administrationId));
+      await tx
+        .update(bankAccounts)
+        .set({ importStartDate: p.start })
+        .where(and(eq(bankAccounts.administrationId, ctx.administrationId), sql`${bankAccounts.importStartDate} is not distinct from ${adm.bookkeepingStartDate}::date`));
+    }
 
     const result: OpeningBalanceResult = {
       ledgerImportId,
@@ -505,7 +611,7 @@ export async function confirmOpeningBalance(ctx: Ctx, input: z.input<typeof conf
       purchaseDocuments: p.purchases.length,
       contactsCreated: people.created,
       contactsMatched: people.matched,
-      warnings: [...p.warnings.filter((w) => w !== ADVANCES_WARNING), ...(await importedAdvancesWarnings(tx, ctx.administrationId))],
+      warnings: [...p.warnings, ...(await importedAdvancesWarnings(tx, ctx.administrationId))],
     };
     return { result, entityId: ledgerImportId, summary: { startDate: p.start, salesInvoices: result.salesInvoices, purchaseDocuments: result.purchaseDocuments, contactsCreated: people.created } };
   });

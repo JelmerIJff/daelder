@@ -29,11 +29,15 @@ export function emptyState(startYear: number): FlowState {
 
 export const newRow = (rows: readonly InvoiceRow[]): InvoiceRow => ({ key: Math.max(0, ...rows.map((r) => r.key)) + 1, contactName: '', invoiceNumber: '', invoiceDate: '', dueDate: '', total: '', vat: '', open: '' });
 
+/** As the service: more than this is no amount, and the sums stay exact. */
+const MAX_CENTS = 1e13;
+
 /** Cents of a typed amount; 0 when empty, null when it is no amount. */
 export function centsOf(text: string): Cents | null {
   if (!text.trim()) return 0;
   try {
-    return parseEuro(text);
+    const cents = parseEuro(text);
+    return Math.abs(cents) <= MAX_CENTS ? cents : null;
   } catch (e) {
     if (e instanceof MoneyError) return null;
     throw e;

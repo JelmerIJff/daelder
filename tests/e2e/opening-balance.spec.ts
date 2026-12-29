@@ -80,6 +80,7 @@ test('start with an opening balance and open invoices', async ({ page }) => {
   await expect(problems).toHaveCount(0);
   await expect(page.getByTestId('check-debtors')).toContainText('250,00');
   await expect(page.getByTestId('opening-warnings')).toContainText('kasstelsel');
+  await expect(page.getByTestId('opening-final')).toContainText('behalve bij een bankrekening');
   await expect(page.getByTestId('opening-confirm')).toBeDisabled();
   await page.getByLabel(/EUR 250,00 debet op Debiteuren heeft geen factuur/).check();
   await page.getByTestId('opening-confirm').click();

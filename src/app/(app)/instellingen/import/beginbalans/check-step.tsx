@@ -175,7 +175,7 @@ export function CheckStep({ state, setup, problems, check, onRetry, goTo, onDone
             <Alert data-testid="opening-final">
               <AlertTitle>Dit kan niet ongedaan worden gemaakt</AlertTitle>
               <AlertDescription>
-                De beginbalans en de openstaande facturen zijn daarna alleen-lezen. Vóór {formatDateNl(preview.startDate)} kun je niets meer boeken, en een auditfile importeren kan niet meer. Een fout in een saldo verbeter je met een memoriaalboeking.
+                De beginbalans en de openstaande facturen zijn daarna alleen-lezen. Vóór {formatDateNl(preview.startDate)} kun je niets meer boeken, en een auditfile importeren kan niet meer. Een fout in een saldo verbeter je met een memoriaalboeking, behalve bij een bankrekening: dat saldo kan niet meer worden verbeterd, ook niet als je de bankrekening pas later toevoegt. Vergelijk het dus eerst met je bankafschrift.
               </AlertDescription>
             </Alert>
             {refusal && <FormError error={refusal.error} details={refusal.details} />}

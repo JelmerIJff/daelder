@@ -82,7 +82,7 @@ function Flow({ administrationId, setup }: { administrationId: string; setup: Op
     return (
       <Alert data-testid="opening-blocker">
         <AlertTitle>Beginnen met een beginbalans kan niet meer</AlertTitle>
-        <AlertDescription>{setup.blocker} Correcties doe je met een memoriaalboeking.</AlertDescription>
+        <AlertDescription>{setup.blocker} Een fout in een saldo verbeter je met een memoriaalboeking. Alleen het saldo van een bankrekening kan niet meer worden verbeterd.</AlertDescription>
       </Alert>
     );
   }

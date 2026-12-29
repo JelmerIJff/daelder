@@ -13,9 +13,9 @@ import { createManualEntryDraft, postManualEntry } from '../../src/services/manu
 import { MAX_OPENING_INVOICES, type OpeningBalanceInput, confirmOpeningBalance, getOpeningBalanceSetup, previewOpeningBalance } from '../../src/services/opening-balance';
 import { setRecordNumbering } from '../../src/services/record-numbers';
 import { reopenPeriod } from '../../src/services/reopen';
-import { getBalanceSheet, getTrialBalance, getVatReport, listOpenItems, todayInNetherlands } from '../../src/services/reports';
+import { getBalanceSheet, getProfitAndLoss, getTrialBalance, getVatReport, listOpenItems, todayInNetherlands } from '../../src/services/reports';
 import { createResultAppropriationDraft } from '../../src/services/result-appropriation';
-import { finalizeSalesInvoice, setInvoiceNumbering, updateSalesInvoiceDraft } from '../../src/services/sales-invoices';
+import { createCreditNoteDraft, finalizeSalesInvoice, setInvoiceNumbering, updateSalesInvoiceDraft } from '../../src/services/sales-invoices';
 import { exportAuditfile, expectSameBooks } from '../helpers/auditfile-round-trip';
 import { accountId, asOwner, createTenant, ownerUrl } from '../helpers/db';
 import { createFoundation } from '../helpers/foundation';
@@ -53,7 +53,7 @@ describe('checking the invoices', () => {
       ],
       purchases: [
         typedInvoice('I-1', 5000, { contactName: 'Drukkerij Letter' }),
-        typedInvoice('i-1', 5000, { contactName: 'drukkerij letter b.v.' }),
+        typedInvoice('i-1', 5000, { contactName: ' DRUKKERIJ letter ' }),
         // The same number at another supplier is another invoice (B71).
         typedInvoice('I-1', 5000, { contactName: 'Pand en Co' }),
         typedInvoice('', 1, { contactName: '' }),
@@ -66,7 +66,7 @@ describe('checking the invoices', () => {
     expect(of('sales:3')).toMatch(/Het totaal van factuur V-3 is meer dan EUR 0,00/);
     expect(of('sales:4')).toMatch(/vervaldatum van factuur V-4 ligt voor de factuurdatum.*btw van factuur V-4 is hoogstens/);
     expect(of('purchases:0') + of('purchases:2')).toBe('');
-    expect(of('purchases:1')).toMatch(/Factuur i-1 van drukkerij letter b.v. komt twee keer voor/);
+    expect(of('purchases:1')).toMatch(/Factuur i-1 van DRUKKERIJ letter komt twee keer voor/);
     expect(of('purchases:3')).toMatch(/Vul de leverancier en het factuurnummer in/);
     const many = Array.from({ length: MAX_OPENING_INVOICES + 1 }, (_, n) => typedInvoice(`V-${n}`, 100));
     await expect(previewOpeningBalance(t.ctx, { startYear: 2025, balances: [], sales: many })).rejects.toThrow(ServiceError);
@@ -133,6 +133,20 @@ describe('the contact of an invoice (B203)', () => {
     // Written in a third way it can be either of them, and nothing says which.
     const [problem] = await problemsOf(t.ctx, await input(t, { sales: [typedInvoice('V-1', 100, { contactName: 'Jansen B.V.' })] }));
     expect(problem).toMatchObject({ step: 'sales', key: 'sales:0', message: expect.stringMatching(/Er zijn 2 contacten met de naam Jansen/) });
+  });
+
+  it('makes one new contact of the same name in other capitals, and two of names that are only alike, with a warning', async () => {
+    const t = await createTenant('Contacten nieuw');
+    const names = ['Jansen', 'Jansen BV', ' jansen ', 'Pietersen'];
+    const opening = { startYear: 2025, balances: await balancesOf(t.ctx, { '1100': 400, '1600': -100, '0500': -300 }), sales: names.map((contactName, n) => typedInvoice(`V-${n}`, 100, { contactName })), purchases: [typedInvoice('I-1', 100, { contactName: 'JANSEN bv' })] };
+    const about = /^Deze namen lijken op elkaar, maar worden aparte nieuwe contacten: Jansen, Jansen BV\. Is het hetzelfde bedrijf, schrijf de naam dan overal hetzelfde\.$/;
+    expect((await previewOpeningBalance(t.ctx, opening)).warnings.filter((w) => /lijken op elkaar/.test(w))).toEqual([expect.stringMatching(about)]);
+    expect(await confirmOpeningBalance(t.ctx, opening)).toMatchObject({ contactsCreated: 3, contactsMatched: 0 });
+    const made = await asOwner<{ company_name: string; numbers: string }>(
+      `select c.company_name, string_agg(d.number, ',' order by d.number) as numbers from contacts c
+         join (select contact_id, number from sales_invoices union all select contact_id, invoice_number from purchase_documents) d on d.contact_id = c.id
+        where c.administration_id = $1 group by c.id order by c.company_name`, [t.administrationId]);
+    expect(made.rows.map((r) => [r.company_name, r.numbers])).toEqual([['Jansen', 'V-0,V-2'], ['Jansen BV', 'I-1,V-1'], ['Pietersen', 'V-3']]);
   });
 
   it('gives no customer number by itself, to a new customer nor to a supplier who becomes one', async () => {
@@ -202,6 +216,20 @@ describe('when a start is possible', () => {
     expect(setup.accounts.filter((a) => ['0510', '0520', '1400', '1500', '8000'].includes(a.code))).toEqual([]);
   });
 
+  it('refuses in the check what would fail while booking: an account twice without an amount, and sums that are too large', async () => {
+    const t = await createTenant('Start randgevallen');
+    const twice = [...(await balancesOf(t.ctx, { '1000': 100, '0500': -100 })), ...(await balancesOf(t.ctx, { '1000': 0 }))];
+    expect((await problemsOf(t.ctx, { startYear: 2025, balances: twice })).map((p) => p.message)).toEqual([expect.stringMatching(/^1000 .* staat twee keer in de beginbalans\.$/)]);
+    expect(await refusal(confirmOpeningBalance(t.ctx, { startYear: 2025, balances: twice }))).toMatch(/staat twee keer in de beginbalans/);
+    // Every amount is allowed, and together they are more than an integer can hold exactly.
+    const sales = Array.from({ length: 500 }, (_, n) => typedInvoice(`V-${n}`, 1e13));
+    const purchases = sales.map((s) => ({ ...s, contactName: 'Drukkerij Letter' }));
+    const equal = await balancesOf(t.ctx, { '1000': 100, '0500': -100 });
+    expect((await previewOpeningBalance(t.ctx, { startYear: 2025, balances: equal, sales, purchases })).problems).toEqual([]);
+    const many = Array.from({ length: 1000 }, (_, n) => ({ ledgerAccountId: equal[n % 2]!.ledgerAccountId, amountCents: 1e13 }));
+    for (const f of [previewOpeningBalance, confirmOpeningBalance]) expect(await refusal(f(t.ctx, { startYear: 2025, balances: many }))).toBe('De bedragen zijn bij elkaar opgeteld te groot.');
+  });
+
   it('refuses a start in an administration that is read-only, and shows it unchanged when it becomes so', async () => {
     const [closed, started] = [await createTenant('Start alleen-lezen'), await createTenant('Gestart alleen-lezen')];
     await switchReadOnly(closed.administrationId, true);
@@ -251,7 +279,7 @@ describe('every legal form', () => {
     expect(await balances(ctx, '2026-01-01')).toEqual({ '1000': 500000, [capital[0]!]: -300000, [capital[1]!]: -200000 });
   });
 
-  it('stichting without VAT returns: no VAT accounts, no invoices with VAT; advances need a person afterwards', async () => {
+  it('stichting without VAT returns: no VAT accounts; advances need a person afterwards', async () => {
     const ctx = await createFoundation({ name: 'Beginbalans stichting', vatPeriod: 'none' });
     const setup = await getOpeningBalanceSetup(ctx);
     expect(setup.withVat).toBe(false);
@@ -259,13 +287,33 @@ describe('every legal form', () => {
     expect(await refusal(startWith(ctx, 2025, { '1000': 100, '1550': -100 }))).toMatch(/doet geen btw-aangifte/);
     const bal = await balancesOf(ctx, { '1000': 50000, '1100': 10000, '1600': -12100, '1650': -5000, '0800': -42900 });
     const sale = typedInvoice('V-1', 10000);
-    expect((await problemsOf(ctx, { startYear: 2025, balances: bal, sales: [{ ...sale, vatCents: 1736 }] })).map((p) => p.message).join(' ')).toMatch(/doet geen btw-aangifte. Zo'n factuur kan Daelder hier niet overnemen/);
     const result = await confirmOpeningBalance(ctx, { startYear: 2025, balances: bal, sales: [sale], purchases: [typedInvoice('I-1', 12100, { contactName: 'Drukkerij Letter', vatCents: 2100 })] });
     expect(result.warnings).toEqual([expect.stringMatching(/voorgeschoten bedragen staat EUR 50,00 zonder persoon/)]);
     // Without VAT returns the VAT on the bill is part of the cost.
     expect((await asOwner<{ vat: number; subtotal: number }>('select vat_cents::int as vat, subtotal_cents::int as subtotal from purchase_documents where administration_id = $1', [ctx.administrationId])).rows).toEqual([{ vat: 0, subtotal: 12100 }]);
     await closeFiscalYear(ctx, { year: 2025 });
     expect((await balances(ctx, '2026-01-01'))['0800']).toBe(-42900);
+  });
+
+  it('without VAT returns: an invoice of before that time keeps its VAT, and a credit note on it has none (B199)', async () => {
+    const ctx = await createFoundation({ name: 'Beginbalans zonder aangifte', vatPeriod: 'none' });
+    // 100,00 + 21,00 VAT, sent while there still were returns; half of it is open.
+    const start = { startYear: 2025, balances: await balancesOf(ctx, { '1100': 6050, '0800': -6050 }), sales: [typedInvoice('V-1', 12100, { vatCents: 2100, openCents: 6050 })] };
+    const about = expect.stringMatching(/ongeveer EUR 10,50 btw\. Die hoort bij een aangifte over de tijd voor de start\..*kasstelsel.*regel je de teruggaaf van die btw zelf met de Belastingdienst.*een creditfactuur gaat hier helemaal van de omzet af/);
+    expect((await previewOpeningBalance(ctx, start)).problems).toEqual([]);
+    expect((await confirmOpeningBalance(ctx, start)).warnings).toEqual([about]);
+    const stored = await asOwner<{ id: string; subtotal: number; vat: number; total: number }>('select id, subtotal_cents::int as subtotal, vat_cents::int as vat, total_cents::int as total from sales_invoices where administration_id = $1', [ctx.administrationId]);
+    expect(stored.rows).toEqual([{ id: expect.any(String), subtotal: 10000, vat: 2100, total: 12100 }]);
+
+    await completeSeller(ctx);
+    const contact = await asOwner<{ id: string }>('select id from contacts where administration_id = $1', [ctx.administrationId]);
+    await updateContact(ctx, { id: contact.rows[0]!.id, addressLine1: 'Zonnelaan 3', postalCode: '3512 BB', city: 'Utrecht' });
+    const credit = await createCreditNoteDraft(ctx, { invoiceId: stored.rows[0]!.id, invoiceDate: '2025-02-01' });
+    const revenue = await asOwner<{ id: string }>(`select id from ledger_accounts where administration_id = $1 and type = 'revenue' order by code limit 1`, [ctx.administrationId]);
+    await updateSalesInvoiceDraft(ctx, { id: credit.id, lines: [{ description: 'Niet geleverd', unitPriceCents: 6050, revenueAccountId: revenue.rows[0]!.id }] });
+    expect(await finalizeSalesInvoice(ctx, { id: credit.id })).toMatchObject({ creditedInvoiceNumber: 'V-1', vatCents: 0, totalCents: 6050 });
+    expect((await listOpenItems(ctx)).items).toEqual([]);
+    expect((await getProfitAndLoss(ctx, { from: '2025-01-01', to: '2025-12-31' })).resultCents).toBe(-6050);
   });
 
   it('nothing before the legal form is chosen', async () => {

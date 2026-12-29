@@ -58,6 +58,7 @@ export function BalanceStep({ state, setState, setup, problems }: { state: FlowS
       </Field>
       <div className="flex max-w-3xl flex-col gap-2 text-sm">
         <p>Neem de saldi over van de balans per 31 december {state.startYear - 1} in je vorige pakket. Vul per rekening het bedrag in onder debet of credit; rekeningen zonder saldo laat je leeg.</p>
+        <p>Vergelijk het saldo van elke bankrekening met het bankafschrift van 31 december {state.startYear - 1}. Dat saldo kun je na het boeken niet meer verbeteren.</p>
         <details>
           <summary className="cursor-pointer underline underline-offset-4">Een rekening staat er niet bij</summary>
           <div className="mt-2 flex flex-col gap-2">
