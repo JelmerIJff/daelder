@@ -88,6 +88,14 @@ test('sales invoice from draft to final with journal entry, pdf and credit note'
   expect(original.total).toBe(0);
   expect(original.amounts).toEqual([-20000, -4200, 24200]);
 
+  // Without a mail server there is nothing to mail with, also for who knows the address.
+  await expect(page.getByText('Pdf bekijken', { exact: true })).toBeVisible();
+  await expect(page.getByText('Mailen', { exact: true })).toHaveCount(0);
+  await page.goto(`/verkoop/${invoiceId}/mailen`);
+  await expect(page.getByText('Facturen mailen staat op deze installatie niet aan.')).toBeVisible();
+  await expect(page.getByTestId('mail-form')).toHaveCount(0);
+  await page.goto(`/verkoop/${invoiceId}`);
+
   // PDF with the cookies of the page
   const pdf = await page.request.get(`/verkoop/${invoiceId}/pdf`);
   expect(pdf.status()).toBe(200);

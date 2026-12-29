@@ -10,6 +10,7 @@ import * as closing from '../../src/services/closing';
 import * as contacts from '../../src/services/contacts';
 import { ServiceError } from '../../src/services/context';
 import { requestExport } from '../../src/services/export';
+import * as mails from '../../src/services/invoice-mails';
 import * as journal from '../../src/services/journal';
 import * as accounts from '../../src/services/ledger-accounts';
 import * as ledgerImport from '../../src/services/ledger-import';
@@ -101,6 +102,7 @@ const CALLS: Record<Action, (p: Person) => Promise<unknown>> = {
   'booking_rule.update': ({ ctx }) => bank.updateBookingRule(ctx, { id: id(), name: 'x' }),
   'booking_rule.delete': ({ ctx }) => bank.deleteBookingRule(ctx, { id: id() }),
   'sales_invoice.finalize': ({ ctx }) => sales.finalizeSalesInvoice(ctx, { id: id() }),
+  'sales_invoice.mail': ({ ctx }) => mails.mailInvoice(ctx, { invoiceId: id(), to: 'klant@example.test', subject: 'x', body: 'x', sequenceNo: 1 }),
   'manual_entry.post': ({ ctx }) => manual.postManualEntry(ctx, { id: id() }),
   'manual_entry.reverse': ({ ctx }) => manual.reverseManualEntry(ctx, { id: id(), date: '2026-06-01' }),
   'journal_entry.post': ({ ctx }) => journal.postJournalEntry(ctx, { date: '2026-06-01', description: 'Post', lines: LINES() }),
@@ -123,6 +125,7 @@ const CALLS: Record<Action, (p: Person) => Promise<unknown>> = {
   'administration.invoice_numbering': ({ ctx }) => sales.setInvoiceNumbering(ctx, { format: '{jjjj}-{nnnn}' }),
   'administration.record_numbering': ({ ctx }) => numbers.setRecordNumbering(ctx, { kind: 'product', enabled: true, prefix: 'P', start: '001' }),
   'administration.number_existing': ({ ctx }) => numbers.numberExisting(ctx, { kind: 'product' }),
+  'administration.mail_texts': ({ ctx }) => mails.restoreMailTemplate(ctx, { kind: 'invoice', language: 'nl' }),
   'partner.update': ({ ctx }) => updatePartners(ctx, { partners: [] }),
   'administration.onboard': ({ ctx }) => admin.completeOnboarding(ctx, { legalForm: 'sole_proprietorship' }),
   'member.invite': ({ ctx, session }) => members.inviteMember(ctx, session, { name: 'Nieuw', email: `${unique()}@example.test`, role: 'viewer' }),

@@ -4,6 +4,7 @@ import { PageHeader } from '@/components/form-bits';
 import { Button, ButtonGroup } from '@/components/ui/button';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { getAdministration } from '@/services/administration';
+import { invoiceMailAvailable } from '@/services/invoice-mails';
 import { listPartners } from '@/services/partners';
 import { getRecordNumbering } from '@/services/record-numbers';
 import { getInvoiceNumbering } from '@/services/sales-invoices';
@@ -43,6 +44,11 @@ export default async function InstellingenPage() {
             <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/grootboekschema" />}>
               Grootboekschema
             </Button>
+            {mayChange && invoiceMailAvailable() && (
+              <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/mailteksten" />}>
+                Mailteksten
+              </Button>
+            )}
             {mayImport && (
               <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/import" />}>
                 Boekhouding importeren

@@ -7,6 +7,7 @@ import { formatDateNl, formatQuantity, signedAmount } from '@/core/sales-invoice
 import { allLedgerAccounts } from '@/lib/lookups';
 import { sessionCan } from '@/lib/session';
 import type { Ctx } from '@/services/context';
+import { invoiceMailAvailable, listInvoiceMails } from '@/services/invoice-mails';
 import { getJournalEntry } from '@/services/journal';
 import type { SalesInvoice } from '@/services/sales-invoices';
 import { ImportedBadge } from '@/components/imported-badge';
@@ -18,12 +19,14 @@ import { StatusBadge } from '../status-badge';
 import { TitleRow } from '../title-row';
 import { TotalRow, Totals } from '../totals';
 import { CreditButton } from './credit-button';
+import { MailHistory } from './mail-history';
 
 export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvoice }) {
-  const [entry, accounts, vatPeriod] = await Promise.all([
+  const [entry, accounts, vatPeriod, mails] = await Promise.all([
     invoice.journalEntryId ? getJournalEntry(ctx, invoice.journalEntryId) : Promise.resolve(null),
     allLedgerAccounts(ctx, true),
     getVatPeriod(ctx),
+    listInvoiceMails(ctx, invoice.id),
   ]);
   const withVat = vatPeriod !== 'none';
   const accountById = new Map(accounts.map((a) => [a.id, a]));
@@ -31,6 +34,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
   const imported = isImportedInvoice(invoice);
   const amountOf = (cents: number) => <Money cents={signedAmount(kind, cents)} bare />;
   const canCredit = await sessionCan('sales_invoice.create_credit_note_draft');
+  const canMail = !imported && invoiceMailAvailable() && (await sessionCan('sales_invoice.mail'));
   const overdue = kind === 'invoice' && !invoice.paid && invoice.dueDate !== null && invoice.dueDate < todayInNetherlands();
 
   return (
@@ -89,6 +93,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
 
       <div className="flex flex-wrap items-center gap-2.5 border-t border-rule pt-5">
         {!imported && <Button nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf`} target="_blank" rel="noreferrer" />}>Pdf bekijken</Button>}
+        {canMail && <Button variant="outline" nativeButton={false} render={<Link href={`/verkoop/${invoice.id}/mailen`} />}>Mailen</Button>}
         {!imported && (kind === 'invoice' && canCredit ? (
           <CreditButton invoiceId={invoice.id}>
             <Button variant="outline" nativeButton={false} render={<a href={`/verkoop/${invoice.id}/pdf?download`} />}>Pdf downloaden</Button>
@@ -98,6 +103,8 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
         ))}
         <Button variant="link" className="px-0" nativeButton={false} render={<Link href="/verkoop" />}>Terug naar verkoop</Button>
       </div>
+
+      <MailHistory mails={mails} />
 
       {entry && (
         <section className="mt-4 flex flex-col gap-2">

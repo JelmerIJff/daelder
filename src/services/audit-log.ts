@@ -24,6 +24,8 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'sales_invoice.delete_draft': 'Conceptfactuur verwijderd',
   'sales_invoice.create_credit_note_draft': 'Concept-creditfactuur gemaakt',
   'sales_invoice.finalize': 'Factuur definitief gemaakt',
+  // Whether it went out is with the invoice.
+  'sales_invoice.mail': 'Factuur laten mailen',
   'manual_entry.create_draft': 'Memoriaalconcept gemaakt',
   'manual_entry.update_draft': 'Memoriaalconcept gewijzigd',
   'manual_entry.delete_draft': 'Memoriaalconcept verwijderd',
@@ -69,6 +71,7 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'administration.record_numbering': 'Klant- of productnummering gewijzigd',
   'administration.number_existing': 'Bestaande klanten of producten genummerd',
   'administration.onboard': 'Administratie ingericht',
+  'administration.mail_texts': 'Tekst van mails aan klanten gewijzigd',
   'administration.read_only_on': 'Administratie op alleen-lezen gezet',
   'administration.read_only_off': 'Alleen-lezen opgeheven',
   'partner.update': 'Vennoten gewijzigd',

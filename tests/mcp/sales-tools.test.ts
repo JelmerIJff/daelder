@@ -3,9 +3,11 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePdfBrowser } from '../../src/lib/pdf/render';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
+import { mailInvoice } from '../../src/services/invoice-mails';
 import { getSalesInvoicePdf } from '../../src/services/sales-invoices';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
+import { mailToFolder } from '../helpers/mail';
 import { completeSeller, dutchCustomer, finalInvoice } from '../helpers/sales';
 import { signAccessToken } from '../helpers/tokens';
 
@@ -176,6 +178,16 @@ describe('sales flow via MCP', () => {
     const doc = await call<{ id: string; mimeType: string; downloadUrl: string }>(client, 'get_document', { id: pdf.documentId });
     expect(doc).toMatchObject({ id: pdf.documentId, mimeType: 'application/pdf' });
     expect(doc.downloadUrl).toMatch(/\/api\/documenten\/.+&s=/);
+
+    // What was mailed about it can be seen, without the text. Mailing itself is not possible here (SPEC.md point 12).
+    expect(await call(client, 'get_sales_invoice', { id: final.id })).toMatchObject({ mails: [] });
+    const mail = mailToFolder();
+    await mailInvoice(A.ctx, { invoiceId: final.id, to: 'klant@example.test', subject: 'Je factuur', body: 'Alleen voor de klant', sequenceNo: 1 });
+    mail.off();
+    const seen = await call<{ mails: Record<string, unknown>[] }>(client, 'get_sales_invoice', { id: final.id });
+    expect(seen.mails).toEqual([expect.objectContaining({ to: 'klant@example.test', subject: 'Je factuur', status: 'sent', problem: null })]);
+    expect(JSON.stringify(seen)).not.toContain('Alleen voor de klant');
+    expect((await client.listTools()).tools.map((t) => t.name).filter((n) => /mail/.test(n))).toEqual([]);
     await client.close();
   });
 

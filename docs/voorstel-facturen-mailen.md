@@ -1,6 +1,6 @@
 # Voorstel: facturen mailen
 
-Status: **ontwerp, wacht op akkoord** (29-12-2026). Wordt fase 22. Hoort bij issue 45.
+Status: **akkoord** (29-12-2026). Fase 22, hoort bij issue 45. Deel 1 is gebouwd, deel 2 nog niet. Wat er bij het bouwen anders is geworden staat in PLAN.md, fase 22.
 
 ## Kort
 
