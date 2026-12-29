@@ -35,7 +35,7 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
             QR-code om te betalen
           </label>
           <p id="paymentQr-hint" className="text-sm text-muted-foreground">
-            Je klant scant de code met de bankapp en hoeft het IBAN, het bedrag en het factuurnummer niet over te typen. Niet elke bank ondersteunt dit.
+            Je klant scant de code met de bankapp en hoeft het IBAN, het bedrag en het factuurnummer niet over te typen. Niet elke bank ondersteunt dit. Bij een rekening van buiten de EER komt er geen code.
             {!a.iban && ' Vul ook je IBAN in bij Bedrijfsgegevens, anders komt er geen code op de factuur.'}
           </p>
         </div>

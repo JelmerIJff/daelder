@@ -26,6 +26,11 @@ describe('paymentQrText', () => {
     for (const iban of [null, '', 'NL92ABNA0417164300']) expect(paymentQrText({ ...invoice, iban })).toBeNull();
   });
 
+  it('has no code for an account outside the EEA, which would need a BIC', () => {
+    for (const iban of ['DE89370400440532013000', 'NO9386011117947']) expect(paymentQrText({ ...invoice, iban }), iban).not.toBeNull();
+    for (const iban of ['CH9300762011623852957', 'GB29NWBK60161331926819']) expect(paymentQrText({ ...invoice, iban }), iban).toBeNull();
+  });
+
   it('never cuts a name or description that is too long, but leaves the code out', () => {
     expect(paymentQrText({ ...invoice, name: 'a'.repeat(70) })).not.toBeNull();
     expect(paymentQrText({ ...invoice, name: 'a'.repeat(71) })).toBeNull();
