@@ -598,7 +598,7 @@ export const salesInvoices = pgTable(
     buyerSnapshot: jsonb('buyer_snapshot'),
     vatSnapshot: jsonb('vat_snapshot'),
     isImported: boolean('is_imported').notNull().default(false),
-    /** The XAF import that created this open item (0007_ledger_import.sql); set exactly when is_imported. */
+    /** The import or start that created this open item (0007_ledger_import.sql); set exactly when is_imported. */
     ledgerImportId: uuid('ledger_import_id'),
     finalizedAt: timestamp('finalized_at', { withTimezone: true }),
     finalizedByUserId: text('finalized_by_user_id'),
@@ -703,7 +703,7 @@ export const purchaseDocuments = pgTable(
     extractionId: uuid('extraction_id'),
     replacesId: uuid('replaces_id'),
     isImported: boolean('is_imported').notNull().default(false),
-    /** The XAF import that created this open item (0007_ledger_import.sql); set exactly when is_imported. */
+    /** The import or start that created this open item (0007_ledger_import.sql); set exactly when is_imported. */
     ledgerImportId: uuid('ledger_import_id'),
     bookedAt: timestamp('booked_at', { withTimezone: true }),
     bookedByUserId: text('booked_by_user_id'),
@@ -965,7 +965,8 @@ export const ledgerImports = pgTable(
   {
     id: id(),
     administrationId: administrationId(),
-    documentId: uuid('document_id').notNull(),
+    /** The auditfile; null for a start with an opening balance (0031_opening_balance.sql). */
+    documentId: uuid('document_id'),
     format: text('format').notNull(),
     fiscalYear: integer('fiscal_year').notNull(),
     periodStart: date('period_start').notNull(),

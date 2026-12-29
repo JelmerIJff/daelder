@@ -1515,7 +1515,7 @@ ondernemers alles door hun boekhouder laten doen (B80).
 | Contacten, producten, concepten, bonnen en bankbestanden uploaden | ja | ja | ja | nee |
 | Bonnen en banktransacties boeken en tegenboeken, boekingsregels | ja | ja | nee | nee |
 | Facturen en memoriaal definitief maken | ja | ja | nee | nee |
-| Kwartaal en jaar afsluiten, auditfile importeren | ja | ja | nee | nee |
+| Kwartaal en jaar afsluiten, auditfile importeren, beginbalans boeken | ja | ja | nee | nee |
 | Grootboekschema en btw-codes | ja | ja | nee | nee |
 | Bedrijfsgegevens, IBAN, logo, factuurnummering, onboarding | ja | nee | nee | nee |
 | Mensen uitnodigen, rol wijzigen, toegang intrekken | ja | nee | nee | nee |
