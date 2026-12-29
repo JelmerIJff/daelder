@@ -33,6 +33,9 @@ export interface SellerSnapshot {
   kvkNumber: string | null;
   vatId: string | null;
   iban: string | null;
+  /** Absent when not filled in, and on invoices from before B194. */
+  bic?: string;
+  bankName?: string;
   email: string | null;
   phone: string | null;
   invoiceFooter: string | null;
@@ -72,6 +75,14 @@ function address(p: { addressLine1: string | null; addressLine2: string | null; 
 }
 
 const pct = (bps: number) => `${(bps / 100).toLocaleString('nl-NL', { maximumFractionDigits: 2 })}%`;
+
+/** The account to pay to. Only a customer in another country needs the BIC and the name of the bank (B194). */
+function account(v: InvoiceView): string {
+  const s = v.seller;
+  if (!s.iban) return '';
+  const abroad = v.buyer.countryCode !== s.countryCode;
+  return `<br>IBAN: ${esc(s.iban)}${abroad && s.bic ? `<br>BIC: ${esc(s.bic)}` : ''}${abroad && s.bankName ? `<br>Bank: ${esc(s.bankName)}` : ''}`;
+}
 
 /** The SEPA QR code next to the payment line, or nothing: only a final invoice has a number to pay under, and a credit note asks for no payment. */
 function paymentQr(v: InvoiceView, payLine: string): string {
@@ -147,7 +158,7 @@ ${v.status === 'draft' ? '<div class="draft">CONCEPT</div>' : ''}
 <header>
   <div>${v.logoDataUri ? `<img src="${esc(v.logoDataUri)}" alt="">` : ''}</div>
   <div class="seller"><strong>${esc(s.name)}</strong><br>${address(s, 'NL')}${s.email ? `<br>${esc(s.email)}` : ''}${s.phone ? `<br>${esc(s.phone)}` : ''}<br>
-    KVK: ${esc(s.kvkNumber)}${withVat || s.vatId ? `<br>Btw-id: ${esc(s.vatId)}` : ''}${s.iban ? `<br>IBAN: ${esc(s.iban)}` : ''}</div>
+    KVK: ${esc(s.kvkNumber)}${withVat || s.vatId ? `<br>Btw-id: ${esc(s.vatId)}` : ''}${account(v)}</div>
 </header>
 <h1>${esc(title)}</h1>
 <div class="parties">

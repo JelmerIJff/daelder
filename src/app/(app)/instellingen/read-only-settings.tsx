@@ -12,6 +12,8 @@ export function ReadOnlySettings({ administration: a, hasLogo, nextNumber, froze
     ['KVK-nummer', a.kvkNumber],
     ['Btw-id', a.vatId],
     ['IBAN', a.iban],
+    ['BIC', a.bic],
+    ['Naam van de bank', a.bankName],
     ['E-mailadres', a.email],
     ['Telefoon', a.phone],
     ['Betaaltermijn', `${a.defaultPaymentTermDays} dagen`],

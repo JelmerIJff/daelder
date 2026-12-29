@@ -5,7 +5,7 @@ import { type ActionResult, runAction } from '@/lib/action';
 import type { VatPeriod } from '@/core/vat-period';
 import { validatePartners } from '@/core/partners';
 import { partnersFromRows } from '@/lib/partner-input';
-import { blank, parseCompanyIdentifiers } from '@/lib/company-input';
+import { blank, parseBic, parseCompanyIdentifiers } from '@/lib/company-input';
 import { requireActionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
 import { updateAdministration } from '@/services/administration';
@@ -64,10 +64,12 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
 }
 
 /** What is printed on an invoice next to the company details. */
-export async function saveInvoiceSettings(values: { paymentQr: boolean }): Promise<ActionResult> {
+export async function saveInvoiceSettings(values: { bic: string; bankName: string; paymentQr: boolean }): Promise<ActionResult> {
   const ctx = await requireActionCtx();
   const result = await runAction(async () => {
-    await updateAdministration(ctx, { paymentQr: values.paymentQr });
+    const parsed = parseBic(values.bic);
+    if (!parsed.ok) throw new ServiceError('validation', parsed.error);
+    await updateAdministration(ctx, { bic: parsed.bic, bankName: blank(values.bankName), paymentQr: values.paymentQr });
     return undefined;
   });
   if (result.ok) revalidatePath('/', 'layout');

@@ -392,6 +392,25 @@ describe('PDF', () => {
   });
 });
 
+describe('BIC and bank name (B194)', () => {
+  it('are printed with the IBAN for a customer in another country only', async () => {
+    const T = await createTenant('Bic BV');
+    await completeSeller(T.ctx, 'Bic Studio');
+    const text = async (id: string) => (await extractText(new Uint8Array((await getSalesInvoicePdf(T.ctx, id)).bytes), { mergePages: true })).text.replace(/\s+/g, ' ');
+    const german = (await germanCustomer(T.ctx)).id;
+    const before = await finalInvoice(T.ctx, german, { code: 'VEUD' });
+    await updateAdministration(T.ctx, { bic: 'ABNANL2A', bankName: 'Voorbeeldbank' });
+    const abroad = await text((await finalInvoice(T.ctx, german, { code: 'VEUD' })).id);
+    expect(abroad).toContain('IBAN: NL91ABNA0417164300 BIC: ABNANL2A Bank: Voorbeeldbank');
+    const home = await text((await finalInvoice(T.ctx, (await dutchCustomer(T.ctx)).id)).id);
+    expect(home).toContain('IBAN: NL91ABNA0417164300');
+    expect(home).not.toMatch(/BIC|Voorbeeldbank/);
+    // Made final before the fields were filled in; its PDF is made only now.
+    expect(await text(before.id)).not.toMatch(/BIC|Voorbeeldbank/);
+    for (const bic of ['ABNANL2', 'ABNANL2A1', 'abnanl2a']) await expect(updateAdministration(T.ctx, { bic })).rejects.toThrow();
+  });
+});
+
 describe('SEPA QR code (B193)', () => {
   const CAPTION = 'Betalen door te scannen met een bankapp';
   const text = async (bytes: Uint8Array) => (await extractText(new Uint8Array(bytes), { mergePages: true })).text.replace(/\s+/g, ' ');

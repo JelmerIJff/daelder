@@ -182,10 +182,16 @@ test('settings, ledger schema, products and the refusal of a draft without lines
   await expect(page.getByLabel('QR-code om te betalen')).not.toBeChecked();
   await expect(page.getByText('anders komt er geen code op de factuur')).toBeVisible();
   await page.getByLabel('QR-code om te betalen').check();
+  await page.getByLabel('BIC', { exact: true }).fill('ABNANL2');
+  await page.getByRole('button', { name: 'Factuurinstellingen opslaan' }).click();
+  await expect(page.getByText('Een BIC heeft 8 of 11 tekens')).toBeVisible();
+  await page.getByLabel('BIC', { exact: true }).fill('abna nl 2a');
+  await page.getByLabel('Naam van de bank').fill('Voorbeeldbank');
   await page.getByRole('button', { name: 'Factuurinstellingen opslaan' }).click();
   await expect(page.getByText('Factuurinstellingen opgeslagen.')).toBeVisible();
   await page.reload();
   await expect(page.getByLabel('QR-code om te betalen')).toBeChecked();
+  await expect(page.getByLabel('BIC', { exact: true })).toHaveValue('ABNANL2A');
 
   // Ledger account: add, rename, archive, delete
   await page.goto('/instellingen/grootboekschema');

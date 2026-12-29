@@ -154,6 +154,8 @@ function sellerOf(adm: typeof administrations.$inferSelect): SellerSnapshot {
     phone: adm.phone,
     invoiceFooter: adm.invoiceFooter,
     logoDocumentId: adm.logoDocumentId,
+    ...(adm.bic ? { bic: adm.bic } : {}),
+    ...(adm.bankName ? { bankName: adm.bankName } : {}),
     ...(adm.paymentQr ? { paymentQr: true as const } : {}),
   };
 }
