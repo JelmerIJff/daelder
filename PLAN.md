@@ -55,6 +55,8 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   als er geen AI is ingesteld. Geen migratie. Zie "Fase 17" in paragraaf 9.
 - [x] Fase 20: kortere start (28-12-2026). Eén scherm in plaats van drie; de gegevens voor de factuur vraagt de app bij de eerste factuur.
   Geen migratie. Zie "Fase 20" in paragraaf 9.
+- [x] Overstappen zonder auditfile (issue 36, 29-12-2026): beginbalans en openstaande facturen invullen. Migratie 0031, B198-B206, O30.
+  Zie "Overstappen zonder auditfile" in paragraaf 9. Openstaande facturen inlezen uit UBL volgt apart.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -459,9 +461,10 @@ vermogen; daarna volgt het volledige slot.
 `profit_share_ppm` (het percentage van dat moment). Ontstaat in de transactie van de afsluiting en verandert nooit. Bij het
 vastleggen is de som precies het resultaat en krijgt elke vennoot in de afsluitpost precies dat deel (B141).
 
-**ledger_imports**: `document_id`, `format` (`xaf_3_2`, `xaf_4_0`), `fiscal_year`,
+**ledger_imports**: `document_id`, `format` (`xaf_3_2`, `xaf_4_0`, `opening_balance`), `fiscal_year`,
 `period_start`, `period_end`, `account_mapping`, `vat_code_mapping` (jsonb),
-`entry_count`. Uniek per administratie en boekjaar.
+`entry_count`. Een per administratie. Bij `opening_balance` (B198) is er geen document en is de periode het
+kalenderjaar voor de start; de boeking zelf staat op de dag erna.
 
 ## 6. Standaard grootboekschema
 
@@ -657,7 +660,7 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 14 | `list_partners`, `get_partner_capital` | |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
-afsluiten, XAF-import, alles wat verwijdert, instellingen, grootboekschema en
+afsluiten, XAF-import, beginnen met een beginbalans, alles wat verwijdert, instellingen, grootboekschema en
 btw-codes wijzigen, mensen en rollen beheren.
 
 ## 9. Fases
@@ -1988,6 +1991,31 @@ De instellingen gaan niet via MCP, net als de andere bedrijfsgegevens.
 - [x] **Klant- en productnummers (49).** Per soort aan te zetten, met een eigen voorvoegsel en eerste nummer. Een nieuwe kolom, want "Eigen
   referentie" is van de auditfile-import. Het klantnummer op de factuur is een aparte keuze. Contacten uit een auditfile krijgen pas een
   nummer met de knop bij Instellingen.
+
+### Overstappen zonder auditfile (issue 36)
+
+SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.
+Openstaande facturen inlezen uit UBL-bestanden is een eigen pull request.
+
+Gebouwd op 29-12-2026, met deze keuzes (B198-B206, open vraag O30, migratie 0031):
+
+- **Vier stappen** onder Instellingen, Boekhouding importeren: beginbalans, verkoopfacturen, inkoopfacturen, controleren en boeken. Er
+  wordt pas geboekt na de bevestiging, in een transactie. Wat is ingevuld blijft staan bij een fout en na opnieuw laden, in het
+  tabblad van de browser.
+- **Dezelfde rij als de XAF-import** (`ledger_imports`), zodat een administratie een keer begint en alle bestaande controles gelden.
+  Migratie 0031 voegt er regels voor deze bron aan toe; voor een auditfile verandert er niets.
+- **Een ingevulde factuur werkt als een openstaande post uit een auditfile** (B200): geen btw per code, geen pdf en geen knop voor een
+  creditfactuur, wel betalingen en herkenning bij de bank.
+- **Een contact dat alleen leverancier was, wordt ook klant** als er een verkoopfactuur op zijn naam komt, en andersom (B203). De
+  import van een auditfile doet dat nog niet.
+- **Een ingevoerde inkoopfactuur is niet tegen te boeken**, ook niet uit een auditfile: de knop is weg en de service zegt wat wel kan.
+  De database weigerde dat al, maar de knop stond er wel.
+- **De melding bij een factuurnummer dat al bestaat** verwijst nu naar de instellingen. Die tekst stond er al, maar werd nooit getoond.
+- **Aangepaste bestaande tests:** de rollentest kreeg er een actie bij en de naam van een rij in de rollentabel (fase 12) veranderde;
+  `tests/mcp/ledger-import-not-in-mcp.test.ts` controleert nu ook dat beginnen met een beginbalans geen MCP-tool heeft;
+  `backup-restore` en `delete-administration` kregen een administratie die zo is begonnen.
+- **Tests:** core `opening-balance`; integratie `opening-balance` (met de hand uitgerekend in `tests/fixtures/verwacht/beginbalans.json`),
+  `opening-balance-rules` (weigeringen en elke rechtsvorm) en `opening-balance-database` (de database als app-rol); e2e `opening-balance`.
 
 ## 10. Risico's
 
