@@ -3,6 +3,7 @@ import { extractText } from 'unpdf';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePdfBrowser } from '../../src/lib/pdf/render';
 import { ServiceError } from '../../src/services/context';
+import { getAdministration, updateAdministration } from '../../src/services/administration';
 import { getJournalEntry, reverseJournalEntry } from '../../src/services/journal';
 import {
   createCreditNoteDraft,
@@ -388,5 +389,39 @@ describe('PDF', () => {
     const pdf = await getSalesInvoicePdf(T.ctx, d.id);
     expect(pdf.documentId).toBeNull();
     expect(await text(pdf.bytes)).toContain('CONCEPT');
+  });
+});
+
+describe('SEPA QR code (B193)', () => {
+  const CAPTION = 'Betalen door te scannen met een bankapp';
+  const text = async (bytes: Uint8Array) => (await extractText(new Uint8Array(bytes), { mergePages: true })).text.replace(/\s+/g, ' ');
+  let T: Awaited<ReturnType<typeof createTenant>>;
+  let customer: string;
+  const pdfText = async (id: string) => text((await getSalesInvoicePdf(T.ctx, id)).bytes);
+  beforeAll(async () => {
+    T = await createTenant('Qr BV');
+    await completeSeller(T.ctx, 'Qr Studio');
+    customer = (await dutchCustomer(T.ctx)).id;
+  });
+
+  it('is off until it is turned on, and a final invoice keeps the choice it was made with', async () => {
+    expect((await getAdministration(T.ctx)).paymentQr).toBe(false);
+    const before = await finalInvoice(T.ctx, customer);
+    await updateAdministration(T.ctx, { paymentQr: true });
+    const during = await finalInvoice(T.ctx, customer);
+    await updateAdministration(T.ctx, { paymentQr: false });
+    // The PDFs are made only now, after the setting changed twice.
+    expect(await pdfText(before.id)).not.toContain(CAPTION);
+    expect(await pdfText(during.id)).toContain(CAPTION);
+  });
+
+  it('is not on a draft, a credit note, or an invoice without an IBAN', async () => {
+    await updateAdministration(T.ctx, { paymentQr: true });
+    expect(await pdfText((await draft(T.ctx, customer)).id)).not.toContain(CAPTION);
+    const inv = await finalInvoice(T.ctx, customer);
+    const cn = await finalizeSalesInvoice(T.ctx, { id: (await createCreditNoteDraft(T.ctx, { invoiceId: inv.id, invoiceDate: '2026-06-20' })).id });
+    expect(await pdfText(cn.id)).not.toContain(CAPTION);
+    await updateAdministration(T.ctx, { iban: null });
+    expect(await pdfText((await finalInvoice(T.ctx, customer)).id)).not.toContain(CAPTION);
   });
 });

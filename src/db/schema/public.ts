@@ -52,6 +52,8 @@ export const administrations = pgTable(
     invoiceNumberFormat: text('invoice_number_format').notNull().default('{jjjj}-{nnnn}'),
     defaultPaymentTermDays: integer('default_payment_term_days').notNull().default(14),
     invoiceFooter: text('invoice_footer'),
+    /** Print a SEPA QR code on final invoices (B193). */
+    paymentQr: boolean('payment_qr').notNull().default(false),
     vatPeriod: text('vat_period').$type<VatPeriod>().notNull().default('quarter'),
     korEnabled: boolean('kor_enabled').notNull().default(false),
     bookkeepingStartDate: date('bookkeeping_start_date'),
