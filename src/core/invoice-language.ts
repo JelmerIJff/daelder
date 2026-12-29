@@ -49,13 +49,21 @@ export function countryName(language: InvoiceLanguage, code: string): string {
  * English, but says so only for services to other EU countries, so the Dutch words are always there.
  */
 export function vatNote(language: InvoiceLanguage, note: string | null): string | null {
-  return language === 'en' && note === 'Btw verlegd' ? 'Reverse charge (btw verlegd)' : note;
+  return language === 'en' && note?.trim().toLowerCase() === 'btw verlegd' ? 'Reverse charge (btw verlegd)' : note;
 }
 
-const EN_VAT_CODES: Record<string, string> = { V0: 'VAT 0%', VVRIJ: 'Exempt from VAT', VGEEN: 'No VAT' };
+/** Whether the text of a VAT code says that the VAT is reverse charged. A code of the user can say something else, such as an exemption. */
+export const isReverseCharged = (note: string | null | undefined): boolean => /verlegd|reverse charge/i.test(note ?? '');
+
+/** By the name the app gives them: a code that the user named keeps its name. */
+const EN_VAT_NAMES = new Map([
+  ['Verkoop 0% binnenland', 'VAT 0%'],
+  ['Verkoop vrijgesteld', 'Exempt from VAT'],
+  ['Verkoop zonder btw', 'No VAT'],
+]);
 
 /** The name of a VAT code that has no text of its own on the invoice. */
-export const vatCodeLabel = (language: InvoiceLanguage, code: string, name: string): string => (language === 'en' ? (EN_VAT_CODES[code] ?? name) : name);
+export const vatCodeLabel = (language: InvoiceLanguage, name: string): string => (language === 'en' ? (EN_VAT_NAMES.get(name) ?? name) : name);
 
 const nl = {
   draft: 'concept',

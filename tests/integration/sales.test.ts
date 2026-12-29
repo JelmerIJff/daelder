@@ -6,6 +6,7 @@ import { ServiceError } from '../../src/services/context';
 import { getAdministration, updateAdministration } from '../../src/services/administration';
 import { createContact, updateContact } from '../../src/services/contacts';
 import { createProduct } from '../../src/services/products';
+import { createVatCode } from '../../src/services/vat-codes';
 import { getJournalEntry, reverseJournalEntry } from '../../src/services/journal';
 import {
   createCreditNoteDraft,
@@ -466,6 +467,16 @@ describe('invoices in English (B196)', () => {
     expect(filename).toBe(`invoice-${f.number}.pdf`);
     for (const expected of ['Invoice number', '3 April 2026', '1.5', 'EUR 1,234.56', 'EUR 1,851.84', 'Germany', 'Reverse charge (btw verlegd)', 'VAT ID customer: DE123456789', `Thank you, see ${f.number}`]) expect(text, expected).toContain(expected);
     expect(text).not.toMatch(/Factuur|Bedankt|Duitsland/);
+  });
+
+  it('a text of your own on a VAT code is printed as it is, and is not called reverse charge', async () => {
+    const own = await createVatCode(T.ctx, { code: 'EIGEN', name: 'Vrijgestelde cursus', direction: 'sales', rateBps: 0, mechanism: 'none', invoiceNote: 'Vrijgesteld onderwijs' });
+    for (const contactId of [english, dutch]) {
+      const d = await createSalesInvoiceDraft(T.ctx, { contactId, lines: [{ ...(await line('VEUD')), vatCodeId: own.id }] });
+      const { text } = await pdf(d.id);
+      expect(text).toContain('Vrijgesteld onderwijs');
+      expect(text).not.toMatch(/verlegd|reverse charge|VAT ID customer|Btw-id afnemer/i);
+    }
   });
 
   it('a draft can use another language, and brings that of a new customer unless one is chosen', async () => {

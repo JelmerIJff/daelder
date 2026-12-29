@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INVOICE_LANGUAGES, countryName, formatInvoiceAmount, formatInvoiceDate, formatInvoiceQuantity, formatInvoiceRate, invoiceLabels, vatNote, vatCodeLabel } from './invoice-language';
+import { INVOICE_LANGUAGES, countryName, formatInvoiceAmount, formatInvoiceDate, formatInvoiceQuantity, formatInvoiceRate, invoiceLabels, isReverseCharged, vatNote, vatCodeLabel } from './invoice-language';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { formatEuro } from './money';
 import { formatDateNl, formatQuantity } from './sales-invoice';
@@ -39,10 +39,15 @@ describe('VAT texts', () => {
 
   it('has an English name for every sales code whose name is printed', () => {
     for (const c of STANDARD_VAT_CODES.filter((c) => c.direction === 'sales' && c.mechanism !== 'charged' && !c.invoiceNote)) {
-      expect(vatCodeLabel('nl', c.code, c.name)).toBe(c.name);
-      expect(vatCodeLabel('en', c.code, c.name), c.code).not.toBe(c.name);
+      expect(vatCodeLabel('nl', c.name)).toBe(c.name);
+      expect(vatCodeLabel('en', c.name), c.code).not.toBe(c.name);
     }
-    expect(vatCodeLabel('en', 'EIGEN', 'Eigen code')).toBe('Eigen code');
+    expect(vatCodeLabel('en', 'Eigen code')).toBe('Eigen code');
+  });
+
+  it('calls a rate reverse charged only when the text of the code says so', () => {
+    for (const note of ['Btw verlegd', 'btw verlegd ', 'Reverse charge']) expect(isReverseCharged(note), note).toBe(true);
+    for (const note of [null, undefined, '', 'Vrijgesteld', 'Margeregeling']) expect(isReverseCharged(note)).toBe(false);
   });
 });
 
