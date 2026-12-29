@@ -432,13 +432,10 @@ describe('placeholders in invoice texts (B195)', () => {
     expect(cn.lines[0]!.description).toBe('Hosting januari 2026');
   });
 
-  it('refuses a line that is empty once filled in, without using a number', async () => {
+  it('names the customer when the contact has no contact person', async () => {
     const nobody = (await dutchCustomer(T.ctx, { companyName: 'Zonder contactpersoon' })).id;
-    const next = (await getInvoiceNumbering(T.ctx, { invoiceDate: '2026-01-15' })).nextNumber;
-    const d = await createSalesInvoiceDraft(T.ctx, { contactId: nobody, invoiceDate: '2026-01-15', lines: [{ productId, description: '{contactpersoon}' }] });
-    await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toThrow('Regel 1 heeft geen omschrijving.');
-    expect((await getInvoiceNumbering(T.ctx, { invoiceDate: '2026-01-15' })).nextNumber).toBe(next);
-    expect((await getSalesInvoice(T.ctx, d.id)).lines[0]!.description).toBe('{contactpersoon}');
+    const d = await createSalesInvoiceDraft(T.ctx, { contactId: nobody, invoiceDate: '2026-01-15', lines: [{ productId, description: 'Voor {contactpersoon}' }] });
+    expect((await finalizeSalesInvoice(T.ctx, { id: d.id })).lines[0]!.description).toBe('Voor Zonder contactpersoon');
   });
 });
 
