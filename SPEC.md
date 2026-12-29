@@ -59,6 +59,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    Creditfacturen. Naar keuze met een SEPA-QR-code om te betalen. Invulvelden in de teksten (maand, kwartaal,
    factuurnummer) volgen de factuurdatum. De pdf is
    in het Nederlands of het Engels, per klant te kiezen.
+   Is mail ingesteld, dan kun je een definitieve factuur of creditfactuur ook mailen, met de pdf erbij en eigen teksten.
+   Je ziet de mail eerst en verstuurt hem zelf; de app mailt nooit iets vanzelf. Wat er is gemaild en of dat lukte, staat bij de factuur.
 6. Inkoop: upload van pdf, foto (ook via telefooncamera) of e-factuur (UBL). De app leest een
    e-factuur en een pdf met tekst zelf, met vaste regels. Is er een sleutel van Claude of OpenAI
    ingesteld, dan leest die de pdf's en foto's uit, met een strikt schema; een e-factuur gaat
@@ -97,8 +99,9 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     geen logica in de tools zelf. Lezen: transacties, documenten, facturen,
     btw-overzicht, rapporten, open posten, grootboekrekeningen. Schrijven:
     factuurconcept, contact, bon uploaden, bankbestand importeren, transactie boeken,
-    boekingsregel. Niet via MCP: factuur definitief maken, periode afsluiten
-    of heropenen, verwijderen, instellingen, mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een
+    boekingsregel. Niet via MCP: factuur definitief maken, factuur mailen
+    (wat er is gemaild is wel te lezen), periode afsluiten of heropenen, verwijderen, instellingen,
+    mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een
     administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp);
     write-tools accepteren een idempotency key.
 13. Toegang voor anderen: de eigenaar nodigt per administratie iemand uit met een link (7 dagen

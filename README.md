@@ -127,6 +127,7 @@ Run these in the folder `daelder`:
 | Make a backup now | `docker compose exec backup daelder backup` |
 | Read photos and scans with AI | Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`, then `docker compose up -d` |
 | Sign in with a password too, recover access and invite people by mail | Set `SMTP_URL` and `MAIL_FROM` in `.env` ([how](docs/deploy.md#mail-instellen), Dutch) |
+| Mail invoices to customers | The same two settings, or `INVOICE_SMTP_URL` and `INVOICE_MAIL_FROM` for a sender of its own ([how](docs/deploy.md#facturen-mailen), Dutch) |
 | Connect Claude Code | `claude mcp add --transport http daelder http://localhost:3100/mcp` |
 
 A backup is written to `backups/` at every start and once a day. Copy that folder **and `.env`** to another disk. Never run

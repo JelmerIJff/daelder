@@ -39,6 +39,7 @@ import { getStorage } from '@/lib/storage';
 import { type Ctx, ServiceError, notFound } from './context';
 import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { storeDocument } from './documents';
+import { invoiceMailSchema, loadInvoiceMails } from './invoice-mail-history';
 import { mutate, parseInput, read } from './run';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 
@@ -97,6 +98,8 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
   /** Drafts: what looks like a placeholder in the texts but is not one, so it would be printed as typed (B195). */
   unknownPlaceholders: z.array(z.string()),
   lines: z.array(salesInvoiceLineSchema),
+  /** What was mailed to the customer about it, newest first. Without the text of the mail. */
+  mails: z.array(invoiceMailSchema),
 });
 export type SalesInvoice = z.infer<typeof salesInvoiceSchema>;
 
@@ -307,7 +310,7 @@ async function writeLines(tx: Tx, administrationId: string, invoiceId: string, c
 }
 
 /** Debtors balance per document. */
-async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
+export async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
   if (ids.length === 0) return new Map();
   const rows = await tx
     .select({ id: journalLines.salesInvoiceId, open: sql<number>`coalesce(sum(${journalLines.amountCents}), 0)::bigint` })
@@ -410,6 +413,8 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     pdfDocumentId: pdf?.id ?? null,
     unknownPlaceholders: row.status === 'draft' ? unknownPlaceholders([row.reference, notes, ...lines.map((l) => l.description)]) : [],
     lines,
+    // The schema leaves out the text.
+    mails: row.status === 'final' ? await loadInvoiceMails(tx, ctx, id) : [],
   });
 }
 

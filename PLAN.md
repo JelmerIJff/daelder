@@ -55,6 +55,8 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   als er geen AI is ingesteld. Geen migratie. Zie "Fase 17" in paragraaf 9.
 - [x] Fase 20: kortere start (28-12-2026). Eén scherm in plaats van drie; de gegevens voor de factuur vraagt de app bij de eerste factuur.
   Geen migratie. Zie "Fase 20" in paragraaf 9.
+- [ ] Fase 22: facturen mailen. Deel 1, een factuur of creditfactuur mailen, is klaar (29-12-2026, migratie 0032). Deel 2, herinneringen, is nog
+  niet gebouwd. Zie "Fase 22" in paragraaf 9.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -102,7 +104,7 @@ keuze heb gemaakt die je anders kunt willen.
 7. **Boekingsregels vullen een voorstel in,** ze boeken niet zelf. Er is wel een
    bulkactie "bevestig alle voorstellen". Die slaat een transactie over die past bij een
    openstaande factuur of bon, want de regel zou kosten of omzet en btw dubbel boeken.
-8. **Geen e-mailverzending van facturen.** Je downloadt de pdf.
+8. **Facturen mailen kan sinds fase 22,** als er mail is ingesteld. Daarvoor kon je alleen de pdf downloaden.
 9. **Geanonimiseerde testbestanden zijn volledig verzonnen op de structuur na:** namen, IBAN's,
    kenmerken en omschrijvingen, en sinds het open source maken ook bedragen en datums (B69).
 10. **Drizzle 0.45 (stabiel) in plaats van 1.0-rc.** Geen relational queries v1
@@ -1514,10 +1516,10 @@ ondernemers alles door hun boekhouder laten doen (B80).
 | Alles bekijken, rapporten, exporteren | ja | ja | ja | ja |
 | Contacten, producten, concepten, bonnen en bankbestanden uploaden | ja | ja | ja | nee |
 | Bonnen en banktransacties boeken en tegenboeken, boekingsregels | ja | ja | nee | nee |
-| Facturen en memoriaal definitief maken | ja | ja | nee | nee |
+| Facturen en memoriaal definitief maken, facturen mailen | ja | ja | nee | nee |
 | Kwartaal en jaar afsluiten, auditfile importeren | ja | ja | nee | nee |
 | Grootboekschema en btw-codes | ja | ja | nee | nee |
-| Bedrijfsgegevens, IBAN, logo, factuurnummering, onboarding | ja | nee | nee | nee |
+| Bedrijfsgegevens, IBAN, logo, factuurnummering, mailteksten, onboarding | ja | nee | nee | nee |
 | Mensen uitnodigen, rol wijzigen, toegang intrekken | ja | nee | nee | nee |
 
 Een ondernemer die ook dat laatste uit handen geeft, maakt de boekhouder mede-eigenaar. Heropenen blijft een script (B68).
@@ -1988,6 +1990,27 @@ De instellingen gaan niet via MCP, net als de andere bedrijfsgegevens.
 - [x] **Klant- en productnummers (49).** Per soort aan te zetten, met een eigen voorvoegsel en eerste nummer. Een nieuwe kolom, want "Eigen
   referentie" is van de auditfile-import. Het klantnummer op de factuur is een aparte keuze. Contacten uit een auditfile krijgen pas een
   nummer met de knop bij Instellingen.
+
+### Fase 22: facturen mailen
+
+Aanleiding: issue 45. Het goedgekeurde ontwerp staat in `docs/voorstel-facturen-mailen.md`, de keuzes in B210 t/m B214. Elk deel is een eigen pull request.
+
+- [x] **Deel 1: een factuur of creditfactuur mailen** (29-12-2026). De knop Mailen op een definitieve factuur, eigen teksten bij Instellingen, en bij de
+  factuur wat er is gemaild. Migratie 0032 met `invoice_emails` en `invoice_email_texts`.
+- [ ] **Deel 2: een herinnering mailen.**
+
+Wat er in deel 1 afwijkt van het ontwerp of daar niet in stond:
+- Bij `INVOICE_SMTP_URL` en `SMTP_URL` controleert de app voor facturen altijd het certificaat van de mailserver, ook als het adres dat uitzet.
+- Een mail die de mailserver niet bereikte (geen verbinding, geen TLS, verkeerd wachtwoord) telt niet mee voor de daglimiet. Al het andere wel.
+- Een ingevuld adres komt pas bij de klant te staan als de mail is verstuurd. Een tikfout blijft zo niet staan.
+- Een invulveld zonder waarde, zoals `{iban}` zonder IBAN, blijft staan. Versturen kan pas als het weg is.
+- Twee keer tegelijk hetzelfde document bewaren kon mislukken op de naam van het tijdelijke bestand (`src/lib/storage.ts`). De test voor dubbel
+  klikken vond dat; elk tijdelijk bestand heeft nu een eigen naam.
+- Migratie 0031 en B198 t/m B209 zijn vrijgehouden voor issue 36. Wordt die later gemerged, dan moet de `when` van 0031 in `_journal.json` hoger zijn dan
+  die van 0032, anders slaat Drizzle hem over.
+
+Tests: `src/core/invoice-mail.test.ts`, `tests/integration/invoice-mails.test.ts`, `tests/integration/mail.test.ts`, `tests/mcp/sales-tools.test.ts` en
+`tests/e2e/mail/facturen.spec.ts`.
 
 ## 10. Risico's
 

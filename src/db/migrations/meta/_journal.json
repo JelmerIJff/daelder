@@ -218,6 +218,13 @@
       "when": 1798398000000,
       "tag": "0030_record_numbers",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798405200000,
+      "tag": "0032_invoice_emails",
+      "breakpoints": true
     }
   ]
 }

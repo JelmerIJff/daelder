@@ -45,11 +45,16 @@ export const PLACEHOLDER_NAMES = [...PLACEHOLDERS.keys()].map((name) => `{${name
  * filled in itself. What is not a known placeholder stays as typed.
  */
 export function fillInvoiceText(text: string, values: InvoiceTextValues): string {
-  return text.replace(/\{([^{}]*)\}/g, (typed, name: string) => PLACEHOLDERS.get(name)?.(values) ?? typed);
+  return fillPlaceholders(text, (name) => invoiceTextValue(name, values));
 }
 
+/** What `{name}` stands for in the text of an invoice; undefined when it is no placeholder. */
+export const invoiceTextValue = (name: string, values: InvoiceTextValues): string | undefined => PLACEHOLDERS.get(name)?.(values);
+
+export const fillPlaceholders = (text: string, valueOf: (name: string) => string | null | undefined): string => text.replace(/\{([^{}]*)\}/g, (typed, name: string) => valueOf(name) ?? typed);
+
 /** What looks like a placeholder but is not one, such as a typing error. Each once, with its braces. */
-export function unknownPlaceholders(texts: readonly (string | null | undefined)[]): string[] {
-  const found = texts.flatMap((t) => [...(t ?? '').matchAll(/\{([\p{L}][\p{L}_ -]*)\}/gu)]);
-  return [...new Set(found.filter((m) => !PLACEHOLDERS.has(m[1]!)).map((m) => m[0]))];
+export function unknownPlaceholders(texts: readonly (string | null | undefined)[], known: readonly string[] = PLACEHOLDER_NAMES): string[] {
+  const found = texts.flatMap((t) => [...(t ?? '').matchAll(/\{[\p{L}][\p{L}_ -]*\}/gu)]);
+  return [...new Set(found.map((m) => m[0]).filter((name) => !known.includes(name)))];
 }

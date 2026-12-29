@@ -16,6 +16,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import type { InvoiceLanguage } from '../../core/invoice-language';
+import type { MailFailure, MailKind, MailStatus } from '../../core/invoice-mail';
 import type { LegalForm } from '../../core/legal-forms';
 import type { PartnerRole } from '../../core/partners';
 import type { VatPeriod } from '../../core/vat-period';
@@ -109,6 +110,68 @@ export const readOnlyAdministrations = pgTable('read_only_administrations', {
     .references(() => administrations.id),
   since: timestamp('since', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * What was mailed to a customer about a final invoice or credit note (0032_invoice_emails.sql). Stored as `sending`
+ * before it goes out, gets its result once and never changes after that.
+ */
+export const invoiceEmails = pgTable(
+  'invoice_emails',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    salesInvoiceId: uuid('sales_invoice_id').notNull(),
+    /** 1, 2, 3 for one invoice. A mail goes out for the number its screen showed, so two tabs never send two. */
+    sequenceNo: integer('sequence_no').notNull(),
+    kind: text('kind').$type<MailKind>().notNull(),
+    recipient: text('recipient').notNull(),
+    subject: text('subject').notNull(),
+    body: text('body').notNull(),
+    /** The stored PDF that went along. */
+    documentId: uuid('document_id').notNull(),
+    status: text('status').$type<MailStatus>().notNull().default('sending'),
+    failure: text('failure').$type<MailFailure>(),
+    createdByUserId: text('created_by_user_id').notNull(),
+    createdAt: createdAt(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('invoice_emails_administration_id_id_key').on(t.administrationId, t.id),
+    unique('invoice_emails_sequence_key').on(t.administrationId, t.salesInvoiceId, t.sequenceNo),
+    uniqueIndex('invoice_emails_one_sending_key').on(t.administrationId, t.salesInvoiceId).where(sql`${t.status} = 'sending'`),
+    index('invoice_emails_created_at_idx').on(t.administrationId, t.createdAt),
+    foreignKey({ name: 'invoice_emails_sales_invoice_fk', columns: [t.administrationId, t.salesInvoiceId], foreignColumns: [salesInvoices.administrationId, salesInvoices.id] }),
+    foreignKey({ name: 'invoice_emails_document_fk', columns: [t.administrationId, t.documentId], foreignColumns: [documents.administrationId, documents.id] }),
+    check('invoice_emails_sequence_check', sql`${t.sequenceNo} >= 1`),
+    check('invoice_emails_kind_check', sql`${t.kind} in ('invoice', 'credit_note')`),
+    check('invoice_emails_recipient_check', sql`length(${t.recipient}) between 3 and 320 and ${t.recipient} !~ '[[:space:][:cntrl:],;<>"]'`),
+    check('invoice_emails_subject_check', sql`length(btrim(${t.subject})) between 1 and 200 and ${t.subject} !~ '[[:cntrl:]]'`),
+    check('invoice_emails_body_check', sql`length(btrim(${t.body})) between 1 and 5000`),
+    check('invoice_emails_status_check', sql`${t.status} in ('sending', 'sent', 'failed', 'unknown')`),
+    check('invoice_emails_failure_check', sql`${t.failure} in ('connection', 'tls', 'login', 'sender', 'recipient', 'refused', 'interrupted')`),
+    check('invoice_emails_result_check', sql`(${t.status} = 'sending') = (${t.finishedAt} is null) and (${t.status} in ('failed', 'unknown')) = (${t.failure} is not null)`),
+  ],
+);
+
+/** An own text for a mail; without a row the standard text of src/core/invoice-mail.ts applies. */
+export const invoiceEmailTexts = pgTable(
+  'invoice_email_texts',
+  {
+    administrationId: administrationId(),
+    kind: text('kind').$type<MailKind>().notNull(),
+    language: text('language').$type<InvoiceLanguage>().notNull(),
+    subject: text('subject').notNull(),
+    body: text('body').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.administrationId, t.kind, t.language] }),
+    check('invoice_email_texts_kind_check', sql`${t.kind} in ('invoice', 'credit_note')`),
+    check('invoice_email_texts_language_check', sql`${t.language} ~ '^[a-z]{2}$'`),
+    check('invoice_email_texts_subject_check', sql`length(btrim(${t.subject})) between 1 and 200 and ${t.subject} !~ '[[:cntrl:]]'`),
+    check('invoice_email_texts_body_check', sql`length(btrim(${t.body})) between 1 and 5000`),
+  ],
+);
 
 /** What is left of a deleted administration (0024_delete_administration.sql). Only the owner role writes this: scripts/delete-administration.ts. */
 export const deletedAdministrations = pgTable('deleted_administrations', {
