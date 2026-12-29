@@ -1,5 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { EXTRA_LANGUAGES } from '@/core/invoice-language';
 import { legalFormProfile } from '@/core/legal-form-profiles';
 import { SUPPORTED_LEGAL_FORMS } from '@/core/legal-forms';
 import { VAT_PERIODS } from '@/core/vat-period';
@@ -33,8 +34,9 @@ export const administrationSchema = z.object({
   invoiceNumberFormat: z.string(),
   defaultPaymentTermDays: z.number().int(),
   invoiceFooter: z.string().nullable(),
-  /** On invoices in English; null prints invoiceFooter. */
-  invoiceFooterEn: z.string().nullable(),
+  invoiceLanguages: z.array(z.enum(EXTRA_LANGUAGES)).describe('Talen voor facturen die naast Nederlands (nl) aanstaan.'),
+  /** Without one for a language, its invoices print invoiceFooter. */
+  invoiceFooters: z.partialRecord(z.enum(EXTRA_LANGUAGES), z.string()).describe('Eigen voettekst per taal. Zonder eigen voettekst geldt invoiceFooter.'),
   /** A SEPA QR code on final invoices (B193). */
   paymentQr: z.boolean(),
   customerNumberOnInvoice: z.boolean(),
@@ -66,7 +68,8 @@ const columns = {
   invoiceNumberFormat: administrations.invoiceNumberFormat,
   defaultPaymentTermDays: administrations.defaultPaymentTermDays,
   invoiceFooter: administrations.invoiceFooter,
-  invoiceFooterEn: administrations.invoiceFooterEn,
+  invoiceLanguages: administrations.invoiceLanguages,
+  invoiceFooters: administrations.invoiceFooters,
   paymentQr: administrations.paymentQr,
   customerNumberOnInvoice: administrations.customerNumberOnInvoice,
   vatPeriod: administrations.vatPeriod,
@@ -103,7 +106,10 @@ export const updateAdministrationInput = z
     invoiceNumberFormat: z.string().includes('{nnnn}').max(40).optional(),
     defaultPaymentTermDays: z.number().int().min(0).max(365).optional(),
     invoiceFooter: optionalText(1000),
-    invoiceFooterEn: optionalText(1000),
+    /** All that are on. */
+    invoiceLanguages: z.array(z.enum(EXTRA_LANGUAGES)).transform((on) => EXTRA_LANGUAGES.filter((l) => on.includes(l))).optional(),
+    /** Only the languages given are changed; empty or null removes one. */
+    invoiceFooters: z.partialRecord(z.enum(EXTRA_LANGUAGES), z.string().trim().max(1000).nullable()).optional(),
     paymentQr: z.boolean().optional(),
     customerNumberOnInvoice: z.boolean().optional(),
     bookkeepingStartDate: z.iso.date().nullable().optional(),
@@ -114,13 +120,15 @@ export const updateAdministrationInput = z
 
 export async function updateAdministration(ctx: Ctx, input: z.input<typeof updateAdministrationInput>): Promise<Administration> {
   const data = parseInput(updateAdministrationInput, input);
+  const { invoiceFooters, ...plain } = data;
+  const footers = invoiceFooters && JSON.stringify(Object.fromEntries(Object.entries(invoiceFooters).map(([language, text]) => [language, text || null])));
   return mutate(ctx, { action: 'administration.update', entityType: 'administration', input: data }, async (tx) => {
     if (data.vatPeriod) {
       // No booking until commit: whether something is booked decides whether the choice may change.
       await tx.execute(sql`select app.lock_periods_for_closing()`);
       await changeVatPeriod(tx, ctx.administrationId, data.vatPeriod);
     }
-    const [row] = await tx.update(administrations).set(data).where(eq(administrations.id, ctx.administrationId)).returning(columns);
+    const [row] = await tx.update(administrations).set({ ...plain, ...(footers ? { invoiceFooters: sql`jsonb_strip_nulls(${administrations.invoiceFooters} || ${footers}::jsonb)` } : {}) }).where(eq(administrations.id, ctx.administrationId)).returning(columns);
     if (!row) throw notFound('Administratie');
     return { result: row, entityId: row.id, summary: { fields: Object.keys(data) } };
   });
@@ -136,6 +144,7 @@ export async function needsOnboarding(ctx: Ctx): Promise<boolean> {
 }
 
 export const completeOnboardingInput = updateAdministrationInput
+  .omit({ invoiceLanguages: true, invoiceFooters: true })
   .extend({
     legalForm: z.enum(SUPPORTED_LEGAL_FORMS),
     /** Required for a vof or maatschap, refused for another legal form. */

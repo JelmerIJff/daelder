@@ -225,6 +225,13 @@
       "when": 1798405200000,
       "tag": "0032_invoice_emails",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798408800000,
+      "tag": "0033_invoice_languages",
+      "breakpoints": true
     }
   ]
 }

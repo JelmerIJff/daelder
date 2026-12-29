@@ -52,7 +52,7 @@ const contactFields = {
   default_expense_account_id: uuid.nullable().optional(),
   external_ref: z.string().max(100).nullable().optional(),
   customer_number: z.string().max(30).nullable().optional().describe('Klantnummer, uniek binnen de administratie. Weglaten bij een nieuwe klant: die krijgt het volgende nummer als de nummering aan staat.'),
-  language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van nieuwe facturen aan deze klant: nl (standaard) of en.'),
+  language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van nieuwe facturen aan deze klant: nl (standaard), en, de of fr. Een andere taal dan nl moet de eigenaar eerst aanzetten bij Instellingen.'),
 };
 
 type ContactArgs = { [K in keyof typeof contactFields]?: z.infer<(typeof contactFields)[K]> };
@@ -293,7 +293,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
           delivery_date: z.iso.date().nullable().optional(),
           reference: z.string().max(200).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
           notes: z.string().max(2000).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
-          language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van de pdf: nl of en. Standaard de taal van de klant. Eigen teksten worden niet vertaald.'),
+          language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van de pdf: nl, en, de of fr. Een andere taal dan nl moet de eigenaar eerst aanzetten bij Instellingen. Standaard de taal van de klant, of Nederlands als die taal uitstaat. Eigen teksten worden niet vertaald.'),
           lines: z.array(lineInput).max(200).default([]),
           idempotency_key: idempotencyKey,
         })
@@ -330,7 +330,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
           delivery_date: z.iso.date().nullable().optional(),
           reference: z.string().max(200).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
           notes: z.string().max(2000).nullable().optional().describe('Invulvelden mogen, zie description van een regel.'),
-          language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van de pdf: nl of en. Standaard de taal van de klant. Eigen teksten worden niet vertaald.'),
+          language: z.enum(INVOICE_LANGUAGES).optional().describe('Taal van de pdf: nl, en, de of fr. Een andere taal dan nl moet de eigenaar eerst aanzetten bij Instellingen. Standaard de taal van de klant, of Nederlands als die taal uitstaat. Eigen teksten worden niet vertaald.'),
           lines: z.array(lineInput).max(200).optional(),
           expected_version: z.string().max(50).optional().describe('version uit get_sales_invoice: weigert als het concept daarna is gewijzigd.'),
           idempotency_key: idempotencyKey,

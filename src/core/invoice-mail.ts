@@ -97,6 +97,28 @@ Please pay the amount of {openstaand} by {vervaldatum} to {iban}, quoting the in
 Kind regards,
 {bedrijfsnaam}`,
     },
+    de: {
+      subject: 'Rechnung {factuurnummer} von {bedrijfsnaam}',
+      body: `Guten Tag {contactpersoon},
+
+anbei erhalten Sie die Rechnung {factuurnummer} vom {factuurdatum}.
+
+Bitte überweisen Sie den Betrag von {openstaand} bis zum {vervaldatum} auf das Konto {iban} und geben Sie dabei die Rechnungsnummer an.
+
+Mit freundlichen Grüßen
+{bedrijfsnaam}`,
+    },
+    fr: {
+      subject: 'Facture {factuurnummer} de {bedrijfsnaam}',
+      body: `Bonjour {contactpersoon},
+
+Veuillez trouver ci-joint la facture {factuurnummer} du {factuurdatum}.
+
+Merci de régler le montant de {openstaand} au plus tard le {vervaldatum} sur le compte {iban}, en indiquant le numéro de facture.
+
+Cordialement,
+{bedrijfsnaam}`,
+    },
   },
   credit_note: {
     nl: {
@@ -115,6 +137,24 @@ Met vriendelijke groet,
 Please find attached credit note {factuurnummer} dated {factuurdatum}, for an amount of {totaal}.
 
 Kind regards,
+{bedrijfsnaam}`,
+    },
+    de: {
+      subject: 'Rechnungskorrektur {factuurnummer} von {bedrijfsnaam}',
+      body: `Guten Tag {contactpersoon},
+
+anbei erhalten Sie die Rechnungskorrektur {factuurnummer} vom {factuurdatum} über einen Betrag von {totaal}.
+
+Mit freundlichen Grüßen
+{bedrijfsnaam}`,
+    },
+    fr: {
+      subject: 'Avoir {factuurnummer} de {bedrijfsnaam}',
+      body: `Bonjour {contactpersoon},
+
+Veuillez trouver ci-joint l’avoir {factuurnummer} du {factuurdatum}, d’un montant de {totaal}.
+
+Cordialement,
 {bedrijfsnaam}`,
     },
   },

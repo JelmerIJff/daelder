@@ -1987,9 +1987,22 @@ De instellingen gaan niet via MCP, net als de andere bedrijfsgegevens.
 - [x] **Invulvelden (44).** `{maand}`, `{vorige_maand}`, `{kwartaal}`, `{factuurnummer}` en dergelijke in omschrijvingen, referentie, opmerkingen en
   voettekst. De factuurdatum beslist. Definitief maken vult ze voorgoed in; een onbekend veld blijft staan, met een waarschuwing.
 - [x] **Factuur in het Engels (40).** Taal op het contact en op de factuur, met een eigen voettekst; alleen de pdf, de app blijft Nederlands. "Btw verlegd" staat er altijd bij.
+- [x] **Talen kiezen, met Duits en Frans** (29-12-2026, B215 en B216). Zie hieronder.
 - [x] **Klant- en productnummers (49).** Per soort aan te zetten, met een eigen voorvoegsel en eerste nummer. Een nieuwe kolom, want "Eigen
   referentie" is van de auditfile-import. Het klantnummer op de factuur is een aparte keuze. Contacten uit een auditfile krijgen pas een
   nummer met de knop bij Instellingen.
+
+**Talen kiezen.** Een vaste lijst talen voor iedereen groeit steeds door, dus kiest de eigenaar ze zelf. Bij Instellingen staat "Talen voor facturen" met
+"Taal toevoegen". Zonder toegevoegde taal vraagt de app nergens naar een taal. Migratie 0033 maakt `invoice_languages` en `invoice_footers`, zet
+de Engelse voettekst over en laat `invoice_footer_en` vallen. Een nieuwe taal is een blok in `src/core/invoice-language.ts` en vier mailteksten in
+`src/core/invoice-mail.ts`; wat ontbreekt is een typefout. Aan- en uitzetten gaat niet via MCP, net als de andere instellingen. Een tool weigert
+een taal die niet aanstaat.
+
+- [ ] Voor de release: laat iemand die goed Duits en iemand die goed Frans kent de teksten lezen. Vraag vooral naar: "Reverse Charge" in de
+  btw-kolom, "Steuerfrei" en "USt-IdNr. des Lieferanten"; "Date de livraison" bij diensten, "Total" naast "Total HT", en "Sans TVA".
+
+Tests: `src/core/invoice-language.test.ts`, `tests/integration/sales.test.ts`, `tests/integration/invoice-languages-migration.test.ts`,
+`tests/integration/invoice-mails.test.ts`, `tests/mcp/sales-tools.test.ts`, `tests/e2e/verkoop.spec.ts` en `tests/e2e/mail/facturen.spec.ts`.
 
 ### Fase 22: facturen mailen
 

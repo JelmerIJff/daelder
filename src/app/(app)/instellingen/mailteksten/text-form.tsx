@@ -5,7 +5,6 @@ import { Field, FieldSheet, FormError, FormSuccess } from '@/components/form-bit
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { LANGUAGE_NAMES } from '@/core/invoice-language';
 import { MAIL_KIND_NAMES, MAX_BODY, MAX_SUBJECT } from '@/core/invoice-mail';
 import type { ActionResult } from '@/lib/action';
 import type { MailTemplate } from '@/services/invoice-mails';
@@ -36,7 +35,7 @@ export function TextForm({ template, mayChange }: { template: MailTemplate; mayC
   }
 
   return (
-    <SettingsSection title={MAIL_KIND_NAMES[kind]} description={LANGUAGE_NAMES[language]}>
+    <SettingsSection title={MAIL_KIND_NAMES[kind]}>
       <form
         className="flex flex-col gap-4"
         data-testid={`text-${id}`}

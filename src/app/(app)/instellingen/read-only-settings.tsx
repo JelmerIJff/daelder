@@ -1,3 +1,4 @@
+import { LANGUAGE_NAMES, languageChoices } from '@/core/invoice-language';
 import type { RecordKind } from '@/core/record-number';
 import type { RecordNumberingState } from '@/services/record-numbers';
 import type { Administration } from '@/services/administration';
@@ -21,7 +22,8 @@ export function ReadOnlySettings({ administration: a, hasLogo, nextNumber, recor
     ['Betaaltermijn', `${a.defaultPaymentTermDays} dagen`],
     ['Btw-aangifte', a.vatPeriod === 'quarter' ? 'Per kwartaal' : 'Geen btw-aangifte'],
     ['Factuurvoettekst', a.invoiceFooter],
-    ['Voettekst op Engelse facturen', a.invoiceFooterEn],
+    ...(a.invoiceLanguages.length > 0 ? [['Talen voor facturen', languageChoices(a.invoiceLanguages).map((l) => LANGUAGE_NAMES[l]).join(', ')] satisfies [string, string]] : []),
+    ...a.invoiceLanguages.map((l): [string, string | null] => [`${LANGUAGE_NAMES[l]}: voettekst`, a.invoiceFooters[l] ?? null]),
     ['QR-code op facturen', a.paymentQr ? 'Aan' : 'Uit'],
     ['Klantnummer op facturen', a.customerNumberOnInvoice ? 'Aan' : 'Uit'],
     ['Volgend factuurnummer', nextNumber],

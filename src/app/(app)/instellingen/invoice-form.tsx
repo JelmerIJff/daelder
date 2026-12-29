@@ -5,7 +5,6 @@ import { Field, FieldSheet, FormError, FormSuccess } from '@/components/form-bit
 import { Button } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
 import type { Administration } from '@/services/administration';
 import { saveInvoiceSettings } from './actions';
 import { SettingsSection } from './section';
@@ -14,7 +13,6 @@ import { SettingsSection } from './section';
 export function InvoiceForm({ administration: a }: { administration: Administration }) {
   const [bic, setBic] = useState(a.bic ?? '');
   const [bankName, setBankName] = useState(a.bankName ?? '');
-  const [invoiceFooterEn, setInvoiceFooterEn] = useState(a.invoiceFooterEn ?? '');
   const [paymentQr, setPaymentQr] = useState(a.paymentQr);
   const [customerNumberOnInvoice, setCustomerNumberOnInvoice] = useState(a.customerNumberOnInvoice);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +24,7 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
     setError(null);
     setSaved(null);
     start(async () => {
-      const r = await saveInvoiceSettings({ bic, bankName, invoiceFooterEn, paymentQr, customerNumberOnInvoice });
+      const r = await saveInvoiceSettings({ bic, bankName, paymentQr, customerNumberOnInvoice });
       if (r.ok) setSaved('Factuurinstellingen opgeslagen.');
       else setError(r.error);
     });
@@ -42,11 +40,6 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
           </FieldSheet>
           <p className="text-sm text-muted-foreground">Staan bij het IBAN op facturen aan klanten in een ander land. Die hebben ze soms nodig om te betalen.</p>
         </div>
-        <FieldSheet>
-          <Field label="Voettekst op Engelse facturen" htmlFor="invoiceFooterEn" className="w-full" hint="Leeg: de Factuurvoettekst hierboven.">
-            <Textarea id="invoiceFooterEn" value={invoiceFooterEn} onChange={(e) => setInvoiceFooterEn(e.target.value)} maxLength={1000} />
-          </Field>
-        </FieldSheet>
         <div className="flex flex-col gap-1">
           <label htmlFor="paymentQr" className="flex items-center gap-2">
             <Choice id="paymentQr" type="checkbox" className="size-4 shrink-0 accent-primary" checked={paymentQr} onChange={(e) => setPaymentQr(e.target.checked)} aria-describedby="paymentQr-hint" />

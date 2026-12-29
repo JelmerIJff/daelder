@@ -2,7 +2,8 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { PageHeader } from '@/components/form-bits';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonGroup } from '@/components/ui/button';
+import { LANGUAGE_NAMES } from '@/core/invoice-language';
 import { EXAMPLE_VALUES, MAIL_PLACEHOLDER_NAMES, fillMailText } from '@/core/invoice-mail';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { invoiceMailAvailable, listMailTemplates } from '@/services/invoice-mails';
@@ -11,11 +12,14 @@ import { TextForm } from './text-form';
 
 export const metadata: Metadata = { title: 'Mailteksten' };
 
-export default async function MailtekstenPage() {
+export default async function MailtekstenPage({ searchParams }: { searchParams: Promise<{ taal?: string | string[] }> }) {
   const ctx = await requireSessionCtx();
   if (!invoiceMailAvailable()) notFound();
   const [templates, mayChange] = await Promise.all([listMailTemplates(ctx), sessionCan('administration.mail_texts')]);
-  const example = (name: string) => fillMailText({ subject: name, body: '' }, { ...EXAMPLE_VALUES, language: 'nl' }).subject;
+  const languages = [...new Set(templates.map((t) => t.language))];
+  const { taal } = await searchParams;
+  const language = languages.find((l) => l === taal) ?? 'nl';
+  const example = (name: string) => fillMailText({ subject: name, body: '' }, { ...EXAMPLE_VALUES, language }).subject;
   return (
     <div className="flex max-w-4xl flex-col">
       <PageHeader
@@ -24,7 +28,18 @@ export default async function MailtekstenPage() {
         actions={<Button variant="outline" nativeButton={false} render={<Link href="/instellingen" />}>Terug naar instellingen</Button>}
       />
       <p className="mb-6 text-sm text-muted-foreground">Je mag een factuur alleen digitaal sturen als je klant dat goedvindt. Daelder houdt dat niet per klant bij.</p>
-      {templates.map((t) => <TextForm key={`${t.kind}-${t.language}`} template={t} mayChange={mayChange} />)}
+      {languages.length > 1 && (
+        <nav aria-label="Taal van de mailteksten" className="mb-6">
+          <ButtonGroup>
+            {languages.map((l) => (
+              <Button key={l} variant={l === language ? 'default' : 'outline'} nativeButton={false} render={<Link href={`/instellingen/mailteksten?taal=${l}`} aria-current={l === language ? 'page' : undefined} />}>
+                {LANGUAGE_NAMES[l]}
+              </Button>
+            ))}
+          </ButtonGroup>
+        </nav>
+      )}
+      {templates.filter((t) => t.language === language).map((t) => <TextForm key={`${t.kind}-${t.language}`} template={t} mayChange={mayChange} />)}
       <SettingsSection title="Invulvelden" description="Daelder vult deze in als je een mail opent. Rechts staat een voorbeeld.">
         <ul className="border-t border-rule" data-testid="placeholders">
           {MAIL_PLACEHOLDER_NAMES.map((name) => (
