@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { INVOICE_LANGUAGES, type InvoiceLanguage } from '@/core/invoice-language';
+import { INVOICE_LANGUAGES, type InvoiceLanguage, languageChoices } from '@/core/invoice-language';
 import {
   DEFAULT_MAIL_TEXTS,
   type InvoiceMailValues,
@@ -23,6 +23,7 @@ import { type SendResult, invoiceMailSetup, sendInvoiceMail, senderName } from '
 import type { BuyerSnapshot, SellerSnapshot } from '@/lib/pdf/invoice-html';
 import { updateContact } from './contacts';
 import { type Ctx, ServiceError, notFound } from './context';
+import { invoiceLanguagesOf, requireLanguageOn } from './invoice-languages';
 import { type InvoiceMailWithText, loadInvoiceMails } from './invoice-mail-history';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { getSalesInvoicePdf, invoicePdfFilename, openAmounts } from './sales-invoices';
@@ -63,11 +64,12 @@ async function loadTemplate(tx: Tx, ctx: Ctx, kind: MailKind, language: InvoiceL
   return { kind, language, ...(own ?? DEFAULT_MAIL_TEXTS[kind][language]), isDefault: !own };
 }
 
-/** For every kind of mail in every language of an invoice. */
+/** For every kind of mail in every language that is on. */
 export function listMailTemplates(ctx: Ctx): Promise<MailTemplate[]> {
   return read(ctx, async (tx) => {
+    const languages = languageChoices(await invoiceLanguagesOf(tx, ctx.administrationId));
     const out: MailTemplate[] = [];
-    for (const kind of MAIL_KINDS) for (const language of INVOICE_LANGUAGES) out.push(await loadTemplate(tx, ctx, kind, language));
+    for (const kind of MAIL_KINDS) for (const language of languages) out.push(await loadTemplate(tx, ctx, kind, language));
     return out;
   });
 }
@@ -92,6 +94,7 @@ export async function restoreMailTemplate(ctx: Ctx, input: z.input<typeof restor
 /** The standard text is not stored, so that a better one in a later version applies. */
 function storeTemplate(ctx: Ctx, kind: MailKind, language: InvoiceLanguage, text: MailText): Promise<MailTemplate> {
   return mutate(ctx, { action: 'administration.mail_texts', entityType: 'administration', input: { kind, language, ...text } }, async (tx) => {
+    await requireLanguageOn(tx, ctx.administrationId, language);
     const standard = DEFAULT_MAIL_TEXTS[kind][language];
     if (text.subject === standard.subject && text.body === standard.body) {
       await tx.delete(invoiceEmailTexts).where(and(eq(invoiceEmailTexts.administrationId, ctx.administrationId), eq(invoiceEmailTexts.kind, kind), eq(invoiceEmailTexts.language, language)));

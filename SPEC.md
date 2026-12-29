@@ -58,7 +58,7 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    doorlopend zonder gaten. Voldoet aan de Nederlandse factuureisen. Pdf-generatie.
    Creditfacturen. Naar keuze met een SEPA-QR-code om te betalen. Invulvelden in de teksten (maand, kwartaal,
    factuurnummer) volgen de factuurdatum. De pdf is
-   in het Nederlands of het Engels, per klant te kiezen.
+   in het Nederlands; de eigenaar kan Engels, Duits en Frans toevoegen en kiest dan per klant en per factuur.
    Is mail ingesteld, dan kun je een definitieve factuur of creditfactuur ook mailen, met de pdf erbij en eigen teksten.
    Je ziet de mail eerst en verstuurt hem zelf; de app mailt nooit iets vanzelf. Wat er is gemaild en of dat lukte, staat bij de factuur.
 6. Inkoop: upload van pdf, foto (ook via telefooncamera) of e-factuur (UBL). De app leest een

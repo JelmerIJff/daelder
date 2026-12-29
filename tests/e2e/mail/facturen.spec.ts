@@ -1,7 +1,7 @@
 import { type Page, expect, test } from '@playwright/test';
 import { expectNoSidewaysScroll, fillInvitation, invitedPerson, joinWithNewPasskey, newOwner, newPerson } from '../access';
 import { bookInvoice, prepareInvoicing } from '../bookkeeping';
-import { address, mails, pathIn, shot, waitMail } from './helpers';
+import { address, mails, ownerQuery, pathIn, shot, waitMail } from './helpers';
 
 // PLAN.md fase 22: from the invoice to the mail for the customer, with the own text of the company.
 
@@ -37,6 +37,18 @@ test('an invoice is mailed after a look at it, and what was sent stays with the 
   await text.getByRole('button', { name: 'Tekst opslaan' }).click();
   await expect(text.getByTestId('form-success')).toHaveText('Tekst opgeslagen.');
   await expect(text.getByRole('button', { name: 'Standaardtekst terugzetten' })).toBeVisible();
+
+  // One language at a time, and no choice while there is only Dutch (B215).
+  const choice = page.getByRole('navigation', { name: 'Taal van de mailteksten' });
+  await expect(choice).toHaveCount(0);
+  await ownerQuery("update administrations set invoice_languages = '{de,fr}' where name = $1", [administration]);
+  await page.reload();
+  await expect(page.getByTestId(/^text-/)).toHaveCount(2);
+  await choice.getByText('Duits').click();
+  await expect(page.getByTestId('text-invoice-de').getByLabel('Onderwerp')).toHaveValue('Rechnung {factuurnummer} von {bedrijfsnaam}');
+  await expect(page.getByTestId(/^text-/)).toHaveCount(2);
+  await expect(page.getByTestId('placeholders')).toContainText('Januar 2026');
+  await shot(page, 'mailteksten-duits');
 
   // The company has no IBAN, so that field is still open.
   await page.goto(`/verkoop/${id}/mailen`);

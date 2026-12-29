@@ -114,6 +114,7 @@ Mail Test Eenmanszaak`);
     // The invoice is settled by it now.
     expect((await previewInvoiceMail(T.ctx, id)).settled).toBe(true);
 
+    await updateAdministration(T.ctx, { invoiceLanguages: ['en'] });
     const abroad = (await dutchCustomer(T.ctx, { companyName: 'Client Ltd', language: 'en' })).id;
     const en = await previewInvoiceMail(T.ctx, (await finalInvoice(T.ctx, abroad, { amountCents: 123400 })).id);
     expect(en.subject).toMatch(/^Invoice /);
@@ -287,7 +288,7 @@ describe('own texts', () => {
     const t = await tenant('Mail Teksten');
     const { id } = await finalInvoice(t.ctx, t.customer);
     const standard = await listMailTemplates(t.ctx);
-    expect(standard.map((x) => [x.kind, x.language, x.isDefault])).toEqual([['invoice', 'nl', true], ['invoice', 'en', true], ['credit_note', 'nl', true], ['credit_note', 'en', true]]);
+    expect(standard.map((x) => [x.kind, x.language, x.isDefault])).toEqual([['invoice', 'nl', true], ['credit_note', 'nl', true]]);
     await saveMailTemplate(t.ctx, { kind: 'invoice', language: 'nl', subject: 'Rekening {factuurnummer}', body: 'Dag {klant},\r\n\r\n{openstaand} graag.' });
     const { number, subject, body } = await previewInvoiceMail(t.ctx, id);
     expect({ subject, body }).toEqual({ subject: `Rekening ${number}`, body: 'Dag Klant BV,\n\nEUR 121,00 graag.' });
@@ -298,6 +299,22 @@ describe('own texts', () => {
     // Typing the standard text over it is the same as putting it back.
     await saveMailTemplate(t.ctx, { kind: 'invoice', language: 'nl', subject: standard[0]!.subject, body: standard[0]!.body });
     expect((await asOwner('select 1 from invoice_email_texts where administration_id = $1', [t.administrationId])).rowCount).toBe(0);
+  });
+});
+
+describe('own texts in another language', () => {
+  it('are there for the languages that are on, and are kept when one is turned off', async () => {
+    const t = await tenant('Mail Talen');
+    const german = { kind: 'invoice', language: 'de', subject: 'Rechnung', body: 'Hallo {klant}' } as const;
+    expect(await refusal(saveMailTemplate(t.ctx, german))).toMatchObject({ code: 'validation', message: expect.stringContaining('Duits staat niet aan') });
+    await updateAdministration(t.ctx, { invoiceLanguages: ['de', 'fr'] });
+    expect((await listMailTemplates(t.ctx)).map((x) => `${x.kind} ${x.language}`)).toEqual(['invoice nl', 'invoice de', 'invoice fr', 'credit_note nl', 'credit_note de', 'credit_note fr']);
+    await saveMailTemplate(t.ctx, german);
+    const { id } = await finalInvoice(t.ctx, (await dutchCustomer(t.ctx, { companyName: 'Kunde GmbH', language: 'de' })).id);
+    await updateAdministration(t.ctx, { invoiceLanguages: [] });
+    expect(await listMailTemplates(t.ctx)).toHaveLength(2);
+    // An invoice that is there stays German, and so does its mail.
+    expect(await previewInvoiceMail(t.ctx, id)).toMatchObject({ subject: 'Rechnung', body: 'Hallo Kunde GmbH' });
   });
 });
 

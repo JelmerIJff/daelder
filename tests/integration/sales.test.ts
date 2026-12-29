@@ -453,7 +453,7 @@ describe('invoices in English (B196)', () => {
   beforeAll(async () => {
     T = await createTenant('Engels BV');
     await completeSeller(T.ctx, 'Engels Studio');
-    await updateAdministration(T.ctx, { invoiceFooter: 'Bedankt', invoiceFooterEn: 'Thank you, see {factuurnummer}' });
+    await updateAdministration(T.ctx, { invoiceFooter: 'Bedankt', invoiceLanguages: ['en'], invoiceFooters: { en: 'Thank you, see {factuurnummer}' } });
     english = (await createContact(T.ctx, { companyName: 'Kunde GmbH', addressLine1: 'Hauptstrasse 5', postalCode: '10115', city: 'Berlin', countryCode: 'DE', vatId: 'DE123456789', language: 'en' })).id;
     dutch = (await dutchCustomer(T.ctx)).id;
   });
@@ -551,5 +551,85 @@ describe('SEPA QR code (B193)', () => {
     expect(await pdfText(cn.id)).not.toContain(CAPTION);
     await updateAdministration(T.ctx, { iban: null });
     expect(await pdfText((await finalInvoice(T.ctx, customer)).id)).not.toContain(CAPTION);
+  });
+});
+
+describe('the languages an administration uses (B215)', () => {
+  let T: Awaited<ReturnType<typeof createTenant>>;
+  let vat: string;
+  const pdf = async (id: string) => {
+    const { bytes, filename } = await getSalesInvoicePdf(T.ctx, id);
+    return { filename, text: (await extractText(new Uint8Array(bytes), { mergePages: true })).text.replace(/\s+/g, ' ') };
+  };
+  const customer = (language: 'en' | 'de' | 'fr') =>
+    createContact(T.ctx, { companyName: `Klant ${language}`, addressLine1: 'Hauptstrasse 5', postalCode: '10115', city: 'Berlin', countryCode: 'DE', vatId: 'DE123456789', language });
+  const line = () => ({ description: 'Beratung {maand}', unitPriceCents: 123456, quantityMilli: 1500, vatCodeId: vat });
+  const refused = { code: 'validation', message: expect.stringContaining('staat niet aan voor facturen') };
+  beforeAll(async () => {
+    T = await createTenant('Talen BV');
+    await completeSeller(T.ctx, 'Talen Studio');
+    await updateAdministration(T.ctx, { invoiceFooter: 'Bedankt' });
+    vat = await vatCodeId(T.administrationId, 'VEUD');
+  });
+
+  it('are only Dutch until the owner adds one', async () => {
+    expect(await getAdministration(T.ctx)).toMatchObject({ invoiceLanguages: [], invoiceFooters: {} });
+    await expect(customer('de')).rejects.toMatchObject(refused);
+    const nl = (await dutchCustomer(T.ctx)).id;
+    await expect(updateContact(T.ctx, { id: nl, language: 'fr' })).rejects.toMatchObject(refused);
+    await expect(createSalesInvoiceDraft(T.ctx, { contactId: nl, language: 'en' })).rejects.toMatchObject(refused);
+    const d = await createSalesInvoiceDraft(T.ctx, { contactId: nl });
+    await expect(updateSalesInvoiceDraft(T.ctx, { id: d.id, language: 'de' })).rejects.toMatchObject(refused);
+    // Dutch itself is not in the list, and what does not exist is refused.
+    await expect(updateAdministration(T.ctx, { invoiceLanguages: ['nl' as 'en'] })).rejects.toMatchObject({ code: 'validation' });
+    await expect(asOwner(`update administrations set invoice_languages = '{nl}' where id = $1`, [T.administrationId])).rejects.toThrow('invoice_languages_check');
+    // Each once, in a fixed order.
+    expect((await updateAdministration(T.ctx, { invoiceLanguages: ['fr', 'de', 'fr'] })).invoiceLanguages).toEqual(['de', 'fr']);
+  });
+
+  it('German and French print everything in their own words, with "btw verlegd" next to them', async () => {
+    await updateAdministration(T.ctx, { invoiceLanguages: ['de', 'fr'], invoiceFooters: { de: 'Danke für {factuurnummer}' } });
+    const expected = {
+      de: ['Rechnungsnummer', '3. April 2026', 'Beratung April 2026', '1.234,56 EUR', '1.851,84 EUR', 'Deutschland', 'Steuerschuldnerschaft des Leistungsempfängers (btw verlegd)', 'USt-IdNr. des Kunden: DE123456789', 'Bitte überweisen Sie', 'Danke für'],
+      // Without a footer of its own: the general one.
+      fr: ['Numéro de facture', '3 avril 2026', 'Beratung avril 2026', '1 234,56 EUR', '1 851,84 EUR', 'Allemagne', 'Autoliquidation (btw verlegd)', 'N° de TVA du client : DE123456789', 'Merci de régler', 'Bedankt'],
+    };
+    for (const language of ['de', 'fr'] as const) {
+      const d = await createSalesInvoiceDraft(T.ctx, { contactId: (await customer(language)).id, invoiceDate: '2026-04-03', lines: [line()] });
+      const f = await finalizeSalesInvoice(T.ctx, { id: d.id });
+      const { text, filename } = await pdf(f.id);
+      expect(filename).toBe(`${language === 'de' ? 'rechnung' : 'facture'}-${f.number}.pdf`);
+      for (const words of expected[language]) expect(text, words).toContain(words);
+      expect(text).not.toMatch(/Factuur|Vervaldatum|Duitsland|Invoice/);
+      const cn = await finalizeSalesInvoice(T.ctx, { id: (await createCreditNoteDraft(T.ctx, { invoiceId: f.id, invoiceDate: '2026-04-20' })).id });
+      expect((await pdf(cn.id)).text).toContain(language === 'de' ? `Korrektur der Rechnung ${f.number} vom 3. April 2026.` : `Avoir relatif à la facture ${f.number} du 3 avril 2026.`);
+    }
+  });
+
+  it('turning one off changes nothing that is there, and new invoices are Dutch until it is back on', async () => {
+    const german = (await customer('de')).id;
+    const draft = await createSalesInvoiceDraft(T.ctx, { contactId: german, invoiceDate: '2026-04-03', lines: [line()] });
+    const final = await finalizeSalesInvoice(T.ctx, { id: (await createSalesInvoiceDraft(T.ctx, { contactId: german, invoiceDate: '2026-04-03', lines: [line()] })).id });
+    await updateAdministration(T.ctx, { invoiceLanguages: ['fr'] });
+    // The form sends the language it had with every save.
+    expect((await updateContact(T.ctx, { id: german, language: 'de', city: 'Hamburg' })).language).toBe('de');
+    expect((await updateSalesInvoiceDraft(T.ctx, { id: draft.id, language: 'de', notes: 'x' })).language).toBe('de');
+    expect((await pdf(draft.id)).text).toContain('Danke für Entwurf');
+    expect((await pdf(final.id)).text).toContain('Rechnungsnummer');
+    // A credit note is in the language of its invoice.
+    expect((await createCreditNoteDraft(T.ctx, { invoiceId: final.id })).language).toBe('de');
+    expect((await createSalesInvoiceDraft(T.ctx, { contactId: german })).language).toBe('nl');
+    const other = await createSalesInvoiceDraft(T.ctx, { contactId: (await dutchCustomer(T.ctx)).id });
+    expect((await updateSalesInvoiceDraft(T.ctx, { id: other.id, contactId: german })).language).toBe('nl');
+    // The own footer was kept.
+    expect(await updateAdministration(T.ctx, { invoiceLanguages: ['de', 'fr'] })).toMatchObject({ invoiceFooters: { de: 'Danke für {factuurnummer}' } });
+    expect((await createSalesInvoiceDraft(T.ctx, { contactId: german })).language).toBe('de');
+  });
+
+  it('a footer is changed per language, and an empty one is removed', async () => {
+    await updateAdministration(T.ctx, { invoiceFooters: { fr: ' Merci ' } });
+    expect((await getAdministration(T.ctx)).invoiceFooters).toEqual({ de: 'Danke für {factuurnummer}', fr: 'Merci' });
+    expect((await updateAdministration(T.ctx, { invoiceFooters: { de: '  ' } })).invoiceFooters).toEqual({ fr: 'Merci' });
+    expect((await updateAdministration(T.ctx, { invoiceFooter: 'Dank' })).invoiceFooters).toEqual({ fr: 'Merci' });
   });
 });

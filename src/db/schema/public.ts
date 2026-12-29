@@ -15,7 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import type { InvoiceLanguage } from '../../core/invoice-language';
+import type { ExtraLanguage, InvoiceLanguage } from '../../core/invoice-language';
 import type { MailFailure, MailKind, MailStatus } from '../../core/invoice-mail';
 import type { LegalForm } from '../../core/legal-forms';
 import type { PartnerRole } from '../../core/partners';
@@ -57,8 +57,10 @@ export const administrations = pgTable(
     invoiceNumberFormat: text('invoice_number_format').notNull().default('{jjjj}-{nnnn}'),
     defaultPaymentTermDays: integer('default_payment_term_days').notNull().default(14),
     invoiceFooter: text('invoice_footer'),
-    /** On invoices in English; null prints invoiceFooter. */
-    invoiceFooterEn: text('invoice_footer_en'),
+    /** Next to Dutch, which is always on (B215). */
+    invoiceLanguages: text('invoice_languages').array().$type<ExtraLanguage[]>().notNull().default(sql`'{}'`),
+    /** Per other language; without one it prints invoiceFooter. Kept when the language is turned off. */
+    invoiceFooters: jsonb('invoice_footers').$type<Partial<Record<ExtraLanguage, string>>>().notNull().default({}),
     /** Numbers of customers and products (B197); without a first number they get none. */
     customerNumberPrefix: text('customer_number_prefix').notNull().default('K'),
     customerNumberStart: text('customer_number_start'),
@@ -83,6 +85,8 @@ export const administrations = pgTable(
     // Another legal form needs its own ledger schema and year closing first (B70). The same list as SUPPORTED_LEGAL_FORMS.
     check('administrations_legal_form_check', sql`${t.legalForm} in ('sole_proprietorship', 'partnership', 'private_limited', 'foundation_or_association')`),
     check('administrations_payment_term_check', sql`${t.defaultPaymentTermDays} between 0 and 365`),
+    check('administrations_invoice_languages_check', sql`array_to_string(${t.invoiceLanguages}, ',', '?') ~ '^([a-z]{2}(,[a-z]{2})*)?$' and not ('nl' = any(${t.invoiceLanguages}))`),
+    check('administrations_invoice_footers_check', sql`jsonb_typeof(${t.invoiceFooters}) = 'object'`),
     check('administrations_country_check', sql`${t.countryCode} ~ '^[A-Z]{2}$'`),
   ],
 );

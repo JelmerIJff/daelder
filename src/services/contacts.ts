@@ -5,6 +5,7 @@ import { contacts } from '@/db/schema/public';
 import { type Ctx, notFound } from './context';
 import { type Page } from './pagination';
 import { nextRecordNumber, recordNumberInput } from './record-numbers';
+import { requireLanguageOn } from './invoice-languages';
 import { mutate, parseInput, read } from './run';
 import { acceptVatFields, vatDefaults } from './vat-period';
 
@@ -129,6 +130,7 @@ export const createContactInput = z
 export async function createContact(ctx: Ctx, input: z.input<typeof createContactInput>): Promise<Contact> {
   const { idempotencyKey, ...data } = parseInput(createContactInput, input);
   return mutate(ctx, { action: 'contact.create', entityType: 'contact', input: data, idempotencyKey }, async (tx) => {
+    await requireLanguageOn(tx, ctx.administrationId, data.language);
     const accepted = await acceptVatFields(tx, ctx.administrationId, data, ['defaultPurchaseVatCodeId', 'defaultSalesVatCodeId']);
     const customerNumber = data.customerNumber ?? (data.isCustomer ? await nextRecordNumber(tx, ctx.administrationId, 'customer') : null);
     const [row] = await tx.insert(contacts).values({ administrationId: ctx.administrationId, ...accepted, customerNumber }).returning(columns);
@@ -149,6 +151,10 @@ export const updateContactInput = z
 export async function updateContact(ctx: Ctx, input: z.input<typeof updateContactInput>): Promise<Contact> {
   const { idempotencyKey, id, archived, ...data } = parseInput(updateContactInput, input);
   return mutate(ctx, { action: 'contact.update', entityType: 'contact', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
+    if (data.language) {
+      const [current] = await tx.select({ language: contacts.language }).from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, id)));
+      if (current) await requireLanguageOn(tx, ctx.administrationId, data.language, current.language);
+    }
     const accepted = await acceptVatFields(tx, ctx.administrationId, data, ['defaultPurchaseVatCodeId', 'defaultSalesVatCodeId']);
     if (data.isCustomer && !data.customerNumber) {
       // Who becomes a customer gets a number, as a new customer does.

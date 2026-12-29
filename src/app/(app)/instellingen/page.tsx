@@ -13,6 +13,7 @@ import { isVatPeriodFixed } from '@/services/vat-period';
 import { BackupStatus } from './backup-status';
 import { CompanyForm } from './company-form';
 import { InvoiceForm } from './invoice-form';
+import { LanguagesForm } from './languages-form';
 import { LogoForm } from './logo-form';
 import { NumberingForm } from './numbering-form';
 import { PartnersForm } from './partners-form';
@@ -61,6 +62,7 @@ export default async function InstellingenPage() {
         <>
           <CompanyForm administration={administration} vatPeriodFixed={vatPeriodFixed} />
           <InvoiceForm administration={administration} />
+          <LanguagesForm administration={administration} />
           <LogoForm hasLogo={logoId !== null} />
           <NumberingForm numbering={numbering} />
           <RecordNumbersForm numbering={recordNumbering} />
