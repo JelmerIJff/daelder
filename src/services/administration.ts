@@ -10,6 +10,7 @@ import { withUser } from '@/db/tenant';
 import { type Ctx, notFound, ServiceError } from './context';
 import { applyLegalForm, hasBookings } from './legal-form';
 import { applyPartners, newPartnersInput } from './partners';
+import { checkedPaymentLink } from './payment-link';
 import { mutate, parseInput, read } from './run';
 import { changeVatPeriod } from './vat-period';
 
@@ -39,6 +40,8 @@ export const administrationSchema = z.object({
   invoiceFooters: z.partialRecord(z.enum(EXTRA_LANGUAGES), z.string()).describe('Eigen voettekst per taal. Zonder eigen voettekst geldt invoiceFooter.'),
   /** A SEPA QR code on final invoices (B193). */
   paymentQr: z.boolean(),
+  /** With fields that are filled in per invoice (B223). */
+  paymentLink: z.string().nullable().describe('Vaste link om online te betalen, met invulvelden. Komt op elke nieuwe factuur zonder eigen betaallink.'),
   customerNumberOnInvoice: z.boolean(),
   /** `none`: no VAT returns, so no VAT in the books (B82). */
   vatPeriod: z.enum(VAT_PERIODS),
@@ -71,6 +74,7 @@ const columns = {
   invoiceLanguages: administrations.invoiceLanguages,
   invoiceFooters: administrations.invoiceFooters,
   paymentQr: administrations.paymentQr,
+  paymentLink: administrations.paymentLink,
   customerNumberOnInvoice: administrations.customerNumberOnInvoice,
   vatPeriod: administrations.vatPeriod,
   korEnabled: administrations.korEnabled,
@@ -111,6 +115,8 @@ export const updateAdministrationInput = z
     /** Only the languages given are changed; empty or null removes one. */
     invoiceFooters: z.partialRecord(z.enum(EXTRA_LANGUAGES), z.string().trim().max(1000).nullable()).optional(),
     paymentQr: z.boolean().optional(),
+    /** Null or empty removes it (B223). */
+    paymentLink: optionalText(2000),
     customerNumberOnInvoice: z.boolean().optional(),
     bookkeepingStartDate: z.iso.date().nullable().optional(),
     /** Whether VAT returns are filed; fixed after the first booking (B82). */
@@ -121,6 +127,7 @@ export const updateAdministrationInput = z
 export async function updateAdministration(ctx: Ctx, input: z.input<typeof updateAdministrationInput>): Promise<Administration> {
   const data = parseInput(updateAdministrationInput, input);
   const { invoiceFooters, ...plain } = data;
+  if (plain.paymentLink !== undefined) plain.paymentLink = checkedPaymentLink(plain.paymentLink);
   const footers = invoiceFooters && JSON.stringify(Object.fromEntries(Object.entries(invoiceFooters).map(([language, text]) => [language, text || null])));
   return mutate(ctx, { action: 'administration.update', entityType: 'administration', input: data }, async (tx) => {
     if (data.vatPeriod) {
@@ -144,7 +151,7 @@ export async function needsOnboarding(ctx: Ctx): Promise<boolean> {
 }
 
 export const completeOnboardingInput = updateAdministrationInput
-  .omit({ invoiceLanguages: true, invoiceFooters: true })
+  .omit({ invoiceLanguages: true, invoiceFooters: true, paymentLink: true })
   .extend({
     legalForm: z.enum(SUPPORTED_LEGAL_FORMS),
     /** Required for a vof or maatschap, refused for another legal form. */

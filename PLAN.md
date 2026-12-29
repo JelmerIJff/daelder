@@ -58,7 +58,9 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
 - [ ] Fase 22: facturen mailen. Deel 1, een factuur of creditfactuur mailen, is klaar (29-12-2026, migratie 0032). Deel 2, herinneringen, is nog
   niet gebouwd. Zie "Fase 22" in paragraaf 9.
 - [x] Fase 23: bankrondje (29-12-2026). De zip van de bank inlezen, een vast scherm om de bank bij te werken, en een herinnering. Migratie 0034,
-  B217-B222. Zie "Fase 23" in paragraaf 9. Fase 24 (betaallink) en 25 (Ponto) zijn uitgewerkt en nog niet gebouwd.
+  B217-B222. Zie "Fase 23" in paragraaf 9.
+- [x] Fase 24: betaallink op de factuur (30-12-2026). Een vaste link met invulvelden, of een betaalverzoek dat je op het concept plakt. Migratie 0035,
+  B223-B225. Zie "Fase 24" in paragraaf 9. Fase 25 (Ponto) is uitgewerkt en nog niet gebouwd.
 - [x] Overstappen zonder auditfile (issue 36, 29-12-2026): beginbalans en openstaande facturen invullen. Migratie 0031, B198-B207, O31 en O32.
   Zie "Overstappen zonder auditfile" in paragraaf 9. Openstaande facturen inlezen uit UBL volgt apart.
 
@@ -70,7 +72,7 @@ Per fase: afvinken met een korte notitie over wat afwijkt van dit plan.
 
 Nog niet gepland en nog geen fase. Eerst een ontwerp, dan pas bouwen.
 
-- [ ] Online betalen: betalingen ophalen bij een provider zoals Mollie (issue 42). De betaallink zelf is uitgewerkt als fase 24.
+- [ ] Online betalen: betalingen ophalen bij een provider zoals Mollie (issue 42). De betaallink zelf is er: zie fase 24.
 - [ ] Bankbestanden van bunq lezen. Die bank geeft geen CAMT.053, wel CSV en MT940.
 - [ ] Een bankbestand vanuit je telefoon of computer rechtstreeks met Daelder openen (delen op Android, openen met Chrome of Edge).
 - [ ] Tekst uit scans en foto's halen zonder AI, met OCR op de eigen server (issue 73).
@@ -2066,23 +2068,35 @@ Tests: core `bank-files` en `bank-round`; integratie `bank-round` (ook isolatie)
 
 ### Fase 24: betaallink op de factuur
 
-Ontwerp van 29-12-2026, nog niet gebouwd. Aanleiding: issue 42. De app maakt zelf geen betalingen aan en kent geen betaaldienst; ze zet een link van de
+Aanleiding: issue 42. De app maakt zelf geen betalingen aan en kent geen betaaldienst; ze zet een link van de
 gebruiker op de factuur. Daarom werkt het voor iedereen, zonder account of sleutel in de app. Migratie 0035.
 
-- [ ] **Vaste link met invulvelden.** Bij Instellingen, Facturen: een adres dat voor elke factuur wordt ingevuld, voor diensten die een bedrag in het adres
+- [x] **Vaste link met invulvelden.** Bij Instellingen, Facturen: een adres dat voor elke factuur wordt ingevuld, voor diensten die een bedrag in het adres
   aannemen, zoals BTCPay Server. Invulvelden: `{bedrag}` (`1234.56`, met een punt), `{bedrag_centen}` (`123456`) en `{factuurnummer}`. De app codeert elke
   waarde voor gebruik in een adres. Een onbekend invulveld wordt geweigerd: een kapotte link op een definitieve factuur is niet te herstellen.
-- [ ] **Link plakken op een concept.** Een veld "Betaallink" op het factuurconcept, bijvoorbeeld voor een betaalverzoek uit de app van je bank. Een geplakte
+- [x] **Link plakken op een concept.** Een veld "Betaallink" op het factuurconcept, bijvoorbeeld voor een betaalverzoek uit de app van je bank. Een geplakte
   link gaat voor de vaste link. Bij het veld staat het totaalbedrag, want dat vul je bij de bank in, en dat zo'n verzoek kan verlopen. Het
   factuurnummer bestaat dan nog niet en kan dus niet in het verzoek staan.
-- [ ] **Op de factuur.** Definitief maken legt de link vast, net als de rest van de factuur. De pdf krijgt een aanklikbare regel "Online betalen" in de taal van
+- [x] **Op de factuur.** Definitief maken legt de link vast, net als de rest van de factuur. De pdf krijgt een aanklikbare regel "Online betalen" in de taal van
   de factuur, met een QR-code. Er komt nooit meer dan een QR-code op een factuur: met een betaallink vervangt die de SEPA-QR-code. Het IBAN blijft staan.
   Een concept, een creditfactuur en een factuur van nul euro krijgen geen link.
-- [ ] **In de mail.** Een invulveld `{betaallink}` voor de mailteksten. Zonder link op de factuur moet het eruit voor je kunt versturen, zoals bij elk leeg invulveld.
-- [ ] **MCP.** `payment_link` bij het maken en wijzigen van een factuurconcept. De vaste link is een instelling en gaat niet via MCP.
+- [x] **In de mail.** Een invulveld `{betaallink}` voor de mailteksten. Zonder link op de factuur moet het eruit voor je kunt versturen, zoals bij elk leeg invulveld.
+- [x] **MCP.** `payment_link` bij het maken en wijzigen van een factuurconcept. De vaste link is een instelling en gaat niet via MCP.
 
 Grenzen: alleen `https`, zonder gebruikersnaam of wachtwoord erin, hooguit 1000 tekens. Voor het definitief maken toont de app het domein van de link.
 De app opent de link zelf nooit. Een betaling komt binnen via de bank, zoals nu; de app ziet niet of de link is gebruikt.
+
+Gebouwd op 30-12-2026. De keuzes staan in B223 t/m B225. Wat er anders is dan bedacht, of erbij kwam:
+- **Invulvelden werken ook in een geplakte link**, met dezelfde controle. Anders zou dezelfde tekst op twee plekken iets anders doen.
+- **Geen QR-code bij een heel lange link** (meer dan 412 bytes), want die is niet van papier te scannen. De aanklikbare regel staat er dan wel.
+- **Een invulveld kan niet in het domein staan**, zodat het domein dat de app toont altijd klopt.
+- **Een vaste link zonder bedrag** staat hetzelfde op elke factuur. Het scherm waarschuwt daarvoor en verwijst naar het veld op de factuur.
+- **Uit de review van `boekhoud-reviewer`** (hersteld, met een test): met drie slashes kwam een invulveld toch in het domein en kon definitief maken
+  vastlopen, en een onbekend invulveld dat de browser had gecodeerd werd niet geweigerd. Een IP-adres kan nu ook niet meer.
+- **Blijft zo:** de app kan niet zien of een geplakt verzoek over het juiste bedrag gaat. Ze vraagt erom bij het definitief maken. Bij een deels betaalde
+  factuur vraagt de link nog het hele bedrag; dat telt pas bij herinneringen (fase 22, deel 2).
+
+Tests: core `payment-link`; integratie `payment-link` (ook pdf en mail); MCP `sales-tools`; e2e `betaallink`.
 
 Later, los hiervan: een koppeling met Mollie, die de betaalstatus ophaalt en kosten en uitbetalingen boekt. Alleen voor wie een account bij Mollie wil.
 

@@ -16,6 +16,7 @@ import {
 import { type InvoiceTextValues, draftNumber, fillInvoiceText, unknownPlaceholders } from '@/core/invoice-text';
 import { INVOICE_LANGUAGES, type InvoiceLanguage, invoiceLabels } from '@/core/invoice-language';
 import { directReceiptMessage, directReceiptWindow, findDirectReceipt } from '@/core/purchase-duplicates';
+import { printedPaymentLink } from '@/core/payment-link';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
@@ -41,6 +42,7 @@ import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { storeDocument } from './documents';
 import { languageForCustomer, requireLanguageOn } from './invoice-languages';
 import { invoiceMailSchema, loadInvoiceMails } from './invoice-mail-history';
+import { checkedPaymentLink, refuseWrong } from './payment-link';
 import { mutate, parseInput, read } from './run';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 
@@ -91,6 +93,7 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
   /** Changes with every write; send it back as expectedVersion to refuse a save based on an older version. */
   version: z.string(),
   notes: z.string().nullable(),
+  paymentLink: z.string().nullable().describe('Link om online te betalen. Definitief: de link zoals hij op de factuur staat. Concept: de link die op dit concept is geplakt; zonder die link komt de vaste link uit de instellingen op de factuur, als die er is.'),
   creditedInvoiceNumber: z.string().nullable(),
   /** Draft credit note: the VAT that final credit notes for the same invoice already credited (B73). */
   creditedBefore: z.array(z.object({ vatCode: z.string(), rateBps: z.number().int(), baseCents: z.number().int(), vatCents: z.number().int() })),
@@ -128,6 +131,8 @@ export const createSalesInvoiceDraftInput = z
     notes: optionalText(2000),
     /** Standard: the language of the contact, if that one is on. */
     language: z.enum(INVOICE_LANGUAGES).optional(),
+    /** Goes before the fixed link of the settings (B223). */
+    paymentLink: optionalText(2000),
     lines: z.array(invoiceLineInput).max(200).default([]),
     idempotencyKey,
   })
@@ -143,6 +148,8 @@ export const updateSalesInvoiceDraftInput = z
     notes: optionalText(2000),
     /** Standard: the language of the contact, if that one is on. */
     language: z.enum(INVOICE_LANGUAGES).optional(),
+    /** Goes before the fixed link of the settings; null or empty removes it (B223). */
+    paymentLink: optionalText(2000),
     /** Replaces all lines when given. */
     lines: z.array(invoiceLineInput).max(200).optional(),
     expectedVersion: z.string().max(50).optional(),
@@ -366,7 +373,7 @@ function toSummary(r: SummaryRow, open: Map<string, number>): SalesInvoiceSummar
 
 async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> {
   const [row] = await tx
-    .select({ ...summaryColumns, notes: salesInvoices.notes, version: versionColumn })
+    .select({ ...summaryColumns, notes: salesInvoices.notes, paymentLink: salesInvoices.paymentLink, version: versionColumn })
     .from(salesInvoices)
     .innerJoin(contacts, and(eq(contacts.administrationId, salesInvoices.administrationId), eq(contacts.id, salesInvoices.contactId)))
     .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));
@@ -403,10 +410,11 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     creditedInvoiceNumber = orig?.number ?? null;
   }
   const open = await openAmounts(tx, ctx.administrationId, [id]);
-  const { notes, version, ...summary } = row;
+  const { notes, paymentLink, version, ...summary } = row;
   return salesInvoiceSchema.parse({
     ...toSummary(summary as SummaryRow, open),
     notes,
+    paymentLink,
     version,
     creditedInvoiceNumber,
     creditedBefore: row.status === 'draft' ? await loadCreditedBefore(tx, ctx.administrationId, row.creditedInvoiceId) : [],
@@ -499,6 +507,7 @@ export async function createSalesInvoiceDraft(ctx: Ctx, input: z.input<typeof cr
         deliveryDate: data.deliveryDate ?? null,
         reference: data.reference ?? null,
         notes: data.notes ?? null,
+        paymentLink: checkedPaymentLink(data.paymentLink ?? null),
         language: data.language ?? (await languageForCustomer(tx, ctx.administrationId, contact.language)),
       })
       .returning({ id: salesInvoices.id });
@@ -523,6 +532,10 @@ export async function updateSalesInvoiceDraft(ctx: Ctx, input: z.input<typeof up
     if (data.deliveryDate !== undefined) set.deliveryDate = data.deliveryDate;
     if (data.reference !== undefined) set.reference = data.reference;
     if (data.notes !== undefined) set.notes = data.notes;
+    if (data.paymentLink !== undefined) {
+      if (data.paymentLink && current.kind === 'credit_note') throw new ServiceError('validation', 'Een creditfactuur heeft geen betaallink.');
+      set.paymentLink = checkedPaymentLink(data.paymentLink);
+    }
     // Another customer brings their own language, unless one is chosen at the same time.
     await requireLanguageOn(tx, ctx.administrationId, data.language, current.language);
     const language = data.language ?? (contact.id === current.contactId ? undefined : await languageForCustomer(tx, ctx.administrationId, contact.language));
@@ -723,6 +736,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
         totalCents: totals.totalCents,
         reference: fillOrNull(inv.reference, texts),
         notes: fillOrNull(inv.notes, texts),
+        paymentLink: refuseWrong(printedPaymentLink({ kind: inv.kind as 'invoice' | 'credit_note', pasted: inv.paymentLink, fixed: adm.paymentLink, totalCents: totals.totalCents, number })),
         sellerSnapshot: { ...seller, invoiceFooter: fillOrNull(seller.invoiceFooter, texts) },
         buyerSnapshot: buyer,
         vatSnapshot,
@@ -899,6 +913,7 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
     dueDate: inv.dueDate,
     reference: texts ? fillOrNull(inv.reference, texts) : inv.reference,
     notes: texts ? fillOrNull(inv.notes, texts) : inv.notes,
+    paymentLink: inv.status === 'final' ? inv.paymentLink : null,
     seller,
     buyer,
     lines: texts ? lines.map((l) => ({ ...l, description: fillInvoiceText(l.description, texts) })) : lines,

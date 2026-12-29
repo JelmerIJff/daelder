@@ -152,6 +152,7 @@ async function loadMailable(tx: Tx, ctx: Ctx, id: string): Promise<Mailable> {
       totalCents: invoice.totalCents!,
       openCents: Math.abs(open),
       iban: seller.iban ?? row.iban,
+      paymentLink: invoice.paymentLink,
       companyName: seller.name,
     },
   };

@@ -29,7 +29,7 @@ Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your i
 
 ## What it does
 
-- **Sales**: contacts and products with optional numbers, invoices with gapless numbering per administration, credit notes, PDF with an optional SEPA QR code, texts that fill in the month or quarter, and invoices in Dutch or English.
+- **Sales**: contacts and products with optional numbers, invoices with gapless numbering per administration, credit notes, PDF with an optional SEPA QR code or your own payment link, texts that fill in the month or quarter, and invoices in Dutch or English.
 - **Purchases**: upload a PDF or photo; a language model proposes supplier, date, amounts and VAT. You confirm.
 - **Bank**: import CAMT.053 (also the zip your bank gives) and ING CSV files. Importing the same file twice adds nothing. One
   screen shows until which day you are up to date, the steps at your bank and what is missing. Matching suggestions and
