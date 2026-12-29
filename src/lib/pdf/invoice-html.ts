@@ -1,5 +1,5 @@
 import { renderSVG } from 'uqr';
-import { type InvoiceLanguage, countryName, formatInvoiceAmount, formatInvoiceDate, formatInvoiceQuantity, formatInvoiceRate, invoiceLabels, vatCodeLabel, vatNote } from '@/core/invoice-language';
+import { type InvoiceLanguage, countryName, formatInvoiceAmount, formatInvoiceDate, formatInvoiceQuantity, formatInvoiceRate, invoiceLabels, isReverseCharged, vatCodeLabel, vatNote } from '@/core/invoice-language';
 import { paymentQrText } from '@/core/payment-qr';
 import { signedAmount } from '@/core/sales-invoice';
 
@@ -109,7 +109,7 @@ export function renderInvoiceHtml(v: InvoiceView): string {
         <td>${esc(l.description).replace(/\n/g, '<br>')}</td>
         <td class="num">${esc(formatInvoiceQuantity(v.language, l.quantityMilli))}${l.unit ? ` ${esc(l.unit)}` : ''}</td>
         <td class="num">${esc(formatInvoiceAmount(v.language, l.unitPriceCents))}</td>
-        ${withVat ? `<td class="num">${esc(pct(l.vatRateBps))}${v.vat.perCode.find((c) => c.code === l.vatCode)?.note ? ` ${esc(t.reversed)}` : ''}</td>` : ''}
+        ${withVat ? `<td class="num">${esc(pct(l.vatRateBps))}${isReverseCharged(v.vat.perCode.find((c) => c.code === l.vatCode)?.note) ? ` ${esc(t.reversed)}` : ''}</td>` : ''}
         <td class="num">${money(l.lineTotalCents)}</td>
       </tr>`,
     )
@@ -117,7 +117,7 @@ export function renderInvoiceHtml(v: InvoiceView): string {
   const vatRows = v.vat.perCode
     .map(
       (c) => `<tr>
-        <td>${esc(c.mechanism === 'charged' ? t.vatOver(pct(c.rateBps), plainMoney(c.baseCents)) : t.withoutVatOver(vatNote(v.language, c.note) ?? vatCodeLabel(v.language, c.code, c.name), plainMoney(c.baseCents)))}</td>
+        <td>${esc(c.mechanism === 'charged' ? t.vatOver(pct(c.rateBps), plainMoney(c.baseCents)) : t.withoutVatOver(vatNote(v.language, c.note) ?? vatCodeLabel(v.language, c.name), plainMoney(c.baseCents)))}</td>
         <td class="num">${money(c.vatCents)}</td>
       </tr>`,
     )
@@ -184,7 +184,7 @@ ${v.vat.credited ? `<p>${esc(t.credits(v.vat.credited.number, date(v.vat.credite
   ${vatRows}` : ''}
   <tr class="total"><td>${esc(v.kind === 'credit_note' ? t.totalCredited : t.total)}</td><td class="num">${money(v.totalCents)}</td></tr>
 </table>
-${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}<br>${esc(t.buyerVatId)}: ${esc(b.vatId)}<br>${esc(t.sellerVatId)}: ${esc(s.vatId)}</div>` : ''}
+${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}${notes.some(isReverseCharged) ? `<br>${esc(t.buyerVatId)}: ${esc(b.vatId)}<br>${esc(t.sellerVatId)}: ${esc(s.vatId)}` : ''}</div>` : ''}
 ${v.notes ? `<p>${esc(v.notes).replace(/\n/g, '<br>')}</p>` : ''}
 ${qr}
 <footer>

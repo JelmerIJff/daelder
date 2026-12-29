@@ -34,7 +34,7 @@ const PLACEHOLDERS = new Map<string, (v: InvoiceTextValues) => string>([
   ['factuurdatum', (v) => formatInvoiceDate(v.language, v.invoiceDate)],
   ['vervaldatum', (v) => formatInvoiceDate(v.language, v.dueDate)],
   ['klant', (v) => v.customer],
-  ['contactpersoon', (v) => v.attention ?? ''],
+  ['contactpersoon', (v) => v.attention?.trim() || v.customer],
 ]);
 
 /** Every placeholder with its braces, for the explanation in the app and in the MCP tools. */
