@@ -37,6 +37,8 @@ export const PERMISSIONS = {
   'purchase_document.update': 'preparer',
   'purchase_document.delete': 'preparer',
   'bank_file.import': 'preparer',
+  // "Nothing happened after the last file": says something about the files, books nothing (B219)
+  'bank_account.confirm_through': 'preparer',
 
   // Booking and reversing receipts and bank transactions, booking rules
   'purchase_document.book': 'bookkeeper',

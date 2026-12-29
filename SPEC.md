@@ -68,8 +68,9 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    blijft een veld leeg. Gebruiker bevestigt en kiest de kostencategorie; de app
    onthoudt de categorie per leverancier. Een factuurnummer dat bij die leverancier al is
    geboekt, vraagt om bevestiging.
-7. Bank: import van CAMT.053 (xml) en CSV (ING-formaat, begin met de bestanden
-   in fixtures/). Idempotent: hetzelfde of een overlappend bestand opnieuw importeren
+7. Bank: import van CAMT.053 (xml, ook in de zip die een bank geeft) en CSV (ING-formaat, begin met
+   de bestanden in fixtures/). Een vast scherm helpt bij het bijwerken: tot welke dag de bank bij is, hoe je
+   het bestand bij je eigen bank downloadt, en of het saldo aansluit. De app herinnert eraan. Idempotent: hetzelfde of een overlappend bestand opnieuw importeren
    geeft geen dubbele transacties. Per transactie: koppelen aan een openstaande
    factuur of bon (suggesties op bedrag, naam, factuurnummer in omschrijving),
    direct boeken op een grootboekrekening, of markeren als prive (bij een vof of maatschap:

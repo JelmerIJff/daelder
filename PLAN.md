@@ -57,6 +57,8 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   Geen migratie. Zie "Fase 20" in paragraaf 9.
 - [ ] Fase 22: facturen mailen. Deel 1, een factuur of creditfactuur mailen, is klaar (29-12-2026, migratie 0032). Deel 2, herinneringen, is nog
   niet gebouwd. Zie "Fase 22" in paragraaf 9.
+- [x] Fase 23: bankrondje (29-12-2026). De zip van de bank inlezen, een vast scherm om de bank bij te werken, en een herinnering. Migratie 0034,
+  B217-B222. Zie "Fase 23" in paragraaf 9. Fase 24 (betaallink) en 25 (Ponto) zijn uitgewerkt en nog niet gebouwd.
 - [x] Overstappen zonder auditfile (issue 36, 29-12-2026): beginbalans en openstaande facturen invullen. Migratie 0031, B198-B207, O31 en O32.
   Zie "Overstappen zonder auditfile" in paragraaf 9. Openstaande facturen inlezen uit UBL volgt apart.
 
@@ -68,8 +70,9 @@ Per fase: afvinken met een korte notitie over wat afwijkt van dit plan.
 
 Nog niet gepland en nog geen fase. Eerst een ontwerp, dan pas bouwen.
 
-- [ ] Online betalen: een betaallink op de factuur, en betalingen ophalen bij een provider zoals Mollie of BTCPay Server
-  (issue 42). Staat in SPEC.md buiten v1.
+- [ ] Online betalen: betalingen ophalen bij een provider zoals Mollie (issue 42). De betaallink zelf is uitgewerkt als fase 24.
+- [ ] Bankbestanden van bunq lezen. Die bank geeft geen CAMT.053, wel CSV en MT940.
+- [ ] Een bankbestand vanuit je telefoon of computer rechtstreeks met Daelder openen (delen op Android, openen met Chrome of Edge).
 - [ ] Tekst uit scans en foto's halen zonder AI, met OCR op de eigen server (issue 73).
 - [ ] AI-aanbieder, model en sleutel per administratie instellen in de app (issue 74). Hangt samen met een eigen AI-server (issue 34).
 - [ ] Controle van het boekjaar: een overzicht van wat er nog ontbreekt voor je een jaar afsluit (issue 75).
@@ -408,6 +411,8 @@ op memoriaalregels in v1.
 **bank_accounts**: `iban` (uniek per administratie), `name`, `ledger_account_id`
 (uniek), `import_start_date` (transacties van voor die datum worden overgeslagen;
 die zitten in de geimporteerde historie).
+Sinds fase 23 ook `confirmed_through` (tot welke dag de gebruiker bevestigt dat er niets meer gebeurde, B219) en
+`update_reminder` (`monthly`, `quarterly` of `off`, B221).
 
 **bank_imports**: `bank_account_id`, `document_id`, `format` (`camt053`, `ing_csv`;
 later `psd2`), `period_start`, `period_end`, `opening_balance_cents`,
@@ -660,6 +665,7 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 11 | | `create_result_appropriation_draft`, `reverse_private_payment` |
 | 12 | `list_audit_log` | |
 | 14 | `list_partners`, `get_partner_capital` | |
+| 23 | `get_bank_round` | `confirm_bank_up_to_date` |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, beginnen met een beginbalans, alles wat verwijdert, instellingen, grootboekschema en
@@ -2027,6 +2033,85 @@ Wat er in deel 1 afwijkt van het ontwerp of daar niet in stond:
 
 Tests: `src/core/invoice-mail.test.ts`, `tests/integration/invoice-mails.test.ts`, `tests/integration/mail.test.ts`, `tests/mcp/sales-tools.test.ts` en
 `tests/e2e/mail/facturen.spec.ts`.
+
+### Fase 23: bankrondje
+
+Aanleiding: een bankkoppeling is voorlopig niet haalbaar of kost per rekening geld. Tot die tijd moet zelf bijwerken zo weinig mogelijk werk zijn.
+Een vast scherm, "Bank bijwerken", loopt het rondje per rekening langs. De keuzes staan in B217 t/m B221. Migratie 0034.
+
+- [x] **Zip en meer rekeningen in een bestand.** ABN AMRO, ASN Bank en RegioBank geven een zip, vaak met een bestand per dag. De app leest hem zonder
+  uitpakken en voegt de afschriften per rekening samen. Ook een los CAMT.053-bestand met meer rekeningen wordt nu gelezen.
+- [x] **Bank bijwerken** (`/bank/bijwerken`). Per rekening: tot welke dag de bank is bijgewerkt, de stappen bij de eigen bank (herkend aan het IBAN), een
+  vak voor het bestand, en daarna of het saldo aansluit en hoeveel transacties een voorstel hebben. Klopt het saldo niet, dan staat erbij welke
+  periode opnieuw gedownload moet worden.
+- [x] **Herinnering.** Per rekening: elke maand (standaard), elk kwartaal of niet. Is de afgelopen maand of het afgelopen kwartaal niet compleet, dan
+  staat dat op het dashboard, met de aangiftedatum erbij als de btw van dat kwartaal nog open staat. Voor een seintje buiten de app is er een
+  agenda-afspraak (ics) die zich herhaalt.
+- [x] **MCP:** `get_bank_round` (lezen) en `confirm_bank_up_to_date` (schrijven). `import_bank_file` leest ook een zip.
+
+Gebouwd op 29-12-2026. Wat er anders is dan bedacht, of wat de review van `boekhoud-reviewer` opleverde (allemaal hersteld, met een test):
+- **Meer afschriften van dezelfde dag**, los ingelezen, gaven blijvend "sluit niet aan". De controle ziet nu dat ze op elkaar aansluiten.
+- **Bijgewerkt t/m** telt de dag van het inlezen niet mee, want die is nog niet voorbij, en een bestand van voor de startdatum ook niet.
+- **Hetzelfde afschrift twee keer in een zip** telde dubbel als het samen op nul uitkwam. Nu telt het een keer.
+- **Er is een grens van 50.000 transacties per keer.** Een kleine zip kan er anders ruim honderdduizend bevatten.
+- **Wat de controle niet ziet** staat in B222.
+- **Minder tekst op het scherm** na de eerste blik van de gebruiker. Per rekening een rij met een teken voor de bank, tot welke dag je bij bent en of
+  het saldo klopt. De stappen en de herinnering staan standaard dicht. Alleen wie nog geen rekening heeft, kiest een bank en ziet de stappen meteen.
+  De tekens zijn eigen kleurvlakken met de korte naam van de bank. Geen logo's: dat zijn merken, en de code is openbaar. Eigen tekeningen per bank zijn
+  geprobeerd en afgevallen: die waren minder herkenbaar.
+- **Geen mail als herinnering** (B221). Een rekening waarvan nog nooit een bestand is ingelezen krijgt ook geen melding.
+- **bunq** levert geen bestand dat de app kan lezen. Het scherm zegt dat; zie "Later".
+
+Tests: core `bank-files` en `bank-round`; integratie `bank-round` (ook isolatie) en `zip`; MCP `bank-round-tools`; e2e `bankrondje`.
+
+### Fase 24: betaallink op de factuur
+
+Ontwerp van 29-12-2026, nog niet gebouwd. Aanleiding: issue 42. De app maakt zelf geen betalingen aan en kent geen betaaldienst; ze zet een link van de
+gebruiker op de factuur. Daarom werkt het voor iedereen, zonder account of sleutel in de app. Migratie 0035.
+
+- [ ] **Vaste link met invulvelden.** Bij Instellingen, Facturen: een adres dat voor elke factuur wordt ingevuld, voor diensten die een bedrag in het adres
+  aannemen, zoals BTCPay Server. Invulvelden: `{bedrag}` (`1234.56`, met een punt), `{bedrag_centen}` (`123456`) en `{factuurnummer}`. De app codeert elke
+  waarde voor gebruik in een adres. Een onbekend invulveld wordt geweigerd: een kapotte link op een definitieve factuur is niet te herstellen.
+- [ ] **Link plakken op een concept.** Een veld "Betaallink" op het factuurconcept, bijvoorbeeld voor een betaalverzoek uit de app van je bank. Een geplakte
+  link gaat voor de vaste link. Bij het veld staat het totaalbedrag, want dat vul je bij de bank in, en dat zo'n verzoek kan verlopen. Het
+  factuurnummer bestaat dan nog niet en kan dus niet in het verzoek staan.
+- [ ] **Op de factuur.** Definitief maken legt de link vast, net als de rest van de factuur. De pdf krijgt een aanklikbare regel "Online betalen" in de taal van
+  de factuur, met een QR-code. Er komt nooit meer dan een QR-code op een factuur: met een betaallink vervangt die de SEPA-QR-code. Het IBAN blijft staan.
+  Een concept, een creditfactuur en een factuur van nul euro krijgen geen link.
+- [ ] **In de mail.** Een invulveld `{betaallink}` voor de mailteksten. Zonder link op de factuur moet het eruit voor je kunt versturen, zoals bij elk leeg invulveld.
+- [ ] **MCP.** `payment_link` bij het maken en wijzigen van een factuurconcept. De vaste link is een instelling en gaat niet via MCP.
+
+Grenzen: alleen `https`, zonder gebruikersnaam of wachtwoord erin, hooguit 1000 tekens. Voor het definitief maken toont de app het domein van de link.
+De app opent de link zelf nooit. Een betaling komt binnen via de bank, zoals nu; de app ziet niet of de link is gebruikt.
+
+Later, los hiervan: een koppeling met Mollie, die de betaalstatus ophaalt en kosten en uitbetalingen boekt. Alleen voor wie een account bij Mollie wil.
+
+### Fase 25: Ponto
+
+Ontwerp van 29-12-2026, nog niet gebouwd en nog niet besloten voor eigen servers. Ponto haalt de transacties op bij de bank en heeft daar zelf de vergunning voor.
+Het is een extra bron naast het bankbestand en levert dezelfde `ParsedStatement`; ontdubbelen, voorstellen en boeken blijven zoals ze zijn.
+
+Ponto kent twee manieren om te koppelen, en schrijft voor welke je gebruikt:
+
+| | Eigen server | Dienst met meer klanten |
+|---|---|---|
+| Manier | [Custom integration](https://documentation.myponto.com/developers/custom-integrations) | [Ponto Connect](https://documentation.myponto.com/developers/connect-integrations) |
+| Bedoeld voor | een organisatie, met eigen of zelf gehoste software | software voor meer organisaties; de aanbieder moet partner van Ponto worden |
+| Koppelen | de gebruiker maakt bij Ponto een koppeling en plakt twee codes in Daelder | een knop, inloggen bij Ponto, klaar |
+| Nodig op de server | een sleutel om de codes versleuteld te bewaren | ook de gegevens van de partner en een certificaat |
+
+Alles na het koppelen is voor beide gelijk: rekeningen kiezen, ophalen, controleren, verwerken. Alleen het koppelscherm en het inloggen verschillen.
+
+- [ ] **Proef in de testomgeving van Ponto**, voor er iets anders wordt gebouwd. Dezelfde betaling uit Ponto en uit een bankbestand moet dezelfde sleutel geven:
+  boekdatum, bedrag en tegenrekening. Lukt dat niet voor elke bank, dan begint Ponto op de dag na "bijgewerkt t/m" en nooit eerder.
+- [ ] **Lezen** in `src/core`: het antwoord van Ponto naar `ParsedStatement`. Bedragen gaan van tekst naar centen, niet via een kommagetal. Transacties die de
+  bank nog niet heeft verwerkt, tellen niet mee.
+- [ ] **Bewaren.** Een tabel `bank_connections` met `administration_id`, RLS en isolatietest. Codes en tokens staan er versleuteld in, met een sleutel uit de
+  omgeving. Zonder die sleutel bestaat de koppeling niet in de app. Ze komen niet in de export, het logboek of een antwoord via MCP.
+- [ ] **Ophalen** als iemand het bankscherm opent, en met een knop. Ponto haalt zelf vier keer per dag op bij de bank, dus een eigen taak op de achtergrond is niet nodig.
+- [ ] **Bank bijwerken** toont bij een gekoppelde rekening "Gekoppeld via Ponto" in plaats van de stappen, en waarschuwt voordat de toestemming bij de bank verloopt.
+- [ ] **Alleen lezen.** De app vraagt nooit het recht om betalingen klaar te zetten. Loskoppelen verwijdert de codes; de transacties blijven.
+- [ ] **MCP:** ophalen wel, koppelen en loskoppelen niet.
 
 ### Overstappen zonder auditfile (issue 36)
 
