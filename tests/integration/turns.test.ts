@@ -120,7 +120,7 @@ describe('database connections (B105)', () => {
 
   it('bank files wait for their turn before they are read', async () => {
     const { ctx } = await createTenant('Bestanden');
-    const parse = vi.spyOn(bankFile, 'parseBankFile');
+    const parse = vi.spyOn(bankFile, 'parseBankFiles');
     let release = () => {};
     const busy = [0, 1].map(() => inTurn(`upload:${ctx.userId}`, 2, () => new Promise<void>((r) => { const before = release; release = () => { before(); r(); }; })));
     const imports = Promise.allSettled([0, 1, 2].map(() => importBankFile(ctx, { filename: 'x.csv', bytes: new TextEncoder().encode('geen bankbestand') })));

@@ -30,6 +30,7 @@ export default async function BankPage() {
         actions={
           <>
             <Button variant="link" className="h-10 px-0 mr-3" nativeButton={false} render={<Link href="/bank/regels" />}>Boekingsregels</Button>
+            {canImport && <Button variant="outline" nativeButton={false} render={<Link href="/bank/bijwerken" />}>Bank bijwerken</Button>}
             <Button nativeButton={false} render={<Link href="/bank/verwerken" />}>Transacties {canBook ? 'verwerken' : 'bekijken'} ({unprocessed})</Button>
           </>
         }

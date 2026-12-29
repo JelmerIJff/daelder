@@ -825,6 +825,10 @@ export const bankAccounts = pgTable(
     importStartDate: date('import_start_date'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
+    /** The user confirmed that nothing happened after the last file, up to and including this day (B219). */
+    confirmedThrough: date('confirmed_through'),
+    /** monthly, quarterly or off (B221). */
+    updateReminder: text('update_reminder').notNull().default('monthly'),
   },
   (t) => [
     unique('bank_accounts_administration_id_id_key').on(t.administrationId, t.id),
