@@ -39,6 +39,8 @@ import { getStorage } from '@/lib/storage';
 import { type Ctx, ServiceError, notFound } from './context';
 import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { storeDocument } from './documents';
+import { languageForCustomer, requireLanguageOn } from './invoice-languages';
+import { invoiceMailSchema, loadInvoiceMails } from './invoice-mail-history';
 import { mutate, parseInput, read } from './run';
 import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
 
@@ -97,6 +99,8 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
   /** Drafts: what looks like a placeholder in the texts but is not one, so it would be printed as typed (B195). */
   unknownPlaceholders: z.array(z.string()),
   lines: z.array(salesInvoiceLineSchema),
+  /** What was mailed to the customer about it, newest first. Without the text of the mail. */
+  mails: z.array(invoiceMailSchema),
 });
 export type SalesInvoice = z.infer<typeof salesInvoiceSchema>;
 
@@ -122,7 +126,7 @@ export const createSalesInvoiceDraftInput = z
     deliveryDate: z.iso.date().nullable().optional(),
     reference: optionalText(200),
     notes: optionalText(2000),
-    /** Standard: the language of the contact. */
+    /** Standard: the language of the contact, if that one is on. */
     language: z.enum(INVOICE_LANGUAGES).optional(),
     lines: z.array(invoiceLineInput).max(200).default([]),
     idempotencyKey,
@@ -137,7 +141,7 @@ export const updateSalesInvoiceDraftInput = z
     deliveryDate: z.iso.date().nullable().optional(),
     reference: optionalText(200),
     notes: optionalText(2000),
-    /** Standard: the language of the contact. */
+    /** Standard: the language of the contact, if that one is on. */
     language: z.enum(INVOICE_LANGUAGES).optional(),
     /** Replaces all lines when given. */
     lines: z.array(invoiceLineInput).max(200).optional(),
@@ -149,7 +153,7 @@ export const updateSalesInvoiceDraftInput = z
 // ===== Helpers =====
 
 /** The footer for this language, or the general one. */
-export const footerIn = (language: InvoiceLanguage, adm: { invoiceFooter: string | null; invoiceFooterEn: string | null }): string | null => (language === 'en' ? adm.invoiceFooterEn : null) ?? adm.invoiceFooter;
+export const footerIn = (language: InvoiceLanguage, adm: Pick<typeof administrations.$inferSelect, 'invoiceFooter' | 'invoiceFooters'>): string | null => (language === 'nl' ? null : adm.invoiceFooters[language]) ?? adm.invoiceFooter;
 
 /** What an invoice shows of the seller. A final invoice keeps this, so a later change of the settings does not touch it. */
 function sellerOf(adm: typeof administrations.$inferSelect, language: InvoiceLanguage): SellerSnapshot {
@@ -307,7 +311,7 @@ async function writeLines(tx: Tx, administrationId: string, invoiceId: string, c
 }
 
 /** Debtors balance per document. */
-async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
+export async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
   if (ids.length === 0) return new Map();
   const rows = await tx
     .select({ id: journalLines.salesInvoiceId, open: sql<number>`coalesce(sum(${journalLines.amountCents}), 0)::bigint` })
@@ -410,6 +414,8 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     pdfDocumentId: pdf?.id ?? null,
     unknownPlaceholders: row.status === 'draft' ? unknownPlaceholders([row.reference, notes, ...lines.map((l) => l.description)]) : [],
     lines,
+    // The schema leaves out the text.
+    mails: row.status === 'final' ? await loadInvoiceMails(tx, ctx, id) : [],
   });
 }
 
@@ -481,6 +487,7 @@ export async function createSalesInvoiceDraft(ctx: Ctx, input: z.input<typeof cr
   return mutate(ctx, { action: 'sales_invoice.create_draft', entityType: 'sales_invoice', input: data, idempotencyKey: key }, async (tx) => {
     const contact = await loadContact(tx, ctx.administrationId, data.contactId);
     if (contact.archivedAt) throw new ServiceError('validation', 'Dit contact is gearchiveerd.');
+    await requireLanguageOn(tx, ctx.administrationId, data.language);
     const lines = await resolveLines(tx, ctx.administrationId, contact, data.lines);
     const [row] = await tx
       .insert(salesInvoices)
@@ -492,7 +499,7 @@ export async function createSalesInvoiceDraft(ctx: Ctx, input: z.input<typeof cr
         deliveryDate: data.deliveryDate ?? null,
         reference: data.reference ?? null,
         notes: data.notes ?? null,
-        language: data.language ?? contact.language,
+        language: data.language ?? (await languageForCustomer(tx, ctx.administrationId, contact.language)),
       })
       .returning({ id: salesInvoices.id });
     if (!row) throw new Error('insert returned nothing');
@@ -517,7 +524,8 @@ export async function updateSalesInvoiceDraft(ctx: Ctx, input: z.input<typeof up
     if (data.reference !== undefined) set.reference = data.reference;
     if (data.notes !== undefined) set.notes = data.notes;
     // Another customer brings their own language, unless one is chosen at the same time.
-    const language = data.language ?? (contact.id === current.contactId ? undefined : contact.language);
+    await requireLanguageOn(tx, ctx.administrationId, data.language, current.language);
+    const language = data.language ?? (contact.id === current.contactId ? undefined : await languageForCustomer(tx, ctx.administrationId, contact.language));
     if (language !== undefined) set.language = language;
     if (lineInputs) Object.assign(set, await writeLines(tx, ctx.administrationId, id, current.creditedInvoiceId, await resolveLines(tx, ctx.administrationId, contact, lineInputs)));
     if (Object.keys(set).length) await tx.update(salesInvoices).set(set).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));

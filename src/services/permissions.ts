@@ -51,6 +51,8 @@ export const PERMISSIONS = {
   'booking_rule.delete': 'bookkeeper',
   // Final invoices and manual entries
   'sales_invoice.finalize': 'bookkeeper',
+  // Only from the app: SPEC.md point 12
+  'sales_invoice.mail': 'bookkeeper',
   'manual_entry.post': 'bookkeeper',
   'manual_entry.reverse': 'bookkeeper',
   'journal_entry.post': 'bookkeeper',
@@ -79,6 +81,7 @@ export const PERMISSIONS = {
   'administration.record_numbering': 'owner',
   'administration.number_existing': 'owner',
   'administration.onboard': 'owner',
+  'administration.mail_texts': 'owner',
   // The partners of a vof or maatschap and their percentages; dividing a result is part of fiscal_year.close
   'partner.update': 'owner',
   // Who has access

@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
-import { INVOICE_LANGUAGES, LANGUAGE_NAMES } from '@/core/invoice-language';
+import { type ExtraLanguage, type InvoiceLanguage, LANGUAGE_NAMES, languageChoices } from '@/core/invoice-language';
 import type { ErrorDetail } from '@/lib/action';
 import type { Contact } from '@/services/contacts';
 import type { VatCode } from '@/services/vat-codes';
@@ -24,7 +24,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-export function ContactForm({ contact, vatCodes, withVat, numbered }: { contact?: Contact; vatCodes: VatCode[]; withVat: boolean; /** New customers get a number by themselves. */ numbered: boolean }) {
+export function ContactForm({ contact, vatCodes, withVat, numbered, languagesOn }: { contact?: Contact; vatCodes: VatCode[]; withVat: boolean; /** New customers get a number by themselves. */ numbered: boolean; /** Next to Dutch. */ languagesOn: ExtraLanguage[] }) {
   const [v, setV] = useState<ContactValues>({
     companyName: contact?.companyName ?? '',
     isCustomer: contact?.isCustomer ?? true,
@@ -45,6 +45,9 @@ export function ContactForm({ contact, vatCodes, withVat, numbered }: { contact?
     customerNumber: contact?.customerNumber ?? '',
     language: contact?.language ?? 'nl',
   });
+  // The one this customer has stays in the list, also when it was turned off.
+  const languages = languageChoices(languagesOn, contact?.language);
+  const isOn = (l: InvoiceLanguage) => languageChoices(languagesOn).includes(l);
   const [isKnownCustomer, setIsKnownCustomer] = useState(contact?.isCustomer ?? false);
   const [archived, setArchived] = useState(contact?.archived ?? false);
   const [error, setError] = useState<string | null>(null);
@@ -125,11 +128,13 @@ export function ContactForm({ contact, vatCodes, withVat, numbered }: { contact?
           <Field label="Btw-id" htmlFor="vatId" className="flex-[1_1_12rem]"><Input id="vatId" value={v.vatId} onChange={set('vatId')} /></Field>
           <Field label="Eigen referentie" htmlFor="externalRef" className="flex-[1_1_12rem]"><Input id="externalRef" value={v.externalRef} onChange={set('externalRef')} /></Field>
           <Field label="Betaaltermijn (dagen)" htmlFor="paymentTermDays" className="flex-[1_1_14rem]" hint="Leeg: de betaaltermijn uit de instellingen."><Input id="paymentTermDays" value={v.paymentTermDays} onChange={set('paymentTermDays')} inputMode="numeric" /></Field>
-          <Field label="Taal van facturen" htmlFor="language" className="flex-[1_1_11rem]">
-            <NativeSelect id="language" value={v.language} onChange={set('language')}>
-              {INVOICE_LANGUAGES.map((l) => <option key={l} value={l}>{LANGUAGE_NAMES[l]}</option>)}
-            </NativeSelect>
-          </Field>
+          {languages.length > 1 && (
+            <Field label="Taal van facturen" htmlFor="language" className="flex-[1_1_11rem]" hint={isOn(v.language) ? undefined : `${LANGUAGE_NAMES[v.language]} staat uit bij Instellingen. Nieuwe facturen zijn in het Nederlands.`}>
+              <NativeSelect id="language" value={v.language} onChange={set('language')}>
+                {languages.map((l) => <option key={l} value={l}>{LANGUAGE_NAMES[l]}{isOn(l) ? '' : ' (staat uit)'}</option>)}
+              </NativeSelect>
+            </Field>
+          )}
           {withVat && (
             <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId" className="flex-[1_1_14rem]">
               <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>

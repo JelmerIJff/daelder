@@ -17,7 +17,7 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { INVOICE_LANGUAGES, type InvoiceLanguage, LANGUAGE_NAMES } from '@/core/invoice-language';
+import { type InvoiceLanguage, LANGUAGE_NAMES } from '@/core/invoice-language';
 import { draftNumber, fillInvoiceText, PLACEHOLDER_NAMES, unknownPlaceholders } from '@/core/invoice-text';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { addDays, formatQuantity, invoiceTotals, isIsoDate, lineTotalCents, parseQuantityMilli, signedAmount } from '@/core/sales-invoice';
@@ -66,7 +66,7 @@ function Filled({ text, typed, id }: { text: string; typed: string; id: string }
   return <p id={id} className="px-3 pb-2 text-xs wrap-anywhere whitespace-pre-line text-muted-foreground"><span className="sr-only">Op de factuur: </span>{text}</p>;
 }
 
-export function DraftEditor({ textSource, invoice, vatCodes, withVat, accounts, products, revenueWord, sellerDetails, missingIban }: { textSource: TextSource; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban }) {
+export function DraftEditor({ textSource, languages, invoice, vatCodes, withVat, accounts, products, revenueWord, sellerDetails, missingIban }: { textSource: TextSource; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban }) {
   const router = useRouter();
   const may = useCan();
   const canEdit = may('sales_invoice.update_draft');
@@ -222,11 +222,13 @@ export function DraftEditor({ textSource, invoice, vatCodes, withVat, accounts, 
         <Field label="Factuurdatum" htmlFor="invoiceDate" className="flex-[1_1_9rem]"><Input id="invoiceDate" type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></Field>
         <Field label="Leverdatum" htmlFor="deliveryDate" className="flex-[1_1_9rem]"><Input id="deliveryDate" type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} /></Field>
         <Field label="Referentie" htmlFor="reference" className="flex-[2_1_14rem]"><Input id="reference" value={reference} onChange={(e) => setReference(e.target.value)} /><Filled id="reference-filled" typed={reference} text={printed(reference)} /></Field>
-        <Field label="Taal van de factuur" htmlFor="language" className="flex-[1_1_9rem]">
-          <NativeSelect id="language" value={language} onChange={(e) => setLanguage(e.target.value as InvoiceLanguage)}>
-            {INVOICE_LANGUAGES.map((l) => <option key={l} value={l}>{LANGUAGE_NAMES[l]}</option>)}
-          </NativeSelect>
-        </Field>
+        {languages.length > 1 && (
+          <Field label="Taal van de factuur" htmlFor="language" className="flex-[1_1_9rem]">
+            <NativeSelect id="language" value={language} onChange={(e) => setLanguage(e.target.value as InvoiceLanguage)}>
+              {languages.map((l) => <option key={l} value={l}>{LANGUAGE_NAMES[l]}</option>)}
+            </NativeSelect>
+          </Field>
+        )}
         <Field label="Notities" htmlFor="notes" className="flex-[3_1_18rem]"><Textarea id="notes" className="min-h-8.5" rows={1} value={notes} onChange={(e) => setNotes(e.target.value)} /><Filled id="notes-filled" typed={notes} text={printed(notes)} /></Field>
       </FieldSheet>
 

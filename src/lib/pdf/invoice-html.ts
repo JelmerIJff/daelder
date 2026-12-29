@@ -79,8 +79,9 @@ function address(p: { addressLine1: string | null; addressLine2: string | null; 
 function account(v: InvoiceView): string {
   const s = v.seller;
   if (!s.iban) return '';
+  const { colon, bank } = invoiceLabels(v.language);
   const abroad = v.buyer.countryCode !== s.countryCode;
-  return `<br>IBAN: ${esc(s.iban)}${abroad && s.bic ? `<br>BIC: ${esc(s.bic)}` : ''}${abroad && s.bankName ? `<br>Bank: ${esc(s.bankName)}` : ''}`;
+  return `<br>IBAN${colon}${esc(s.iban)}${abroad && s.bic ? `<br>BIC${colon}${esc(s.bic)}` : ''}${abroad && s.bankName ? `<br>${esc(bank)}${colon}${esc(s.bankName)}` : ''}`;
 }
 
 /** The SEPA QR code next to the payment line, or nothing: only a final invoice has a number to pay under, and a credit note asks for no payment. */
@@ -160,11 +161,11 @@ ${v.status === 'draft' ? `<div class="draft">${esc(t.draft.toUpperCase())}</div>
 <header>
   <div>${v.logoDataUri ? `<img src="${esc(v.logoDataUri)}" alt="">` : ''}</div>
   <div class="seller"><strong>${esc(s.name)}</strong><br>${address(s, 'NL', v.language)}${s.email ? `<br>${esc(s.email)}` : ''}${s.phone ? `<br>${esc(s.phone)}` : ''}<br>
-    KVK: ${esc(s.kvkNumber)}${withVat || s.vatId ? `<br>${esc(t.vatId)}: ${esc(s.vatId)}` : ''}${account(v)}</div>
+    KVK${t.colon}${esc(s.kvkNumber)}${withVat || s.vatId ? `<br>${esc(t.vatId)}${t.colon}${esc(s.vatId)}` : ''}${account(v)}</div>
 </header>
 <h1>${esc(title)}</h1>
 <div class="parties">
-  <div class="buyer"><strong>${esc(b.companyName)}</strong>${b.attention ? `<br>${esc(t.attention)} ${esc(b.attention)}` : ''}<br>${address(b, s.countryCode, v.language)}${b.vatId ? `<br>${esc(t.vatId)}: ${esc(b.vatId)}` : ''}${b.kvkNumber ? `<br>KVK: ${esc(b.kvkNumber)}` : ''}</div>
+  <div class="buyer"><strong>${esc(b.companyName)}</strong>${b.attention ? `<br>${esc(t.attention)} ${esc(b.attention)}` : ''}<br>${address(b, s.countryCode, v.language)}${b.vatId ? `<br>${esc(t.vatId)}${t.colon}${esc(b.vatId)}` : ''}${b.kvkNumber ? `<br>KVK${t.colon}${esc(b.kvkNumber)}` : ''}</div>
   <dl>
     <dt>${esc(v.kind === 'credit_note' ? t.creditNoteNumber : t.invoiceNumber)}</dt><dd>${esc(v.number ?? `${t.draft.charAt(0).toUpperCase()}${t.draft.slice(1)}`)}</dd>
     <dt>${esc(t.invoiceDate)}</dt><dd>${esc(date(v.invoiceDate))}</dd>
@@ -184,7 +185,7 @@ ${v.vat.credited ? `<p>${esc(t.credits(v.vat.credited.number, date(v.vat.credite
   ${vatRows}` : ''}
   <tr class="total"><td>${esc(v.kind === 'credit_note' ? t.totalCredited : t.total)}</td><td class="num">${money(v.totalCents)}</td></tr>
 </table>
-${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}${notes.some(isReverseCharged) ? `<br>${esc(t.buyerVatId)}: ${esc(b.vatId)}<br>${esc(t.sellerVatId)}: ${esc(s.vatId)}` : ''}</div>` : ''}
+${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}${notes.some(isReverseCharged) ? `<br>${esc(t.buyerVatId)}${t.colon}${esc(b.vatId)}<br>${esc(t.sellerVatId)}${t.colon}${esc(s.vatId)}` : ''}</div>` : ''}
 ${v.notes ? `<p>${esc(v.notes).replace(/\n/g, '<br>')}</p>` : ''}
 ${qr}
 <footer>

@@ -1,6 +1,7 @@
 import { type Page, expect, test } from '@playwright/test';
 import { invite, invitedPerson, joinWithNewPasskey, newOwner, newPerson } from './access';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
+import { shot } from './mail/helpers';
 
 // From draft to final sales invoice through the UI: company data, contact, one line of 2 x EUR 100,00 at 21%,
 // the journal entry in the UI and in the database, the PDF, and the credit note that mirrors it.
@@ -87,6 +88,14 @@ test('sales invoice from draft to final with journal entry, pdf and credit note'
   const original = await journalSums(invoiceId);
   expect(original.total).toBe(0);
   expect(original.amounts).toEqual([-20000, -4200, 24200]);
+
+  // Without a mail server there is nothing to mail with, also for who knows the address.
+  await expect(page.getByText('Pdf bekijken', { exact: true })).toBeVisible();
+  await expect(page.getByText('Mailen', { exact: true })).toHaveCount(0);
+  await page.goto(`/verkoop/${invoiceId}/mailen`);
+  await expect(page.getByText('Facturen mailen staat op deze installatie niet aan.')).toBeVisible();
+  await expect(page.getByTestId('mail-form')).toHaveCount(0);
+  await page.goto(`/verkoop/${invoiceId}`);
 
   // PDF with the cookies of the page
   const pdf = await page.request.get(`/verkoop/${invoiceId}/pdf`);
@@ -223,6 +232,11 @@ test('settings, ledger schema, products and the refusal of a draft without lines
   await page.getByLabel('Klant').selectOption({ label: 'Tweede klant' });
   await page.getByRole('button', { name: 'Concept maken' }).click();
   await expect(page).toHaveURL(/\/verkoop\/[0-9a-f-]{36}$/);
+  // One language: nothing to choose (B215)
+  await expect(page.getByLabel('Referentie')).toBeVisible();
+  await expect(page.getByLabel('Taal van de factuur')).toHaveCount(0);
+  await ownerQuery("update administrations set invoice_languages = '{en}' where name = $1", [administration]);
+  await page.reload();
   await page.getByRole('button', { name: 'Definitief maken' }).click();
   await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
   await expect(page.getByTestId('form-error')).toBeVisible();
@@ -244,6 +258,55 @@ test('settings, ledger schema, products and the refusal of a draft without lines
   await page.getByRole('button', { name: 'Concept verwijderen' }).click();
   await page.getByRole('button', { name: 'Ja, concept verwijderen' }).click();
   await expect(page).toHaveURL(/\/verkoop$/);
+});
+
+test('an owner adds a language for invoices, uses it for a customer and turns it off again', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+
+  // Only Dutch: no language to choose anywhere.
+  await page.goto('/contacten/nieuw');
+  await expect(page.getByLabel('Bedrijfsnaam')).toBeVisible();
+  await expect(page.getByLabel('Taal van facturen')).toHaveCount(0);
+
+  await page.goto('/instellingen');
+  const languages = page.getByTestId('invoice-languages');
+  await expect(languages.getByRole('textbox')).toHaveCount(0);
+  await languages.getByLabel('Nieuwe taal').selectOption({ label: 'Duits' });
+  await languages.getByRole('button', { name: 'Taal toevoegen' }).click();
+  await expect(languages.getByTestId('form-success')).toContainText('Duits staat aan.');
+  // What was typed and not saved is kept when another language is added.
+  await languages.getByLabel('Duits: voettekst op facturen').fill('Danke');
+  await languages.getByLabel('Nieuwe taal').selectOption({ label: 'Frans' });
+  await languages.getByRole('button', { name: 'Taal toevoegen' }).click();
+  await expect(languages.getByTestId('form-success')).toContainText('Frans staat aan.');
+  await page.reload();
+  await expect(languages.getByLabel('Duits: voettekst op facturen')).toHaveValue('Danke');
+  await expect(languages.getByLabel('Frans: voettekst op facturen')).toHaveValue('');
+  await shot(page, 'talen');
+
+  await page.goto('/contacten/nieuw');
+  await expect(page.getByLabel('Taal van facturen').locator('option')).toHaveText(['Nederlands', 'Duits', 'Frans']);
+  await page.getByLabel('Bedrijfsnaam').fill('Kunde GmbH');
+  await page.getByLabel('Taal van facturen').selectOption({ label: 'Duits' });
+  await page.getByRole('button', { name: 'Contact aanmaken' }).click();
+  await expect(page).toHaveURL(/\/contacten$/);
+  const [contact] = await ownerQuery<{ id: string }>('select c.id from contacts c join administrations a on a.id = c.administration_id where a.name = $1', [administration]);
+
+  await page.goto('/instellingen');
+  await expect(languages.getByLabel('Duits: voettekst op facturen')).toHaveValue('Danke');
+  // What another tab did meanwhile stays.
+  await ownerQuery(`update administrations set invoice_languages = '{en,de,fr}', invoice_footers = invoice_footers || '{"fr": "Merci"}' where name = $1`, [administration]);
+  await languages.getByRole('button', { name: 'Duits uitzetten' }).click();
+  await expect(languages.getByTestId('form-success')).toContainText('Duits staat uit.');
+  await expect(languages.getByLabel('Engels: voettekst op facturen')).toBeVisible();
+  await expect(languages.getByLabel('Frans: voettekst op facturen')).toHaveValue('Merci');
+  await expect(languages.getByLabel('Duits: voettekst op facturen')).toHaveCount(0);
+  await page.goto(`/contacten/${contact!.id}`);
+  await expect(page.getByLabel('Taal van facturen').locator('option')).toHaveText(['Nederlands', 'Engels', 'Duits (staat uit)', 'Frans']);
+  await expect(page.getByText('Nieuwe facturen zijn in het Nederlands.')).toBeVisible();
+  await shot(page, 'contact-taal-uit');
 });
 
 test('customers and products get a number, also the ones that were there', async ({ page }) => {
