@@ -13,7 +13,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/VAT date .* lies before the opening balance/, 'Bij deze btw-code telt de leverdatum, en die ligt voor de beginbalans. De factuur hoort dus in een btw-aangifte van voor de start: verwerk hem in je vorige pakket. Klopt de leverdatum niet, pas hem dan aan.'],
   [/Opening balance refused: .* is not over/, 'Beginnen kan vanaf 1 januari na het jaar van de balans.'],
   [/lies before the opening balance/, 'Deze datum ligt voor de beginbalans. Wat daarvoor is gebeurd, zit al in de beginsaldi.'],
-  [/Opening balance .* has .* (entries|lines|documents)/, 'De beginbalans is niet volledig of past niet bij de openstaande facturen.'],
+  [/Opening balance .* has .* (entries|line|document)/, 'De beginbalans is niet volledig of past niet bij de openstaande facturen.'],
   // Phase 15 (0021_foundation_or_association.sql); before the generic patterns below.
   [/foundation or association has no private booking/, 'Een stichting of vereniging heeft geen privé.'],
   [/account for advances needs a person/, 'Geef op wie dit heeft voorgeschoten.'],

@@ -93,48 +93,94 @@ END $$;
 -- Next to check_ledger_import_complete, which also runs (no other entries, no item that is not open). Here: exactly one
 -- opening entry; only the balance sheet; nothing on the accounts and rubrics of a VAT return, so the first return has
 -- only its own quarter (B38); and every open item is a document of this start, open for more than 0 and at most its
--- total, from before the start.
-CREATE FUNCTION app.check_opening_balance_complete() RETURNS trigger LANGUAGE plpgsql AS $$
+-- total, from before the start. Every row has its own check, on what is added to a start: SET CONSTRAINTS lets a
+-- transaction run the check of the start itself early, and what it adds after that is still checked.
+CREATE FUNCTION app.check_opening_balance_entries() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
-  v_entry uuid;
+  v_import uuid;
   v_count int;
 BEGIN
-  SELECT count(*), min(e.id::text)::uuid INTO v_count, v_entry FROM journal_entries e WHERE e.administration_id = NEW.administration_id AND e.ledger_import_id = NEW.id;
+  IF TG_TABLE_NAME = 'ledger_imports' THEN
+    v_import := NEW.id;
+  ELSE
+    v_import := NEW.ledger_import_id;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM ledger_imports li WHERE li.administration_id = NEW.administration_id AND li.id = v_import AND li.format = 'opening_balance') THEN
+    RETURN NULL;
+  END IF;
+  SELECT count(*) INTO v_count FROM journal_entries e WHERE e.administration_id = NEW.administration_id AND e.ledger_import_id = v_import;
   IF v_count <> 1 THEN
-    RAISE EXCEPTION 'Opening balance % has % entries, expected 1', NEW.id, v_count USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'Opening balance % has % entries, expected 1', v_import, v_count USING ERRCODE = 'check_violation';
   END IF;
-  SELECT count(*) INTO v_count FROM journal_lines l
-    JOIN ledger_accounts a ON a.administration_id = l.administration_id AND a.id = l.ledger_account_id
-   WHERE l.administration_id = NEW.administration_id AND l.entry_id = v_entry
-     AND (a.type NOT IN ('asset', 'liability', 'equity') OR a.closes_at_year_end OR a.system_role IN ('vat_payable', 'vat_receivable')
-          OR l.vat_code_id IS NOT NULL OR l.vat_rubric IS NOT NULL OR l.vat_component IS NOT NULL);
-  IF v_count > 0 THEN
-    RAISE EXCEPTION 'Opening balance % has % lines that do not belong on it', NEW.id, v_count USING ERRCODE = 'check_violation';
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
+-- One open item: a document of this start, from before it, open for more than 0 and at most its total.
+CREATE FUNCTION app.assert_opening_balance_item(p_administration_id uuid, p_import_id uuid, p_sales_invoice_id uuid, p_purchase_document_id uuid) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE v_open bigint;
+BEGIN
+  SELECT coalesce(sum(CASE WHEN p_sales_invoice_id IS NULL THEN -l.amount_cents ELSE l.amount_cents END), 0) INTO v_open
+    FROM journal_lines l JOIN journal_entries e ON e.administration_id = l.administration_id AND e.id = l.entry_id
+   WHERE l.administration_id = p_administration_id AND e.ledger_import_id = p_import_id
+     AND (l.sales_invoice_id = p_sales_invoice_id OR l.purchase_document_id = p_purchase_document_id);
+  IF NOT EXISTS (
+       SELECT 1 FROM ledger_imports li
+         LEFT JOIN sales_invoices s ON s.administration_id = li.administration_id AND s.id = p_sales_invoice_id AND s.ledger_import_id = li.id
+         LEFT JOIN purchase_documents d ON d.administration_id = li.administration_id AND d.id = p_purchase_document_id AND d.ledger_import_id = li.id
+        WHERE li.administration_id = p_administration_id AND li.id = p_import_id
+          AND v_open > 0 AND v_open <= coalesce(s.total_cents, d.total_cents) AND coalesce(s.invoice_date, d.invoice_date) <= li.period_end) THEN
+    RAISE EXCEPTION 'Opening balance % has a document whose open amount or date is wrong', p_import_id USING ERRCODE = 'check_violation';
   END IF;
-  SELECT count(*) INTO v_count FROM journal_lines l
-    JOIN ledger_accounts a ON a.administration_id = l.administration_id AND a.id = l.ledger_account_id
-    LEFT JOIN sales_invoices s ON s.administration_id = l.administration_id AND s.id = l.sales_invoice_id
-    LEFT JOIN purchase_documents d ON d.administration_id = l.administration_id AND d.id = l.purchase_document_id
-   WHERE l.administration_id = NEW.administration_id AND l.entry_id = v_entry
-     AND ((l.sales_invoice_id IS NOT NULL AND (s.ledger_import_id IS DISTINCT FROM NEW.id OR a.system_role IS DISTINCT FROM 'debtors'))
-       OR (l.purchase_document_id IS NOT NULL AND (d.ledger_import_id IS DISTINCT FROM NEW.id OR a.system_role IS DISTINCT FROM 'creditors')));
-  IF v_count > 0 THEN
-    RAISE EXCEPTION 'Opening balance % has % lines for a document that is not its open item', NEW.id, v_count USING ERRCODE = 'check_violation';
+END $$;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION app.assert_opening_balance_item(uuid, uuid, uuid, uuid) TO frugalbird_app;
+--> statement-breakpoint
+CREATE FUNCTION app.check_opening_balance_document() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM ledger_imports li WHERE li.administration_id = NEW.administration_id AND li.id = NEW.ledger_import_id AND li.format = 'opening_balance') THEN
+    PERFORM app.assert_opening_balance_item(NEW.administration_id, NEW.ledger_import_id,
+      CASE WHEN TG_TABLE_NAME = 'sales_invoices' THEN NEW.id END, CASE WHEN TG_TABLE_NAME = 'purchase_documents' THEN NEW.id END);
   END IF;
-  SELECT count(*) INTO v_count FROM (
-      SELECT s.invoice_date, s.total_cents,
-             (SELECT coalesce(sum(l.amount_cents), 0) FROM journal_lines l WHERE l.administration_id = s.administration_id AND l.entry_id = v_entry AND l.sales_invoice_id = s.id) AS open_cents
-        FROM sales_invoices s WHERE s.administration_id = NEW.administration_id AND s.ledger_import_id = NEW.id
-      UNION ALL
-      SELECT d.invoice_date, d.total_cents,
-             (SELECT coalesce(-sum(l.amount_cents), 0) FROM journal_lines l WHERE l.administration_id = d.administration_id AND l.entry_id = v_entry AND l.purchase_document_id = d.id)
-        FROM purchase_documents d WHERE d.administration_id = NEW.administration_id AND d.ledger_import_id = NEW.id) i
-   WHERE i.open_cents <= 0 OR i.open_cents > i.total_cents OR i.invoice_date > NEW.period_end;
-  IF v_count > 0 THEN
-    RAISE EXCEPTION 'Opening balance % has % documents whose open amount or date is wrong', NEW.id, v_count USING ERRCODE = 'check_violation';
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
+CREATE FUNCTION app.check_opening_balance_line() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v_import uuid;
+  v_account record;
+BEGIN
+  SELECT e.ledger_import_id INTO v_import FROM journal_entries e
+    JOIN ledger_imports li ON li.administration_id = e.administration_id AND li.id = e.ledger_import_id
+   WHERE e.administration_id = NEW.administration_id AND e.id = NEW.entry_id AND li.format = 'opening_balance';
+  IF v_import IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SELECT a.type, a.closes_at_year_end, a.system_role INTO v_account FROM ledger_accounts a WHERE a.administration_id = NEW.administration_id AND a.id = NEW.ledger_account_id;
+  IF v_account.type NOT IN ('asset', 'liability', 'equity') OR v_account.closes_at_year_end THEN
+    RAISE EXCEPTION 'Opening balance % has a line on an account that starts every year at 0', v_import USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_account.system_role IN ('vat_payable', 'vat_receivable') OR NEW.vat_code_id IS NOT NULL OR NEW.vat_rubric IS NOT NULL OR NEW.vat_component IS NOT NULL THEN
+    RAISE EXCEPTION 'Opening balance % has a line that belongs in a VAT return', v_import USING ERRCODE = 'check_violation';
+  END IF;
+  IF (NEW.sales_invoice_id IS NOT NULL AND (v_account.system_role IS DISTINCT FROM 'debtors' OR NOT EXISTS (
+        SELECT 1 FROM sales_invoices s WHERE s.administration_id = NEW.administration_id AND s.id = NEW.sales_invoice_id AND s.ledger_import_id = v_import)))
+     OR (NEW.purchase_document_id IS NOT NULL AND (v_account.system_role IS DISTINCT FROM 'creditors' OR NOT EXISTS (
+        SELECT 1 FROM purchase_documents d WHERE d.administration_id = NEW.administration_id AND d.id = NEW.purchase_document_id AND d.ledger_import_id = v_import))) THEN
+    RAISE EXCEPTION 'Opening balance % has a line for a document that is not its open item', v_import USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.sales_invoice_id IS NOT NULL OR NEW.purchase_document_id IS NOT NULL THEN
+    PERFORM app.assert_opening_balance_item(NEW.administration_id, v_import, NEW.sales_invoice_id, NEW.purchase_document_id);
   END IF;
   RETURN NULL;
 END $$;
 --> statement-breakpoint
 CREATE CONSTRAINT TRIGGER ledger_imports_opening_complete AFTER INSERT ON ledger_imports DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW WHEN (NEW.format = 'opening_balance') EXECUTE FUNCTION app.check_opening_balance_complete();
+  FOR EACH ROW WHEN (NEW.format = 'opening_balance') EXECUTE FUNCTION app.check_opening_balance_entries();
+CREATE CONSTRAINT TRIGGER journal_entries_opening_balance AFTER INSERT ON journal_entries DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (NEW.ledger_import_id IS NOT NULL) EXECUTE FUNCTION app.check_opening_balance_entries();
+CREATE CONSTRAINT TRIGGER journal_lines_opening_balance AFTER INSERT ON journal_lines DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION app.check_opening_balance_line();
+CREATE CONSTRAINT TRIGGER sales_invoices_opening_balance AFTER INSERT ON sales_invoices DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (NEW.ledger_import_id IS NOT NULL) EXECUTE FUNCTION app.check_opening_balance_document();
+CREATE CONSTRAINT TRIGGER purchase_documents_opening_balance AFTER INSERT ON purchase_documents DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (NEW.ledger_import_id IS NOT NULL) EXECUTE FUNCTION app.check_opening_balance_document();
