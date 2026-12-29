@@ -66,6 +66,8 @@ Nog niet gepland en nog geen fase. Eerst een ontwerp, dan pas bouwen.
 
 - [ ] Online betalen: een betaallink op de factuur, en betalingen ophalen bij een provider zoals Mollie of BTCPay Server
   (issue 42). Staat in SPEC.md buiten v1.
+- [ ] Tekst uit scans en foto's halen zonder AI, met OCR op de eigen server (issue 73).
+- [ ] AI-aanbieder, model en sleutel per administratie instellen in de app (issue 74). Hangt samen met een eigen AI-server (issue 34).
 
 ## 1. Beslissingen die je moet nalopen
 
