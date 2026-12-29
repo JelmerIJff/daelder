@@ -60,6 +60,16 @@ Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder
 
 Per fase: afvinken met een korte notitie over wat afwijkt van dit plan.
 
+### Later
+
+Nog niet gepland en nog geen fase. Eerst een ontwerp, dan pas bouwen.
+
+- [ ] Online betalen: een betaallink op de factuur, en betalingen ophalen bij een provider zoals Mollie of BTCPay Server
+  (issue 42). Staat in SPEC.md buiten v1.
+- [ ] Tekst uit scans en foto's halen zonder AI, met OCR op de eigen server (issue 73).
+- [ ] AI-aanbieder, model en sleutel per administratie instellen in de app (issue 74). Hangt samen met een eigen AI-server (issue 34).
+- [ ] Controle van het boekjaar: een overzicht van wat er nog ontbreekt voor je een jaar afsluit (issue 75).
+
 ## 1. Beslissingen die je moet nalopen
 
 Dit zijn de punten waar het plan afwijkt van SPEC.md of CLAUDE.md, of waar ik een
