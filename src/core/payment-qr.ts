@@ -1,8 +1,12 @@
+import { EU_COUNTRIES } from './purchase';
 import { isValidIban } from './xaf';
 
 /** The last amount the standard allows, EUR 999,999,999.99. */
 const MAX_CENTS = 99_999_999_999;
 const MAX_BYTES = 331;
+
+/** Outside the EEA the standard also asks for the BIC. */
+const inEea = (iban: string) => EU_COUNTRIES.has(iban.slice(0, 2)) || ['IS', 'LI', 'NO'].includes(iban.slice(0, 2));
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
@@ -15,7 +19,7 @@ export function paymentQrText(p: { name: string; iban: string | null; amountCent
   const name = oneLine(p.name);
   const description = oneLine(p.description);
   const iban = (p.iban ?? '').replace(/\s/g, '').toUpperCase();
-  if (!isValidIban(iban)) return null;
+  if (!isValidIban(iban) || !inEea(iban)) return null;
   if (!Number.isSafeInteger(p.amountCents) || p.amountCents < 1 || p.amountCents > MAX_CENTS) return null;
   if (name === '' || [...name].length > 70 || [...description].length > 140) return null;
   const cents = String(p.amountCents).padStart(3, '0');
