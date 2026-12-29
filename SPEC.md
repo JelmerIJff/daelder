@@ -133,7 +133,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     auditfile aan het begin van een boekjaar. Dan vult de gebruiker de balans van 31 december in, en de
     verkoop- en inkoopfacturen die nog openstaan. Die tellen niet mee in het resultaat en niet in een
     btw-aangifte. Het is een boeking die daarna vastligt, en voor de start kan niets meer worden geboekt.
-    Niet via MCP; de facturen zelf zijn er daarna wel te lezen.
+    Een fout in een saldo is met een memoriaalboeking te verbeteren, behalve bij een bankrekening.
+    Niet via MCP; de facturen zelf zijn er daarna wel te lezen en te betalen.
 
 ## Buiten scope v1
 PSD2-bankkoppeling, btw-aangifte indienen via Digipoort, e-facturen versturen of via Peppol
