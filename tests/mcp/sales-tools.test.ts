@@ -145,6 +145,10 @@ describe('sales flow via MCP', () => {
     expect(updated.lines).toHaveLength(2);
     // Optional check against a version that was read before: the first version of this draft is outdated by now.
     expect(await callError(client, 'update_sales_invoice_draft', { id: draft.id, notes: 'x', expected_version: draft.version, idempotency_key: 'draft-1-stale' })).toMatch(/intussen/);
+    // Placeholders (B195): the product description comes along, and an unknown one is reported.
+    const hosting = await call<{ id: string }>(client, 'create_product', { name: 'Hosting', description: 'Hosting {maand}', unit_price_cents: 1000, vat_code_id: await vatCodeId(A.administrationId, 'V21'), revenue_account_id: await accountId(A.administrationId, '8000'), idempotency_key: 'product-hosting' });
+    const texts = await call<{ lines: { description: string }[]; unknownPlaceholders: string[] }>(client, 'create_sales_invoice_draft', { contact_id: contact.id, notes: '{mand}', lines: [{ product_id: hosting.id }], idempotency_key: 'draft-texts' });
+    expect(texts).toMatchObject({ lines: [{ description: 'Hosting {maand}' }], unknownPlaceholders: ['{mand}'] });
     const list = await call<{ items: { id: string }[] }>(client, 'list_sales_invoices', { status: 'draft' });
     expect(list.items.map((i) => i.id)).toContain(draft.id);
     // Nothing is booked for a draft.

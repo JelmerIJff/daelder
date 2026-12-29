@@ -1972,7 +1972,7 @@ De instellingen gaan niet via MCP, net als de andere bedrijfsgegevens.
   (EPC069-12 v3.1, B193). De betaalgegevens blijven als tekst staan.
 - [x] **BIC en banknaam (48).** Twee optionele velden naast het IBAN, voor klanten buiten Nederland. Geen eigen sjabloon voor de hele factuur: de app
   kan dan niet meer instaan voor de verplichte gegevens, en latere verbeteringen komen niet in een aangepast sjabloon.
-- [ ] **Invulvelden (44).** `{maand}`, `{vorige_maand}`, `{kwartaal}`, `{factuurnummer}` en dergelijke in omschrijvingen, referentie, opmerkingen en
+- [x] **Invulvelden (44).** `{maand}`, `{vorige_maand}`, `{kwartaal}`, `{factuurnummer}` en dergelijke in omschrijvingen, referentie, opmerkingen en
   voettekst. De factuurdatum beslist. Definitief maken vult ze voorgoed in; een onbekend veld blijft staan, met een waarschuwing.
 - [ ] **Factuur in het Engels (40).** Taal op het contact en op de factuur; alleen de pdf, de app blijft Nederlands. "Btw verlegd" staat er altijd bij.
 - [ ] **Klant- en productnummers (49).** Per soort aan te zetten, met een eigen voorvoegsel en eerste nummer. Een nieuwe kolom, want "Eigen

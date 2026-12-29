@@ -13,6 +13,7 @@ import {
   validateFinalization,
   validateNumberFormat,
 } from '@/core/sales-invoice';
+import { DRAFT_NUMBER, type InvoiceTextValues, fillInvoiceText, unknownPlaceholders } from '@/core/invoice-text';
 import { directReceiptMessage, directReceiptWindow, findDirectReceipt } from '@/core/purchase-duplicates';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { today } from '@/core/today';
@@ -90,6 +91,8 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
   creditedBefore: z.array(z.object({ vatCode: z.string(), rateBps: z.number().int(), baseCents: z.number().int(), vatCents: z.number().int() })),
   journalEntryId: z.uuid().nullable(),
   pdfDocumentId: z.uuid().nullable(),
+  /** Drafts: what looks like a placeholder in the texts but is not one, so it would be printed as typed (B195). */
+  unknownPlaceholders: z.array(z.string()),
   lines: z.array(salesInvoiceLineSchema),
 });
 export type SalesInvoice = z.infer<typeof salesInvoiceSchema>;
@@ -160,6 +163,22 @@ function sellerOf(adm: typeof administrations.$inferSelect): SellerSnapshot {
   };
 }
 
+/** What the placeholders in the texts of an invoice stand for (B195). */
+function textValues(
+  inv: { kind: string; invoiceDate: string },
+  number: string,
+  contact: { companyName: string; attention: string | null; paymentTermDays: number | null },
+  adm: { defaultPaymentTermDays: number },
+): InvoiceTextValues {
+  return { invoiceDate: inv.invoiceDate, dueDate: dueDateOf(inv, contact, adm), number, customer: contact.companyName, attention: contact.attention };
+}
+
+function dueDateOf(inv: { kind: string; invoiceDate: string }, contact: { paymentTermDays: number | null }, adm: { defaultPaymentTermDays: number }): string {
+  return inv.kind === 'credit_note' ? inv.invoiceDate : addDays(inv.invoiceDate, contact.paymentTermDays ?? adm.defaultPaymentTermDays);
+}
+
+const fillOrNull = (text: string | null, values: InvoiceTextValues) => (text === null ? null : fillInvoiceText(text, values));
+
 type VatRow = typeof vatCodes.$inferSelect;
 
 function toDef(c: VatRow): VatCodeDef {
@@ -217,7 +236,8 @@ async function resolveLines(tx: Tx, administrationId: string, contact: typeof co
     return {
       position: i + 1,
       productId: product?.id ?? null,
-      description: l.description ?? product?.name ?? '',
+      // The same as choosing the product in the app.
+      description: l.description ?? (product?.description?.trim() || product?.name) ?? '',
       quantityMilli: l.quantityMilli,
       unitPriceCents,
       lineTotalCents: lineTotalCents(l.quantityMilli, unitPriceCents),
@@ -361,6 +381,7 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     creditedBefore: row.status === 'draft' ? await loadCreditedBefore(tx, ctx.administrationId, row.creditedInvoiceId) : [],
     journalEntryId: entry?.id ?? null,
     pdfDocumentId: pdf?.id ?? null,
+    unknownPlaceholders: row.status === 'draft' ? unknownPlaceholders([row.reference, notes, ...lines.map((l) => l.description)]) : [],
     lines,
   });
 }
@@ -612,13 +633,15 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       vatId: contact.vatId,
       kvkNumber: contact.kvkNumber,
     };
+    // Checked as they will be printed. The number follows only when nothing is wrong.
+    const preliminary = textValues(inv, DRAFT_NUMBER, contact, adm);
     const errors = validateFinalization({
       kind: inv.kind as 'invoice' | 'credit_note',
       invoiceDate: inv.invoiceDate,
       deliveryDate: inv.deliveryDate,
       seller,
       buyer: { ...buyer, name: buyer.companyName },
-      lines: coreLines,
+      lines: coreLines.map((l) => ({ ...l, description: fillInvoiceText(l.description, preliminary) })),
       codes: defs,
       vatPeriod: adm.vatPeriod,
       credited,
@@ -626,7 +649,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     if (errors.length > 0) throw new FinalizationRefused('validation', errors.map((e) => e.message).join(' '), errors);
 
     const totals = invoiceTotals(coreLines, defs, creditedBefore);
-    const dueDate = inv.kind === 'credit_note' ? inv.invoiceDate : addDays(inv.invoiceDate, contact.paymentTermDays ?? adm.defaultPaymentTermDays);
+    const dueDate = dueDateOf(inv, contact, adm);
     let receiptId: string | null = null;
     if (inv.kind === 'invoice') {
       const { from, to } = directReceiptWindow({ invoiceDate: inv.invoiceDate, dueDate });
@@ -652,6 +675,13 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     const value = await nextNumber(tx, ctx.administrationId, 'sales_invoice', invoiceSeriesKey(format, inv.invoiceDate));
     const number = formatInvoiceNumber(format, inv.invoiceDate, value);
 
+    // Filled in for good: the PDF, the screens, the export and MCP all read these texts.
+    const texts = textValues(inv, number, contact, adm);
+    for (const l of lineRows) {
+      const description = fillInvoiceText(l.description, texts);
+      if (description !== l.description) await tx.update(salesInvoiceLines).set({ description }).where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.id, l.id)));
+    }
+
     await tx
       .update(salesInvoices)
       .set({
@@ -661,7 +691,9 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
         subtotalCents: totals.subtotalCents,
         vatCents: totals.vatCents,
         totalCents: totals.totalCents,
-        sellerSnapshot: seller,
+        reference: fillOrNull(inv.reference, texts),
+        notes: fillOrNull(inv.notes, texts),
+        sellerSnapshot: { ...seller, invoiceFooter: fillOrNull(seller.invoiceFooter, texts) },
         buyerSnapshot: buyer,
         vatSnapshot,
         finalizedAt: new Date(),
@@ -795,6 +827,7 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
   let seller: SellerSnapshot;
   let buyer: BuyerSnapshot;
   let vat: VatSnapshot;
+  let texts: InvoiceTextValues | null = null;
   let amounts: { subtotalCents: number | null; vatCents: number | null; totalCents: number | null } = inv;
   if (inv.status === 'final') {
     seller = inv.sellerSnapshot as SellerSnapshot;
@@ -804,7 +837,8 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
     const [adm] = await tx.select().from(administrations).where(eq(administrations.id, ctx.administrationId));
     const contact = await loadContact(tx, ctx.administrationId, inv.contactId);
     if (!adm) throw notFound('Administratie');
-    seller = sellerOf(adm);
+    texts = textValues(inv, DRAFT_NUMBER, contact, adm);
+    seller = { ...sellerOf(adm), invoiceFooter: fillOrNull(adm.invoiceFooter, texts) };
     buyer = { companyName: contact.companyName, attention: contact.attention, addressLine1: contact.addressLine1, addressLine2: contact.addressLine2, postalCode: contact.postalCode, city: contact.city, countryCode: contact.countryCode, vatId: contact.vatId, kvkNumber: contact.kvkNumber };
     const codes = vatCodeMap(lineRows.map((r) => toDef(r.code)));
     const totals = invoiceTotals(lines, codes, await loadCreditedBefore(tx, ctx.administrationId, inv.creditedInvoiceId));
@@ -831,11 +865,11 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
     invoiceDate: inv.invoiceDate,
     deliveryDate: inv.deliveryDate,
     dueDate: inv.dueDate,
-    reference: inv.reference,
-    notes: inv.notes,
+    reference: texts ? fillOrNull(inv.reference, texts) : inv.reference,
+    notes: texts ? fillOrNull(inv.notes, texts) : inv.notes,
     seller,
     buyer,
-    lines,
+    lines: texts ? lines.map((l) => ({ ...l, description: fillInvoiceText(l.description, texts) })) : lines,
     vat,
     subtotalCents: amounts.subtotalCents ?? 0,
     vatCents: amounts.vatCents ?? 0,

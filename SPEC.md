@@ -56,7 +56,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 4. Contacten (klanten en leveranciers) en producten/diensten.
 5. Verkoopfacturen: concept > definitief > betaald. Nummer pas bij definitief maken,
    doorlopend zonder gaten. Voldoet aan de Nederlandse factuureisen. Pdf-generatie.
-   Creditfacturen. Naar keuze met een SEPA-QR-code om te betalen.
+   Creditfacturen. Naar keuze met een SEPA-QR-code om te betalen. Invulvelden in de teksten (maand, kwartaal,
+   factuurnummer) volgen de factuurdatum.
 6. Inkoop: upload van pdf, foto (ook via telefooncamera) of e-factuur (UBL). De app leest een
    e-factuur en een pdf met tekst zelf, met vaste regels. Is er een sleutel van Claude of OpenAI
    ingesteld, dan leest die de pdf's en foto's uit, met een strikt schema; een e-factuur gaat
