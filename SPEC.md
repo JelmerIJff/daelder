@@ -53,7 +53,7 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 3. Btw-codes als data: 21%, 9%, 0%, vrijgesteld, verlegd, EU-inkoop diensten,
    geen btw. Elke code heeft een mapping naar de aangifterubrieken
    (1a, 1b, 1e, 2a, 3b, 4a, 4b, 5b).
-4. Contacten (klanten en leveranciers) en producten/diensten.
+4. Contacten (klanten en leveranciers) en producten/diensten, naar keuze met een eigen nummer.
 5. Verkoopfacturen: concept > definitief > betaald. Nummer pas bij definitief maken,
    doorlopend zonder gaten. Voldoet aan de Nederlandse factuureisen. Pdf-generatie.
    Creditfacturen. Naar keuze met een SEPA-QR-code om te betalen. Invulvelden in de teksten (maand, kwartaal,

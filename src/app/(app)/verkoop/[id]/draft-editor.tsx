@@ -257,7 +257,7 @@ export function DraftEditor({ textSource, invoice, vatCodes, withVat, accounts, 
                     <Label htmlFor={`line-${i}-product`} className={lineLabel}>Product<span className="sr-only"> regel {n}</span></Label>
                     <NativeSelect id={`line-${i}-product`} className={control} value={l.productId} onChange={(e) => pickProduct(i, e.target.value)}>
                       <option value="">Geen product</option>
-                      {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      {products.map((p) => <option key={p.id} value={p.id}>{p.productNumber ? `${p.name} (${p.productNumber})` : p.name}</option>)}
                     </NativeSelect>
                   </TableCell>
                   <TableCell className={`${cell} col-span-6 @xl/main:col-span-4`}>

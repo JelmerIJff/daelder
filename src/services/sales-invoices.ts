@@ -173,6 +173,22 @@ function sellerOf(adm: typeof administrations.$inferSelect, language: InvoiceLan
   };
 }
 
+/** What an invoice shows of the customer; kept by a final invoice as well. */
+function buyerOf(adm: typeof administrations.$inferSelect, contact: typeof contacts.$inferSelect): BuyerSnapshot {
+  return {
+    companyName: contact.companyName,
+    attention: contact.attention,
+    addressLine1: contact.addressLine1,
+    addressLine2: contact.addressLine2,
+    postalCode: contact.postalCode,
+    city: contact.city,
+    countryCode: contact.countryCode,
+    vatId: contact.vatId,
+    kvkNumber: contact.kvkNumber,
+    ...(adm.customerNumberOnInvoice && contact.customerNumber ? { customerNumber: contact.customerNumber } : {}),
+  };
+}
+
 /** What the placeholders in the texts of an invoice stand for (B195). */
 function textValues(
   inv: { kind: string; invoiceDate: string; language: InvoiceLanguage },
@@ -638,17 +654,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     }
 
     const seller = sellerOf(adm, inv.language);
-    const buyer: BuyerSnapshot = {
-      companyName: contact.companyName,
-      attention: contact.attention,
-      addressLine1: contact.addressLine1,
-      addressLine2: contact.addressLine2,
-      postalCode: contact.postalCode,
-      city: contact.city,
-      countryCode: contact.countryCode,
-      vatId: contact.vatId,
-      kvkNumber: contact.kvkNumber,
-    };
+    const buyer = buyerOf(adm, contact);
     // Checked as they will be printed. The number follows only when nothing is wrong.
     const preliminary = textValues(inv, draftNumber(inv.language), contact, adm);
     const errors = validateFinalization({
@@ -855,7 +861,7 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
     if (!adm) throw notFound('Administratie');
     texts = textValues(inv, draftNumber(inv.language), contact, adm);
     seller = { ...sellerOf(adm, inv.language), invoiceFooter: fillOrNull(footerIn(inv.language, adm), texts) };
-    buyer = { companyName: contact.companyName, attention: contact.attention, addressLine1: contact.addressLine1, addressLine2: contact.addressLine2, postalCode: contact.postalCode, city: contact.city, countryCode: contact.countryCode, vatId: contact.vatId, kvkNumber: contact.kvkNumber };
+    buyer = buyerOf(adm, contact);
     const codes = vatCodeMap(lineRows.map((r) => toDef(r.code)));
     const totals = invoiceTotals(lines, codes, await loadCreditedBefore(tx, ctx.administrationId, inv.creditedInvoiceId));
     // The stored totals of a draft are from its last save; another credit note may be final since.

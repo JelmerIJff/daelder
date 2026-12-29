@@ -211,6 +211,13 @@
       "when": 1798394400000,
       "tag": "0029_invoice_language",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798398000000,
+      "tag": "0030_record_numbers",
+      "breakpoints": true
     }
   ]
 }

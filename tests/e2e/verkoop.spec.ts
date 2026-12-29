@@ -246,6 +246,53 @@ test('settings, ledger schema, products and the refusal of a draft without lines
   await expect(page).toHaveURL(/\/verkoop$/);
 });
 
+test('customers and products get a number, also the ones that were there', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  const addContact = async (name: string) => {
+    await page.goto('/contacten/nieuw');
+    await page.getByLabel('Bedrijfsnaam').fill(name);
+    await page.getByRole('button', { name: 'Contact aanmaken' }).click();
+    await expect(page).toHaveURL(/\/contacten$/);
+  };
+  await addContact('Eerste BV');
+  await expect(page.getByRole('columnheader', { name: 'Nummer' })).toHaveCount(0);
+
+  await page.goto('/instellingen');
+  const customers = page.getByTestId('customer-numbering');
+  await customers.getByLabel('Nieuwe klanten krijgen een nummer').check();
+  await customers.getByLabel('Eerste nummer').fill('0100');
+  await customers.getByRole('button', { name: 'Klantnummers opslaan' }).click();
+  await expect(page.getByTestId('next-customer-number')).toHaveText('K0100');
+  await customers.getByRole('button', { name: '1 klant zonder nummer nummeren' }).click();
+  await expect(customers.getByText('1 klant heeft nu een nummer.')).toBeVisible();
+  await expect(page.getByTestId('next-customer-number')).toHaveText('K0101');
+  const products = page.getByTestId('product-numbering');
+  await products.getByLabel('Nieuwe producten krijgen een nummer').check();
+  await products.getByRole('button', { name: 'Productnummers opslaan' }).click();
+  await expect(page.getByTestId('next-product-number')).toHaveText('P001');
+
+  await addContact('Tweede BV');
+  await expect(page.getByRole('row').filter({ hasText: 'Eerste BV' })).toContainText('K0100');
+  await expect(page.getByRole('row').filter({ hasText: 'Tweede BV' })).toContainText('K0101');
+  await page.getByLabel('Zoeken').fill('k0101');
+  await page.getByRole('button', { name: 'Zoeken' }).click();
+  await expect(page.getByRole('row').filter({ hasText: 'Eerste BV' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Tweede BV' }).click();
+  await page.getByLabel('Klantnummer').fill('k0100');
+  await page.getByRole('button', { name: 'Contact opslaan' }).click();
+  await expect(page.getByTestId('form-error')).toContainText('Dit klantnummer is al in gebruik.');
+
+  await page.goto('/producten/nieuw');
+  await page.getByLabel('Naam').fill('Uurtarief');
+  await page.getByLabel('Prijs (EUR)').fill('85,00');
+  await page.getByRole('button', { name: 'Product aanmaken' }).click();
+  await expect(page.getByRole('row').filter({ hasText: 'Uurtarief' })).toContainText('P001');
+  await page.goto('/verkoop/nieuw');
+  await expect(page.getByLabel('Klant').getByRole('option', { name: 'Eerste BV (K0100)' })).toBeAttached();
+});
+
 test('an outdated draft screen does not overwrite a newer change', async ({ page, context }) => {
   const { administration, registrationPath } = createUserWithAdministration();
   await addVirtualAuthenticator(page);

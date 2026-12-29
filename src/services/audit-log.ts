@@ -66,6 +66,8 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'administration.upload_logo': 'Logo gewijzigd',
   'administration.remove_logo': 'Logo verwijderd',
   'administration.invoice_numbering': 'Factuurnummering gewijzigd',
+  'administration.record_numbering': 'Klant- of productnummering gewijzigd',
+  'administration.number_existing': 'Bestaande klanten of producten genummerd',
   'administration.onboard': 'Administratie ingericht',
   'administration.read_only_on': 'Administratie op alleen-lezen gezet',
   'administration.read_only_off': 'Alleen-lezen opgeheven',

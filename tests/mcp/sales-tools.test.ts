@@ -149,6 +149,13 @@ describe('sales flow via MCP', () => {
     const hosting = await call<{ id: string }>(client, 'create_product', { name: 'Hosting', description: 'Hosting {maand}', unit_price_cents: 1000, vat_code_id: await vatCodeId(A.administrationId, 'V21'), revenue_account_id: await accountId(A.administrationId, '8000'), idempotency_key: 'product-hosting' });
     const texts = await call<{ lines: { description: string }[]; unknownPlaceholders: string[] }>(client, 'create_sales_invoice_draft', { contact_id: contact.id, notes: '{mand}', lines: [{ product_id: hosting.id }], idempotency_key: 'draft-texts' });
     expect(texts).toMatchObject({ lines: [{ description: 'Hosting {maand}' }], unknownPlaceholders: ['{mand}'] });
+    // Numbers (B197): set, searched and refused when they are in use.
+    await call(client, 'update_contact', { id: contact.id, customer_number: 'K7', idempotency_key: 'contact-1-number' });
+    expect((await call<{ items: { id: string; customerNumber: string }[] }>(client, 'list_contacts', { search: 'k7' })).items).toEqual([expect.objectContaining({ id: contact.id, customerNumber: 'K7' })]);
+    expect(await callError(client, 'create_contact', { company_name: 'Dubbel', customer_number: 'k7', idempotency_key: 'contact-double' })).toMatch(/klantnummer is al in gebruik/);
+    await call(client, 'update_product', { id: product.id, product_number: 'P7', idempotency_key: 'product-1-number' });
+    expect((await call<{ items: { id: string; productNumber: string }[] }>(client, 'list_products', { search: 'p7' })).items).toEqual([expect.objectContaining({ id: product.id, productNumber: 'P7' })]);
+    expect(await callError(client, 'create_product', { name: 'Dubbel', product_number: 'P7', unit_price_cents: 1, vat_code_id: await vatCodeId(A.administrationId, 'V21'), revenue_account_id: await accountId(A.administrationId, '8000'), idempotency_key: 'product-double' })).toMatch(/productnummer is al in gebruik/);
     // The language of the customer, unless the draft says otherwise (B196).
     await call(client, 'update_contact', { id: contact.id, language: 'en', idempotency_key: 'contact-1-language' });
     expect(await call(client, 'create_sales_invoice_draft', { contact_id: contact.id, idempotency_key: 'draft-english' })).toMatchObject({ language: 'en' });

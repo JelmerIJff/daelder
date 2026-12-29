@@ -16,6 +16,7 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
   const [bankName, setBankName] = useState(a.bankName ?? '');
   const [invoiceFooterEn, setInvoiceFooterEn] = useState(a.invoiceFooterEn ?? '');
   const [paymentQr, setPaymentQr] = useState(a.paymentQr);
+  const [customerNumberOnInvoice, setCustomerNumberOnInvoice] = useState(a.customerNumberOnInvoice);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -25,7 +26,7 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
     setError(null);
     setSaved(null);
     start(async () => {
-      const r = await saveInvoiceSettings({ bic, bankName, invoiceFooterEn, paymentQr });
+      const r = await saveInvoiceSettings({ bic, bankName, invoiceFooterEn, paymentQr, customerNumberOnInvoice });
       if (r.ok) setSaved('Factuurinstellingen opgeslagen.');
       else setError(r.error);
     });
@@ -56,6 +57,10 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
             {!a.iban && ' Vul ook je IBAN in bij Bedrijfsgegevens, anders komt er geen code op de factuur.'}
           </p>
         </div>
+        <label htmlFor="customerNumberOnInvoice" className="flex items-center gap-2">
+          <Choice id="customerNumberOnInvoice" type="checkbox" className="size-4 shrink-0 accent-primary" checked={customerNumberOnInvoice} onChange={(e) => setCustomerNumberOnInvoice(e.target.checked)} />
+          Klantnummer, als de klant er een heeft
+        </label>
         <div className="flex flex-col gap-3">
           <FormError error={error} />
           <FormSuccess message={saved} />

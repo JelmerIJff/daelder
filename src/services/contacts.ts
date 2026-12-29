@@ -4,6 +4,7 @@ import { INVOICE_LANGUAGES } from '@/core/invoice-language';
 import { contacts } from '@/db/schema/public';
 import { type Ctx, notFound } from './context';
 import { type Page } from './pagination';
+import { nextRecordNumber, recordNumberInput } from './record-numbers';
 import { mutate, parseInput, read } from './run';
 import { acceptVatFields, vatDefaults } from './vat-period';
 
@@ -27,6 +28,8 @@ export const contactSchema = z.object({
   defaultPurchaseVatCodeId: z.uuid().nullable(),
   defaultSalesVatCodeId: z.uuid().nullable(),
   externalRef: z.string().nullable(),
+  /** Unique in the administration. */
+  customerNumber: z.string().nullable(),
   /** The language of new invoices to this customer. */
   language: z.enum(INVOICE_LANGUAGES),
   archived: z.boolean(),
@@ -53,6 +56,7 @@ const columns = {
   defaultPurchaseVatCodeId: contacts.defaultPurchaseVatCodeId,
   defaultSalesVatCodeId: contacts.defaultSalesVatCodeId,
   externalRef: contacts.externalRef,
+  customerNumber: contacts.customerNumber,
   language: contacts.language,
   archivedAt: contacts.archivedAt,
 };
@@ -91,6 +95,7 @@ const contactFields = {
   defaultPurchaseVatCodeId: z.uuid().nullable(),
   defaultSalesVatCodeId: z.uuid().nullable(),
   externalRef: text(100),
+  customerNumber: recordNumberInput,
   language: z.enum(INVOICE_LANGUAGES),
 };
 
@@ -114,6 +119,8 @@ export const createContactInput = z
     defaultPurchaseVatCodeId: contactFields.defaultPurchaseVatCodeId.optional(),
     defaultSalesVatCodeId: contactFields.defaultSalesVatCodeId.optional(),
     externalRef: contactFields.externalRef.optional(),
+    /** Without one a customer gets the next number, if the administration has them. */
+    customerNumber: contactFields.customerNumber.optional(),
     language: contactFields.language.default('nl'),
     idempotencyKey: z.string().min(1).max(200).optional(),
   })
@@ -123,7 +130,8 @@ export async function createContact(ctx: Ctx, input: z.input<typeof createContac
   const { idempotencyKey, ...data } = parseInput(createContactInput, input);
   return mutate(ctx, { action: 'contact.create', entityType: 'contact', input: data, idempotencyKey }, async (tx) => {
     const accepted = await acceptVatFields(tx, ctx.administrationId, data, ['defaultPurchaseVatCodeId', 'defaultSalesVatCodeId']);
-    const [row] = await tx.insert(contacts).values({ administrationId: ctx.administrationId, ...accepted }).returning(columns);
+    const customerNumber = data.customerNumber ?? (data.isCustomer ? await nextRecordNumber(tx, ctx.administrationId, 'customer') : null);
+    const [row] = await tx.insert(contacts).values({ administrationId: ctx.administrationId, ...accepted, customerNumber }).returning(columns);
     if (!row) throw new Error('insert returned nothing');
     return { result: toDto(row, await vatDefaults(tx, ctx.administrationId)), entityId: row.id, summary: { companyName: row.companyName } };
   });
@@ -142,6 +150,11 @@ export async function updateContact(ctx: Ctx, input: z.input<typeof updateContac
   const { idempotencyKey, id, archived, ...data } = parseInput(updateContactInput, input);
   return mutate(ctx, { action: 'contact.update', entityType: 'contact', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
     const accepted = await acceptVatFields(tx, ctx.administrationId, data, ['defaultPurchaseVatCodeId', 'defaultSalesVatCodeId']);
+    if (data.isCustomer && !data.customerNumber) {
+      // Who becomes a customer gets a number, as a new customer does.
+      const [current] = await tx.select({ isCustomer: contacts.isCustomer, customerNumber: contacts.customerNumber }).from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, id))).for('update');
+      if (current && !current.isCustomer) accepted.customerNumber = current.customerNumber ?? (await nextRecordNumber(tx, ctx.administrationId, 'customer'));
+    }
     const [row] = await tx
       .update(contacts)
       .set({ id, ...accepted, ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }) })
@@ -171,7 +184,7 @@ export const listContactsInput = z
   })
   .strict();
 
-/** Contacts ordered by id (creation order); `search` matches name, city, email or VAT id. */
+/** Contacts ordered by id (creation order); `search` matches name, number, city, email or VAT id. */
 export async function listContacts(ctx: Ctx, input: z.input<typeof listContactsInput> = {}): Promise<Page<Contact>> {
   const q = parseInput(listContactsInput, input);
   return read(ctx, async (tx) => {
@@ -185,7 +198,7 @@ export async function listContacts(ctx: Ctx, input: z.input<typeof listContactsI
           q.includeArchived ? undefined : isNull(contacts.archivedAt),
           q.cursor ? gt(contacts.id, q.cursor) : undefined,
           q.role === 'customer' ? eq(contacts.isCustomer, true) : q.role === 'supplier' ? eq(contacts.isSupplier, true) : undefined,
-          pattern ? or(ilike(contacts.companyName, pattern), ilike(contacts.city, pattern), ilike(contacts.email, pattern), ilike(contacts.vatId, pattern)) : undefined,
+          pattern ? or(ilike(contacts.companyName, pattern), ilike(contacts.customerNumber, pattern), ilike(contacts.city, pattern), ilike(contacts.email, pattern), ilike(contacts.vatId, pattern)) : undefined,
         ),
       )
       .orderBy(asc(contacts.id))

@@ -37,6 +37,7 @@ export const administrationSchema = z.object({
   invoiceFooterEn: z.string().nullable(),
   /** A SEPA QR code on final invoices (B193). */
   paymentQr: z.boolean(),
+  customerNumberOnInvoice: z.boolean(),
   /** `none`: no VAT returns, so no VAT in the books (B82). */
   vatPeriod: z.enum(VAT_PERIODS),
   korEnabled: z.boolean(),
@@ -67,6 +68,7 @@ const columns = {
   invoiceFooter: administrations.invoiceFooter,
   invoiceFooterEn: administrations.invoiceFooterEn,
   paymentQr: administrations.paymentQr,
+  customerNumberOnInvoice: administrations.customerNumberOnInvoice,
   vatPeriod: administrations.vatPeriod,
   korEnabled: administrations.korEnabled,
   bookkeepingStartDate: administrations.bookkeepingStartDate,
@@ -103,6 +105,7 @@ export const updateAdministrationInput = z
     invoiceFooter: optionalText(1000),
     invoiceFooterEn: optionalText(1000),
     paymentQr: z.boolean().optional(),
+    customerNumberOnInvoice: z.boolean().optional(),
     bookkeepingStartDate: z.iso.date().nullable().optional(),
     /** Whether VAT returns are filed; fixed after the first booking (B82). */
     vatPeriod: z.enum(VAT_PERIODS).optional(),
