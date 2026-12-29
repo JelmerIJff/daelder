@@ -50,9 +50,12 @@ describe('fillInvoiceText', () => {
     expect(fillInvoiceText('Voor {klant}', { ...values, customer: '{factuurnummer} {maand}' })).toBe('Voor {factuurnummer} {maand}');
   });
 
-  it('takes a value with a dollar sign literally, and an attention that is missing as nothing', () => {
+  it('takes a value with a dollar sign literally', () => {
     expect(fillInvoiceText('Voor {klant}', { ...values, customer: "$& $1 $'" })).toBe("Voor $& $1 $'");
-    expect(fillInvoiceText('T.a.v. {contactpersoon}', { ...values, attention: null })).toBe('T.a.v. ');
+  });
+
+  it('names the customer when there is no contact person, so that a salutation is never empty', () => {
+    for (const attention of [null, '', ' ']) expect(fillInvoiceText('Beste {contactpersoon},', { ...values, attention })).toBe(`Beste ${values.customer},`);
   });
 });
 
