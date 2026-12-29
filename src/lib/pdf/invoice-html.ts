@@ -1,10 +1,11 @@
 import { renderSVG } from 'uqr';
-import { formatEuro } from '@/core/money';
+import { type InvoiceLanguage, countryName, formatInvoiceAmount, formatInvoiceDate, formatInvoiceQuantity, formatInvoiceRate, invoiceLabels, isReverseCharged, vatCodeLabel, vatNote } from '@/core/invoice-language';
 import { paymentQrText } from '@/core/payment-qr';
-import { formatDateNl, formatQuantity, signedAmount } from '@/core/sales-invoice';
+import { signedAmount } from '@/core/sales-invoice';
 
 /** Everything printed on a sales invoice or credit note. Final invoices are rendered from their snapshot. */
 export interface InvoiceView {
+  language: InvoiceLanguage;
   kind: 'invoice' | 'credit_note';
   status: 'draft' | 'final';
   number: string | null;
@@ -66,15 +67,11 @@ export interface VatSnapshot {
 const esc = (s: string | null | undefined) =>
   (s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
 
-const COUNTRY_NAMES: Record<string, string> = { NL: 'Nederland', BE: 'België', DE: 'Duitsland', FR: 'Frankrijk', LU: 'Luxemburg', AT: 'Oostenrijk', ES: 'Spanje', IT: 'Italië', IE: 'Ierland', DK: 'Denemarken', SE: 'Zweden', PL: 'Polen', PT: 'Portugal', FI: 'Finland' };
-
-function address(p: { addressLine1: string | null; addressLine2: string | null; postalCode: string | null; city: string | null; countryCode: string }, home: string): string {
+function address(p: { addressLine1: string | null; addressLine2: string | null; postalCode: string | null; city: string | null; countryCode: string }, home: string, language: InvoiceLanguage): string {
   const lines = [p.addressLine1, p.addressLine2, [p.postalCode, p.city].filter(Boolean).join('  ')];
-  if (p.countryCode !== home) lines.push(COUNTRY_NAMES[p.countryCode] ?? p.countryCode);
+  if (p.countryCode !== home) lines.push(countryName(language, p.countryCode));
   return lines.filter((l) => l && l.trim()).map(esc).join('<br>');
 }
-
-const pct = (bps: number) => `${(bps / 100).toLocaleString('nl-NL', { maximumFractionDigits: 2 })}%`;
 
 /** The account to pay to. Only a customer in another country needs the BIC and the name of the bank (B194). */
 function account(v: InvoiceView): string {
@@ -91,23 +88,26 @@ function paymentQr(v: InvoiceView, payLine: string): string {
   if (!text) return '';
   // Level M and at most version 13 are fixed by the standard; four modules of white is what a scanner needs around it.
   const svg = renderSVG(text, { ecc: 'M', maxVersion: 13, border: 4 });
-  return `<div class="qr">${svg}<p>${payLine}<br>Betalen door te scannen met een bankapp, als de bank dit ondersteunt.</p></div>`;
+  return `<div class="qr">${svg}<p>${payLine}<br>${esc(invoiceLabels(v.language).qr)}</p></div>`;
 }
 
 /** A self-contained HTML page (no external resources) that Chromium prints to A4. */
 export function renderInvoiceHtml(v: InvoiceView): string {
   const withVat = !v.vat.withoutVat;
-  const money = (cents: number) => esc(formatEuro(signedAmount(v.kind, cents)));
-  const title = v.kind === 'credit_note' ? 'Creditfactuur' : 'Factuur';
-  const reverse = v.vat.perCode.filter((c) => c.note);
-  const notes = [...new Set(reverse.map((c) => c.note))];
+  const t = invoiceLabels(v.language);
+  const plainMoney = (cents: number) => formatInvoiceAmount(v.language, signedAmount(v.kind, cents));
+  const money = (cents: number) => esc(plainMoney(cents));
+  const date = (d: string) => formatInvoiceDate(v.language, d);
+  const pct = (bps: number) => formatInvoiceRate(v.language, bps);
+  const title = v.kind === 'credit_note' ? t.creditNote : t.invoice;
+  const notes = [...new Set(v.vat.perCode.flatMap((c) => vatNote(v.language, c.note) ?? []))];
   const rows = v.lines
     .map(
       (l) => `<tr>
         <td>${esc(l.description).replace(/\n/g, '<br>')}</td>
-        <td class="num">${esc(formatQuantity(l.quantityMilli))}${l.unit ? ` ${esc(l.unit)}` : ''}</td>
-        <td class="num">${esc(formatEuro(l.unitPriceCents))}</td>
-        ${withVat ? `<td class="num">${esc(pct(l.vatRateBps))}${v.vat.perCode.find((c) => c.code === l.vatCode)?.note ? ' verlegd' : ''}</td>` : ''}
+        <td class="num">${esc(formatInvoiceQuantity(v.language, l.quantityMilli))}${l.unit ? ` ${esc(l.unit)}` : ''}</td>
+        <td class="num">${esc(formatInvoiceAmount(v.language, l.unitPriceCents))}</td>
+        ${withVat ? `<td class="num">${esc(pct(l.vatRateBps))}${isReverseCharged(v.vat.perCode.find((c) => c.code === l.vatCode)?.note) ? ` ${esc(t.reversed)}` : ''}</td>` : ''}
         <td class="num">${money(l.lineTotalCents)}</td>
       </tr>`,
     )
@@ -115,17 +115,17 @@ export function renderInvoiceHtml(v: InvoiceView): string {
   const vatRows = v.vat.perCode
     .map(
       (c) => `<tr>
-        <td>${c.mechanism === 'charged' ? `Btw ${esc(pct(c.rateBps))} over ${money(c.baseCents)}` : `${esc(c.note ?? c.name)}: ${money(c.baseCents)} excl. btw`}</td>
+        <td>${esc(c.mechanism === 'charged' ? t.vatOver(pct(c.rateBps), plainMoney(c.baseCents)) : t.withoutVatOver(vatNote(v.language, c.note) ?? vatCodeLabel(v.language, c.name), plainMoney(c.baseCents)))}</td>
         <td class="num">${money(c.vatCents)}</td>
       </tr>`,
     )
     .join('');
   const s = v.seller;
   const b = v.buyer;
-  const payLine = v.kind === 'invoice' && v.dueDate ? `Graag betaling van ${money(v.totalCents)} voor ${esc(formatDateNl(v.dueDate))}${s.iban ? ` op ${esc(s.iban)} t.n.v. ${esc(s.name)}` : ''}, onder vermelding van ${esc(v.number ?? 'het factuurnummer')}.` : '';
+  const payLine = v.kind === 'invoice' && v.dueDate ? esc(t.pay({ amount: plainMoney(v.totalCents), date: date(v.dueDate), iban: s.iban, name: s.name, number: v.number ?? t.yourNumber })) : '';
   const qr = paymentQr(v, payLine);
   return `<!doctype html>
-<html lang="nl"><head><meta charset="utf-8"><title>${esc(title)} ${esc(v.number ?? 'concept')}</title>
+<html lang="${v.language}"><head><meta charset="utf-8"><title>${esc(title)} ${esc(v.number ?? t.draft)}</title>
 <style>
   @page { size: A4; margin: 18mm 16mm 20mm; }
   * { box-sizing: border-box; }
@@ -154,34 +154,34 @@ export function renderInvoiceHtml(v: InvoiceView): string {
   footer { margin-top: 12mm; color: #555; font-size: 9pt; line-height: 1.5; }
 </style></head>
 <body>
-${v.status === 'draft' ? '<div class="draft">CONCEPT</div>' : ''}
+${v.status === 'draft' ? `<div class="draft">${esc(t.draft.toUpperCase())}</div>` : ''}
 <header>
   <div>${v.logoDataUri ? `<img src="${esc(v.logoDataUri)}" alt="">` : ''}</div>
-  <div class="seller"><strong>${esc(s.name)}</strong><br>${address(s, 'NL')}${s.email ? `<br>${esc(s.email)}` : ''}${s.phone ? `<br>${esc(s.phone)}` : ''}<br>
-    KVK: ${esc(s.kvkNumber)}${withVat || s.vatId ? `<br>Btw-id: ${esc(s.vatId)}` : ''}${account(v)}</div>
+  <div class="seller"><strong>${esc(s.name)}</strong><br>${address(s, 'NL', v.language)}${s.email ? `<br>${esc(s.email)}` : ''}${s.phone ? `<br>${esc(s.phone)}` : ''}<br>
+    KVK: ${esc(s.kvkNumber)}${withVat || s.vatId ? `<br>${esc(t.vatId)}: ${esc(s.vatId)}` : ''}${account(v)}</div>
 </header>
 <h1>${esc(title)}</h1>
 <div class="parties">
-  <div class="buyer"><strong>${esc(b.companyName)}</strong>${b.attention ? `<br>t.a.v. ${esc(b.attention)}` : ''}<br>${address(b, s.countryCode)}${b.vatId ? `<br>Btw-id: ${esc(b.vatId)}` : ''}${b.kvkNumber ? `<br>KVK: ${esc(b.kvkNumber)}` : ''}</div>
+  <div class="buyer"><strong>${esc(b.companyName)}</strong>${b.attention ? `<br>${esc(t.attention)} ${esc(b.attention)}` : ''}<br>${address(b, s.countryCode, v.language)}${b.vatId ? `<br>${esc(t.vatId)}: ${esc(b.vatId)}` : ''}${b.kvkNumber ? `<br>KVK: ${esc(b.kvkNumber)}` : ''}</div>
   <dl>
-    <dt>${esc(title)}nummer</dt><dd>${esc(v.number ?? 'Concept')}</dd>
-    <dt>Factuurdatum</dt><dd>${esc(formatDateNl(v.invoiceDate))}</dd>
-    <dt>Leverdatum</dt><dd>${esc(formatDateNl(v.deliveryDate ?? v.invoiceDate))}</dd>
-    ${v.dueDate && v.kind === 'invoice' ? `<dt>Vervaldatum</dt><dd>${esc(formatDateNl(v.dueDate))}</dd>` : ''}
-    ${v.reference ? `<dt>Referentie</dt><dd>${esc(v.reference)}</dd>` : ''}
+    <dt>${esc(v.kind === 'credit_note' ? t.creditNoteNumber : t.invoiceNumber)}</dt><dd>${esc(v.number ?? `${t.draft.charAt(0).toUpperCase()}${t.draft.slice(1)}`)}</dd>
+    <dt>${esc(t.invoiceDate)}</dt><dd>${esc(date(v.invoiceDate))}</dd>
+    <dt>${esc(t.deliveryDate)}</dt><dd>${esc(date(v.deliveryDate ?? v.invoiceDate))}</dd>
+    ${v.dueDate && v.kind === 'invoice' ? `<dt>${esc(t.dueDate)}</dt><dd>${esc(date(v.dueDate))}</dd>` : ''}
+    ${v.reference ? `<dt>${esc(t.reference)}</dt><dd>${esc(v.reference)}</dd>` : ''}
   </dl>
 </div>
-${v.vat.credited ? `<p>Creditering van factuur ${esc(v.vat.credited.number)} van ${esc(formatDateNl(v.vat.credited.invoiceDate))}.</p>` : ''}
+${v.vat.credited ? `<p>${esc(t.credits(v.vat.credited.number, date(v.vat.credited.invoiceDate)))}</p>` : ''}
 <table>
-  <thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Prijs per eenheid</th>${withVat ? '<th class="num">Btw</th><th class="num">Bedrag excl. btw</th>' : '<th class="num">Bedrag</th>'}</tr></thead>
+  <thead><tr><th>${esc(t.description)}</th><th class="num">${esc(t.quantity)}</th><th class="num">${esc(t.unitPrice)}</th>${withVat ? `<th class="num">${esc(t.vat)}</th><th class="num">${esc(t.amountExclVat)}</th>` : `<th class="num">${esc(t.amount)}</th>`}</tr></thead>
   <tbody>${rows}</tbody>
 </table>
 <table class="totals">
-  ${withVat ? `<tr><td>Totaal excl. btw</td><td class="num">${money(v.subtotalCents)}</td></tr>
+  ${withVat ? `<tr><td>${esc(t.totalExclVat)}</td><td class="num">${money(v.subtotalCents)}</td></tr>
   ${vatRows}` : ''}
-  <tr class="total"><td>Totaal${v.kind === 'credit_note' ? ' te crediteren' : ''}</td><td class="num">${money(v.totalCents)}</td></tr>
+  <tr class="total"><td>${esc(v.kind === 'credit_note' ? t.totalCredited : t.total)}</td><td class="num">${money(v.totalCents)}</td></tr>
 </table>
-${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}<br>Btw-id afnemer: ${esc(b.vatId)}<br>Btw-id leverancier: ${esc(s.vatId)}</div>` : ''}
+${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}${notes.some(isReverseCharged) ? `<br>${esc(t.buyerVatId)}: ${esc(b.vatId)}<br>${esc(t.sellerVatId)}: ${esc(s.vatId)}` : ''}</div>` : ''}
 ${v.notes ? `<p>${esc(v.notes).replace(/\n/g, '<br>')}</p>` : ''}
 ${qr}
 <footer>

@@ -236,6 +236,8 @@ test('settings, ledger schema, products and the refusal of a draft without lines
   await page.getByLabel('Factuurdatum').fill(`${YEAR}-02-15`);
   await expect(page.locator('#line-0-description-filled')).toContainText(`februari ${YEAR}`);
   await expect(page.getByTestId('unknown-placeholders')).toContainText('{mand}');
+  await page.getByLabel('Taal van de factuur').selectOption({ label: 'Engels' });
+  await expect(page.locator('#line-0-description-filled')).toContainText(`February ${YEAR}`);
   await page.getByLabel('Omschrijving regel 1').fill('Hosting');
   await expect(page.locator('#line-0-description-filled')).toHaveCount(0);
   await expect(page.getByTestId('unknown-placeholders')).toHaveCount(0);

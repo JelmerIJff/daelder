@@ -1,7 +1,8 @@
-import { formatDateNl } from './sales-invoice';
+import { type InvoiceLanguage, formatInvoiceDate, invoiceLabels, monthAndYear, quarterAndYear } from './invoice-language';
 
 /** The invoice details a text can refer to (B195). */
 export interface InvoiceTextValues {
+  language: InvoiceLanguage;
   invoiceDate: string;
   dueDate: string;
   /** A draft has no number yet; pass what should stand there until then. */
@@ -11,29 +12,27 @@ export interface InvoiceTextValues {
 }
 
 /** Stands for the invoice number on a draft. */
-export const DRAFT_NUMBER = 'concept';
-
-const MONTHS = ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'];
+export const draftNumber = (language: InvoiceLanguage) => invoiceLabels(language).draft;
 
 const yearOf = (v: InvoiceTextValues) => Number(v.invoiceDate.slice(0, 4));
 /** Months since year 0, so that adding and subtracting crosses a year by itself. */
 const monthIndex = (v: InvoiceTextValues) => yearOf(v) * 12 + Number(v.invoiceDate.slice(5, 7)) - 1;
-const month = (index: number) => `${MONTHS[index % 12]} ${Math.floor(index / 12)}`;
-const quarter = (index: number) => `${(index % 4) + 1}e kwartaal ${Math.floor(index / 4)}`;
+const month = (v: InvoiceTextValues, offset: number) => monthAndYear(v.language, (monthIndex(v) + offset) % 12, Math.floor((monthIndex(v) + offset) / 12));
+const quarter = (v: InvoiceTextValues, offset: number) => quarterAndYear(v.language, (quarterIndex(v) + offset) % 4, Math.floor((quarterIndex(v) + offset) / 4));
 const quarterIndex = (v: InvoiceTextValues) => Math.floor(monthIndex(v) / 3);
 
 const PLACEHOLDERS = new Map<string, (v: InvoiceTextValues) => string>([
-  ['maand', (v) => month(monthIndex(v))],
-  ['vorige_maand', (v) => month(monthIndex(v) - 1)],
-  ['volgende_maand', (v) => month(monthIndex(v) + 1)],
-  ['kwartaal', (v) => quarter(quarterIndex(v))],
-  ['vorig_kwartaal', (v) => quarter(quarterIndex(v) - 1)],
+  ['maand', (v) => month(v, 0)],
+  ['vorige_maand', (v) => month(v, -1)],
+  ['volgende_maand', (v) => month(v, 1)],
+  ['kwartaal', (v) => quarter(v, 0)],
+  ['vorig_kwartaal', (v) => quarter(v, -1)],
   ['jaar', (v) => String(yearOf(v))],
   ['vorig_jaar', (v) => String(yearOf(v) - 1)],
   ['volgend_jaar', (v) => String(yearOf(v) + 1)],
   ['factuurnummer', (v) => v.number],
-  ['factuurdatum', (v) => formatDateNl(v.invoiceDate)],
-  ['vervaldatum', (v) => formatDateNl(v.dueDate)],
+  ['factuurdatum', (v) => formatInvoiceDate(v.language, v.invoiceDate)],
+  ['vervaldatum', (v) => formatInvoiceDate(v.language, v.dueDate)],
   ['klant', (v) => v.customer],
   ['contactpersoon', (v) => v.attention?.trim() || v.customer],
 ]);

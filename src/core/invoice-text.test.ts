@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type InvoiceTextValues, fillInvoiceText, unknownPlaceholders } from './invoice-text';
 
-const values: InvoiceTextValues = { invoiceDate: '2026-01-15', dueDate: '2026-01-29', number: '2026-0007', customer: 'Klant BV', attention: 'Kim de Vries' };
+const values: InvoiceTextValues = { language: 'nl', invoiceDate: '2026-01-15', dueDate: '2026-01-29', number: '2026-0007', customer: 'Klant BV', attention: 'Kim de Vries' };
 const on = (invoiceDate: string, text: string) => fillInvoiceText(text, { ...values, invoiceDate });
 
 describe('fillInvoiceText', () => {
@@ -35,6 +35,11 @@ describe('fillInvoiceText', () => {
     const quarters = Array.from({ length: 12 }, (_, i) => on(`2026-${String(i + 1).padStart(2, '0')}-01`, '{kwartaal}')[0]);
     expect(quarters.join('')).toBe('111222333444');
     expect(on('2026-04-01', '{vorig_kwartaal}')).toBe('1e kwartaal 2026');
+  });
+
+  it('follows the language of the invoice, with the same names', () => {
+    const text = fillInvoiceText('{maand}, {vorig_kwartaal}, {kwartaal}, {vervaldatum}', { ...values, language: 'en' });
+    expect(text).toBe('January 2026, 4th quarter 2025, 1st quarter 2026, 29 January 2026');
   });
 
   it('leaves text without placeholders, and unknown ones, as typed', () => {

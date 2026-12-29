@@ -1974,7 +1974,7 @@ De instellingen gaan niet via MCP, net als de andere bedrijfsgegevens.
   kan dan niet meer instaan voor de verplichte gegevens, en latere verbeteringen komen niet in een aangepast sjabloon.
 - [x] **Invulvelden (44).** `{maand}`, `{vorige_maand}`, `{kwartaal}`, `{factuurnummer}` en dergelijke in omschrijvingen, referentie, opmerkingen en
   voettekst. De factuurdatum beslist. Definitief maken vult ze voorgoed in; een onbekend veld blijft staan, met een waarschuwing.
-- [ ] **Factuur in het Engels (40).** Taal op het contact en op de factuur; alleen de pdf, de app blijft Nederlands. "Btw verlegd" staat er altijd bij.
+- [x] **Factuur in het Engels (40).** Taal op het contact en op de factuur, met een eigen voettekst; alleen de pdf, de app blijft Nederlands. "Btw verlegd" staat er altijd bij.
 - [ ] **Klant- en productnummers (49).** Per soort aan te zetten, met een eigen voorvoegsel en eerste nummer. Een nieuwe kolom, want "Eigen
   referentie" is van de auditfile-import. Het klantnummer op de factuur is een aparte keuze.
 

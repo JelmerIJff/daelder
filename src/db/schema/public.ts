@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { InvoiceLanguage } from '../../core/invoice-language';
 import type { LegalForm } from '../../core/legal-forms';
 import type { PartnerRole } from '../../core/partners';
 import type { VatPeriod } from '../../core/vat-period';
@@ -55,6 +56,8 @@ export const administrations = pgTable(
     invoiceNumberFormat: text('invoice_number_format').notNull().default('{jjjj}-{nnnn}'),
     defaultPaymentTermDays: integer('default_payment_term_days').notNull().default(14),
     invoiceFooter: text('invoice_footer'),
+    /** On invoices in English; null prints invoiceFooter. */
+    invoiceFooterEn: text('invoice_footer_en'),
     /** Print a SEPA QR code on final invoices (B193). */
     paymentQr: boolean('payment_qr').notNull().default(false),
     vatPeriod: text('vat_period').$type<VatPeriod>().notNull().default('quarter'),
@@ -519,6 +522,8 @@ export const contacts = pgTable(
     defaultPurchaseVatCodeId: uuid('default_purchase_vat_code_id'),
     defaultSalesVatCodeId: uuid('default_sales_vat_code_id'),
     externalRef: text('external_ref'),
+    /** For the invoices to this customer (B196). */
+    language: text('language').$type<InvoiceLanguage>().notNull().default('nl'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
@@ -527,6 +532,7 @@ export const contacts = pgTable(
     foreignKey({ name: 'contacts_default_expense_account_fk', columns: [t.administrationId, t.defaultExpenseAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
     foreignKey({ name: 'contacts_default_purchase_vat_code_fk', columns: [t.administrationId, t.defaultPurchaseVatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
     foreignKey({ name: 'contacts_default_sales_vat_code_fk', columns: [t.administrationId, t.defaultSalesVatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+    check('contacts_language_check', sql`${t.language} ~ '^[a-z]{2}$'`),
     check('contacts_country_check', sql`${t.countryCode} ~ '^[A-Z]{2}$'`),
     check('contacts_payment_term_check', sql`${t.paymentTermDays} is null or ${t.paymentTermDays} between 0 and 365`),
     check('contacts_name_check', sql`length(${t.companyName}) between 1 and 200`),
@@ -570,6 +576,7 @@ export const salesInvoices = pgTable(
     dueDate: date('due_date'),
     reference: text('reference'),
     notes: text('notes'),
+    language: text('language').$type<InvoiceLanguage>().notNull().default('nl'),
     subtotalCents: money('subtotal_cents'),
     vatCents: money('vat_cents'),
     totalCents: money('total_cents'),
@@ -589,6 +596,7 @@ export const salesInvoices = pgTable(
     unique('sales_invoices_administration_id_number_key').on(t.administrationId, t.number),
     foreignKey({ name: 'sales_invoices_contact_fk', columns: [t.administrationId, t.contactId], foreignColumns: [contacts.administrationId, contacts.id] }),
     foreignKey({ name: 'sales_invoices_credited_fk', columns: [t.administrationId, t.creditedInvoiceId], foreignColumns: [t.administrationId, t.id] }),
+    check('sales_invoices_language_check', sql`${t.language} ~ '^[a-z]{2}$'`),
     check('sales_invoices_kind_check', sql`${t.kind} in ('invoice', 'credit_note')`),
     check('sales_invoices_status_check', sql`${t.status} in ('draft', 'final')`),
     check(

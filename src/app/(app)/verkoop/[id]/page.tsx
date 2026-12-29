@@ -9,7 +9,7 @@ import { type Administration, getAdministration } from '@/services/administratio
 import { getContact } from '@/services/contacts';
 import { ServiceError } from '@/services/context';
 import { getLegalFormProfile } from '@/services/legal-form';
-import { getSalesInvoice } from '@/services/sales-invoices';
+import { footerIn, getSalesInvoice } from '@/services/sales-invoices';
 import { getVatPeriod } from '@/services/vat-period';
 import { DraftEditor, type MissingIban } from './draft-editor';
 import { FinalView } from './final-view';
@@ -28,9 +28,9 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
   const sellerDetails = await missingSellerDetails(administration, invoice.invoiceDate, vatPeriod);
   // Not required, but without it the customer cannot see where to pay. A credit note asks for no payment, and
   // somebody can have put the IBAN in the footer.
-  const withoutIban = invoice.kind === 'invoice' && !administration.iban && ibansIn(administration.invoiceFooter ?? '').length === 0;
+  const withoutIban = invoice.kind === 'invoice' && !administration.iban && ibansIn(footerIn(invoice.language, administration) ?? '').length === 0;
   const missingIban: MissingIban | undefined = !withoutIban ? undefined : sellerDetails ? 'here' : (await sessionCan('administration.update')) ? 'settings' : 'owner';
-  const textSource = { customer: contact.companyName, attention: contact.attention, paymentTermDays: contact.paymentTermDays ?? administration.defaultPaymentTermDays, footer: administration.invoiceFooter };
+  const textSource = { customer: contact.companyName, attention: contact.attention, paymentTermDays: contact.paymentTermDays ?? administration.defaultPaymentTermDays, footer: { nl: footerIn('nl', administration), en: footerIn('en', administration) } };
   return <DraftEditor textSource={textSource} sellerDetails={sellerDetails} missingIban={missingIban} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
 }
 

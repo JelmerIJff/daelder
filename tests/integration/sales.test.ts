@@ -4,7 +4,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePdfBrowser } from '../../src/lib/pdf/render';
 import { ServiceError } from '../../src/services/context';
 import { getAdministration, updateAdministration } from '../../src/services/administration';
+import { createContact, updateContact } from '../../src/services/contacts';
 import { createProduct } from '../../src/services/products';
+import { createVatCode } from '../../src/services/vat-codes';
 import { getJournalEntry, reverseJournalEntry } from '../../src/services/journal';
 import {
   createCreditNoteDraft,
@@ -436,6 +438,66 @@ describe('placeholders in invoice texts (B195)', () => {
     const nobody = (await dutchCustomer(T.ctx, { companyName: 'Zonder contactpersoon' })).id;
     const d = await createSalesInvoiceDraft(T.ctx, { contactId: nobody, invoiceDate: '2026-01-15', lines: [{ productId, description: 'Voor {contactpersoon}' }] });
     expect((await finalizeSalesInvoice(T.ctx, { id: d.id })).lines[0]!.description).toBe('Voor Zonder contactpersoon');
+  });
+});
+
+describe('invoices in English (B196)', () => {
+  let T: Awaited<ReturnType<typeof createTenant>>;
+  let english: string;
+  let dutch: string;
+  const pdf = async (id: string) => {
+    const { bytes, filename } = await getSalesInvoicePdf(T.ctx, id);
+    return { filename, text: (await extractText(new Uint8Array(bytes), { mergePages: true })).text.replace(/\s+/g, ' ') };
+  };
+  const line = async (code: string, description = 'Consulting {maand}') => ({ description, unitPriceCents: 123456, quantityMilli: 1500, vatCodeId: await vatCodeId(T.administrationId, code) });
+  beforeAll(async () => {
+    T = await createTenant('Engels BV');
+    await completeSeller(T.ctx, 'Engels Studio');
+    await updateAdministration(T.ctx, { invoiceFooter: 'Bedankt', invoiceFooterEn: 'Thank you, see {factuurnummer}' });
+    english = (await createContact(T.ctx, { companyName: 'Kunde GmbH', addressLine1: 'Hauptstrasse 5', postalCode: '10115', city: 'Berlin', countryCode: 'DE', vatId: 'DE123456789', language: 'en' })).id;
+    dutch = (await dutchCustomer(T.ctx)).id;
+  });
+
+  it('follow the contact, and print every label, amount and date in English', async () => {
+    const d = await createSalesInvoiceDraft(T.ctx, { contactId: english, invoiceDate: '2026-04-03', lines: [await line('VEUD')] });
+    expect(d.language).toBe('en');
+    const f = await finalizeSalesInvoice(T.ctx, { id: d.id });
+    expect(f.lines[0]!.description).toBe('Consulting April 2026');
+    const { text, filename } = await pdf(f.id);
+    expect(filename).toBe(`invoice-${f.number}.pdf`);
+    for (const expected of ['Invoice number', '3 April 2026', '1.5', 'EUR 1,234.56', 'EUR 1,851.84', 'Germany', 'Reverse charge (btw verlegd)', 'VAT ID customer: DE123456789', `Thank you, see ${f.number}`]) expect(text, expected).toContain(expected);
+    expect(text).not.toMatch(/Factuur|Bedankt|Duitsland/);
+  });
+
+  it('a text of your own on a VAT code is printed as it is, and is not called reverse charge', async () => {
+    const own = await createVatCode(T.ctx, { code: 'EIGEN', name: 'Vrijgestelde cursus', direction: 'sales', rateBps: 0, mechanism: 'none', invoiceNote: 'Vrijgesteld onderwijs' });
+    for (const contactId of [english, dutch]) {
+      const d = await createSalesInvoiceDraft(T.ctx, { contactId, lines: [{ ...(await line('VEUD')), vatCodeId: own.id }] });
+      const { text } = await pdf(d.id);
+      expect(text).toContain('Vrijgesteld onderwijs');
+      expect(text).not.toMatch(/verlegd|reverse charge|VAT ID customer|Btw-id afnemer/i);
+    }
+  });
+
+  it('a draft can use another language, and brings that of a new customer unless one is chosen', async () => {
+    const d = await createSalesInvoiceDraft(T.ctx, { contactId: dutch, language: 'en' });
+    expect(d.language).toBe('en');
+    expect((await updateSalesInvoiceDraft(T.ctx, { id: d.id, language: 'nl' })).language).toBe('nl');
+    expect((await updateSalesInvoiceDraft(T.ctx, { id: d.id, notes: 'x' })).language).toBe('nl');
+    expect((await updateSalesInvoiceDraft(T.ctx, { id: d.id, contactId: english })).language).toBe('en');
+    expect((await updateSalesInvoiceDraft(T.ctx, { id: d.id, contactId: dutch, language: 'en' })).language).toBe('en');
+  });
+
+  it('a credit note takes the language of the invoice, also when the contact changed since', async () => {
+    const f = await finalizeSalesInvoice(T.ctx, { id: (await createSalesInvoiceDraft(T.ctx, { contactId: english, invoiceDate: '2026-04-03', lines: [await line('V21', 'Work')] })).id });
+    await updateContact(T.ctx, { id: english, language: 'nl' });
+    const cn = await finalizeSalesInvoice(T.ctx, { id: (await createCreditNoteDraft(T.ctx, { invoiceId: f.id, invoiceDate: '2026-04-20' })).id });
+    const { text, filename } = await pdf(cn.id);
+    expect(filename).toBe(`credit-note-${cn.number}.pdf`);
+    expect(text).toContain(`This credits invoice ${f.number} of 3 April 2026.`);
+    // The invoice itself is rendered only now, and is still in English.
+    expect((await pdf(f.id)).text).toContain('Invoice number');
+    await expect(asOwner(`update sales_invoices set language = 'nl' where id = $1`, [f.id])).rejects.toThrow('cannot be changed');
   });
 });
 
