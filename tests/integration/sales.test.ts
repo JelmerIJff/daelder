@@ -5,7 +5,7 @@ import { closePdfBrowser } from '../../src/lib/pdf/render';
 import { ServiceError } from '../../src/services/context';
 import { getAdministration, updateAdministration } from '../../src/services/administration';
 import { createContact, updateContact } from '../../src/services/contacts';
-import { createProduct } from '../../src/services/products';
+import { createProduct, updateProduct } from '../../src/services/products';
 import { createVatCode } from '../../src/services/vat-codes';
 import { getJournalEntry, reverseJournalEntry } from '../../src/services/journal';
 import {
@@ -386,6 +386,22 @@ describe('PDF', () => {
     expect(t).toContain(`Creditering van factuur ${inv.number} van 15-06-2026`);
     expect(t).toContain('EUR -121,00');
     expect(pdf.filename).toBe(`creditfactuur-${cn.number}.pdf`);
+  });
+
+  it('a final invoice keeps the unit of a product that changes before the PDF is made', async () => {
+    const product = await createProduct(T.ctx, { name: 'Advies', unit: 'uur', unitPriceCents: 10000, vatCodeId: await vatCodeId(T.administrationId, 'V21'), revenueAccountId: await accountId(T.administrationId, '8000') });
+    const customer = await dutchCustomer(T.ctx, { companyName: 'Eenheid BV' });
+    // The second line has no product, so no unit.
+    const create = () => createSalesInvoiceDraft(T.ctx, { contactId: customer.id, invoiceDate: '2026-06-15', lines: [{ productId: product.id, quantityMilli: 10000 }, { description: 'Reiskosten', quantityMilli: 3000, unitPriceCents: 500 }] });
+    const inv = await finalizeSalesInvoice(T.ctx, { id: (await create()).id });
+    const open = await create();
+    await updateProduct(T.ctx, { id: product.id, unit: 'dag' });
+
+    const t = await text((await getSalesInvoicePdf(T.ctx, inv.id)).bytes);
+    expect(t).toContain('10 uur EUR 100,00');
+    expect(t).toContain('Reiskosten 3 EUR 5,00');
+    // A draft still follows the product.
+    expect(await text((await getSalesInvoicePdf(T.ctx, open.id)).bytes)).toContain('10 dag EUR 100,00');
   });
 
   it('a draft renders as a preview and is not stored', async () => {
