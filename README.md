@@ -33,8 +33,8 @@ Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your i
   with an optional SEPA QR code or your own payment link, and texts that fill in the month or quarter. In Dutch, English, German
   or French, and mailed to the customer when you say so.
 - **Purchases**: upload a PDF or photo; a language model proposes supplier, date, amounts and VAT. You confirm.
-- **Bank**: import CAMT.053 (also the zip your bank gives) and ING CSV files. Importing the same file twice adds nothing. One
-  screen shows until which day you are up to date, the steps at your bank and what is missing. Matching suggestions and
+- **Bank**: import CAMT.053 (also the zip your bank gives) and the CSV files of ING and bunq. Importing the same file twice adds
+  nothing. One screen shows until which day you are up to date, the steps at your bank and what is missing. Matching suggestions and
   booking rules, always confirmed by you.
 - **Reports**: VAT return per box (*rubriek*) with drill-down, profit and loss, balance sheet, trial balance, open items.
 - **Closing**: VAT quarters and financial years are locked in the database, not only in the interface. In a *vof* or

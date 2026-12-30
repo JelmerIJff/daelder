@@ -73,7 +73,6 @@ Per fase: afvinken met een korte notitie over wat afwijkt van dit plan.
 Nog niet gepland en nog geen fase. Eerst een ontwerp, dan pas bouwen.
 
 - [ ] Online betalen: betalingen ophalen bij een provider zoals Mollie (issue 42). De betaallink zelf is er: zie fase 24.
-- [ ] Bankbestanden van bunq lezen. Die bank geeft geen CAMT.053, wel CSV en MT940.
 - [ ] Een bankbestand vanuit je telefoon of computer rechtstreeks met Daelder openen (delen op Android, openen met Chrome of Edge).
 - [ ] Tekst uit scans en foto's halen zonder AI, met OCR op de eigen server (issue 73).
 - [ ] AI-aanbieder, model en sleutel per administratie instellen in de app (issue 74). Hangt samen met een eigen AI-server (issue 34).
@@ -2062,7 +2061,8 @@ Gebouwd op 29-12-2026. Wat er anders is dan bedacht, of wat de review van `boekh
   De tekens zijn eigen kleurvlakken met de korte naam van de bank. Geen logo's: dat zijn merken, en de code is openbaar. Eigen tekeningen per bank zijn
   geprobeerd en afgevallen: die waren minder herkenbaar.
 - **Geen mail als herinnering** (B221). Een rekening waarvan nog nooit een bestand is ingelezen krijgt ook geen melding.
-- **bunq** levert geen bestand dat de app kan lezen. Het scherm zegt dat; zie "Later".
+- **bunq** geeft geen CAMT.053. Sinds 30-12-2026 leest de app het CSV-bestand van bunq (migratie 0036, B229). Aanleiding was een bijdrage per mail;
+  de code is eigen werk. Tests: core `bunq-csv`, integratie `bank`, MCP `bank-tools`, e2e `bankrondje`.
 
 Tests: core `bank-files` en `bank-round`; integratie `bank-round` (ook isolatie) en `zip`; MCP `bank-round-tools`; e2e `bankrondje`.
 
