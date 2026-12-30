@@ -110,6 +110,7 @@ describe('the CSV of bunq', () => {
     try { parseBunqCsv(file(...Array.from({ length: 2500 }, () => row({ rest: `"${text}a"b"` })))); } catch { /* refused is fine too */ }
     try { parseBunqCsv(file(row({ rest: `"${'\n'.repeat(5_000_000)}` }))); } catch { /* same */ }
     try { parseBunqCsv(file(row({ rest: `"${'x\n'.repeat(2_000_000)}` }))); } catch { /* same */ }
-    expect(performance.now() - started).toBeLessThan(3000);
-  });
+    // About two seconds, and minutes if the work grew faster than the file. Wide, for a busy computer.
+    expect(performance.now() - started).toBeLessThan(15_000);
+  }, 30_000);
 });
