@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../test';
 import { ageSessions, fillInvitation, invitedPerson, newOwner, newPerson } from '../access';
 import { tokenInLink } from '../../../src/lib/one-time-link';
 import { createUserWithAdministration, requestedAddresses } from '../helpers';

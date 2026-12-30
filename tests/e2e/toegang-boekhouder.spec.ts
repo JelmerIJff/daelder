@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { ageSessions, expectNoSidewaysScroll, fillInvitation, invite, invitedPerson, joinWithNewPasskey, newOwner, newPerson, shownLink } from './access';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { fillInvitation, invitedPerson, newOwner, shownLink } from './access';
 
 // This server has no mail (playwright.config.ts): only passkeys, and the owner passes on invitations.

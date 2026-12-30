@@ -1,8 +1,9 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
-  // The Docker image runs the self-contained server from .next/standalone.
-  output: 'standalone',
+  // The Docker image runs the self-contained server from .next/standalone. The end-to-end tests, with a build folder of
+  // their own, run `next start`, which wants an ordinary build.
+  output: process.env.NEXT_DIST_DIR ? undefined : 'standalone',
   // The image is built without tests/ (see .dockerignore); `pnpm typecheck` checks the whole project.
   typescript: { ignoreBuildErrors: process.env.SKIP_BUILD_TYPECHECK === '1' },
   // The e2e server gets its own build folder, so it can run next to a normal dev server (one per folder).

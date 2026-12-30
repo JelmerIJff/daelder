@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { type Page, expect, test } from '@playwright/test';
+import { type Page, expect, test } from './test';
 import { longDate } from '../../src/core/bank-guides';
 import { addDays } from '../../src/core/sales-invoice';
 import { today } from '../../src/core/today';
