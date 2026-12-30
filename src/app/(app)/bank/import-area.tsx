@@ -75,10 +75,10 @@ export function ImportArea({ round = false }: { round?: boolean }) {
         ) : round ? (
           <p className="flex flex-col">
             <span>Sleep je bankbestand hierheen</span>
-            <span className="text-xs text-muted-foreground">Zip, xml of ING-csv</span>
+            <span className="text-xs text-muted-foreground">Zip, xml, of csv van ING of bunq</span>
           </p>
         ) : (
-          <p className="text-sm text-muted-foreground">Sleep een bankbestand hierheen: CAMT.053 (xml of zip) of ING-csv, maximaal 10 MB.</p>
+          <p className="text-sm text-muted-foreground">Sleep een bankbestand hierheen: CAMT.053 (xml of zip), of csv van ING of bunq, maximaal 10 MB.</p>
         )}
         <Button type="button" variant="outline" disabled={pending} onClick={() => input.current?.click()}>Bestand kiezen</Button>
         <input

@@ -178,7 +178,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Bankbestand importeren',
       description:
-        'Importeert een CAMT.053-afschrift (xml), een CSV-export van ING, of de zip met afschriften die een bank geeft (base64, tot 5 MB). Een zip hoef je niet uit te pakken. Dubbele transacties worden overgeslagen, ook uit een overlappend bestand of hetzelfde tijdvak in het andere formaat. Het IBAN moet een bestaande bankrekening zijn (toevoegen kan alleen in de app). Zitten er meer rekeningen in het bestand, roep de tool dan per rekening aan met bank_account_id. Saldoverschillen komen als warnings terug. Er wordt niets geboekt.',
+        'Importeert een CAMT.053-afschrift (xml), een CSV-export van ING of bunq, of de zip met afschriften die een bank geeft (base64, tot 5 MB). Een zip hoef je niet uit te pakken. Dubbele transacties worden overgeslagen, ook uit een overlappend bestand of hetzelfde tijdvak in het andere formaat. Het IBAN moet een bestaande bankrekening zijn (toevoegen kan alleen in de app). Zitten er meer rekeningen in het bestand, roep de tool dan per rekening aan met bank_account_id. Saldoverschillen komen als warnings terug; in de CSV van bunq staat geen saldo. Er wordt niets geboekt.',
       inputSchema: z
         .object({
           filename: z.string().min(1).max(255),

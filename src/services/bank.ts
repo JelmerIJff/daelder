@@ -88,7 +88,7 @@ export const bankImportResultSchema = z.object({
   bankAccountId: z.uuid(),
   bankAccountCreated: z.boolean(),
   documentId: z.uuid(),
-  format: z.enum(['camt053', 'ing_csv']),
+  format: z.enum(['camt053', 'ing_csv', 'bunq_csv']),
   periodStart: z.string(),
   periodEnd: z.string(),
   parsedCount: z.number().int(),
@@ -571,7 +571,7 @@ export const importBankFileInput = z
   .strict();
 
 /**
- * Imports a CAMT.053 or ING CSV file, or the zip a bank gives (B217). A broken file imports nothing. Transactions
+ * Imports a CAMT.053 file, a CSV of ING or bunq, or the zip a bank gives (B217). A broken file imports nothing. Transactions
  * are inserted with ON CONFLICT DO NOTHING on (account, dedupe key, sequence): the same file, an overlapping file or
  * the same period in the other format adds no duplicates. In the UI an unknown IBAN creates the bank account; via MCP
  * it is refused (adding an account is a setting). With several accounts in the file, `bankAccountId` says which one.
