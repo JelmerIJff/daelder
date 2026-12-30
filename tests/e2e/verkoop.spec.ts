@@ -1,4 +1,4 @@
-import { type Page, expect, test } from '@playwright/test';
+import { type Page, expect, test } from './test';
 import { invite, invitedPerson, joinWithNewPasskey, newOwner, newPerson } from './access';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 import { shot } from './mail/helpers';

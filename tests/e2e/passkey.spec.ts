@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { tokenInLink } from '../../src/lib/one-time-link';
 import { addVirtualAuthenticator, createUserWithAdministration, finishOnboarding, registerAndSignIn, requestedAddresses } from './helpers';
 
