@@ -94,6 +94,11 @@ test('install.sh on a domain: register, sign in, upload and an MCP connection ov
     await expect(page.getByLabel('Factuurnummer')).toHaveValue('IMG-1');
     await expect(page.getByTestId('total-total')).toHaveText('EUR 121,00');
 
+    // A photo from an iPhone is converted in a thread of its own, with a package that the image must have.
+    await page.goto('/inkoop');
+    await page.getByTestId('upload-input').setInputFiles('tests/fixtures/images/small.heic');
+    await expect(page).toHaveURL(/\/inkoop\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+
     const clientId = `https://client.example.test/${randomUUID()}.json`;
     await i.sql(clientSql(clientId, 'https://localhost/mcp'));
     const accessToken = await connect(page, target, clientId);

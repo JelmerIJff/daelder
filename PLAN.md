@@ -2096,6 +2096,8 @@ Gebouwd op 30-12-2026. De keuzes staan in B223 t/m B225. Wat er anders is dan be
 - **Blijft zo:** de app kan niet zien of een geplakt verzoek over het juiste bedrag gaat. Ze vraagt erom bij het definitief maken. Bij een deels betaalde
   factuur vraagt de link nog het hele bedrag; dat telt pas bij herinneringen (fase 22, deel 2).
 
+- **Na 0.6.2:** bij een geplakte link zegt het definitief maken ook dat hij niet via de vaste link loopt, en vraagt het of hij van jou is (B226).
+
 Tests: core `payment-link`; integratie `payment-link` (ook pdf en mail); MCP `sales-tools`; e2e `betaallink`.
 
 Later, los hiervan: een koppeling met Mollie, die de betaalstatus ophaalt en kosten en uitbetalingen boekt. Alleen voor wie een account bij Mollie wil.
