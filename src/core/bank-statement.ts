@@ -3,11 +3,11 @@ import { addDays, isIsoDate } from './sales-invoice';
 
 /**
  * The shape every bank source delivers (PLAN.md 5.5): a statement of one account with balances and
- * transactions. File parsers (CAMT.053, ING CSV) produce it today; a PSD2 connection later produces
+ * transactions. File parsers (CAMT.053, the CSV of ING and bunq) produce it today; a PSD2 connection later produces
  * the same type, so the import service only knows this.
  */
 
-export type BankFormat = 'camt053' | 'ing_csv';
+export type BankFormat = 'camt053' | 'ing_csv' | 'bunq_csv';
 
 export interface ParsedTransaction {
   bookingDate: string;
@@ -105,8 +105,9 @@ export function detectBankFormat(text: string): BankFormat {
   const head = text.replace(/^\uFEFF/, '').trimStart().slice(0, 2000);
   if (head.startsWith('<')) return 'camt053';
   const firstLine = head.split(/\r?\n/)[0] ?? '';
+  if (/^"(Date|Datum)"[;,]"(Interest Date|Rentedatum)"[;,]/.test(firstLine)) return 'bunq_csv';
   if (/^"?(Date|Datum)"?[;,]/i.test(firstLine)) return 'ing_csv';
-  throw new BankFileError('Onbekend bestand: verwacht een CAMT.053-bestand (xml) of een CSV-export van ING.');
+  throw new BankFileError('Onbekend bestand: verwacht een CAMT.053-bestand (xml) of een CSV-export van ING of bunq.');
 }
 
 // ===== Checks =====

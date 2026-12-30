@@ -17,5 +17,5 @@ test('without mail there is no password, no recovery and the owner sees the invi
   await page.goto('/instellingen/personen');
   await fillInvitation(page, invitedPerson('Bo'));
   await expect(page.getByTestId('confirm-invite')).toHaveCount(0);
-  expect(await shownLink(page)).toMatch(/^\/uitnodiging\?token=/);
+  expect(await shownLink(page)).toMatch(/^\/uitnodiging#token=/);
 });

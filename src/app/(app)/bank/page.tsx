@@ -26,7 +26,7 @@ export default async function BankPage() {
     <div className="flex max-w-4xl flex-col">
       <PageHeader
         title="Bank"
-        description={canBook ? 'Importeer je bankafschriften (CAMT.053 of ING-csv) en boek de transacties.' : canImport ? 'Importeer je bankafschriften (CAMT.053 of ING-csv).' : 'Bankrekeningen en transacties.'}
+        description={canBook ? 'Importeer je bankafschriften (CAMT.053, of csv van ING of bunq) en boek de transacties.' : canImport ? 'Importeer je bankafschriften (CAMT.053, of csv van ING of bunq).' : 'Bankrekeningen en transacties.'}
         actions={
           <>
             <Button variant="link" className="h-10 px-0 mr-3" nativeButton={false} render={<Link href="/bank/regels" />}>Boekingsregels</Button>
