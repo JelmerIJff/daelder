@@ -706,6 +706,10 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       }
       receiptId = receipt?.id ?? null;
     }
+    // The PDF is made when somebody first opens or mails it, and the unit of a product can change before that.
+    const productIds = lineRows.flatMap((l) => l.productId ?? []);
+    const unitRows = productIds.length ? await tx.select({ id: products.id, unit: products.unit }).from(products).where(and(eq(products.administrationId, ctx.administrationId), inArray(products.id, productIds))) : [];
+    const unitByProduct = new Map(unitRows.map((p) => [p.id, p.unit]));
     const vatSnapshot: VatSnapshot = {
       perCode: totals.perCode.map((t) => {
         const d = defs.get(t.vatCode)!;
@@ -713,6 +717,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       }),
       credited: creditedRef,
       ...(adm.vatPeriod === 'none' ? { withoutVat: true as const } : {}),
+      units: lineRows.map((l) => (l.productId ? (unitByProduct.get(l.productId) ?? null) : null)),
     };
     const format = adm.invoiceNumberFormat;
     const value = await nextNumber(tx, ctx.administrationId, 'sales_invoice', invoiceSeriesKey(format, inv.invoiceDate));
@@ -860,10 +865,11 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
     .leftJoin(products, and(eq(products.administrationId, salesInvoiceLines.administrationId), eq(products.id, salesInvoiceLines.productId)))
     .where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.invoiceId, id)))
     .orderBy(asc(salesInvoiceLines.position));
-  const lines = lineRows.map(({ l, code, unit }) => ({
+  const units = inv.status === 'final' ? (inv.vatSnapshot as VatSnapshot).units : undefined;
+  const lines = lineRows.map(({ l, code, unit }, i) => ({
     description: l.description,
     quantityMilli: l.quantityMilli,
-    unit,
+    unit: units ? (units[i] ?? null) : unit,
     unitPriceCents: l.unitPriceCents,
     lineTotalCents: l.lineTotalCents,
     vatRateBps: l.vatRateBps,

@@ -817,8 +817,8 @@ Tests:
 Notitie bij afronding (11-11-2026), afwijkingen van dit plan:
 - **Snapshot:** naast `seller_snapshot` en `buyer_snapshot` heeft `sales_invoices` een kolom
   `vat_snapshot` (btw per code met naam, tarief, mechanisme en factuurtekst, plus de verwijzing
-  naar de gecrediteerde factuur). De factuurtekst van een btw-code mag wijzigen, de pdf van een
-  definitieve factuur niet.
+  naar de gecrediteerde factuur, en de eenheid per regel). De factuurtekst van een btw-code en de
+  eenheid van een product mogen wijzigen, de pdf van een definitieve factuur niet.
 - **Bedragen:** regels en totalen van een creditfactuur staan positief in de database; `kind`
   geeft het teken. De pdf en de UI tonen ze negatief.
 - **Database:** een trigger maakt een definitieve factuur en haar regels onveranderlijk; bij het
