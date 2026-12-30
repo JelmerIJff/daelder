@@ -2,16 +2,12 @@ import { authPool } from '@/db/pools';
 import { env } from '@/env';
 import { ROLE_NAMES, type MembershipRole } from '@/services/permissions';
 import { type Mail, mailEnabled, plainName, sendMailLater } from './mail';
+import { oneTimeLink } from './one-time-link';
 
 /** The mails about accounts (PLAN.md fase 18). A notice links to the page where somebody can act, never to the act itself. */
 
-const page = (path: string, token?: string) => {
-  const url = new URL(path, env().APP_URL);
-  if (token) url.searchParams.set('token', token);
-  return url.toString();
-};
 const NOT_YOU = 'Was jij dit niet? Kies dan op de inlogpagina "Lukt inloggen niet?" en geef aan dat je een apparaat kwijt bent. Daarmee log je iedereen uit.';
-const LOGIN = () => ({ label: 'Naar de inlogpagina', url: page('/login') });
+const LOGIN = () => ({ label: 'Naar de inlogpagina', url: new URL('/login', env().APP_URL).toString() });
 
 export const codeMail = (to: string, code: string): Mail => ({
   to,
@@ -23,7 +19,7 @@ export const recoveryMail = (to: string, token: string, minutes: number): Mail =
   to,
   subject: 'Weer inloggen bij Daelder',
   paragraphs: ['Je kunt met de link hieronder een nieuw wachtwoord of een nieuwe passkey maken.', `De link werkt één keer en ${minutes} minuten. Een oudere link werkt niet meer.`, 'Heb je dit niet gevraagd? Dan hoef je niets te doen. Geef de link aan niemand.'],
-  link: { label: 'Maak een nieuw wachtwoord of een nieuwe passkey', url: page('/herstellen', token) },
+  link: { label: 'Maak een nieuw wachtwoord of een nieuwe passkey', url: oneTimeLink(env().APP_URL, '/herstellen', token) },
 });
 
 export const invitationMail = (to: string, i: { invitedBy: string; administrationName: string; role: MembershipRole; token: string; expiresOn: string }): Mail => ({
@@ -34,7 +30,7 @@ export const invitationMail = (to: string, i: { invitedBy: string; administratio
     `De link werkt één keer, tot en met ${i.expiresOn}. Hij is alleen voor jou: wie de link heeft, kan bij de administratie.`,
     'Ken je deze persoon niet, of verwacht je dit niet? Dan hoef je niets te doen.',
   ],
-  link: { label: 'Bekijk de uitnodiging', url: page('/uitnodiging', i.token) },
+  link: { label: 'Bekijk de uitnodiging', url: oneTimeLink(env().APP_URL, '/uitnodiging', i.token) },
 });
 
 export const acceptedMail = (to: string, i: { name: string; email: string; administrationName: string; role: MembershipRole }): Mail => ({

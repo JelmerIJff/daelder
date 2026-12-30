@@ -12,8 +12,11 @@ const nextConfig: NextConfig = {
   // Receipts and photos go through a server action (max 20 MB, see MAX_UPLOAD_BYTES).
   // Updates come from Dependabot and the weekly audit, so `next dev` adds no upgrade block to AGENTS.md.
   experimental: { serverActions: { bodySizeLimit: '21mb' }, agentUpgrade: false },
-  // src/lib/pdf-text.ts loads it in a thread of its own, which the tracing of the standalone server does not see.
-  outputFileTracingIncludes: { '/**': ['./node_modules/unpdf/**/*'] },
+  // src/lib/pdf-text.ts and src/lib/images.ts load these in a thread of their own, which the tracing of the standalone
+  // server does not see. heic-convert has dependencies, and pnpm keeps those beside it.
+  outputFileTracingIncludes: {
+    '/**': ['./node_modules/unpdf/**/*', './node_modules/heic-convert/**/*', './node_modules/.pnpm/{heic-convert,heic-decode,libheif-js,jpeg-js,pngjs}@*/node_modules/**/*'],
+  },
   serverExternalPackages: ['pg', 'playwright', 'playwright-core', 'sharp', 'heic-convert'],
 };
 
