@@ -2009,7 +2009,7 @@ de Engelse voettekst over en laat `invoice_footer_en` vallen. Een nieuwe taal is
 `src/core/invoice-mail.ts`; wat ontbreekt is een typefout. Aan- en uitzetten gaat niet via MCP, net als de andere instellingen. Een tool weigert
 een taal die niet aanstaat.
 
-- [ ] Voor de release: laat iemand die goed Duits en iemand die goed Frans kent de teksten lezen. Vraag vooral naar: "Reverse Charge" in de
+- [ ] Laat iemand die goed Duits en iemand die goed Frans kent de teksten lezen. Vraag vooral naar: "Reverse Charge" in de
   btw-kolom, "Steuerfrei" en "USt-IdNr. des Lieferanten"; "Date de livraison" bij diensten, "Total" naast "Total HT", en "Sans TVA".
 
 Tests: `src/core/invoice-language.test.ts`, `tests/integration/sales.test.ts`, `tests/integration/invoice-languages-migration.test.ts`,
