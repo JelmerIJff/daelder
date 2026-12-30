@@ -2097,6 +2097,8 @@ Gebouwd op 30-12-2026. De keuzes staan in B223 t/m B225. Wat er anders is dan be
   factuur vraagt de link nog het hele bedrag; dat telt pas bij herinneringen (fase 22, deel 2).
 
 - **Na 0.6.2:** bij een geplakte link zegt het definitief maken ook dat hij niet via de vaste link loopt, en vraagt het of hij van jou is (B226).
+- **Na 0.6.2:** de code van een eenmalige link staat achter een `#`, en ook bij het maken van een passkey in geen enkel adres meer (B228). Tests: e2e `passkey` en
+  `uitnodigen` kijken naar elk adres dat de browser opvraagt; integratie `sign-in`.
 
 Tests: core `payment-link`; integratie `payment-link` (ook pdf en mail); MCP `sales-tools`; e2e `betaallink`.
 

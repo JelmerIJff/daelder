@@ -7,6 +7,7 @@ import { getAuth } from '../../src/lib/auth';
 import { requestStorage } from '../../src/lib/client-ip';
 import { resolveInvitation } from '../../src/lib/invitations';
 import { findKnownUser, needsChoice, removeWaysIn } from '../../src/lib/known-user';
+import { LINK_HEADER } from '../../src/lib/one-time-link';
 import { LIMITS, setRateLimitsForTests } from '../../src/lib/rate-limit';
 import { recover, recoveryContext, resolveRecoveryToken } from '../../src/lib/recovery';
 import { createRegistrationToken } from '../../src/lib/registration-tokens';
@@ -17,7 +18,7 @@ import { SoftBrowser, createSoftPasskey, registrationResponse } from '../helpers
 import { asOwner, createTenant, createUser } from '../helpers/db';
 import { startGuardedServer } from '../helpers/guarded-server';
 import { codeIn, linkIn, mailToFolder, tokenIn } from '../helpers/mail';
-import { createSession, roleOf } from '../helpers/members';
+import { createSession, roleOf, tokenOf } from '../helpers/members';
 
 // PLAN.md fase 18: a password with a code by mail, recovery by mail, and invitations the app mails itself.
 
@@ -410,6 +411,18 @@ describe('a registration link', () => {
     await registerWithPassword({ token, password: OTHER }, p.id);
   });
 
+  it('takes the code from a header, so that it is in no address', async () => {
+    const p = await person();
+    const web = browser();
+    const ask = (code: string) => web.fetch('/api/auth/passkey/generate-register-options', { headers: { [LINK_HEADER]: code } });
+    expect((await ask('x'.repeat(43))).status).toBe(400);
+    const options = await ask(await link(p.id));
+    expect(options.status).toBe(200);
+    const response = registrationResponse(createSoftPasskey(), (await options.json()) as never, web.origin);
+    expect((await web.post('/api/auth/passkey/verify-registration', { response, name: 'x' })).status).toBe(200);
+    expect(await passkeysOf(p.id)).toBe(1);
+  });
+
   it('never signs in by itself', async () => {
     const p = await person();
     const web = browser();
@@ -610,7 +623,7 @@ describe('recovery', () => {
     const made = await inviteMember(o.ctx, o.session, { name: 'Echte Persoon', email: address(), role: 'bookkeeper' });
     const { email } = (await listMembers(o.ctx)).invitations[0]!;
     const stranger = { web: browser(), passkey: createSoftPasskey() };
-    expect((await stranger.web.register(stranger.passkey, new URL(made.url!).searchParams.get('token')!)).status).toBe(200);
+    expect((await stranger.web.register(stranger.passkey, tokenOf(made.url))).status).toBe(200);
     await stranger.web.signIn(stranger.passkey);
     const id = (await accessSession(stranger.web)).userId;
     mail.on();
