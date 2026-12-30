@@ -57,12 +57,16 @@ export type Notice = keyof typeof NOTICES;
 
 export const noticeMail = (to: string, notice: Notice): Mail => ({ to, subject: NOTICES[notice][0], paragraphs: [NOTICES[notice][1], NOT_YOU], link: LOGIN() });
 
-/** Mails a notice to the address of the account itself. Not about the very first way in: that is no news to anybody. */
+/**
+ * Mails a notice to the address of the account itself. Not about the very first way in, and not about the first sign-in
+ * of an account that was made less than 15 minutes ago: that is no news to anybody.
+ */
 export async function notify(userId: string, notice: Notice): Promise<void> {
   if (!mailEnabled()) return;
   const r = await authPool().query<{ email: string }>(
     `select email from auth.users u where id = $1
-        and ($2 <> 'passkey_added' or exists (select 1 from auth.passkeys p where p.user_id = u.id) or exists (select 1 from auth.accounts a where a.user_id = u.id and a.password is not null))`,
+        and ($2 <> 'passkey_added' or exists (select 1 from auth.passkeys p where p.user_id = u.id) or exists (select 1 from auth.accounts a where a.user_id = u.id and a.password is not null))
+        and ($2 <> 'new_device' or u.created_at < now() at time zone 'UTC' - interval '15 minutes' or (select count(*) from auth.sessions s where s.user_id = u.id) > 1)`,
     [userId, notice],
   );
   if (r.rows[0]) sendMailLater(noticeMail(r.rows[0].email, notice));

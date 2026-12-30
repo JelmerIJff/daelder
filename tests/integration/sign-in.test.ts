@@ -52,11 +52,12 @@ const sendCode = (web: SoftBrowser) => web.post('/api/auth/two-factor/send-otp',
 const giveCode = (web: SoftBrowser, code: string, more = {}) => web.post('/api/auth/two-factor/verify-otp', { code, ...more });
 const isIn = async (web: SoftBrowser) => (await web.session()) !== null;
 
-/** Somebody with an account that was made on the server, and a password. */
-async function person(opts: { password?: string | null; verified?: boolean } = {}) {
+/** Somebody with an account that was made on the server, and a password. Not made just now, unless `fresh`. */
+async function person(opts: { password?: string | null; verified?: boolean; fresh?: boolean } = {}) {
   const email = address();
   const id = await createUser('Bo Boekhouder');
   await asOwner('update auth.users set email = $2, email_verified = $3 where id = $1', [id, email, opts.verified ?? true]);
+  if (!opts.fresh) await asOwner(`update auth.users set created_at = created_at - interval '1 day' where id = $1`, [id]);
   if (opts.password !== null) await registerWithPassword({ token: await createRegistrationToken(authPool(), id), password: opts.password ?? PASSWORD }, null);
   return { id, email };
 }
@@ -124,6 +125,21 @@ describe('signing in with a password', () => {
     const q = await person();
     await web.fetch('/api/auth/sign-out', { method: 'POST' });
     expect(await (await signInWith(web, q.email)).json()).toHaveProperty('twoFactorRedirect');
+  });
+
+  it('does not mail about the first sign-in of an account that was just made, but does about the next device', async () => {
+    const p = await person({ fresh: true });
+    await enter(browser(), p.email);
+    // Mails go one after the other, so the notice about the second device is there last.
+    await enter(browser(), p.email);
+    await mail.wait(p.email, /Nieuwe inlog/);
+    expect(await mail.to(p.email, /Nieuwe inlog/)).toHaveLength(1);
+  });
+
+  it('mails about the first sign-in of an account that was waiting for a while', async () => {
+    const p = await person();
+    await enter(browser(), p.email);
+    await mail.wait(p.email, /Nieuwe inlog/);
   });
 
   it('knows after the code that the address is theirs', async () => {
