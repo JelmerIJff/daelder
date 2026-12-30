@@ -404,6 +404,25 @@ describe('PDF', () => {
     expect(await text((await getSalesInvoicePdf(T.ctx, open.id)).bytes)).toContain('10 dag EUR 100,00');
   });
 
+  it('a credit note has the units of the invoice, not those of the products now', async () => {
+    const product = async (name: string) => createProduct(T.ctx, { name, unit: 'uur', unitPriceCents: 10000, vatCodeId: await vatCodeId(T.administrationId, 'V21'), revenueAccountId: await accountId(T.administrationId, '8000') });
+    const [advice, training] = [await product('Advies'), await product('Training')];
+    const customer = await dutchCustomer(T.ctx, { companyName: 'Creditering BV' });
+    const inv = await finalizeSalesInvoice(T.ctx, { id: (await createSalesInvoiceDraft(T.ctx, { contactId: customer.id, invoiceDate: '2026-06-15', lines: [{ description: 'Reiskosten', quantityMilli: 3000, unitPriceCents: 500 }, { productId: advice.id, quantityMilli: 10000 }] })).id });
+    for (const p of [advice, training]) await updateProduct(T.ctx, { id: p.id, unit: 'dag' });
+
+    const draft = await createCreditNoteDraft(T.ctx, { invoiceId: inv.id, invoiceDate: '2026-06-20' });
+    // Part of the invoice, in another order, and with a product that was not on it.
+    await updateSalesInvoiceDraft(T.ctx, { id: draft.id, lines: [{ productId: advice.id, quantityMilli: 4000 }, { productId: training.id, quantityMilli: 1000 }, { description: 'Reiskosten', quantityMilli: 2000, unitPriceCents: 500 }] });
+    const units = async () => (await text((await getSalesInvoicePdf(T.ctx, draft.id)).bytes)).match(/(?<![\d,.])\d+(?: [a-z]+)?(?= EUR)/g);
+    const preview = await units();
+    await updateProduct(T.ctx, { id: advice.id, unit: 'week' });
+    await finalizeSalesInvoice(T.ctx, { id: draft.id });
+    await updateProduct(T.ctx, { id: training.id, unit: 'week' });
+    expect(preview).toEqual(['4 uur', '1 dag', '2']);
+    expect(await units()).toEqual(preview);
+  });
+
   it('a draft renders as a preview and is not stored', async () => {
     const d = await draft(T.ctx, (await dutchCustomer(T.ctx, { companyName: 'Concept BV' })).id);
     const pdf = await getSalesInvoicePdf(T.ctx, d.id);
