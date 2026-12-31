@@ -218,6 +218,28 @@ describe('proposal: VAT code per treatment and the journal entry it books (PLAN.
     ]);
   });
 
+  it.each([
+    ['service', 'services', 'none', 'IEUD'],
+    ['service, reverse charged', 'services', 'reverse_charge', 'IEUD'],
+    ['goods', 'goods', 'intra_community', 'IEUG'],
+  ])('Monaco counts as France (B244), %s: rubric 4b', (_, supplyType, treatment, vatCode) => {
+    const p = propose({
+      supplier: { name: 'Exemple SAM', vat_id: 'FR12345678901', kvk_number: null, country_code: 'MC', iban: null },
+      total_amount: '50.00',
+      vat_lines: [],
+      vat_treatment: treatment,
+      supply_type: supplyType,
+    });
+    expect(p.lines).toMatchObject([{ vatCode, amountCents: 5000 }]);
+    expect(p.warnings).toEqual([]);
+    expect(rows(book(p.lines))).toEqual([
+      ['KOSTEN', 5000, '4b', 'base'],
+      ['BTW_TV', 1050, '5b', 'vat'],
+      ['BTW_TB', -1050, '4b', 'vat'],
+      ['CRED', -5000, null, null],
+    ]);
+  });
+
   it('no VAT (Dutch supplier, exempt or no VAT): gross on costs, no rubric', () => {
     const p = propose({ total_amount: '35.00', vat_lines: [], vat_treatment: 'none' });
     expect(p.lines).toMatchObject([{ vatCode: 'IGEEN', amountCents: 3500 }]);

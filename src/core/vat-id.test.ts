@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EU_COUNTRIES, isVatId, otherMemberState } from './vat-id';
+import { EU_COUNTRIES, countryForVat, isVatId, otherMemberState } from './vat-id';
 
 describe('isVatId', () => {
   it.each([
@@ -59,4 +59,18 @@ describe('otherMemberState (B234)', () => {
     expect(EU_COUNTRIES.size).toBe(27);
     expect(EU_COUNTRIES.has('GB')).toBe(false);
   });
+});
+
+describe('countryForVat (B244)', () => {
+  it.each([
+    // Wet OB 1968 art. 2a lid 1 onder c: Monaco counts as France.
+    ['MC', 'FR'],
+    ['FR', 'FR'],
+    ['NL', 'NL'],
+    ['CY', 'CY'],
+    // The Isle of Man counts as the United Kingdom, which is outside the EU: nothing changes.
+    ['IM', 'IM'],
+    [null, null],
+    [undefined, null],
+  ])('%s: %s', (country, expected) => expect(countryForVat(country)).toBe(expected));
 });

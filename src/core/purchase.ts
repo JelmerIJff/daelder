@@ -3,7 +3,7 @@ import { type Cents, assertCents, divRoundHalfAwayFromZero, formatEuro, sumCents
 import { type PurchaseLine, StatedVatError, statedVatPerCode } from './postings';
 import { isIsoDate } from './sales-invoice';
 import { type VatCodeDef, documentVatTotals, vatOnBase } from './vat';
-import { EU_COUNTRIES } from './vat-id';
+import { EU_COUNTRIES, countryForVat } from './vat-id';
 import { type VatPeriod } from './vat-period';
 
 /**
@@ -233,7 +233,7 @@ const SEPARATE_RETURN_END = ' Daelder maakt deze aangifte niet: vraag haar aan b
  * as read from the document: one of them abroad is enough, because a new contact starts as Dutch.
  */
 export function separateReturnWarning(input: { countries: readonly (string | null | undefined)[]; vatTreatment: VatTreatment | null; supplyType: ExtractionAnswer['supply_type'] }): PurchaseWarning | null {
-  const known = input.countries.filter((c): c is string => !!c);
+  const known = input.countries.map(countryForVat).filter((c) => c !== null);
   const reverse = input.vatTreatment === 'reverse_charge';
   const warning = (kind: keyof typeof SEPARATE_RETURN_TEXT): PurchaseWarning => ({ code: 'separate_vat_return', message: SEPARATE_RETURN_TEXT[kind] + SEPARATE_RETURN_END });
   if (input.vatTreatment === 'intra_community' || known.some((c) => c !== 'NL' && EU_COUNTRIES.has(c))) return warning('eu');
@@ -251,7 +251,7 @@ function findCode(codes: ReadonlyMap<string, VatCodeDef>, preferred: string, mat
 }
 
 function reverseChargeCode(e: ParsedExtraction, codes: ReadonlyMap<string, VatCodeDef>): { code: string | null; warning?: PurchaseWarning } {
-  const country = e.supplier.countryCode;
+  const country = countryForVat(e.supplier.countryCode);
   const rc = (c: VatCodeDef) => c.mechanism === 'reverse_charge';
   if (country === 'NL') return { code: findCode(codes, 'IVERL', (c) => rc(c) && c.baseRubric === '2a') };
   if (country && !EU_COUNTRIES.has(country)) {

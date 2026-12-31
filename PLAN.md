@@ -2320,6 +2320,10 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   Gebouwd: per regel een aantal regels van het stuk, met per regel van het stuk ruim een halve cent ruimte (0,605 cent bij 21%, zodat ook
   btw uit een prijs inclusief btw past; minstens 1 cent), en een melding die het verschil noemt (B243). Migratie 0041.
   Afwijking: het veld verschijnt alleen als een aantal het verschil kan verklaren; het maximum is 500, dus ongeveer EUR 3 ruimte per regel.
+- [x] **3. Monaco.** Een klant in Monaco met een Frans btw-id werd voor rubriek 3b geweigerd, en een dienst van een leverancier in Monaco kwam
+  in 4a in plaats van 4b. Voor de btw geldt Monaco als Frankrijk.
+  Gebouwd: een regel in de kern die het land voor de btw bepaalt, gebruikt bij verkoop, de ICP-melding, het inkoopvoorstel en de melding over een
+  losse aangifte (B244). Het adres blijft Monaco. Geen afwijking.
 
 **Wat de app hierna nog niet kan.**
 

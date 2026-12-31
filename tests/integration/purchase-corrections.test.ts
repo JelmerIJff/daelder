@@ -7,10 +7,12 @@ import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
 import { getJournalEntry } from '../../src/services/journal';
 import { type PurchaseDocument, bookPurchaseDocument, getPurchaseDocument, reversePurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { getVatReport } from '../../src/services/reports';
-import { asOwner, createTenant, inAppTransaction } from '../helpers/db';
+import { finalizeSalesInvoice } from '../../src/services/sales-invoices';
+import { asOwner, createTenant, inAppTransaction, vatCodeId } from '../helpers/db';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
+import { completeSeller, draft, dutchCustomer } from '../helpers/sales';
 
-// PLAN.md fase 29, punt 1 en 2: reversing a purchase (B242) and VAT rounded per line (B243).
+// PLAN.md fase 29, punt 1 t/m 3: reversing a purchase (B242), VAT rounded per line (B243) and Monaco (B244).
 
 type Tenant = Awaited<ReturnType<typeof createTenant>>;
 afterEach(() => setExtractor(null));
@@ -205,5 +207,32 @@ describe('VAT that the supplier rounds per line (B243)', () => {
     expect(await set(open.id, 500)).toBeUndefined();
     for (const count of [0, 501]) expect((await set(open.id, count))?.message, String(count)).toMatch(/document_line_count_check/);
     expect((await getPurchaseDocument(t.ctx, doc.id)).lines[0]!.documentLineCount).toBe(1);
+  });
+});
+
+describe('Monaco counts as France (B244)', () => {
+  it('a customer in Monaco with a French VAT id: rubric 3b and the ICP list, with Monaco as address', async () => {
+    const t = await createTenant('Klant in Monaco');
+    await completeSeller(t.ctx);
+    const customer = await dutchCustomer(t.ctx, { companyName: 'Client SAM', addressLine1: 'Avenue Exemple 1', postalCode: '98000', city: 'Monaco', countryCode: 'MC', vatId: 'FR12345678901' });
+    const d = await draft(t.ctx, customer.id, { code: 'VEUD', invoiceDate: '2026-02-10' });
+    expect(d.notices).toEqual([]);
+    const inv = await finalizeSalesInvoice(t.ctx, { id: d.id });
+    expect(inv.status).toBe('final');
+    const buyer = await asOwner<{ buyer: string }>('select buyer_snapshot::text as buyer from sales_invoices where id = $1', [inv.id]);
+    expect(buyer.rows[0]!.buyer).toContain('"MC"');
+    const report = await getVatReport(t.ctx, { year: 2026, quarter: 1 });
+    expect(report.rubrics['3b']!.baseCents).toBe(10000);
+    expect(report.icp).toMatchObject({ totalCents: 10000, missingVatIdCents: 0, items: [{ countryCode: 'FR', vatId: 'FR12345678901', servicesCents: 10000 }] });
+  });
+
+  it('a supplier in Monaco: 4b for a service and for goods', async () => {
+    const t = await createTenant('Leverancier in Monaco');
+    const MONACO = { companyName: 'Exemple SAM', vatId: 'FR12345678901', countryCode: 'MC' };
+    const goods = await upload(t, '2026-02-11', { ...service, invoice_number: 'SAM-2', vat_treatment: 'intra_community', supply_type: 'goods' }, MONACO);
+    expect(goods.lines[0]).toMatchObject({ vatCode: 'IEUG', vatCodeId: await vatCodeId(t.administrationId, 'IEUG') });
+    const doc = await book(t, '2026-02-10', { ...service, vat_treatment: 'none' }, MONACO);
+    expect(doc.lines[0]!.vatCode).toBe('IEUD');
+    expect((await getVatReport(t.ctx, { year: 2026, quarter: 1 })).rubrics['4b']).toEqual({ baseCents: 10000, vatCents: 2100 });
   });
 });
