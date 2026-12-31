@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { today } from '../../src/core/today';
 import { addDays } from '../../src/core/sales-invoice';
 import { createZip } from '../../src/lib/zip';
-import { createBankAccount } from '../../src/services/bank';
+import { createBankAccount, importBankFile } from '../../src/services/bank';
 import { camtBytes, dailyFiles } from '../helpers/camt';
 import { createTenant } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
@@ -64,5 +64,24 @@ describe('the bank round with the real MCP client', () => {
     expect((await reader.callTool({ name: 'get_bank_round', arguments: {} })).isError).toBeFalsy();
     await expect(reader.callTool({ name: 'confirm_bank_up_to_date', arguments: confirm })).rejects.toThrow();
     await reader.close();
+  });
+
+  it('get_bank_round and get_period_status give the balance of the bank against the ledger (B230)', async () => {
+    const T = await createTenant('MCP banksaldo');
+    await importBankFile(T.ctx, { filename: 'q1.xml', bytes: camtBytes({ account: A, from: '2025-01-01', to: '2025-04-15', openingCents: 1000, txs: [{ date: '2025-02-03', amountCents: 500 }] }) });
+    const client = await connect(T, 'read');
+    // The client checks the answer against the output schema that listTools gave it.
+    await client.listTools();
+    const difference = { bankCents: 1500, ledgerCents: 0, unbookedCents: 500, differenceCents: 1000 };
+    const cause = { since: 'start', firstDay: '2025-01-01', advice: expect.stringContaining('Boekhouding importeren') };
+    const round = await client.callTool({ name: 'get_bank_round', arguments: {} });
+    expect(round.structuredContent).toMatchObject({ items: [{ balance: { status: 'ok' }, ledger: { status: 'mismatch', date: '2025-04-15', ...difference, ...cause } }] });
+    const status = await client.callTool({ name: 'get_period_status', arguments: { year: 2025 } });
+    expect(status.isError).toBeFalsy();
+    expect(status.structuredContent).toMatchObject({
+      quarters: [{ bankBalances: [{ iban: A, archived: false, date: '2025-03-31', ...difference, cause }] }, { bankBalances: [{ bankCents: null, differenceCents: null }] }, {}, {}],
+      bankBalances: [{ date: '2025-12-31', ledgerCents: 0, bankCents: null, differenceCents: null, cause: null }],
+    });
+    await client.close();
   });
 });

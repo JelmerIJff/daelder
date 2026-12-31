@@ -2,6 +2,7 @@ import { expect, test } from './test';
 import { draftInvoice, bookInvoice, prepareInvoicing } from './bookkeeping';
 import { ownerDb } from '../../src/db/admin';
 import { reopenPeriod } from '../../src/services/reopen';
+import { camtBytes } from '../helpers/camt';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 const YEAR = new Date().getFullYear() - 1;
@@ -87,6 +88,30 @@ test('close a VAT quarter, get refused on a new invoice in it, and post a memori
   await page.goto('/rapporten/journaal?q=Correctie');
   await expect(page.getByTestId('journal-entry-item')).toHaveCount(2);
   await expect(page.getByTestId('journal-entry-item').first()).toContainText('Tegenboeking');
+});
+
+test('a bank balance that differs from the books is shown before closing, and does not stop it', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  await page.goto('/bank/bijwerken');
+  const buffer = Buffer.from(camtBytes({ account: 'NL00RABO0999999901', from: `${YEAR}-01-01`, to: `${YEAR}-04-10`, openingCents: 100_000 }));
+  await page.getByTestId('import-input').setInputFiles([{ name: 'kwartaal.xml', mimeType: 'application/xml', buffer }]);
+  await expect(page.getByTestId('round-ledger-mismatch')).toBeVisible({ timeout: 30_000 });
+
+  await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  const quarter = page.getByTestId('bank-balances-1');
+  await expect(quarter).toContainText(`Banksaldo op 31-03-${YEAR}`);
+  await expect(quarter).toContainText('verschil van EUR 1.000,00. Bij de bank EUR 1.000,00, in je boekhouding EUR 0,00.');
+  await expect(quarter).toContainText('Instellingen, Boekhouding importeren');
+  await expect(quarter).toContainText('Dit houdt het afsluiten niet tegen.');
+  await expect(page.getByTestId('bank-balances-year')).toContainText('Het saldo bij de bank is niet bekend');
+  await page.getByTestId('close-quarter-1').click();
+  await expect(quarter).toBeVisible();
+  await page.getByRole('button', { name: 'Ja, kwartaal afsluiten' }).click();
+  await expect(page.getByTestId('quarter-status-1')).toHaveText('Btw afgesloten', { timeout: 20_000 });
+  // The files end in April: for the next quarter the user has to look at the statement.
+  await expect(page.getByTestId('bank-balances-2')).toContainText('vergelijk het zelf met je bankafschrift');
 });
 
 test('a memoriaal line without an account is refused, not left out', async ({ page }) => {

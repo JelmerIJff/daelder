@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type RoundImport, bankRoundCalendar, checkBalance, reminderDue, updatedThrough } from './bank-round';
+import { type RoundImport, bankBalanceOn, bankRoundCalendar, checkBalance, compareWithLedger, ledgerAdvice, reminderDue, updatedThrough } from './bank-round';
 import { BANK_GUIDES, bankOfIban, guideFor } from './bank-guides';
 
 const file = (periodStart: string, periodEnd: string, openingBalanceCents: number | null, closingBalanceCents: number | null): RoundImport => ({ periodStart, periodEnd, openingBalanceCents, closingBalanceCents });
@@ -86,6 +86,119 @@ describe('checkBalance', () => {
     expect(checkBalance([], days)).toEqual({ status: 'unknown' });
     expect(checkBalance([file('2026-10-01', '2026-10-31', null, null)], days)).toEqual({ status: 'unknown' });
     expect(checkBalance([file('2026-09-01', '2026-09-30', null, null), october], [{ date: '2026-09-04', cents: 7 }, ...days])).toMatchObject({ status: 'ok', balanceCents: 1500 });
+  });
+});
+
+describe('bankBalanceOn', () => {
+  const october = file('2026-10-01', '2026-10-31', 1000, 1500);
+  const november = file('2026-11-01', '2026-11-30', 1500, 1200);
+  const december = file('2026-12-01', '2026-12-28', 1200, 1210);
+  const days = [
+    { date: '2026-10-05', cents: 500 },
+    { date: '2026-11-10', cents: -300 },
+    { date: '2026-12-28', cents: 10 },
+  ];
+
+  it('gives the balance at the end of a day, from the day before the first file through the last day of the last one', () => {
+    const on = (date: string) => bankBalanceOn([november, october, december], days, date);
+    expect(['2026-09-30', '2026-10-01', '2026-10-05', '2026-10-31', '2026-11-30', '2026-12-28'].map(on)).toEqual([1000, 1000, 1500, 1500, 1200, 1210]);
+    expect(on('2026-09-29')).toBeNull();
+    expect(on('2026-12-29')).toBeNull();
+  });
+
+  it('is unknown from where the files do not connect, and still known before that', () => {
+    // November is missing.
+    const gap = [october, december];
+    const stored = [days[0]!, days[2]!];
+    expect(bankBalanceOn(gap, stored, '2026-10-31')).toBe(1500);
+    for (const date of ['2026-11-01', '2026-11-30', '2026-12-28']) expect(bankBalanceOn(gap, stored, date), date).toBeNull();
+    // Not everything of November is stored: known through October.
+    expect(bankBalanceOn([october, november], [days[0]!], '2026-10-31')).toBe(1500);
+    expect(bankBalanceOn([october, november], [days[0]!], '2026-11-01')).toBeNull();
+    // Of the first file itself: only the balance it opens with.
+    expect(bankBalanceOn([october], [], '2026-09-30')).toBe(1000);
+    expect(bankBalanceOn([october], [], '2026-10-01')).toBeNull();
+  });
+
+  it('a gap after a file of one day leaves that day known', () => {
+    const day = file('2026-10-31', '2026-10-31', 1000, 1500);
+    expect(bankBalanceOn([day, december], [{ date: '2026-10-31', cents: 500 }], '2026-10-31')).toBe(1500);
+    expect(bankBalanceOn([day, december], [{ date: '2026-10-31', cents: 500 }], '2026-11-01')).toBeNull();
+    // Not everything of that day is stored.
+    expect(bankBalanceOn([day], [], '2026-10-31')).toBeNull();
+  });
+
+  it('days without a file in between are known when the balances connect', () => {
+    expect(bankBalanceOn([october, file('2026-12-01', '2026-12-28', 1500, 1510)], [days[0]!, days[2]!], '2026-11-15')).toBe(1500);
+  });
+
+  it('is unknown without a file with balances', () => {
+    expect(bankBalanceOn([], days, '2026-10-31')).toBeNull();
+    expect(bankBalanceOn([file('2026-10-01', '2026-10-31', null, null)], days, '2026-10-31')).toBeNull();
+  });
+});
+
+describe('compareWithLedger', () => {
+  const imports = [file('2026-01-01', '2026-01-31', 10_000, 12_500)];
+  const days = [
+    { date: '2026-01-05', cents: 3000, unbookedCents: 0 },
+    { date: '2026-01-20', cents: -500, unbookedCents: 0 },
+  ];
+  const booked = [{ date: '2026-01-05', cents: 3000 }, { date: '2026-01-20', cents: -500 }];
+  const opening = { date: '2026-01-01', cents: 10_000 };
+  const base = { imports, days, ledger: [...booked, opening], date: '2026-01-31', startedOn: '2026-01-01' };
+
+  it('agrees with a right opening balance, on every day', () => {
+    expect(compareWithLedger(base)).toEqual({ date: '2026-01-31', bankCents: 12_500, ledgerCents: 12_500, unbookedCents: 0, differenceCents: 0, since: null, firstDay: null });
+    expect(compareWithLedger({ ...base, date: '2026-01-05' })).toMatchObject({ bankCents: 13_000, ledgerCents: 13_000, differenceCents: 0 });
+  });
+
+  it('without an opening balance the difference is there from the first day', () => {
+    expect(compareWithLedger({ ...base, ledger: booked, startedOn: null })).toEqual({ date: '2026-01-31', bankCents: 12_500, ledgerCents: 2500, unbookedCents: 0, differenceCents: 10_000, since: 'start', firstDay: '2026-01-01' });
+  });
+
+  it('what is not booked yet is no difference', () => {
+    const open = days.map((d) => ({ ...d, unbookedCents: d.cents }));
+    expect(compareWithLedger({ ...base, days: open, ledger: [opening] })).toMatchObject({ ledgerCents: 10_000, unbookedCents: 2500, differenceCents: 0 });
+    // Only up to the day itself.
+    expect(compareWithLedger({ ...base, days: open, ledger: [opening], date: '2026-01-05' })).toMatchObject({ unbookedCents: 3000, differenceCents: 0 });
+  });
+
+  it('a transaction from before the opening balance is in that balance, booked or not', () => {
+    const december = { date: '2025-12-10', cents: 400, unbookedCents: 400 };
+    const input = { ...base, imports: [file('2025-12-01', '2026-01-31', 9600, 12_500)], days: [december, ...days] };
+    expect(compareWithLedger(input)).toMatchObject({ unbookedCents: 0, differenceCents: 0 });
+    // A wrong opening balance shows from the day it was booked, not from the first file.
+    expect(compareWithLedger({ ...input, ledger: [...booked, { ...opening, cents: 9000 }] })).toMatchObject({ differenceCents: 1000, since: 'start', firstDay: '2026-01-01' });
+  });
+
+  it('tells a difference that arose later from one at the start', () => {
+    expect(compareWithLedger({ ...base, ledger: [...booked, opening, { date: '2026-01-20', cents: -500 }] })).toMatchObject({ differenceCents: 500, since: 'later', firstDay: '2026-01-01' });
+  });
+
+  it('without a balance of the bank there is only the ledger', () => {
+    expect(compareWithLedger({ ...base, imports: [] })).toEqual({ date: '2026-01-31', bankCents: null, ledgerCents: 12_500, unbookedCents: 0, differenceCents: null, since: null, firstDay: null });
+  });
+});
+
+describe('ledgerAdvice', () => {
+  it('points at the opening balance as long as that can be filled in', () => {
+    const advice = ledgerAdvice({ since: 'start', firstDay: '2026-01-01', startedOn: null });
+    expect(advice).toContain('op 1 januari 2026 al');
+    expect(advice).toContain('Instellingen, Boekhouding importeren');
+  });
+
+  it('says that a starting balance cannot be changed any more, and asks for earlier files when they can be missing', () => {
+    const atStart = ledgerAdvice({ since: 'start', firstDay: '2026-01-01', startedOn: '2026-01-01' });
+    expect(atStart).toContain('kan niet meer worden gewijzigd in de app');
+    expect(atStart).not.toMatch(/Instellingen|bankbestanden/);
+    const afterStart = ledgerAdvice({ since: 'start', firstDay: '2026-02-01', startedOn: '2026-01-01' });
+    expect(afterStart).toContain('kan niet meer worden gewijzigd in de app');
+    expect(afterStart).toContain('Lees eerst de eerdere bankbestanden in');
+  });
+
+  it('later: look for a double transaction', () => {
+    expect(ledgerAdvice({ since: 'later', firstDay: '2026-01-01', startedOn: null })).toMatch(/1 januari 2026 klopte het nog.*dubbel/);
   });
 });
 

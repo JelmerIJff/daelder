@@ -61,7 +61,7 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
   const [open, setOpen] = useState<'guide' | 'reminder' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, run] = useTransition();
-  const { id, balance } = account;
+  const { id, balance, ledger } = account;
   const canConfirm = may('bank_account.confirm_through') && account.fileThrough !== null && (account.missingDays ?? 0) > 0;
   const canSave = may('bank_account.update');
   const toggle = (panel: 'guide' | 'reminder') => setOpen(open === panel ? null : panel);
@@ -79,7 +79,8 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
           {balance.status === 'ok' && (
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="round-balance">
               <CheckIcon className="size-4 text-success" />
-              Saldo klopt
+              {/* Without the ledger only the files are known to connect. */}
+              {ledger.status === 'ok' ? 'Saldo klopt' : 'Bestanden sluiten aan'}
             </p>
           )}
         </div>
@@ -89,6 +90,15 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
           <AlertDescription>
             <span className="font-semibold text-warning">Er mist iets {gap(balance.from, balance.to)}. Download die periode opnieuw.</span>{' '}
             <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">(verschil {formatEuro(Math.abs(balance.differenceCents))})</span>
+          </AlertDescription>
+        </Alert>
+      )}
+      {ledger.status === 'mismatch' && (
+        <Alert className="border-warning sm:ml-13 sm:w-auto" data-testid="round-ledger-mismatch">
+          <AlertDescription>
+            <span className="font-semibold text-warning">Je boekhouding wijkt {formatEuro(Math.abs(ledger.differenceCents))} af van de bank.</span>{' '}
+            Op {longDate(ledger.date)} staat er bij de bank {formatEuro(ledger.bankCents)} en in je boekhouding {formatEuro(ledger.ledgerCents)}
+            {ledger.unbookedCents !== 0 && `, met nog ${formatEuro(ledger.unbookedCents)} te verwerken`}. {ledger.advice}
           </AlertDescription>
         </Alert>
       )}

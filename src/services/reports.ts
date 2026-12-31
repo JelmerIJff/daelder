@@ -53,6 +53,7 @@ import {
 } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type AdvancesView, advancesSchema, loadAdvances } from './advances';
+import { type PeriodBankBalance, loadPeriodBankBalances, periodBankBalanceSchema } from './bank-balance';
 import { type Ctx, ServiceError, notFound } from './context';
 import { loadProfile } from './legal-form';
 import { type PartnerCapitalView, loadPartnerCapital } from './partners';
@@ -822,8 +823,10 @@ export const periodStatusSchema = z.object({
       fullLocked: z.boolean().describe('Volledig slot: elke boeking in dit kwartaal wordt geweigerd.'),
       vatReturn: z.object({ id: z.uuid(), periodStart: z.string(), periodEnd: z.string(), payableCents: z.number().int(), filedOn: z.string().nullable() }).nullable(),
       returnDueDate: z.string().describe('Uiterste datum voor de aangifte en voor de bijschrijving van de betaling: de laatste dag van de maand na het kwartaal, ook in een weekend.'),
+      bankBalances: z.array(periodBankBalanceSchema).describe('Per bankrekening het saldo in het grootboek en bij de bank op de laatste dag van het kwartaal. Een verschil houdt het afsluiten niet tegen. Leeg als het kwartaal niet voorbij is of voor de start van de boekhouding ligt.'),
     }),
   ).describe('Leeg in een administratie zonder btw-aangifte.'),
+  bankBalances: z.array(periodBankBalanceSchema).describe('Hetzelfde op 31 december, voor het afsluiten van het boekjaar.'),
   reopenings: z
     .array(
       z.object({
@@ -868,6 +871,12 @@ export interface PeriodStatusView extends PeriodStatus {
   reopenings: Reopening[];
   annualAccounts?: AnnualAccountsDates;
   annualDocuments?: { prepareBy: string };
+}
+
+/** With the balance of the bank against the ledger at the end of every period (B230): a warning, not a blocker. */
+export interface PeriodStatusWithBank extends PeriodStatusView {
+  quarters: (PeriodStatusView['quarters'][number] & { bankBalances: PeriodBankBalance[] })[];
+  bankBalances: PeriodBankBalance[];
 }
 
 /** Closings of the year that were reopened (reopen.ts), oldest first. */
@@ -919,10 +928,14 @@ async function loadPeriodStatus(tx: Tx, ctx: Ctx, year: number): Promise<PeriodS
   return { ...status, ...(withoutQuarters ? { quarters: [] } : {}), reopenings: await loadReopenings(tx, ctx, year), ...annualAccounts };
 }
 
-/** Per quarter of a year: VAT lock, full lock and the VAT return; and whether the year is closed. */
-export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStatusInput>): Promise<PeriodStatusView> {
+/** Per quarter of a year: VAT lock, full lock, the VAT return and the bank balances; and whether the year is closed. */
+export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStatusInput>): Promise<PeriodStatusWithBank> {
   const { year } = parseInput(periodStatusInput, input);
-  return read(ctx, (tx) => loadPeriodStatus(tx, ctx, year));
+  return read(ctx, async (tx) => {
+    const status = await loadPeriodStatus(tx, ctx, year);
+    const balancesOn = await loadPeriodBankBalances(tx, ctx);
+    return { ...status, quarters: status.quarters.map((q) => ({ ...q, bankBalances: balancesOn(q.to) })), bankBalances: balancesOn(yearPeriod(year).to) };
+  });
 }
 
 // ===== Dashboard =====

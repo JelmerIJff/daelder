@@ -147,7 +147,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Bank bijwerken',
       description:
-        'Per bankrekening: tot en met welke dag de bank is bijgewerkt, of het tijd is om bij te werken, of alles aansluit op de saldi van de bank, hoeveel onverwerkte transacties een voorstel hebben, en de stappen om het bestand bij die bank te downloaden. De gebruiker downloadt zelf; daarna lees je het bestand in met import_bank_file.',
+        'Per bankrekening: tot en met welke dag de bank is bijgewerkt, of het tijd is om bij te werken, of alles aansluit op de saldi van de bank, of dat saldo gelijk is aan dat in het grootboek, hoeveel onverwerkte transacties een voorstel hebben, en de stappen om het bestand bij die bank te downloaden. De gebruiker downloadt zelf; daarna lees je het bestand in met import_bank_file.',
       inputSchema: z.object({}).strict(),
       outputSchema: bankRoundSchema,
       annotations: readOnly,

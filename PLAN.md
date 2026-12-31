@@ -63,6 +63,9 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   B223-B225. Zie "Fase 24" in paragraaf 9. Fase 25 (Ponto) is uitgewerkt en nog niet gebouwd.
 - [x] Overstappen zonder auditfile (issue 36, 29-12-2026): beginbalans en openstaande facturen invullen. Migratie 0031, B198-B207, O31 en O32.
   Zie "Overstappen zonder auditfile" in paragraaf 9. Openstaande facturen inlezen uit UBL volgt apart.
+- [ ] Fase 27: negen punten waar de app gaat controleren, tonen of bewaren wat ze nu niet doet: btw op facturen, het saldo van de bank, de
+  kolommenbalans, oude stamgegevens en stukken bij een boeking. Zie "Fase 27" in paragraaf 9. Fase 26 (bezittingen met afschrijving) is
+  ontworpen en wacht op akkoord.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -77,6 +80,17 @@ Nog niet gepland en nog geen fase. Eerst een ontwerp, dan pas bouwen.
 - [ ] Tekst uit scans en foto's halen zonder AI, met OCR op de eigen server (issue 73).
 - [ ] AI-aanbieder, model en sleutel per administratie instellen in de app (issue 74). Hangt samen met een eigen AI-server (issue 34).
 - [ ] Controle van het boekjaar: een overzicht van wat er nog ontbreekt voor je een jaar afsluit (issue 75).
+
+Wat er voor de btw en per rechtsvorm nog ontbreekt, in deze volgorde na fase 27:
+
+- [ ] De kleineondernemersregeling (KOR) en een btw-aangifte per maand of per jaar. De start weigert ze nu allebei.
+- [ ] Goederenhandel: btw-codes voor een levering binnen de EU, export, invoer-btw (issue 79) en 9% verlegd. Privégebruik (rubriek 1d), de cijfers
+  voor een suppletie (issue 59) en het btw-nummer van een klant controleren bij VIES. Het btw-scherm noemt 1c, 1d, 3a en 3c nu "niet ondersteund",
+  terwijl de rekenkern ze met eigen codes wel optelt.
+- [ ] Afschrijvingen (fase 26, ontworpen), en standaardrekeningen voor kas, voorraad, overlopende posten, en leningen en loon buiten de bv.
+  Een verkoopfactuur in vreemde valuta.
+- [ ] Bv: een verlengd of gebroken eerste boekjaar, de fiscale eenheid voor de btw en de cijfers voor de deponering bij KVK.
+- [ ] E-facturen versturen. Tussen bedrijven verplicht per 1 juli 2030, digitaal rapporteren per 1 juli 2031 (kabinetsbesluit van 11-09-2026).
 
 ## 1. Beslissingen die je moet nalopen
 
@@ -2131,6 +2145,31 @@ Alles na het koppelen is voor beide gelijk: rekeningen kiezen, ophalen, controle
 - [ ] **Bank bijwerken** toont bij een gekoppelde rekening "Gekoppeld via Ponto" in plaats van de stappen, en waarschuwt voordat de toestemming bij de bank verloopt.
 - [ ] **Alleen lezen.** De app vraagt nooit het recht om betalingen klaar te zetten. Loskoppelen verwijdert de codes; de transacties blijven.
 - [ ] **MCP:** ophalen wel, koppelen en loskoppelen niet.
+
+### Fase 27: controleren, tonen en bewaren
+
+Negen punten waar de app controleert, toont of bewaart wat ze eerst niet deed. Per punt staat hoe het was, wat er is gebouwd en wat er afwijkt.
+Wat er daarna nog ontbreekt staat onder "Later".
+
+- [x] **1. Het banksaldo tegenover het grootboek.** "Saldo klopt" in het bankrondje zegt alleen dat de bestanden op elkaar aansluiten. Het saldo van
+  de bank wordt nergens vergeleken met het saldo van haar grootboekrekening, ook niet bij het afsluiten (`src/services/bank-round.ts`,
+  `src/services/closing.ts`). Gebouwd: het rondje en het afsluiten vergelijken nu wel, als waarschuwing (B230, `src/services/bank-balance.ts`). Afwijking:
+  een dubbel opgeslagen transactie laat meestal de bestanden zelf niet aansluiten; dan meldt B220 het en is deze vergelijking onbekend.
+- [ ] **2. Een dubbele bankregel.** Een transactie die twee keer is opgeslagen, is niet weg te halen of uit te schakelen. Dat kan gebeuren als
+  iemand csv en CAMT door elkaar inleest: de sleutel bevat de tegenrekening, en die ontbreekt soms in een van de twee (`src/services/bank.ts`).
+- [ ] **3. Een late factuur.** Een dienst van 10 januari met een factuur van 2 april komt in het tweede kwartaal, terwijl de btw uiterlijk op
+  15 februari verschuldigd is (Wet OB art. 13 lid 1 onder a en art. 34g). Er komt geen waarschuwing (`src/core/sales-invoice.ts`).
+- [ ] **4. Een creditnota met een andere btw-code dan de factuur.** Dan blijft rubriek 1a staan en worden 3b of 1e en de ICP-lijst negatief.
+- [ ] **5. Verlegd en EU zonder controle op het land.** VVERL wordt geaccepteerd voor een buitenlandse klant en komt dan in 1e in plaats van in de
+  ICP-opgave. VEUD accepteert een btw-nummer van een ander land dan dat van de klant.
+- [ ] **6. De tekst op de factuur.** "Btw verlegd" is van een btw-code te halen, ook na gebruik, en een eigen code voor 3b of 1e vraagt geen tekst
+  en geen btw-nummer. Een vrijgestelde regel toont "0%" en noemt de vrijstelling niet (Wet OB art. 35a lid 1 onder l en m).
+- [ ] **7. De kolommenbalans en de grootboekkaart.** Na een jaarafsluiting staan omzet en kosten daar op nul, en zolang het vorige jaar open is,
+  begint het nieuwe jaar met de omzet van vorig jaar. De winst-en-verliesrekening doet dat wel goed (`src/core/reports.ts`).
+- [ ] **8. De vroegere stand van stamgegevens.** Het logboek bewaart alleen welke velden zijn gewijzigd bij rekeningen, btw-codes, relaties,
+  producten en de administratie, niet de oude en nieuwe waarde. De brochure "Uw geautomatiseerde administratie en de fiscale bewaarplicht" vraagt
+  ook de vroegere stand van vaste gegevens.
+- [ ] **9. Een bon bij een memoriaalboeking of een directe bankboeking.** Daar kan geen stuk aan hangen, terwijl er wel btw mee wordt afgetrokken.
 
 ### Overstappen zonder auditfile (issue 36)
 

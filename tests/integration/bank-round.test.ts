@@ -5,11 +5,14 @@ import { today } from '../../src/core/today';
 import { createZip } from '../../src/lib/zip';
 import { bookBankTransaction, createBankAccount, createBookingRule, importBankAccounts, importBankFile, listBankAccounts, listBankTransactions, updateBankAccount } from '../../src/services/bank';
 import { confirmBankUpToDate, dueBankAccounts, getBankRound } from '../../src/services/bank-round';
-import { closeVatQuarter } from '../../src/services/closing';
+import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
+import { type Ctx } from '../../src/services/context';
 import { readDocument } from '../../src/services/documents';
+import { getPeriodStatus } from '../../src/services/reports';
 import { ingCsv } from '../helpers/bank';
 import { camtBytes, dailyFiles } from '../helpers/camt';
 import { asOwner, createTenant } from '../helpers/db';
+import { startWith } from '../helpers/opening-balance';
 
 // PLAN.md fase 23: the zip of a bank, a file with several accounts, and the round itself. Invented data only.
 const A = 'NL02ABNA0123456789';
@@ -180,5 +183,119 @@ describe('the round', () => {
     expect(await dueBankAccounts(T.ctx)).toEqual([]);
     await expect(confirmBankUpToDate(T.ctx, { bankAccountId: r.bankAccountId })).rejects.toMatchObject({ code: 'not_found' });
     expect((await getBankRound(Other.ctx)).items[0]).toMatchObject({ updatedThrough: '2026-09-15' });
+  });
+});
+
+describe('the balance of the bank against the ledger (B230)', () => {
+  const ledgerOf = async (ctx: Ctx) => (await getBankRound(ctx)).items[0]!.ledger;
+  const bookAll = async (ctx: Ctx) => {
+    for (const t of (await listBankTransactions(ctx, { status: 'unprocessed' })).items) await bookBankTransaction(ctx, { id: t.id, booking: { type: 'private' } });
+  };
+  const january = month(A, '2026-01-01', '2026-01-31', 1000, [{ date: '2026-01-05', amountCents: 500, name: 'Klant' }, { date: '2026-01-20', amountCents: -200, name: 'Cloudhost Noord' }]);
+
+  it('without an opening balance the files connect and the ledger does not: it points at the start', async () => {
+    const T = await createTenant('Saldo zonder begin');
+    await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+    const expected = { status: 'mismatch', date: '2026-01-31', bankCents: 1300, differenceCents: 1000, since: 'start', firstDay: '2026-01-01', advice: expect.stringContaining('Instellingen, Boekhouding importeren') };
+    expect(await ledgerOf(T.ctx)).toEqual({ ...expected, ledgerCents: 0, unbookedCents: 300 });
+    await bookAll(T.ctx);
+    expect(await ledgerOf(T.ctx)).toEqual({ ...expected, ledgerCents: 300, unbookedCents: 0 });
+    expect((await getBankRound(T.ctx)).items[0]!.balance).toEqual({ status: 'ok', date: '2026-01-31', balanceCents: 1300 });
+  });
+
+  it('with the right opening balance it agrees, also while transactions are not booked yet', async () => {
+    const T = await createTenant('Saldo met begin');
+    await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });
+    await startWith(T.ctx, 2026, { '1000': 1000, '0500': -1000 });
+    await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+    expect(await ledgerOf(T.ctx)).toEqual({ status: 'ok', date: '2026-01-31', ledgerCents: 1000, unbookedCents: 300 });
+    await bookAll(T.ctx);
+    expect(await ledgerOf(T.ctx)).toEqual({ status: 'ok', date: '2026-01-31', ledgerCents: 1300, unbookedCents: 0 });
+  });
+
+  it('a wrong opening balance: says that it cannot be changed any more', async () => {
+    const T = await createTenant('Saldo fout begin');
+    await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });
+    await startWith(T.ctx, 2026, { '1000': 900, '0500': -900 });
+    await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+    expect(await ledgerOf(T.ctx)).toMatchObject({ status: 'mismatch', differenceCents: 100, since: 'start', firstDay: '2026-01-01', advice: expect.stringContaining('kan niet meer worden gewijzigd') });
+  });
+
+  it('a first month that is missing after the opening balance shows, and is gone once it is read', async () => {
+    const T = await createTenant('Saldo eerste maand');
+    await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });
+    await startWith(T.ctx, 2026, { '1000': 1000, '0500': -1000 });
+    await importBankFile(T.ctx, { filename: 'feb.xml', bytes: month(A, '2026-02-01', '2026-02-28', 1300, []) });
+    expect(await ledgerOf(T.ctx)).toMatchObject({ status: 'mismatch', differenceCents: 300, since: 'start', firstDay: '2026-02-01', advice: expect.stringContaining('Lees eerst de eerdere bankbestanden in') });
+    await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+    expect(await ledgerOf(T.ctx)).toMatchObject({ status: 'ok', date: '2026-02-28' });
+  });
+
+  it('transactions from before an opening balance that came later are in that balance', async () => {
+    const T = await createTenant('Saldo begin later');
+    await importBankFile(T.ctx, { filename: 'dec.xml', bytes: month(A, '2025-12-01', '2025-12-31', 600, [{ date: '2025-12-10', amountCents: 400, name: 'Klant' }]) });
+    await startWith(T.ctx, 2026, { '1000': 1000, '0500': -1000 });
+    // The files end before the bookkeeping starts: nothing to compare yet.
+    expect(await ledgerOf(T.ctx)).toEqual({ status: 'unknown' });
+    await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+    expect(await ledgerOf(T.ctx)).toEqual({ status: 'ok', date: '2026-01-31', ledgerCents: 1000, unbookedCents: 300 });
+  });
+
+  it('is unknown as long as the files do not connect, or have no balance', async () => {
+    const T = await createTenant('Saldo onbekend');
+    await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+    await importBankFile(T.ctx, { filename: 'mrt.xml', bytes: month(A, '2026-03-01', '2026-03-31', 5000, []) });
+    expect((await getBankRound(T.ctx)).items[0]).toMatchObject({ balance: { status: 'mismatch' }, ledger: { status: 'unknown' } });
+  });
+
+  it('closing a quarter and a year shows the difference and is still allowed', async () => {
+    const T = await createTenant('Saldo afsluiten');
+    await importBankFile(T.ctx, { filename: 'q1.xml', bytes: month(A, '2025-01-01', '2025-06-10', 1000, [{ date: '2025-02-03', amountCents: 500, name: 'Klant' }]) });
+    const [account] = (await listBankAccounts(T.ctx)).items;
+    await bookAll(T.ctx);
+    // Also when the account is archived.
+    await updateBankAccount(T.ctx, { id: account!.id, archived: true });
+    const status = await getPeriodStatus(T.ctx, { year: 2025 });
+    const known = { bankAccountId: account!.id, iban: A, archived: true, ledgerCents: 500, unbookedCents: 0 };
+    expect(status.quarters[0]!.bankBalances).toEqual([
+      { ...known, name: account!.name, date: '2025-03-31', bankCents: 1500, differenceCents: 1000, cause: { since: 'start', firstDay: '2025-01-01', advice: expect.stringContaining('beginbalans') } },
+    ]);
+    // The files end on 10 June: the user compares with the statement.
+    expect(status.quarters[1]!.bankBalances).toMatchObject([{ ...known, date: '2025-06-30', bankCents: null, differenceCents: null, cause: null }]);
+    expect(status.bankBalances).toMatchObject([{ ...known, date: '2025-12-31', bankCents: null, differenceCents: null, cause: null }]);
+
+    for (const quarter of [1, 2, 3, 4]) expect((await closeVatQuarter(T.ctx, { year: 2025, quarter })).closed).toBe(true);
+    await closeFiscalYear(T.ctx, { year: 2025 });
+    expect(await getPeriodStatus(T.ctx, { year: 2025 })).toMatchObject({ yearClosed: { closedAt: expect.any(String) }, bankBalances: [known] });
+  });
+
+  it('the year has the balance too, and a period that is not over or before the start has none', async () => {
+    const T = await createTenant('Saldo jaar');
+    await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });
+    await startWith(T.ctx, 2025, { '1000': 900, '0500': -900 });
+    await importBankFile(T.ctx, { filename: 'jaar.xml', bytes: month(A, '2025-01-01', '2026-01-15', 1000, []) });
+    expect((await getPeriodStatus(T.ctx, { year: 2025 })).bankBalances).toMatchObject([{ date: '2025-12-31', ledgerCents: 900, bankCents: 1000, differenceCents: 100, cause: { since: 'start' } }]);
+    const empty = async (year: number) => {
+      const s = await getPeriodStatus(T.ctx, { year });
+      return [...s.quarters, s].map((p) => p.bankBalances.length);
+    };
+    expect(await empty(2024)).toEqual([0, 0, 0, 0, 0]);
+    expect(await empty(2026)).toEqual([1, 1, 1, 0, 0]);
+  });
+
+  it('an account with a file and no transactions is not left out when the balance is unknown', async () => {
+    const T = await createTenant('Saldo stil');
+    await importBankFile(T.ctx, { filename: 'q1.xml', bytes: month(A, '2025-01-01', '2025-04-10', 1000, []) });
+    const status = await getPeriodStatus(T.ctx, { year: 2025 });
+    expect(status.quarters.map((q) => q.bankBalances.map((b) => [b.ledgerCents, b.bankCents]))).toEqual([[[0, 1000]], [[0, null]], [[0, null]], [[0, null]]]);
+    // Only the day before its first file is known: that is the balance it opens with.
+    expect((await getPeriodStatus(T.ctx, { year: 2024 })).quarters.map((q) => q.bankBalances.length)).toEqual([0, 0, 0, 1]);
+  });
+
+  it('A sees nothing of the balances of B', async () => {
+    const [T, Other] = [await createTenant('Saldo A'), await createTenant('Saldo B')];
+    await importBankFile(Other.ctx, { filename: 'jan.xml', bytes: january });
+    expect((await getPeriodStatus(T.ctx, { year: 2026 })).quarters.flatMap((q) => q.bankBalances)).toEqual([]);
+    expect((await getPeriodStatus(Other.ctx, { year: 2026 })).quarters[0]!.bankBalances).toHaveLength(1);
   });
 });
