@@ -34,11 +34,12 @@ import { signUploadUrl } from '@/lib/upload-url';
 import { type PersonInput, advancesAccount, checkAdvanceLines, newPersonNameField, refusePerson, requirePerson } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
+import { type EntryDocumentTarget, entryDocumentTargetInput, requireEntryDocumentTarget } from './entry-documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { ownerAccounts, requirePartner } from './partners';
 import { checkCodeFits, loadClosedVatRanges, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requirePermission } from './run';
-import { inUploadTurn, limitUploads } from './upload-limit';
+import { MAX_UPLOAD_BYTES, inUploadTurn, limitUploads } from './upload-limit';
 import { LOCAL_READERS, READER_VERSION, isLocalType, readLocally } from './purchase-reader';
 import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { consume } from '@/lib/rate-limit';
@@ -136,8 +137,6 @@ export type PurchaseDocument = z.infer<typeof purchaseDocumentSchema>;
 const idempotencyKey = z.string().min(1).max(200).optional();
 const cents = z.number().int().refine((n) => Number.isSafeInteger(n) && Math.abs(n) <= 1e13, 'Bedrag in centen');
 const optionalText = (max: number) => z.string().trim().max(max).transform((s) => (s === '' ? null : s)).nullable().optional();
-
-export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 // ===== Helpers =====
 
@@ -746,21 +745,24 @@ async function extractOnce(ctx: Ctx, id: string, reading: Reading | null): Promi
 }
 
 /**
- * A one-time URL to upload a purchase document (MCP, PLAN.md 8), valid for 15 minutes. The same
- * idempotency key gives the same user the same URL; the request is in the audit log.
+ * A one-time URL to upload a purchase document (MCP, PLAN.md 8), valid for 15 minutes. With a target the file goes
+ * with that manual entry or bank transaction instead (B238), and with no other: the target is in the signature. The
+ * same idempotency key gives the same user the same URL; the request is in the audit log.
  */
-export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: string } = {}): Promise<{ uploadUrl: string; method: 'POST'; expiresAt: string; instructions: string }> {
-  const { idempotencyKey: key } = parseInput(z.object({ idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: { userId: ctx.userId }, idempotencyKey: key }, async () => {
-    const signed = signUploadUrl({ administrationId: ctx.administrationId, userId: ctx.userId, clientId: ctx.clientId });
+export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: string; target?: EntryDocumentTarget } = {}): Promise<{ uploadUrl: string; method: 'POST'; expiresAt: string; instructions: string }> {
+  const { idempotencyKey: key, target } = parseInput(z.object({ idempotencyKey, target: entryDocumentTargetInput.optional() }).strict(), input);
+  if (target) await requirePermission(ctx, 'entry_document.attach');
+  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: { userId: ctx.userId, target }, idempotencyKey: key }, async (tx) => {
+    if (target) await requireEntryDocumentTarget(tx, ctx, target);
+    const signed = signUploadUrl({ administrationId: ctx.administrationId, userId: ctx.userId, clientId: ctx.clientId, target });
     return {
       result: {
         uploadUrl: signed.url,
         method: 'POST' as const,
         expiresAt: signed.expiresAt,
-        instructions: 'POST de bytes van de pdf, foto of e-factuur (UBL) als body naar deze URL, met de bestandsnaam in de query-parameter filename. Het antwoord bevat het inkoopstuk. De URL werkt voor één bestand.',
+        instructions: `POST de bytes van de pdf, foto of e-factuur (UBL) als body naar deze URL, met de bestandsnaam in de query-parameter filename. ${target ? `Het bestand komt bij de ${'manualEntryId' in target ? 'memoriaalboeking' : 'banktransactie'} en wordt niet uitgelezen of geboekt. Het antwoord bevat het stuk.` : 'Het antwoord bevat het inkoopstuk.'} De URL werkt voor één bestand.`,
       },
-      summary: { expiresAt: signed.expiresAt },
+      summary: { expiresAt: signed.expiresAt, ...target },
     };
   });
 }

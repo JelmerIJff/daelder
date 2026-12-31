@@ -47,6 +47,7 @@ import { ZipError, isZip, readZip } from '@/lib/zip';
 import { type Person, advancesAccount, loadPerson, owedTo } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
+import { entryDocumentSchema, loadEntryDocuments } from './entry-documents';
 import { loadProfile, missingAccount } from './legal-form';
 import { loadPossibleDuplicates } from './bank-duplicates';
 import { ownerAccounts, requirePartner } from './partners';
@@ -178,6 +179,7 @@ export const bankTransactionSchema = bankTransactionSummarySchema.extend({
     .describe('De transactie van duplicateOfId of possibleDuplicateOfId.'),
   duplicateMarkIsFinal: z.boolean().describe('Of een markering als dubbel hier niet meer weg kan, omdat de transactie in een afgesloten boekjaar of een geïmporteerde periode valt.'),
   reversedBookings: z.number().int(),
+  documents: z.array(entryDocumentSchema).describe('Stukken bij deze transactie, zoals een contract of brief.'),
   warnings: z.array(warningSchema),
 });
 export type BankTransaction = z.infer<typeof bankTransactionSchema>;
@@ -454,6 +456,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
       : null,
     duplicateMarkIsFinal: lockedThrough !== null && t.bookingDate <= lockedThrough,
     reversedBookings: n,
+    documents: await loadEntryDocuments(tx, ctx, { bankTransactionId: t.id }),
     warnings,
   });
 }

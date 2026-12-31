@@ -17,6 +17,7 @@ import { formatEuro } from '@/core/money';
 import type { LegalFormWords } from '@/core/legal-form-profiles';
 import { formatDateNl } from '@/core/sales-invoice';
 import type { BankBookingInput, BankTransaction, BankTransactionSummary } from '@/services/bank';
+import { EntryDocuments } from '../../stukken/entry-documents';
 import { bookTransaction, listTransactions, loadTransaction, reverseTransaction, setDuplicateOf } from '../actions';
 import { Combobox } from './combobox';
 
@@ -283,6 +284,22 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
     if (!otherId) await refreshUnprocessed();
   }
 
+  /** After a document was added or taken away. Meanwhile somebody may have gone to another transaction. */
+  async function reloadDetail(id: string) {
+    const r = await loadTransaction(id);
+    if (r.ok) setDetail((d) => (d?.id === id ? r.data : d));
+  }
+
+  const documents = detail && (
+    <EntryDocuments
+      key={detail.id}
+      target={{ bankTransactionId: detail.id }}
+      documents={detail.documents}
+      booked={detail.booking !== null || detail.reversedBookings > 0}
+      onChanged={() => reloadDetail(detail.id)}
+    />
+  );
+
   const other = detail?.otherTransaction ?? null;
   const suggestions = detail?.suggestions.slice(0, 5) ?? [];
   const chosenSuggestion = chosen !== null ? suggestions[chosen] : undefined;
@@ -522,6 +539,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
                   <Button type="button" variant="outline" onClick={() => setReversing(false)}>Annuleren</Button>
                 </div>
               )}
+              {documents}
             </section>
           ) : detail.duplicateOfId ? (
             <section className="flex flex-col gap-3 text-sm" data-testid="tx-duplicate">
@@ -533,6 +551,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
               ) : (
                 canMark && <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => void markDuplicateOf(null)}>Toch niet dubbel</Button></div>
               )}
+              {documents}
             </section>
           ) : (
             <>
@@ -684,6 +703,8 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
                   </div>
                 </div>
               )}
+
+              {documents}
 
               {canBook && (
                 <div className="flex flex-col items-start gap-6 max-md:mt-auto max-md:items-stretch max-md:gap-4">

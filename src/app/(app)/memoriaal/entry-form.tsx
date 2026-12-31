@@ -20,6 +20,7 @@ import { today } from '@/core/today';
 import type { ErrorDetail } from '@/lib/action';
 import type { ManualEntry } from '@/services/manual-entries';
 import Link from 'next/link';
+import { EntryDocuments } from '../stukken/entry-documents';
 import { deleteEntryDraft, postEntry, reverseEntry, saveEntryDraft } from './actions';
 import type { FormOptions } from './form-data';
 
@@ -375,6 +376,12 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
         </dl>
       </LineSheetFooter>
       </LineSheet>
+
+      {entry ? (
+        <EntryDocuments key={entry.id} target={{ manualEntryId: entry.id }} documents={entry.documents} booked={posted} onChanged={() => router.refresh()} headingClassName="mt-2 text-lg" />
+      ) : (
+        may('entry_document.attach') && <p className="text-sm text-muted-foreground">Een contract, brief of berekening voeg je toe zodra het concept is opgeslagen.</p>
+      )}
 
       {shownWarnings.length > 0 && (
         <Alert data-testid="entry-warnings">

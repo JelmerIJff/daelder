@@ -55,6 +55,8 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'bank_transaction.mark_duplicate': 'Banktransactie als dubbel gemarkeerd',
   'bank_transaction.unmark_duplicate': 'Markering als dubbel weggehaald',
   'bank_transaction.confirm_proposals': 'Voorstellen van regels bevestigd',
+  'entry_document.attach': 'Stuk toegevoegd',
+  'entry_document.remove': 'Stuk weggehaald',
   'booking_rule.create': 'Boekingsregel gemaakt',
   'booking_rule.update': 'Boekingsregel gewijzigd',
   'booking_rule.delete': 'Boekingsregel verwijderd',

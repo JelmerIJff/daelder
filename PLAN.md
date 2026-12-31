@@ -385,7 +385,7 @@ je een transactie aan een contact koppelt; voedt de match-suggesties.
 
 **documents**: `storage_key` (check: begint met `adm/{administration_id}/`),
 `original_filename`, `mime_type`, `size_bytes`, `sha256` (uniek per administratie),
-`kind` (`purchase`, `sales_pdf`, `bank_file`, `ledger_file`, `logo`, `export`),
+`kind` (`purchase`, `sales_pdf`, `bank_file`, `ledger_file`, `logo`, `export`, `attachment`),
 `derived_from_document_id`, `uploaded_by_user_id`, `uploaded_via`.
 
 **sales_invoices**: `kind` (`invoice`, `credit_note`), `status` (`draft`, `final`),
@@ -427,6 +427,11 @@ je een transactie aan een contact koppelt; voedt de match-suggesties.
 `lines` (jsonb: rekening, bedrag, omschrijving), `posted_at`, `posted_by_user_id`.
 Definitief maken controleert de regels en maakt de journaalpost. Geen btw-rubrieken
 op memoriaalregels in v1.
+
+**entry_documents** (B238): een stuk bij een boeking. `document_id` en precies een van
+`manual_entry_id` en `bank_transaction_id`, met `attached_by_user_id`, `attached_via` en
+`attached_at`. Wijzigen kan niet. Een trigger weigert verwijderen zodra de memoriaalboeking
+definitief is of de banktransactie ooit is geboekt.
 
 ### 5.5 Bank
 
@@ -675,7 +680,8 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
   `idempotency_key`.
 - Bestanden: `get_document` en `request_export` geven een ondertekende download-URL
   die vijf minuten geldig is. Uploaden kan inline (base64 tot 5 MB) of via
-  `request_document_upload`, dat een eenmalige upload-URL teruggeeft.
+  `request_document_upload`, dat een eenmalige upload-URL teruggeeft: voor een bon, of met
+  `manual_entry_id` of `bank_transaction_id` voor een stuk bij die boeking (B238).
 
 | Fase | Lezen (scope `read`) | Schrijven (scope `write`) |
 |---|---|---|
@@ -689,11 +695,12 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 12 | `list_audit_log` | |
 | 14 | `list_partners`, `get_partner_capital` | |
 | 23 | `get_bank_round` | `confirm_bank_up_to_date` |
-| 27 | | `mark_bank_transaction_duplicate`, `unmark_bank_transaction_duplicate` |
+| 27 | | `mark_bank_transaction_duplicate`, `unmark_bank_transaction_duplicate`, `remove_entry_document` |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, beginnen met een beginbalans, alles wat verwijdert, instellingen, grootboekschema en
-btw-codes wijzigen, mensen en rollen beheren.
+btw-codes wijzigen, mensen en rollen beheren. `remove_entry_document` haalt alleen een koppeling weg waar nog niets
+mee is geboekt; het bestand blijft.
 
 ## 9. Fases
 
@@ -2193,7 +2200,9 @@ Wat er daarna nog ontbreekt staat onder "Later".
   ook de vroegere stand van vaste gegevens.
   Gebouwd: de database bewaart bij elke wijziging en verwijdering de oude waarden, en "Wie deed wat" en `list_audit_log` tonen ze (B237, migratie
   0039). Afwijking: per regel hoogstens 50 gegevens op het scherm en via MCP, de rest staat in de export. Van voor de migratie is niets terug te halen.
-- [ ] **9. Een bon bij een memoriaalboeking of een directe bankboeking.** Daar kan geen stuk aan hangen, terwijl er wel btw mee wordt afgetrokken.
+- [x] **9. Een bon bij een memoriaalboeking of een directe bankboeking.** Daar kan geen stuk aan hangen, terwijl er wel btw mee wordt afgetrokken.
+  Gebouwd: stukken bij elke memoriaalboeking en elke banktransactie, in de app en via MCP, en in de export met de boeking erbij (B238, migratie
+  0040). Afwijking: de rol Klaarzetten mag geen stuk toevoegen, ook niet bij een eigen concept; daarvoor is het recht om te boeken nodig.
 
 **Wat de app hierna nog niet kan.** Wat bij deze negen punten bleek te ontbreken en nu alleen een melding kreeg.
 
@@ -2221,6 +2230,9 @@ Wat er daarna nog ontbreekt staat onder "Later".
 
 - [ ] **De stand van een gegeven op een datum.** De oude waarden (B237) staan per wijziging in "Wie deed wat". De lijst is niet te filteren op een
   contact, product of rekening, en de app laat niet zien hoe een gegeven er op een bepaalde dag uitzag. Dat is nu uit de wijzigingen af te leiden.
+
+- [ ] **Een rekenblad of Word-bestand bij een boeking.** Een stuk (B238) is een pdf, foto of xml, net als een bon. Een berekening in Excel moet dus
+  eerst als pdf worden opgeslagen, en dan zijn de formules niet meer te zien.
 
 ### Overstappen zonder auditfile (issue 36)
 

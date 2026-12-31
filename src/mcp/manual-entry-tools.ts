@@ -71,7 +71,7 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advances
     'get_manual_entry',
     {
       title: 'Memoriaalboeking',
-      description: 'Een memoriaalboeking met regels, status, journaalpost en eventuele tegenboeking.',
+      description: 'Een memoriaalboeking met regels, status, journaalpost, eventuele tegenboeking en de stukken erbij (documents; een bestand openen met get_document, een stuk toevoegen met request_document_upload).',
       inputSchema: z.object({ id: uuid }).strict(),
       outputSchema: entrySchema,
       annotations: readOnly,

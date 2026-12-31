@@ -9,7 +9,6 @@ import { requireActionCtx } from '@/lib/session';
 import { type Ctx, ServiceError } from '@/services/context';
 import {
   DuplicatePurchaseError,
-  MAX_UPLOAD_BYTES,
   type PurchaseDocument,
   bookPurchaseDocument,
   deletePurchaseDocumentDraft,
@@ -21,6 +20,7 @@ import {
   updatePurchaseDocumentDraft,
   uploadPurchaseDocument,
 } from '@/services/purchases';
+import { MAX_UPLOAD_BYTES } from '@/services/upload-limit';
 import { getVatPeriod } from '@/services/vat-period';
 
 export interface PurchaseLineValues {

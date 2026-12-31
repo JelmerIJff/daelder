@@ -50,6 +50,9 @@ export const PERMISSIONS = {
   'bank_transaction.mark_duplicate': 'bookkeeper',
   'bank_transaction.unmark_duplicate': 'bookkeeper',
   'bank_transaction.confirm_proposals': 'bookkeeper',
+  // Evidence with a manual entry or a bank transaction, booked or not (B238)
+  'entry_document.attach': 'bookkeeper',
+  'entry_document.remove': 'bookkeeper',
   'booking_rule.create': 'bookkeeper',
   'booking_rule.update': 'bookkeeper',
   'booking_rule.delete': 'bookkeeper',

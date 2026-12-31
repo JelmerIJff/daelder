@@ -80,7 +80,9 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    van welke vennoot; bij een bv: rekening-courant aandeelhouder). Een stichting of vereniging
    heeft geen prive: wat een bestuurslid of vrijwilliger voorschiet is een schuld aan die persoon,
    en terugbetalen via de bank haalt die schuld eraf. Boekingsregels:
-   "tegenpartij bevat X > boek op rekening Y met btw-code Z".
+   "tegenpartij bevat X > boek op rekening Y met btw-code Z". Bij elke banktransactie en elke
+   memoriaalboeking kunnen stukken, zoals een contract, brief of berekening. Toevoegen kan altijd,
+   weghalen alleen zolang er niets mee is geboekt.
 8. Rapporten per periode: btw-overzicht per rubriek met drill-down naar de
    onderliggende boekingen, winst-en-verliesrekening, balans, openstaande posten,
    grootboekkaart per rekening en kolommenbalans (allebei voor afsluiting, of zoals
@@ -88,8 +90,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    stortingen, opnamen, winstaandeel en eind. Bij een stichting of vereniging heet de
    winst-en-verliesrekening staat van baten en lasten, en laten de openstaande posten per persoon
    zien wat nog terug te betalen is.
-9. Export: alle tabellen als CSV, alle documenten als zip, jaaroverzicht als pdf,
-   auditfile (XAF 4.0) per boekjaar.
+9. Export: alle tabellen als CSV, alle documenten als zip (met een lijst die zegt bij welke
+   boeking een stuk hoort), jaaroverzicht als pdf, auditfile (XAF 4.0) per boekjaar.
 10. Dashboard: te betalen/te ontvangen btw dit kwartaal, onverwerkte transacties,
     bonnen zonder transactie, openstaande facturen.
 11. Periode afsluiten (kwartaal na aangifte, jaar na jaarafsluiting). Bij een bv daarna de
@@ -104,7 +106,7 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     geen logica in de tools zelf. Lezen: transacties, documenten, facturen,
     btw-overzicht, rapporten, open posten, grootboekrekeningen. Schrijven:
     factuurconcept, contact, bon uploaden, bankbestand importeren, transactie boeken of als dubbel markeren,
-    boekingsregel. Niet via MCP: factuur definitief maken, factuur mailen
+    boekingsregel, een stuk bij een memoriaalboeking of banktransactie doen of weer weghalen. Niet via MCP: factuur definitief maken, factuur mailen
     (wat er is gemaild is wel te lezen), periode afsluiten of heropenen, beginnen met een auditfile of
     beginbalans, verwijderen, instellingen, mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een
     administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp),

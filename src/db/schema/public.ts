@@ -600,7 +600,7 @@ export const documents = pgTable(
     unique('documents_administration_id_sha256_key').on(t.administrationId, t.sha256),
     unique('documents_storage_key_key').on(t.storageKey),
     foreignKey({ name: 'documents_derived_from_fk', columns: [t.administrationId, t.derivedFromDocumentId], foreignColumns: [t.administrationId, t.id] }),
-    check('documents_kind_check', sql`${t.kind} in ('purchase', 'sales_pdf', 'bank_file', 'ledger_file', 'logo', 'export')`),
+    check('documents_kind_check', sql`${t.kind} in ('purchase', 'sales_pdf', 'bank_file', 'ledger_file', 'logo', 'export', 'attachment')`),
     check('documents_uploaded_via_check', sql`${t.uploadedVia} in ('ui', 'mcp', 'system')`),
     check('documents_size_check', sql`${t.sizeBytes} >= 0`),
     check('documents_sha256_check', sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
@@ -1072,6 +1072,32 @@ export const manualEntries = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique('manual_entries_administration_id_id_key').on(t.administrationId, t.id)],
+);
+
+/** A document with a manual entry or a bank transaction (0040_entry_documents.sql, B238): exactly one of the two. */
+export const entryDocuments = pgTable(
+  'entry_documents',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    documentId: uuid('document_id').notNull(),
+    manualEntryId: uuid('manual_entry_id'),
+    bankTransactionId: uuid('bank_transaction_id'),
+    attachedByUserId: text('attached_by_user_id'),
+    attachedVia: text('attached_via').notNull(),
+    attachedAt: timestamp('attached_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('entry_documents_administration_id_id_key').on(t.administrationId, t.id),
+    unique('entry_documents_manual_entry_key').on(t.administrationId, t.manualEntryId, t.documentId),
+    unique('entry_documents_bank_transaction_key').on(t.administrationId, t.bankTransactionId, t.documentId),
+    index('entry_documents_document_idx').on(t.administrationId, t.documentId),
+    foreignKey({ name: 'entry_documents_document_fk', columns: [t.administrationId, t.documentId], foreignColumns: [documents.administrationId, documents.id] }),
+    foreignKey({ name: 'entry_documents_manual_entry_fk', columns: [t.administrationId, t.manualEntryId], foreignColumns: [manualEntries.administrationId, manualEntries.id] }).onDelete('cascade'),
+    foreignKey({ name: 'entry_documents_bank_transaction_fk', columns: [t.administrationId, t.bankTransactionId], foreignColumns: [bankTransactions.administrationId, bankTransactions.id] }),
+    check('entry_documents_target_check', sql`num_nonnulls(${t.manualEntryId}, ${t.bankTransactionId}) = 1`),
+    check('entry_documents_attached_via_check', sql`${t.attachedVia} in ('ui', 'mcp', 'system')`),
+  ],
 );
 
 export const ledgerImports = pgTable(

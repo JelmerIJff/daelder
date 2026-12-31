@@ -124,7 +124,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Banktransactie',
       description:
-        'Een banktransactie met match-suggesties (open facturen en bonnen, met redenen: number, amount, iban, name, date), het voorstel van een boekingsregel en, als ze geboekt is, de journaalpost.',
+        'Een banktransactie met match-suggesties (open facturen en bonnen, met redenen: number, amount, iban, name, date), het voorstel van een boekingsregel, de stukken erbij (documents; een bestand openen met get_document, een stuk toevoegen met request_document_upload) en, als ze geboekt is, de journaalpost.',
       inputSchema: z.object({ id: uuid }).strict(),
       outputSchema: bankTransactionSchema,
       annotations: readOnly,

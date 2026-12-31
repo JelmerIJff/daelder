@@ -2,6 +2,7 @@ import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { type LegalFormProfile } from '@/core/legal-form-profiles';
 import { type Ctx, ServiceError } from '@/services/context';
+import { removeEntryDocument } from '@/services/entry-documents';
 import {
   DuplicatePurchaseError,
   bookPurchaseDocument,
@@ -85,15 +86,41 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     'request_document_upload',
     {
       title: 'Upload-URL aanvragen',
-      description: 'Geeft een eenmalige upload-URL (15 minuten geldig) voor een bon of inkoopfactuur groter dan 5 MB. Het resultaat van de upload is een concept, zoals bij upload_purchase_document.',
-      inputSchema: z.object({ idempotency_key: idempotencyKey }).strict(),
+      description:
+        'Geeft een eenmalige upload-URL (15 minuten geldig). Zonder manual_entry_id en bank_transaction_id is die voor een bon of inkoopfactuur groter dan 5 MB, en is het resultaat van de upload een concept, zoals bij upload_purchase_document. Met een van de twee komt het bestand als stuk bij die memoriaalboeking of banktransactie, bijvoorbeeld een contract, een brief of een berekening: het wordt niet uitgelezen en er wordt niets geboekt. Dat kan altijd, ook als er al is geboekt of de periode is afgesloten.',
+      inputSchema: z
+        .object({
+          manual_entry_id: uuid.optional().describe('De memoriaalboeking waar het stuk bij hoort, concept of definitief.'),
+          bank_transaction_id: uuid.optional().describe('De banktransactie waar het stuk bij hoort, geboekt of niet.'),
+          idempotency_key: idempotencyKey,
+        })
+        .strict(),
       outputSchema: z.object({ uploadUrl: z.url(), method: z.literal('POST'), expiresAt: z.string(), instructions: z.string() }),
       annotations: write,
     },
     (a) =>
       run(() => {
         requireWrite(ctx);
-        return requestDocumentUpload(ctx, { idempotencyKey: a.idempotency_key });
+        if (a.manual_entry_id && a.bank_transaction_id) throw new ServiceError('validation', 'Geef manual_entry_id of bank_transaction_id, niet allebei.');
+        const target = a.manual_entry_id ? { manualEntryId: a.manual_entry_id } : a.bank_transaction_id ? { bankTransactionId: a.bank_transaction_id } : undefined;
+        return requestDocumentUpload(ctx, { idempotencyKey: a.idempotency_key, target });
+      }),
+  );
+
+  server.registerTool(
+    'remove_entry_document',
+    {
+      title: 'Stuk weghalen bij een boeking',
+      description:
+        'Haalt een stuk weg bij een memoriaalboeking of banktransactie (id uit documents in get_manual_entry of get_bank_transaction). Alleen zolang er niets mee is geboekt: de memoriaalboeking is nog een concept, of de transactie is nooit geboekt. Het bestand zelf blijft bewaard.',
+      inputSchema: z.object({ id: uuid.describe('Het id van het stuk bij de boeking, niet het documentId.'), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: z.object({ id: z.uuid() }),
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return removeEntryDocument(ctx, { id: a.id, idempotencyKey: a.idempotency_key });
       }),
   );
 

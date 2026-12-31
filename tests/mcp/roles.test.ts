@@ -47,6 +47,7 @@ const WRITES: Record<WriteTool, [Action, () => Record<string, unknown>]> = {
   reverse_bank_booking: ['bank_transaction.reverse', () => ({ id: id() })],
   mark_bank_transaction_duplicate: ['bank_transaction.mark_duplicate', () => ({ id: id(), duplicate_of_id: id() })],
   unmark_bank_transaction_duplicate: ['bank_transaction.unmark_duplicate', () => ({ id: id() })],
+  remove_entry_document: ['entry_document.remove', () => ({ id: id() })],
   create_booking_rule: ['booking_rule.create', () => ({ name: 'Regel', match_field: 'description', match_operator: 'contains', match_value: id(), action: 'private' })],
   update_booking_rule: ['booking_rule.update', () => ({ id: id(), name: 'x' })],
   confirm_booking_proposals: ['bank_transaction.confirm_proposals', () => ({})],
