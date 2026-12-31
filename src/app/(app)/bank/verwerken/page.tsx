@@ -12,12 +12,11 @@ import { ProcessFlow } from './process-flow';
 
 export const metadata: Metadata = { title: 'Bank verwerken' };
 
-/** The transaction that a link asks for; null when it is not there (any more) or already processed. */
+/** The transaction that a link asks for; null when it is not there. */
 async function linkedTransaction(ctx: Ctx, id: string | string[] | undefined): Promise<BankTransaction | null> {
   if (typeof id !== 'string') return null;
   try {
-    const t = await getBankTransaction(ctx, id);
-    return t.status === 'unprocessed' ? t : null;
+    return await getBankTransaction(ctx, id);
   } catch (e) {
     if (e instanceof ServiceError && (e.code === 'not_found' || e.code === 'validation')) return null;
     throw e;
@@ -26,8 +25,9 @@ async function linkedTransaction(ctx: Ctx, id: string | string[] | undefined): P
 
 export default async function VerwerkenPage({ searchParams }: { searchParams: Promise<{ transactie?: string | string[] }> }) {
   const ctx = await requireSessionCtx();
-  const [linked, list, accounts, ledger, vatCodes, profile, vatPeriod, partners, people] = await Promise.all([
-    linkedTransaction(ctx, (await searchParams).transactie),
+  const { transactie } = await searchParams;
+  const [linked, unprocessed, accounts, ledger, vatCodes, profile, vatPeriod, partners, people] = await Promise.all([
+    linkedTransaction(ctx, transactie),
     listBankTransactions(ctx, { status: 'unprocessed', limit: 100 }),
     listBankAccounts(ctx),
     allLedgerAccounts(ctx),
@@ -37,13 +37,18 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
     listPartners(ctx),
     listPeople(ctx),
   ]);
+  const lists = { unprocessed, processed: linked?.status === 'processed' ? await listBankTransactions(ctx, { status: 'processed', limit: 100 }) : { items: [], nextCursor: null } };
+  // A linked transaction that is further down its list comes in front.
+  if (linked && !lists[linked.status].items.some((t) => t.id === linked.id)) lists[linked.status] = { ...lists[linked.status], items: [linked, ...lists[linked.status].items] };
   const bankLedgerIds = new Set(accounts.items.map((a) => a.ledgerAccountId));
   const BLOCKED = new Set(['debtors', 'creditors', 'vat_payable', 'vat_receivable', 'advances_payable']);
   const direct = ledger.filter((a) => !a.archived && !bankLedgerIds.has(a.id) && !(a.systemRole && BLOCKED.has(a.systemRole)));
   return (
     <ProcessFlow
-      initial={linked && !list.items.some((t) => t.id === linked.id) ? { ...list, items: [linked, ...list.items] } : list}
-      linkedId={linked?.id ?? null}
+      // A link from one transaction to another starts again with that one.
+      key={String(transactie ?? '')}
+      initial={lists}
+      linked={linked && { id: linked.id, tab: linked.status }}
       words={profile.words}
       withVat={vatPeriod !== 'none'}
       canBookPrivate={hasPrivateBooking(profile)}

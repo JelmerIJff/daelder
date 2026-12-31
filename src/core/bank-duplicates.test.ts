@@ -6,7 +6,11 @@ const Y = 'NL02XBNK0000000002';
 const tx = (id: string, importId: string, rest: Partial<StoredTransaction> = {}): StoredTransaction => ({
   id, importId, bankAccountId: 'bank', bookingDate: '2026-11-02', amountCents: -2500, counterpartyIban: null, booked: false, ...rest,
 });
-const hints = (...stored: StoredTransaction[]) => Object.fromEntries([...possibleDuplicates(stored)].map(([id, o]) => [id, o.id]));
+const found = (stored: StoredTransaction[], bookedTwice: boolean) => Object.fromEntries([...possibleDuplicates(stored)].filter(([, h]) => h.bookedTwice === bookedTwice).map(([id, h]) => [id, h.other.id]));
+/** For the transactions that are not booked. */
+const hints = (...stored: StoredTransaction[]) => found(stored, false);
+/** For the ones that are booked, and the other one too. */
+const twice = (...stored: StoredTransaction[]) => found(stored, true);
 
 describe('possibleDuplicates (B231)', () => {
   it('hints at the one stored later when neither is booked, whichever has the IBAN', () => {
@@ -41,10 +45,49 @@ describe('possibleDuplicates (B231)', () => {
     expect(hints(tx('1', 'a', { ...x, booked: true }), tx('2', 'a'), tx('3', 'b', { ...x, booked: true }))).toEqual({ 2: '3' });
   });
 
-  it('stays quick with many equal transactions', () => {
+  it('stays quick with many equal transactions, booked or not', () => {
     const many = Array.from({ length: 40_000 }, (_, i) => tx(String(i).padStart(6, '0'), i < 20_000 ? 'a' : 'b', { counterpartyIban: i < 20_000 ? X : null }));
-    const start = performance.now();
-    expect(possibleDuplicates(many).size).toBe(20_000);
-    expect(performance.now() - start).toBeLessThan(2000);
+    for (const booked of [false, true]) {
+      const stored = many.map((t) => ({ ...t, booked }));
+      const start = performance.now();
+      expect(possibleDuplicates(stored).size).toBe(20_000);
+      expect(performance.now() - start).toBeLessThan(2000);
+    }
+  });
+});
+
+describe('possibleDuplicates of a pair that is booked twice (B241)', () => {
+  const x = { counterpartyIban: X, booked: true };
+  const none = { booked: true };
+
+  it('hints at the one stored later, whichever has the IBAN', () => {
+    expect(twice(tx('1', 'csv', x), tx('2', 'camt', none))).toEqual({ 2: '1' });
+    expect(twice(tx('2', 'csv', x), tx('1', 'camt', none))).toEqual({ 2: '1' });
+  });
+
+  it('gives no hint when both have an IBAN or neither has', () => {
+    expect(twice(tx('1', 'csv', x), tx('2', 'camt', { ...x, counterpartyIban: Y }))).toEqual({});
+    expect(twice(tx('1', 'csv', x), tx('2', 'camt', x))).toEqual({});
+    expect(twice(tx('1', 'csv', none), tx('2', 'camt', none))).toEqual({});
+  });
+
+  it('gives no hint within one import, or for another account, day or amount', () => {
+    expect(twice(tx('1', 'csv', x), tx('2', 'csv', none))).toEqual({});
+    for (const other of [{ bankAccountId: 'savings' }, { bookingDate: '2026-11-03' }, { amountCents: 2500 }]) expect(twice(tx('1', 'csv', x), tx('2', 'camt', { ...none, ...other }))).toEqual({});
+  });
+
+  it('leaves it to the one that is not booked when only one of the two is', () => {
+    for (const [first, second] of [[true, false], [false, true]] as const) {
+      const pair = [tx('1', 'csv', { counterpartyIban: X, booked: first }), tx('2', 'camt', { booked: second })];
+      expect(twice(...pair)).toEqual({});
+      expect(hints(...pair)).toEqual(first ? { 2: '1' } : { 1: '2' });
+    }
+  });
+
+  it('of several others it names the booked one that was stored first', () => {
+    expect(twice(tx('1', 'a', { counterpartyIban: X }), tx('2', 'b', x), tx('3', 'c', x), tx('4', 'd', none))).toEqual({ 4: '2' });
+    // The first one is of the same import: the next one from another import, if that was stored earlier.
+    expect(twice(tx('1', 'a', x), tx('2', 'b', x), tx('3', 'a', none))).toEqual({ 3: '2' });
+    expect(twice(tx('1', 'a', x), tx('2', 'a', none), tx('3', 'b', x))).toEqual({ 3: '2' });
   });
 });

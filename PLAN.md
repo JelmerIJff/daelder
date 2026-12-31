@@ -67,8 +67,10 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   de bank, de kolommenbalans, oude stamgegevens en stukken bij een boeking. Migraties 0037-0040, B230-B238, O33. Afwijkingen staan per punt
   onder "Fase 27" in paragraaf 9, met wat de app daarna nog niet kan. Fase 26 (bezittingen met afschrijving) is ontworpen en wacht op akkoord;
   de nummers van haar besluiten botsen met deze fase.
-- [ ] Fase 28: btw-codes beheren in de app, een te laat concept melden bij het afsluiten, en een dubbele banktransactie zelf kiezen. Zie
-  "Fase 28" in paragraaf 9.
+- [x] Fase 28: btw-codes beheren in de app, een te laat concept melden bij het afsluiten, en een dubbele banktransactie zelf kiezen
+  (31-12-2026). Afwijkingen: btw-codes zijn via MCP alleen te lezen (SPEC.md punt 12), het afsluiten noemt ook concepten voor diensten binnen
+  de EU met een leverdatum in het kwartaal, en een paar dat twee keer is geboekt krijgt een aanwijzing maar is pas na tegenboeken te markeren.
+  B239-B241. Zie "Fase 28" in paragraaf 9.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2233,11 +2235,10 @@ Wat er daarna nog ontbreekt staat onder "Later".
   weet niet of een klant een particulier is. Hetzelfde voor een vrijwillige vooruitbetaling: de btw is dan verschuldigd bij ontvangst. Bron:
   belastingdienst.nl, "Factuurstelsel". Naar de wet geldt dat voor elke betaling die binnenkomt voordat de factuur uitgaat (WOB art. 13 lid 2,
   open vraag O33): de app kijkt niet naar het moment van betalen. Speelt vooral bij een webwinkel of een betaallink.
-- [ ] **Een dubbele kiezen zonder hint.** Het scherm biedt "Markeer als dubbel" alleen aan bij een hint (precies een van de twee heeft een
-  tegenrekening). Een ander paar met dezelfde rekening, datum en bedrag is alleen via MCP te markeren (B231). Het scherm mist een manier om de andere
-  transactie te kiezen.
-- [ ] **Twee keer geboekt.** Zijn beide exemplaren van een dubbele transactie al geboekt, dan is er geen hint en zegt het bankrondje nog "Er mist
-  iets". Pas na het tegenboeken van een van de twee verschijnt de hint.
+- [x] **Een dubbele kiezen zonder hint.** Een paar zonder hint was alleen via MCP te markeren. De gebruiker kiest nu zelf de andere transactie.
+  Gebouwd in fase 28, punt 3 (B241).
+- [x] **Twee keer geboekt.** Een dubbele transactie waarvan beide exemplaren al zijn geboekt, kreeg geen hint. De transactie en het bankrondje
+  noemen haar nu. Gebouwd in fase 28, punt 3 (B241).
 
 - [x] **Btw-codes beheren.** Er was geen scherm om een btw-code te maken of te wijzigen, dus een oude eigen code voor verlegde btw kon haar
   verplichte tekst (B235) niet krijgen. Gebouwd in fase 28, punt 1 (B239).
@@ -2266,8 +2267,11 @@ Drie punten uit "Wat de app hierna nog niet kan" van fase 27. Per punt staat wat
   Gebouwd: een waarschuwing met een link per concept op het scherm Periodes en in de bevestiging, en dezelfde lijst in `get_period_status` (B240).
   Afwijking: ook een concept voor diensten binnen de EU wordt genoemd als de leverdatum in het kwartaal ligt, want dat kan na het afsluiten niet
   meer definitief worden.
-- [ ] **3. Een dubbele banktransactie zelf kiezen.** Het scherm laat de gebruiker de andere transactie kiezen, ook zonder hint, en wijst een
+- [x] **3. Een dubbele banktransactie zelf kiezen.** Het scherm laat de gebruiker de andere transactie kiezen, ook zonder hint, en wijst een
   paar aan dat allebei al is geboekt.
+  Gebouwd: "Dit is een dubbele" bij een niet-geboekte transactie, een melding bij een paar dat twee keer is geboekt, en beide via MCP in
+  `get_bank_transaction` en `get_bank_round` (B241).
+  Afwijking: een link naar een transactie opent haar nu ook als ze al is verwerkt, en zolang de vraag "is dit een dubbele" openstaat, boekt geen toets.
 
 **Wat de app hierna nog niet kan.**
 
@@ -2284,6 +2288,12 @@ Drie punten uit "Wat de app hierna nog niet kan" van fase 27. Per punt staat wat
   van het tweede kwartaal niet genoemd (B240 noemt alleen concepten met een latere factuurdatum).
 - **Een concept met btw-codes die niet samen kunnen.** Een concept met een code op leverdatum en een gewone code, en een afwijkende leverdatum,
   wordt bij het afsluiten niet genoemd: het moet eerst worden gesplitst voor het definitief kan worden.
+- **Een melding "twee keer geboekt" wegklikken.** Zijn het twee echte betalingen, dan blijft "Mogelijk dubbel geboekt" bij de laatste staan, en
+  noemt het bankrondje haar bij elk saldo dat niet aansluit, ook in een andere periode. Bij meer paren verwijst het bankrondje alleen naar het
+  oudste.
+- **Twee keer geboekt in een afgesloten periode.** In een afgesloten boekjaar of een geïmporteerde periode kan tegenboeken niet, en de melding
+  zegt dat. In een afgesloten btw-kwartaal raadt de melding tegenboeken nog aan, terwijl de app dat weigert als de boeking btw heeft. Herstellen
+  kan dan alleen na heropenen: de grootboekrekening van een bank neemt geen memoriaalboeking aan (B198).
 - **Een gearchiveerde code in het voorstel voor een inkoop.** Het voorstel kan een gearchiveerde code kiezen, met "(gearchiveerd)" erbij. Een
   waarschuwing die de code noemt en een passende actieve code voorstelt, ontbreekt.
 - **Standaardcodes die gearchiveerd zijn.** De gearchiveerde standaardcode van een product, contact of grootboekrekening komt nog op een nieuwe

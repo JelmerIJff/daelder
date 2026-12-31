@@ -1,6 +1,7 @@
 'use client';
 
 import { cn } from 'cn';
+import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useCan } from '@/components/access-provider';
@@ -31,9 +32,9 @@ interface ListState {
 }
 
 export interface FlowProps {
-  initial: ListState;
+  initial: Record<Tab, ListState>;
   /** The transaction that a link opened this page for. */
-  linkedId: string | null;
+  linked: { id: string; tab: Tab } | null;
   ledgerAccounts: { id: string; code: string; name: string; defaultVatCodeId: string | null }[];
   vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase' }[];
   words: LegalFormWords;
@@ -66,14 +67,16 @@ interface UiState {
   difference: Difference;
   directOpen: boolean;
   reversing: boolean;
-  /** Asking whether it really is a duplicate. */
+  /** Asking of which transaction it is a duplicate, and whether it really is. */
   marking: boolean;
+  /** The transaction that was chosen for that, when the app has no hint. */
+  duplicateOf: string | null;
   /** Asking which partner a private booking is for, or which person is paid back. */
   choosing: boolean;
   error: string | null;
 }
 
-const blank = (id: string | null): UiState => ({ id, chosen: null, difference: 'leave_open', directOpen: false, reversing: false, marking: false, choosing: false, error: null });
+const blank = (id: string | null): UiState => ({ id, chosen: null, difference: 'leave_open', directOpen: false, reversing: false, marking: false, duplicateOf: null, choosing: false, error: null });
 
 function isEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -88,7 +91,7 @@ function Key({ children, className }: { children: React.ReactNode; className?: s
 const counterpartyOf = (t: Pick<BankTransactionSummary, 'counterpartyName' | 'counterpartyIban'>) => t.counterpartyName ?? t.counterpartyIban ?? 'Onbekend';
 
 /** Names another transaction: whose it is, what for, when and how much. */
-function nameOf(t: NonNullable<BankTransaction['otherTransaction']>): string {
+function nameOf(t: Pick<BankTransactionSummary, 'counterpartyName' | 'counterpartyIban' | 'description' | 'bookingDate' | 'amountCents'>): string {
   return `${[counterpartyOf(t), t.description].filter(Boolean).join(', ')} van ${formatDateNl(t.bookingDate)}, ${formatEuro(t.amountCents)}`;
 }
 
@@ -111,17 +114,18 @@ const PROPOSAL_CELL = '@max-2xl/main:w-0 @max-2xl/main:overflow-hidden @max-2xl/
 const AMOUNT_HEAD = 'w-28 text-right @max-2xl/main:w-24 @max-2xl/main:px-2';
 const CELL = 'px-3 py-2.5 align-top max-md:hidden first:pl-3';
 const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
+const DUPLICATE_BOX = 'flex focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground';
 const ACTION = 'max-md:h-12 max-md:px-2 max-md:whitespace-normal';
 
-export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat }: FlowProps) {
+export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat }: FlowProps) {
   const may = useCan();
   // Without these the transactions can still be looked at, with nothing to click or press that books.
   const canBook = may('bank_transaction.book');
   const canReverse = may('bank_transaction.reverse');
   const canMark = may('bank_transaction.mark_duplicate');
-  const [tab, setTab] = useState<Tab>('unprocessed');
-  const [lists, setLists] = useState<Record<Tab, ListState>>({ unprocessed: initial, processed: { items: [], nextCursor: null } });
-  const [selected, setSelected] = useState<Record<Tab, string | null>>({ unprocessed: linkedId ?? initial.items[0]?.id ?? null, processed: null });
+  const [tab, setTab] = useState<Tab>(linked?.tab ?? 'unprocessed');
+  const [lists, setLists] = useState<Record<Tab, ListState>>(initial);
+  const [selected, setSelected] = useState<Record<Tab, string | null>>({ unprocessed: initial.unprocessed.items[0]?.id ?? null, processed: null, ...(linked ? { [linked.tab]: linked.id } : {}) });
   const [detailState, setDetail] = useState<BankTransaction | null>(null);
   const [uiState, setUiState] = useState<UiState>(blank(null));
   const [directAccount, setDirectAccount] = useState('');
@@ -131,14 +135,14 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
   const [search, setSearch] = useState('');
   const root = useRef<HTMLDivElement>(null);
   // Phone only: the list, or one transaction on its own.
-  const [opened, setOpened] = useState(linkedId !== null);
-  const userMoved = useRef(linkedId !== null);
+  const [opened, setOpened] = useState(linked !== null);
+  const userMoved = useRef(linked !== null);
 
   const list = lists[tab];
   const selectedId = selected[tab];
   const detail = detailState && detailState.id === selectedId ? detailState : null;
   const ui = uiState.id === selectedId ? uiState : blank(selectedId);
-  const { chosen, difference, directOpen, reversing, marking, choosing, error } = ui;
+  const { chosen, difference, directOpen, reversing, marking, duplicateOf, choosing, error } = ui;
   const patch = (p: Partial<UiState>) => setUiState((u) => ({ ...(u.id === selectedId ? u : blank(selectedId)), ...p }));
   const setChosen = (v: number | null) => patch({ chosen: v });
   const setDifference = (v: Difference) => patch({ difference: v });
@@ -147,6 +151,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
   const setError = (v: string | null) => patch({ error: v });
   const setChoosing = (v: boolean) => patch({ choosing: v });
   const choiceBox = useRef<HTMLDivElement>(null);
+  const duplicateBox = useRef<HTMLDivElement>(null);
 
   const focusRoot = useCallback(() => {
     root.current?.focus({ preventScroll: true });
@@ -301,6 +306,10 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
   );
 
   const other = detail?.otherTransaction ?? null;
+  const candidates = detail?.duplicateCandidates ?? [];
+  const candidate = candidates.find((c) => c.id === duplicateOf);
+  // What the question is about: the transaction of the hint, or the one that was chosen.
+  const original = detail && (detail.possibleDuplicateOfId ? other : candidate ? { ...candidate, bookingDate: detail.bookingDate, amountCents: detail.amountCents } : null);
   const suggestions = detail?.suggestions.slice(0, 5) ?? [];
   const chosenSuggestion = chosen !== null ? suggestions[chosen] : undefined;
   const needsDifference = !!detail && !!chosenSuggestion && Math.abs(chosenSuggestion.totalCents) !== Math.abs(detail.amountCents);
@@ -328,7 +337,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
   /** Books as private, or asks which partner first. */
   function bookPrivate() {
     if (partners.length === 0) return void book({ type: 'private' }, words.private);
-    patch({ choosing: true, directOpen: false });
+    patch({ choosing: true, directOpen: false, marking: false });
   }
 
   function bookForPartner(partner: FlowProps['partners'][number]) {
@@ -372,6 +381,20 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
     if (choosing) choiceBox.current?.focus();
   }, [choosing]);
 
+  function openDuplicate() {
+    patch({ marking: true, duplicateOf: null, choosing: false, directOpen: false });
+  }
+
+  function closeDuplicate() {
+    patch({ marking: false, duplicateOf: null });
+    focusRoot();
+  }
+
+  // The button that was clicked is gone; the keys go on from the question.
+  useEffect(() => {
+    if (marking) duplicateBox.current?.focus();
+  }, [marking, duplicateOf]);
+
   function bookProposal() {
     if (!proposal) return;
     if (proposal.action === 'private') void book({ type: 'private', partnerId: proposal.partnerId }, `Regel ${proposal.ruleName}`);
@@ -381,7 +404,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
   function openDirect() {
     setDirectAccount(proposal?.action === 'book' && proposal.ledgerAccountId ? proposal.ledgerAccountId : '');
     setDirectVat(proposal?.action === 'book' ? (proposal.vatCodeId ?? '') : '');
-    patch({ directOpen: true, choosing: false });
+    patch({ directOpen: true, choosing: false, marking: false });
   }
 
   const vatOptions = useMemo(() => {
@@ -415,6 +438,11 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
         closeChoice();
         return;
       }
+      if (e.key === 'Escape' && marking) {
+        e.preventDefault();
+        closeDuplicate();
+        return;
+      }
       if (isEditable(e.target) || directOpen || busy) return;
       const onButton = e.target instanceof HTMLElement && !!e.target.closest('button, a, [role="button"]');
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -433,7 +461,8 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
 
       if (key === 'ArrowDown' || key === 'j') return handled(), move(1);
       if (key === 'ArrowUp' || key === 'k') return handled(), move(-1);
-      if (!canBook || tab !== 'unprocessed' || !detail) return;
+      // While asking whether it is a duplicate, no key books it.
+      if (!canBook || tab !== 'unprocessed' || !detail || marking) return;
       // On a narrow screen the list hides the details; never book what is not on screen.
       if (!root.current?.querySelector('[data-testid="tx-detail"]')?.checkVisibility()) return;
       if (/^[1-5]$/.test(key)) {
@@ -454,7 +483,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
         return;
       }
       if (canBookPrivate && key === 'p') return handled(), bookPrivate();
-      if (canRepay && key === 's') return handled(), patch({ choosing: true, directOpen: false });
+      if (canRepay && key === 's') return handled(), patch({ choosing: true, directOpen: false, marking: false });
       if (key === 't') return handled(), void book({ type: 'transfer' }, 'Tussen eigen rekeningen');
       if (withVat && key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
       if (key === 'd') return handled(), openDirect();
@@ -483,6 +512,36 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
     >
       {label}
     </button>
+  );
+
+  /** Asks of which transaction this one is a duplicate, and then whether that is right. */
+  const duplicateQuestion = detail && marking && (
+    original ? (
+      <div ref={duplicateBox} key={original.id} role="group" tabIndex={-1} aria-labelledby="duplicate-question" className={cn(DUPLICATE_BOX, 'flex-wrap items-center gap-x-5 gap-y-2')} data-testid="duplicate-form">
+        <p id="duplicate-question" className="w-full">
+          Is dit dezelfde betaling als {nameOf(original)}? Dan telt deze transactie niet meer mee. Ze blijft bewaard bij Verwerkt. Zijn het twee betalingen, {detail.duplicateMarkIsFinal ? 'markeer haar dan niet' : 'boek deze dan gewoon'}.
+        </p>
+        {detail.duplicateMarkIsFinal && <p className="w-full font-semibold text-warning" data-testid="duplicate-final">Dit is definitief: de transactie valt in een afgesloten of geïmporteerde periode, dus de markering kan er niet meer af.</p>}
+        <Button type="button" disabled={busy} onClick={() => void markDuplicateOf(original.id)}>Ja, het is een dubbele</Button>
+        <Button type="button" variant="outline" onClick={closeDuplicate}>Annuleren</Button>
+      </div>
+    ) : (
+      <div ref={duplicateBox} role="group" tabIndex={-1} aria-labelledby="duplicate-title" aria-describedby="duplicate-hint" className={cn(DUPLICATE_BOX, 'max-w-3xl flex-col gap-2')} data-testid="duplicate-candidates">
+        <h2 id="duplicate-title" className="font-semibold [font-stretch:normal]">Van welke transactie is dit een dubbele?</h2>
+        <p id="duplicate-hint" className="text-muted-foreground">
+          Deze staan op dezelfde rekening, met dezelfde datum en hetzelfde bedrag. Het kunnen ook twee echte betalingen zijn: kies er alleen een als het dezelfde betaling is.
+        </p>
+        {candidates.map((c) => (
+          <Button key={c.id} type="button" variant="outline" className="h-auto min-h-10 flex-col items-start gap-0.5 py-2 text-left whitespace-normal max-md:min-h-12" disabled={busy} data-testid="duplicate-candidate" onClick={() => patch({ duplicateOf: c.id })}>
+            <span className="font-semibold wrap-anywhere">{[counterpartyOf(c), c.description].filter(Boolean).join(', ')}</span>
+            <span className="font-normal text-muted-foreground wrap-anywhere">
+              {[c.counterpartyIban, c.booked ? 'geboekt' : 'nog niet geboekt', c.sameFile ? 'uit hetzelfde bestand' : `uit een ander bestand${c.filename ? ` (${c.filename})` : ''}`].filter(Boolean).join(' · ')}
+            </span>
+          </Button>
+        ))}
+        <div><Button type="button" variant="outline" className="max-md:h-12" onClick={closeDuplicate}>Annuleren</Button></div>
+      </div>
+    )
   );
 
   const details = (
@@ -530,6 +589,19 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
                   ))}
                 </TableBody>
               </Table>
+              {detail.possibleDuplicateOfId && other && (
+                <section aria-label="Mogelijk dubbel geboekt" className="flex flex-col gap-2 text-sm" data-testid="booked-twice">
+                  <p>
+                    <Badge variant="outline">Mogelijk dubbel geboekt</Badge> Deze betaling lijkt twee keer te zijn ingelezen en geboekt. Uit een ander bestand is ook geboekt:{' '}
+                    <Link className="underline underline-offset-4 hover:decoration-2" href={`/bank/verwerken?transactie=${other.id}`}>{nameOf(other)}</Link>.
+                  </p>
+                  <p>
+                    {detail.duplicateMarkIsFinal
+                      ? 'Deze transactie valt in een afgesloten of geïmporteerde periode. Tegenboeken kan daar niet.'
+                      : 'Is het dezelfde betaling? Boek deze boeking dan tegen. Daarna staat de transactie bij Onverwerkt en kun je haar als dubbel markeren. Zijn het twee betalingen, dan hoef je niets te doen.'}
+                  </p>
+                </section>
+              )}
               {!canReverse ? null : !reversing ? (
                 <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => setReversing(true)}>Tegenboeken</Button></div>
               ) : (
@@ -560,18 +632,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
                   <p>
                     <Badge variant="outline">Mogelijk dubbel</Badge> Uit een ander bestand staat er al: {nameOf(other)} ({other.booked ? 'geboekt' : 'nog niet geboekt'}).
                   </p>
-                  {!canMark ? null : !marking ? (
-                    <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => patch({ marking: true })}>Markeer als dubbel</Button></div>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="duplicate-form">
-                      <p className="w-full">
-                        Is dit dezelfde betaling als {nameOf(other)}? Dan telt deze transactie niet meer mee. Ze blijft bewaard bij Verwerkt. Zijn het twee betalingen, {detail.duplicateMarkIsFinal ? 'markeer haar dan niet' : 'boek deze dan gewoon'}.
-                      </p>
-                      {detail.duplicateMarkIsFinal && <p className="w-full font-semibold text-warning" data-testid="duplicate-final">Dit is definitief: de transactie valt in een afgesloten of geïmporteerde periode, dus de markering kan er niet meer af.</p>}
-                      <Button type="button" disabled={busy} onClick={() => void markDuplicateOf(other.id)}>Ja, het is een dubbele</Button>
-                      <Button type="button" variant="outline" onClick={() => patch({ marking: false })}>Annuleren</Button>
-                    </div>
-                  )}
+                  {canMark && (duplicateQuestion || <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={openDuplicate}>Markeer als dubbel</Button></div>)}
                 </section>
               )}
               <section aria-label="Suggesties" className="flex flex-col">
@@ -704,6 +765,12 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
                 </div>
               )}
 
+              {canMark && !detail.possibleDuplicateOfId && candidates.length > 0 && (
+                <div className="text-sm">
+                  {duplicateQuestion || <Button type="button" variant="link" className="h-auto min-h-10 px-0 font-normal text-muted-foreground" disabled={busy} onClick={openDuplicate}>Dit is een dubbele</Button>}
+                </div>
+              )}
+
               {documents}
 
               {canBook && (
@@ -722,7 +789,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
                     <p id="book-as" className="text-sm text-muted-foreground">{suggestions.length > 0 || proposal ? 'Of boek als' : 'Boek als'}</p>
                     <ButtonGroup role="group" aria-labelledby="book-as" className="max-md:flex">
                       {canBookPrivate && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={partners.length > 0 ? choosing : undefined} onClick={bookPrivate}>{words.private} <Key>P</Key></Button>}
-                      {canRepay && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={choosing} onClick={() => patch({ choosing: true, directOpen: false })}>Terugbetaling voorschot <Key>S</Key></Button>}
+                      {canRepay && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={choosing} onClick={() => patch({ choosing: true, directOpen: false, marking: false })}>Terugbetaling voorschot <Key>S</Key></Button>}
                       <Button type="button" variant="outline" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}>Tussen eigen rekeningen <Key>T</Key></Button>
                       {withVat && <Button type="button" variant="outline" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}>Btw-betaling <Key>B</Key></Button>}
                       <Button type="button" variant="outline" className={ACTION} disabled={busy} onClick={openDirect}>Direct boeken <Key>D</Key></Button>
@@ -833,7 +900,7 @@ export function ProcessFlow({ initial, linkedId, ledgerAccounts, vatCodes, words
           {!loadingList && list.items.map((t) => {
             const isSelected = t.id === selectedId;
             const description = t.description ?? '';
-            const duplicateLabel = t.duplicateOfId ? 'Dubbel, telt niet mee' : t.possibleDuplicateOfId ? 'Mogelijk dubbel' : null;
+            const duplicateLabel = t.duplicateOfId ? 'Dubbel, telt niet mee' : t.possibleDuplicateOfId ? (t.journalEntryId ? 'Mogelijk dubbel geboekt' : 'Mogelijk dubbel') : null;
             // The selected row shows the whole description; the others stay on one line.
             const clamp = isSelected ? 'break-words whitespace-normal' : 'truncate';
             return (
