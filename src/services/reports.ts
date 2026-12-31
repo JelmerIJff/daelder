@@ -4,12 +4,13 @@ import {
   type BalanceSheet,
   type IcpLine,
   type IcpList,
-  type LedgerStatement,
+  LEDGER_VIEWS,
   type Period,
   type PeriodStatus,
   type ProfitAndLoss,
   type ReportAccount,
   type ReportLine,
+  type TrialBalance,
   RUBRIC_LABELS,
   ReportError,
   UNSUPPORTED_RUBRICS,
@@ -26,6 +27,7 @@ import {
   quarterOf,
   quarterPeriod,
   resolvePeriod,
+  trialBalance,
   vatReport,
   vatReturnDueDate,
   yearPeriod,
@@ -555,11 +557,29 @@ export async function listOpenItems(ctx: Ctx, input: z.input<typeof listOpenItem
   });
 }
 
-// ===== Ledger account statement =====
+// ===== Ledger account statement and trial balance =====
+
+/** Before closing (the default) or as booked, which is what the auditfile contains (B133, B236). */
+const ledgerView = z.enum(LEDGER_VIEWS);
+const viewInput = ledgerView.default('before_closing');
+
+const movementShape = {
+  openingBalanceCents: z.number().int(),
+  debitCents: z.number().int(),
+  creditCents: z.number().int(),
+  closingBalanceCents: z.number().int(),
+};
+const viewShape = {
+  view: ledgerView.describe('before_closing: voor afsluiting. as_booked: zoals geboekt.'),
+  closingEntries: z
+    .array(z.object({ entryId: z.uuid(), entryNo: z.number().int(), date: z.string(), description: z.string() }))
+    .describe('Alleen bij before_closing: de boekingen van een jaarafsluiting (en van een heropening) in de periode die niet zijn meegeteld.'),
+};
 
 export const ledgerStatementInput = periodInput
   .extend({
     ledgerAccountId: z.uuid(),
+    view: viewInput,
     limit: z.number().int().min(1).max(100).default(100),
     cursor: offsetCursor.optional(),
   })
@@ -587,17 +607,19 @@ export const statementLineSchema = z.object({
 export const ledgerStatementSchema = z.object({
   account: z.object({ id: z.uuid(), code: z.string(), name: z.string(), type: z.string() }),
   period: periodSchema,
-  openingBalanceCents: z.number().int(),
-  debitCents: z.number().int(),
-  creditCents: z.number().int(),
-  closingBalanceCents: z.number().int(),
+  ...viewShape,
+  earlierYearsResult: z
+    .object(movementShape)
+    .nullable()
+    .describe('Alleen bij before_closing op een omzet- of kostenrekening: wat er van eerdere, niet afgesloten jaren op staat. Niet meegeteld; get_trial_balance heeft er een eigen regel voor.'),
+  ...movementShape,
   lineCount: z.number().int(),
   items: z.array(statementLineSchema),
   nextCursor: z.string().nullable(),
 });
 export type LedgerStatementView = z.infer<typeof ledgerStatementSchema>;
 
-/** Grootboekkaart: opening balance, the lines of the period with a running balance, closing balance. */
+/** Grootboekkaart: opening balance, the lines of the period with a running balance, closing balance. Equal to the row of the account in getTrialBalance. */
 export async function getLedgerAccountStatement(ctx: Ctx, input: z.input<typeof ledgerStatementInput>): Promise<LedgerStatementView> {
   const q = parseInput(ledgerStatementInput, input);
   const p = period({ from: q.from, to: q.to, year: q.year, quarter: q.quarter });
@@ -605,11 +627,14 @@ export async function getLedgerAccountStatement(ctx: Ctx, input: z.input<typeof 
     const books = await loadBooks(tx, ctx.administrationId);
     const account = books.byId.get(q.ledgerAccountId);
     if (!account) throw notFound('Grootboekrekening');
-    const s: LedgerStatement = ledgerStatement(account.id, await loadLines(tx, ctx.administrationId, { dateTo: p.to, accountIds: [account.id] }), p);
+    const s = ledgerStatement(account, await loadLines(tx, ctx.administrationId, { dateTo: p.to, accountIds: [account.id] }), p, q.view);
     const page = pageOf(s.lines, q.limit, q.cursor);
     return {
       account: { id: account.id, code: account.code, name: account.name, type: account.type },
       period: p,
+      view: s.view,
+      closingEntries: s.closingEntries,
+      earlierYearsResult: s.earlierYearsResult,
       openingBalanceCents: s.openingBalanceCents,
       debitCents: s.debitCents,
       creditCents: s.creditCents,
@@ -638,36 +663,25 @@ export async function getLedgerAccountStatement(ctx: Ctx, input: z.input<typeof 
   });
 }
 
+export const trialBalanceInput = periodInput.extend({ view: viewInput }).strict();
+
 export const trialBalanceSchema = z.object({
   period: periodSchema,
-  items: z.array(
-    z.object({
-      accountId: z.uuid(),
-      code: z.string(),
-      name: z.string(),
-      type: z.string(),
-      openingBalanceCents: z.number().int(),
-      debitCents: z.number().int(),
-      creditCents: z.number().int(),
-      closingBalanceCents: z.number().int().describe('Debet positief; de som over alle rekeningen is 0.'),
-    }),
-  ),
+  ...viewShape,
+  items: z.array(z.object({ accountId: z.uuid(), code: z.string(), name: z.string(), type: z.string(), ...movementShape })).describe('Saldi zijn debet positief. De som over alle rekeningen, met earlierYearsResult erbij, is 0.'),
+  earlierYearsResult: z
+    .object(movementShape)
+    .nullable()
+    .describe('Alleen bij before_closing: het resultaat van eerdere jaren die nog niet zijn afgesloten, debet positief (winst is negatief). Het zit in geen enkele rekening van items. Null als het er niet is.'),
 });
-export type TrialBalance = z.infer<typeof trialBalanceSchema>;
 
-/** Closing balance per ledger account over a period (the sum of all accounts is 0). */
-export async function getTrialBalance(ctx: Ctx, input: PeriodInput): Promise<TrialBalance> {
-  const p = period(parseInput(periodInput, input));
+/** Kolommenbalans: opening balance, debit, credit and closing balance per ledger account over a period. */
+export async function getTrialBalance(ctx: Ctx, input: z.input<typeof trialBalanceInput>): Promise<TrialBalance> {
+  const { view, ...q } = parseInput(trialBalanceInput, input);
+  const p = period(q);
   return read(ctx, async (tx) => {
-    const books = await loadBooks(tx, ctx.administrationId);
-    const lines = await loadLines(tx, ctx.administrationId, { dateTo: p.to });
-    const items = books.accounts
-      .map((a) => {
-        const s = ledgerStatement(a.id, lines, p);
-        return { accountId: a.id, code: a.code, name: a.name, type: a.type, openingBalanceCents: s.openingBalanceCents, debitCents: s.debitCents, creditCents: s.creditCents, closingBalanceCents: s.closingBalanceCents };
-      })
-      .filter((r) => r.openingBalanceCents !== 0 || r.debitCents !== 0 || r.creditCents !== 0);
-    return { period: p, items };
+    const { accounts } = await loadBooks(tx, ctx.administrationId);
+    return trialBalance(accounts, await loadLines(tx, ctx.administrationId, { dateTo: p.to }), p, view);
   });
 }
 

@@ -83,7 +83,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    "tegenpartij bevat X > boek op rekening Y met btw-code Z".
 8. Rapporten per periode: btw-overzicht per rubriek met drill-down naar de
    onderliggende boekingen, winst-en-verliesrekening, balans, openstaande posten,
-   grootboekkaart per rekening. Bij een vof of maatschap ook het kapitaal per vennoot: begin,
+   grootboekkaart per rekening en kolommenbalans (allebei voor afsluiting, of zoals
+   geboekt). Bij een vof of maatschap ook het kapitaal per vennoot: begin,
    stortingen, opnamen, winstaandeel en eind. Bij een stichting of vereniging heet de
    winst-en-verliesrekening staat van baten en lasten, en laten de openstaande posten per persoon
    zien wat nog terug te betalen is.

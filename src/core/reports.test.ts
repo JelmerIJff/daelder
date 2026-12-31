@@ -383,7 +383,7 @@ describe('ledger account statement', () => {
   ];
 
   it('opening balance, lines in order with a running balance, totals and closing balance', () => {
-    const s = ledgerStatement('1000', lines, { from: '2026-01-01', to: '2026-01-31' });
+    const s = ledgerStatement({ id: '1000', type: 'asset' }, lines, { from: '2026-01-01', to: '2026-01-31' }, 'as_booked');
     expect(s.openingBalanceCents).toBe(50000);
     expect(s.lines.map((l) => [l.date, l.amountCents, l.balanceCents])).toEqual([
       ['2026-01-05', -300, 49700],
@@ -393,13 +393,13 @@ describe('ledger account statement', () => {
   });
 
   it('lines of other accounts are ignored', () => {
-    expect(ledgerStatement('4520', lines, yearPeriod(2026)).lines.map((l) => l.amountCents)).toEqual([300]);
+    expect(ledgerStatement({ id: '4520', type: 'expense' }, lines, yearPeriod(2026), 'as_booked').lines.map((l) => l.amountCents)).toEqual([300]);
   });
 
   it('the closing balances of all ledger accounts add up to 0 (property)', () => {
     for (const period of [quarterPeriod(2026, 1), { from: '2026-01-01', to: '2026-02-15' }, yearPeriod(2025)]) {
       const all = [...lines, ...TEST_LINES];
-      const sum = ACCOUNTS.reduce((a, acc) => a + ledgerStatement(acc.id, all, period).closingBalanceCents, 0);
+      const sum = ACCOUNTS.reduce((a, acc) => a + ledgerStatement(acc, all, period, 'as_booked').closingBalanceCents, 0);
       expect(sum).toBe(0);
     }
   });

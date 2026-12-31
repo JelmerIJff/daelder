@@ -60,8 +60,8 @@ bankkosten te ontbreken.
 | Opnieuw afgesloten | 0 | 0 | -690 |
 
 De winst-en-verliesrekening laat afsluitposten en hun tegenboeking weg. De balans blijft tussendoor in evenwicht. De
-kolommenbalans en de grootboekkaart tonen wel alle drie de posten (afsluiting, tegenboeking, nieuwe afsluiting): dat is juist
-het spoor.
+kolommenbalans en de grootboekkaart tonen in de weergave "zoals geboekt" wel alle drie de posten (afsluiting, tegenboeking, nieuwe
+afsluiting): dat is juist het spoor. Standaard staan ze voor afsluiting en noemen ze die posten alleen (B236).
 
 **Wat kan er daarna wel en niet?**
 
