@@ -60,6 +60,7 @@ import { type Ctx, ServiceError, notFound } from './context';
 import { loadProfile } from './legal-form';
 import { type PartnerCapitalView, loadPartnerCapital } from './partners';
 import { parseInput, read } from './run';
+import { type LateDraftSalesInvoices, lateDraftSalesInvoicesSchema, loadLateDrafts } from './sales-invoices';
 import { userNames } from './user-names';
 import { getVatPeriod, loadVatPeriod, requireVatReturns } from './vat-period';
 
@@ -838,6 +839,7 @@ export const periodStatusSchema = z.object({
       vatReturn: z.object({ id: z.uuid(), periodStart: z.string(), periodEnd: z.string(), payableCents: z.number().int(), filedOn: z.string().nullable() }).nullable(),
       returnDueDate: z.string().describe('Uiterste datum voor de aangifte en voor de bijschrijving van de betaling: de laatste dag van de maand na het kwartaal, ook in een weekend.'),
       bankBalances: z.array(periodBankBalanceSchema).describe('Per bankrekening het saldo in het grootboek en bij de bank op de laatste dag van het kwartaal. Een verschil houdt het afsluiten niet tegen. Leeg als het kwartaal niet voorbij is of voor de start van de boekhouding ligt.'),
+      lateDraftSalesInvoices: lateDraftSalesInvoicesSchema.describe('Conceptfacturen met een factuurdatum na dit kwartaal waarvan de btw in dit kwartaal hoort, omdat de factuur te laat is of de btw op de leverdatum telt. Ze houden het afsluiten niet tegen. Geef advice door. Leeg als het kwartaal is afgesloten.'),
     }),
   ).describe('Leeg in een administratie zonder btw-aangifte.'),
   bankBalances: z.array(periodBankBalanceSchema).describe('Hetzelfde op 31 december, voor het afsluiten van het boekjaar.'),
@@ -887,9 +889,12 @@ export interface PeriodStatusView extends PeriodStatus {
   annualDocuments?: { prepareBy: string };
 }
 
-/** With the balance of the bank against the ledger at the end of every period (B230): a warning, not a blocker. */
-export interface PeriodStatusWithBank extends PeriodStatusView {
-  quarters: (PeriodStatusView['quarters'][number] & { bankBalances: PeriodBankBalance[] })[];
+/**
+ * With what to look at before closing: the balance of the bank against the ledger at the end of every period (B230),
+ * and the later drafts whose VAT belongs in the quarter (B240). Warnings, not blockers.
+ */
+export interface PeriodStatusWithWarnings extends PeriodStatusView {
+  quarters: (PeriodStatusView['quarters'][number] & { bankBalances: PeriodBankBalance[]; lateDraftSalesInvoices: LateDraftSalesInvoices })[];
   bankBalances: PeriodBankBalance[];
 }
 
@@ -942,13 +947,14 @@ async function loadPeriodStatus(tx: Tx, ctx: Ctx, year: number): Promise<PeriodS
   return { ...status, ...(withoutQuarters ? { quarters: [] } : {}), reopenings: await loadReopenings(tx, ctx, year), ...annualAccounts };
 }
 
-/** Per quarter of a year: VAT lock, full lock, the VAT return and the bank balances; and whether the year is closed. */
-export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStatusInput>): Promise<PeriodStatusWithBank> {
+/** Per quarter of a year: VAT lock, full lock, the VAT return, the bank balances and the late drafts; and whether the year is closed. */
+export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStatusInput>): Promise<PeriodStatusWithWarnings> {
   const { year } = parseInput(periodStatusInput, input);
   return read(ctx, async (tx) => {
     const status = await loadPeriodStatus(tx, ctx, year);
     const balancesOn = await loadPeriodBankBalances(tx, ctx);
-    return { ...status, quarters: status.quarters.map((q) => ({ ...q, bankBalances: balancesOn(q.to) })), bankBalances: balancesOn(yearPeriod(year).to) };
+    const lateDraftsOf = await loadLateDrafts(tx, ctx, quarterPeriod(year, 1).to);
+    return { ...status, quarters: status.quarters.map((q) => ({ ...q, bankBalances: balancesOn(q.to), lateDraftSalesInvoices: lateDraftsOf({ year, quarter: q.quarter }) })), bankBalances: balancesOn(yearPeriod(year).to) };
   });
 }
 

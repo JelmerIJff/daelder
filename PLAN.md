@@ -2223,8 +2223,8 @@ Wat er daarna nog ontbreekt staat onder "Later".
 - [ ] **Suppletie.** Hoort de btw van een late factuur (punt 3) in een kwartaal dat al is ingediend, dan zet de app haar in het lopende kwartaal en
   zegt dat erbij. Een correctie tot en met EUR 1.000 mag zo in de eerstvolgende aangifte; daarboven is een suppletie nodig, en die kan de app niet
   maken (issue 59). Bron: belastingdienst.nl, "Btw-aangifte corrigeren".
-- [ ] **Een te laat concept bij het afsluiten.** Het afsluiten telt conceptfacturen op factuurdatum. Een concept van april waarvan de btw in het eerste
-  kwartaal hoort (B232), wordt bij het afsluiten van dat kwartaal niet genoemd. Daarna kan de btw er niet meer in.
+- [x] **Een te laat concept bij het afsluiten.** Het afsluiten telde conceptfacturen alleen op factuurdatum. Een concept van april waarvan de btw in
+  het eerste kwartaal hoort (B232), wordt nu ook genoemd. Gebouwd in fase 28, punt 2 (B240).
 - [ ] **Een fout beginsaldo van een bankrekening** is in de app niet te verbeteren (B198). Punt 1 meldt het verschil, maar de gebruiker kan er daarna
   niets mee.
 - [ ] **Het banksaldo na het laatste bestand.** Bevestigt iemand "geen transacties meer na ..." (B219), dan schuift het bekende saldo van de bank niet
@@ -2261,8 +2261,11 @@ Drie punten uit "Wat de app hierna nog niet kan" van fase 27. Per punt staat wat
   Afwijking: de rubrieken 1c, 1d, 3a en 3c zijn niet te kiezen (B1), en een gearchiveerde code blijft zichtbaar in een concept, product, contact of
   boekingsregel die hem al had. Een verkoopregel zonder code valt niet meer terug op een gearchiveerde V21. VGEEN en IGEEN zijn niet te
   archiveren, want die zet de app zelf op regels zonder btw.
-- [ ] **2. Een te laat concept bij het afsluiten.** Het afsluiten van een kwartaal noemt ook een conceptfactuur met een latere factuurdatum
+- [x] **2. Een te laat concept bij het afsluiten.** Het afsluiten van een kwartaal noemt ook een conceptfactuur met een latere factuurdatum
   waarvan de btw in dat kwartaal hoort (B232).
+  Gebouwd: een waarschuwing met een link per concept op het scherm Periodes en in de bevestiging, en dezelfde lijst in `get_period_status` (B240).
+  Afwijking: ook een concept voor diensten binnen de EU wordt genoemd als de leverdatum in het kwartaal ligt, want dat kan na het afsluiten niet
+  meer definitief worden.
 - [ ] **3. Een dubbele banktransactie zelf kiezen.** Het scherm laat de gebruiker de andere transactie kiezen, ook zonder hint, en wijst een
   paar aan dat allebei al is geboekt.
 
@@ -2276,10 +2279,21 @@ Drie punten uit "Wat de app hierna nog niet kan" van fase 27. Per punt staat wat
   code nog nergens is gebruikt, en verwijderen kan niet. Een tikfout daarin betekent archiveren en een nieuwe code maken.
 - **De eerste keuze op een nieuwe regel.** Een nieuwe factuurregel en een nieuw product beginnen met de verkoopcode die in het alfabet vooraan
   staat. Dat was V0; een eigen code kan daar nu voor komen.
+- **Een concept met een eerdere factuurdatum en een latere leverdatum.** Bij een btw-code die de leverdatum volgt (diensten binnen de EU) hoort
+  de btw in het kwartaal van de levering. Een concept met factuurdatum in het eerste en levering in het tweede kwartaal wordt bij het afsluiten
+  van het tweede kwartaal niet genoemd (B240 noemt alleen concepten met een latere factuurdatum).
+- **Een concept met btw-codes die niet samen kunnen.** Een concept met een code op leverdatum en een gewone code, en een afwijkende leverdatum,
+  wordt bij het afsluiten niet genoemd: het moet eerst worden gesplitst voor het definitief kan worden.
 - **Een gearchiveerde code in het voorstel voor een inkoop.** Het voorstel kan een gearchiveerde code kiezen, met "(gearchiveerd)" erbij. Een
   waarschuwing die de code noemt en een passende actieve code voorstelt, ontbreekt.
 - **Standaardcodes die gearchiveerd zijn.** De gearchiveerde standaardcode van een product, contact of grootboekrekening komt nog op een nieuwe
   verkoopregel.
+- **Boeken die halverwege een kwartaal beginnen.** Een te late factuur voor een levering van voor de startdatum krijgt de btw in het kwartaal
+  van de factuurdatum, met de tekst over de correctie tot EUR 1.000 (B232), ook als het kwartaal van de levering nog open is. Een concept met een
+  btw-code op leverdatum en een levering voor de startdatum wordt bij het afsluiten niet genoemd, terwijl het definitief maken de btw wel in dat
+  kwartaal boekt.
+- **De tekst over de correctie tot EUR 1.000.** De grens gaat over het bedrag aan btw en over de eerstvolgende aangifte. De tekst zegt dat niet,
+  en bij een concept van twee kwartalen later komt de btw niet in de eerstvolgende aangifte.
 
 ### Overstappen zonder auditfile (issue 36)
 

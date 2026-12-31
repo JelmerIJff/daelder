@@ -136,6 +136,25 @@ describe('a late invoice via MCP (B232)', () => {
     await client.close();
   });
 
+  it('get_period_status names a later draft whose VAT belongs in an open quarter, with what to do (B240)', async () => {
+    const t = await createTenant('MCP laat concept');
+    await completeSeller(t.ctx);
+    const contact = (await dutchCustomer(t.ctx)).id;
+    const client = await connect(t);
+    // The client checks the answer against the output schema that listTools gave it.
+    const { tools } = await client.listTools();
+    expect(tools.find((x) => x.name === 'get_period_status')?.description).toContain('conceptfacturen met een latere factuurdatum');
+    const lines = [{ description: 'Advies', unit_price_cents: 10000, vat_code_id: await vatCodeId(t.administrationId, 'V21') }];
+    const { id } = await call<{ id: string }>(client, 'create_sales_invoice_draft', { contact_id: contact, invoice_date: '2025-04-10', delivery_date: '2025-02-20', lines, idempotency_key: 'status-1' });
+    const lateDrafts = async () => (await call<{ quarters: { lateDraftSalesInvoices: unknown }[] }>(client, 'get_period_status', { year: 2025 })).quarters.map((q) => q.lateDraftSalesInvoices);
+    const none = { count: 0, items: [], advice: null };
+    const item = { id, contactName: 'Klant BV', invoiceDate: '2025-04-10', deliveryDate: '2025-02-20', latestInvoiceDate: '2025-03-15', vatDate: '2025-03-15', totalCents: 12100 };
+    expect(await lateDrafts()).toEqual([{ count: 1, items: [item], advice: expect.stringContaining('Maak dit concept definitief voordat je dit kwartaal afsluit.') }, none, none, none]);
+    await closeVatQuarter(t.ctx, { year: 2025, quarter: 1 });
+    expect(await lateDrafts()).toEqual([none, none, none, none]);
+    await client.close();
+  });
+
   it('a draft with EU services says that the VAT id is of another country than the customer is in (B234)', async () => {
     const t = await createTenant('MCP ander btw-id');
     await completeSeller(t.ctx);

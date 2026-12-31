@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, getTableColumns, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   type CreditedVat,
@@ -7,11 +7,13 @@ import {
   type LateInvoice,
   addDays,
   buildSalesInvoiceEntry,
+  draftsWithVatInQuarter,
   formatInvoiceNumber,
   icpVatIdNotice,
   invoiceSeriesKey,
   invoiceTotals,
   invoiceVatTiming,
+  lateDraftsAdvice,
   lateInvoiceText,
   lineTotalCents,
   validateFinalization,
@@ -447,6 +449,60 @@ async function vatTimingView(tx: Tx, ctx: Ctx, inv: VatTimingRow, lines: { vatCo
 }
 
 const lateFacts = (l: LateInvoice) => ({ deliveryDate: l.deliveryDate, latestInvoiceDate: l.latestInvoiceDate, belongsIn: l.belongsIn, moved: l.closedReason === null });
+
+/** Drafts dated after a quarter whose VAT belongs in it (B240): a warning before closing, not a blocker. */
+export const lateDraftSalesInvoicesSchema = z.object({
+  count: z.number().int().describe('Hoeveel het er zijn; items bevat hooguit de eerste 20.'),
+  items: z.array(
+    z.object({
+      id: z.uuid(),
+      contactName: z.string(),
+      invoiceDate: z.string(),
+      deliveryDate: z.string(),
+      latestInvoiceDate: z.string().describe('De laatste dag waarop de factuur op tijd verstuurd kon worden: de 15e van de maand na de levering.'),
+      vatDate: z.string().describe('De btw-datum als het concept nu definitief wordt. Die valt in dit kwartaal.'),
+      totalCents: z.number().int(),
+    }),
+  ),
+  advice: z.string().nullable().describe('Wat de gebruiker moet doen voor het afsluiten, en wat er anders gebeurt. Null als er geen zijn.'),
+});
+export type LateDraftSalesInvoices = z.infer<typeof lateDraftSalesInvoicesSchema>;
+
+const LATE_DRAFTS_SHOWN = 20;
+
+/** Per quarter that ends on or after `firstEnd`, the drafts dated after it whose VAT belongs in it (B240). A closed quarter has none. */
+export async function loadLateDrafts(tx: Tx, ctx: Ctx, firstEnd: string): Promise<(quarter: { year: number; quarter: number }) => LateDraftSalesInvoices> {
+  const rows = await tx
+    .select({
+      id: salesInvoices.id,
+      kind: salesInvoices.kind,
+      contactName: contacts.companyName,
+      invoiceDate: salesInvoices.invoiceDate,
+      deliveryDate: salesInvoices.deliveryDate,
+      totalCents: salesInvoices.totalCents,
+      vatCodes: sql<string[]>`array_agg(distinct ${vatCodes.code}::text)`,
+    })
+    .from(salesInvoices)
+    .innerJoin(contacts, and(eq(contacts.administrationId, salesInvoices.administrationId), eq(contacts.id, salesInvoices.contactId)))
+    .innerJoin(salesInvoiceLines, and(eq(salesInvoiceLines.administrationId, salesInvoices.administrationId), eq(salesInvoiceLines.invoiceId, salesInvoices.id)))
+    .innerJoin(vatCodes, and(eq(vatCodes.administrationId, salesInvoiceLines.administrationId), eq(vatCodes.id, salesInvoiceLines.vatCodeId)))
+    .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.status, 'draft'), eq(salesInvoices.kind, 'invoice'), isNotNull(salesInvoices.deliveryDate), gt(salesInvoices.invoiceDate, firstEnd)))
+    .groupBy(salesInvoices.id, contacts.companyName)
+    .orderBy(asc(salesInvoices.invoiceDate), asc(contacts.companyName), asc(salesInvoices.id));
+  if (rows.length === 0) return () => ({ count: 0, items: [], advice: null });
+  const drafts = rows.map(({ vatCodes: used, totalCents, ...r }) => ({ ...r, kind: r.kind as 'invoice', deliveryDate: r.deliveryDate!, totalCents: totalCents ?? 0, lines: used.map((vatCode) => ({ vatCode })) }));
+  const closed = await loadClosedVatRanges(tx, ctx.administrationId);
+  const administration = {
+    codes: vatCodeMap((await loadVatCodes(tx, ctx.administrationId)).map(toDef)),
+    vatPeriod: await loadVatPeriod(tx, ctx.administrationId),
+    closedOn: (date: string) => vatClosedOn(closed, date),
+  };
+  return (quarter) => {
+    const found = draftsWithVatInQuarter(quarter, drafts, administration);
+    const items = found.slice(0, LATE_DRAFTS_SHOWN).map(({ kind: _kind, lines: _lines, ...d }) => d);
+    return { count: found.length, items, advice: lateDraftsAdvice(found) };
+  };
+}
 
 async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> {
   const [row] = await tx

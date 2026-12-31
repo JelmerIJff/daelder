@@ -10,6 +10,7 @@ import { type ClosingBlockers, getVatQuarter, listFiscalYearClosings } from '@/s
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getPartnerCapital } from '@/services/partners';
 import { type Reopening, getPeriodStatus } from '@/services/reports';
+import { type LateDraftSalesInvoices } from '@/services/sales-invoices';
 import { getVatPeriod } from '@/services/vat-period';
 import { FilterForm, Money, ReportHeader, YearSelect, formatDateNl, parseYear, qs } from '../shared';
 import { CloseQuarterButton, CloseYearButton, SetFiledOnButton } from './close-buttons';
@@ -66,7 +67,7 @@ function Blockers({ b, year, quarter }: { b: ClosingBlockers; year: number; quar
   if (b.draftSalesInvoices > 0) {
     notes.push(
       <li key="ds">
-        {b.draftSalesInvoices} concept-verkoopfactu{b.draftSalesInvoices === 1 ? 'ur' : 'ren'} met een datum in dit kwartaal. Die houden het afsluiten niet tegen; geef ze een datum in een open periode voor je ze definitief maakt.
+        {b.draftSalesInvoices} concept-verkoopfactu{b.draftSalesInvoices === 1 ? 'ur' : 'ren'} met een datum in dit kwartaal. Die houden het afsluiten niet tegen. Hoort een factuur bij dit kwartaal, maak haar dan eerst definitief: na het afsluiten kan dat alleen nog met een datum in een open periode.
       </li>,
     );
   }
@@ -92,6 +93,31 @@ function Blockers({ b, year, quarter }: { b: ClosingBlockers; year: number; quar
           <ul className="mt-1 list-disc pl-5 text-muted-foreground">{notes}</ul>
         </div>
       )}
+    </div>
+  );
+}
+
+const lateDraftsTitle = (count: number) => `${count} conceptfactu${count === 1 ? 'ur' : 'ren'} met een latere datum ${count === 1 ? 'hoort' : 'horen'} met de btw in dit kwartaal.`;
+
+/** Drafts dated after the quarter whose VAT belongs in it (B240): only possible before the quarter is closed. */
+function LateDrafts({ drafts, quarter }: { drafts: LateDraftSalesInvoices; quarter: number }) {
+  if (drafts.count === 0) return null;
+  const more = drafts.count - drafts.items.length;
+  return (
+    <div className="text-sm" data-testid={`late-drafts-${quarter}`}>
+      <p className="font-semibold text-warning">{lateDraftsTitle(drafts.count)}</p>
+      <ul className="mt-1 list-disc pl-5 text-muted-foreground">
+        {drafts.items.map((d) => (
+          <li key={d.id} className="wrap-anywhere">
+            <Link className="underline underline-offset-4" href={`/verkoop/${d.id}`}>
+              {d.contactName}, {formatEuro(d.totalCents)}
+            </Link>
+            : geleverd op {formatDateNl(d.deliveryDate)}, factuurdatum {formatDateNl(d.invoiceDate)}, uiterlijk te versturen op {formatDateNl(d.latestInvoiceDate)}.
+          </li>
+        ))}
+        {more > 0 && <li>En nog {more}.</li>}
+      </ul>
+      <p className="mt-1 text-muted-foreground">{drafts.advice} Dit houdt het afsluiten niet tegen.</p>
     </div>
   );
 }
@@ -212,12 +238,14 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                   <>
                     <p className="text-sm text-muted-foreground">Uiterste aangiftedatum: {formatDateNl(q.returnDueDate)}.</p>
                     {d.blockers && <Blockers b={d.blockers} year={year} quarter={q.quarter} />}
+                    <LateDrafts drafts={q.lateDraftSalesInvoices} quarter={q.quarter} />
                     {/* Not while an earlier quarter comes first: that one shows it. */}
                     {!d.blockers?.previousQuarterOpen && <BankBalances items={q.bankBalances} testId={`bank-balances-${q.quarter}`} />}
                     {canCloseQuarter && <CloseQuarterButton
                       year={year}
                       quarter={q.quarter}
                       canClose={d.canClose}
+                      warning={q.lateDraftSalesInvoices.count > 0 ? `${lateDraftsTitle(q.lateDraftSalesInvoices.count)} ${q.lateDraftSalesInvoices.advice}` : null}
                       payableLabel={`${(d.payableCents ?? 0) < 0 ? 'terug te vragen' : 'te betalen'}: ${new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' }).format(Math.abs(d.payableCents ?? 0) / 100)}`}
                     />}
                   </>
