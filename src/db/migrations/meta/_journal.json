@@ -267,6 +267,13 @@
       "when": 1798498800000,
       "tag": "0037_bank_duplicates",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798502400000,
+      "tag": "0038_exempt_note",
+      "breakpoints": true
     }
   ]
 }

@@ -130,6 +130,32 @@ describe('VAT codes', () => {
     expect((err as ServiceError).message).toBe('Dit tarief past niet bij het mechanisme van de btw-code.');
   });
 
+  it('keeps the words for reverse charge on a code: other words are fine, none are not (B235)', async () => {
+    const vverl = await vatCodeId(T.administrationId, 'VVERL');
+    for (const invoiceNote of [null, '', 'Bedankt']) {
+      await expect(updateVatCode(T.ctx, { id: vverl, invoiceNote })).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining('De wet vraagt dan de woorden "btw verlegd" op de factuur') });
+    }
+    expect((await updateVatCode(T.ctx, { id: vverl, invoiceNote: 'Btw verlegd naar de afnemer' })).invoiceNote).toBe('Btw verlegd naar de afnemer');
+    expect((await updateVatCode(T.ctx, { id: vverl, name: 'Verlegd' })).invoiceNote).toBe('Btw verlegd naar de afnemer');
+    // The text about an exemption is for the user to decide.
+    expect((await updateVatCode(T.ctx, { id: await vatCodeId(T.administrationId, 'VVRIJ'), invoiceNote: null })).invoiceNote).toBeNull();
+  });
+
+  it('refuses an own code in 3b without the words or the VAT id of the customer (B235)', async () => {
+    const eu = { code: 'EU2', name: 'Diensten EU', direction: 'sales', rateBps: 0, mechanism: 'none', baseRubric: '3b' } as const;
+    await expect(createVatCode(T.ctx, { ...eu, requiresCustomerVatId: true })).rejects.toMatchObject({ code: 'validation', details: ['sales_reverse_charge_needs_note'] });
+    await expect(createVatCode(T.ctx, { ...eu, invoiceNote: 'Btw verlegd' })).rejects.toMatchObject({ code: 'validation', details: ['sales_3b_needs_customer_vat_id'], message: expect.stringContaining('ICP-opgave') });
+    expect(await createVatCode(T.ctx, { ...eu, requiresCustomerVatId: true, invoiceNote: 'Reverse charge' })).toMatchObject({ code: 'EU2' });
+  });
+
+  it('an old own code in 3b can still get its text, a name and be archived (B235)', async () => {
+    const { rows } = await asOwner<{ id: string }>(`insert into vat_codes (administration_id, code, name, direction, rate_bps, mechanism, base_rubric) values ($1, 'OUD3B', 'Oud', 'sales', 0, 'none', '3b') returning id`, [T.administrationId]);
+    const id = rows[0]!.id;
+    expect((await updateVatCode(T.ctx, { id, name: 'Nog ouder' })).name).toBe('Nog ouder');
+    expect((await updateVatCode(T.ctx, { id, invoiceNote: 'Btw verlegd' })).invoiceNote).toBe('Btw verlegd');
+    expect((await updateVatCode(T.ctx, { id, archived: true })).archived).toBe(true);
+  });
+
   it('refuses an inconsistent mapping', async () => {
     await expect(createVatCode(T.ctx, { code: 'BAD', name: 'Fout', direction: 'sales', rateBps: 2100, mechanism: 'reverse_charge', vatRubric: '1a', deductionRubric: '5b' })).rejects.toSatisfy((e) => code(e) === 'validation');
   });

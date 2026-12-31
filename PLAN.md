@@ -618,7 +618,8 @@ verschuldigde btw, "aftrek" de rubriek van de voorbelasting. Bron: B1 t/m B7.
 | IBEUD | Inkoop diensten buiten EU, btw verlegd | 21% | verlegd | 4a | 4a | 5b | factuur |
 
 - VVERL en VEUD vereisen een btw-id bij de klant en zetten "btw verlegd" plus beide
-  btw-id's op de factuur (B14).
+  btw-id's op de factuur (B14). Een eigen code voor verlegde btw moet dat ook doen (B235).
+- VVRIJ zet "Vrijgesteld van btw" op de factuur. Zonder tarief staat er een streepje in de btw-kolom (B235).
 - IGEEN dekt vrijgestelde inkoop, buitenlandse btw (B19), horeca (B20) en bankkosten:
   het brutobedrag gaat naar de kosten.
 - Bij "verlegd" berekent de app de btw zelf over de grondslag en boekt die
@@ -2025,8 +2026,9 @@ de Engelse voettekst over en laat `invoice_footer_en` vallen. Een nieuwe taal is
 `src/core/invoice-mail.ts`; wat ontbreekt is een typefout. Aan- en uitzetten gaat niet via MCP, net als de andere instellingen. Een tool weigert
 een taal die niet aanstaat.
 
-- [ ] Laat iemand die goed Duits en iemand die goed Frans kent de teksten lezen. Vraag vooral naar: "Reverse Charge" in de
-  btw-kolom, "Steuerfrei" en "USt-IdNr. des Lieferanten"; "Date de livraison" bij diensten, "Total" naast "Total HT", en "Sans TVA".
+- [ ] Laat iemand die goed Duits en iemand die goed Frans kent de teksten lezen. Vraag vooral naar: "Steuerfrei" en "Exonéré de TVA" als
+  vermelding van de vrijstelling onder de factuur (B235), en "USt-IdNr. des Lieferanten"; "Date de livraison" bij diensten, "Total" naast
+  "Total HT", en "Sans TVA". "Reverse Charge" staat sinds B235 niet meer in de btw-kolom van nieuwe facturen.
 
 Tests: `src/core/invoice-language.test.ts`, `tests/integration/sales.test.ts`, `tests/integration/invoice-languages-migration.test.ts`,
 `tests/integration/invoice-mails.test.ts`, `tests/mcp/sales-tools.test.ts`, `tests/e2e/verkoop.spec.ts` en `tests/e2e/mail/facturen.spec.ts`.
@@ -2172,8 +2174,10 @@ Wat er daarna nog ontbreekt staat onder "Later".
   ICP-opgave. VEUD accepteert een btw-nummer van een ander land dan dat van de klant.
   Gebouwd: 1e verlegd vraagt een btw-id met NL en 3b een uit een ander EU-land; wijkt dat land af van het adres, dan zegt de app dat vooraf (B234).
   Afwijking: de uitleg bij een te late factuur (punt 3) staat via MCP nu samen met deze melding in `notices`.
-- [ ] **6. De tekst op de factuur.** "Btw verlegd" is van een btw-code te halen, ook na gebruik, en een eigen code voor 3b of 1e vraagt geen tekst
+- [x] **6. De tekst op de factuur.** "Btw verlegd" is van een btw-code te halen, ook na gebruik, en een eigen code voor 3b of 1e vraagt geen tekst
   en geen btw-nummer. Een vrijgestelde regel toont "0%" en noemt de vrijstelling niet (Wet OB art. 35a lid 1 onder l en m).
+  Gebouwd: een code voor verlegde btw houdt haar tekst, VVRIJ zegt "Vrijgesteld van btw" (migratie 0038), en zonder tarief staat er een streepje
+  (B235). Afwijking: btw-codes maken of wijzigen kan nog niet in de app of via MCP, dus die weigering is alleen op de service getest.
 - [ ] **7. De kolommenbalans en de grootboekkaart.** Na een jaarafsluiting staan omzet en kosten daar op nul, en zolang het vorige jaar open is,
   begint het nieuwe jaar met de omzet van vorig jaar. De winst-en-verliesrekening doet dat wel goed (`src/core/reports.ts`).
 - [ ] **8. De vroegere stand van stamgegevens.** Het logboek bewaart alleen welke velden zijn gewijzigd bij rekeningen, btw-codes, relaties,
@@ -2200,6 +2204,10 @@ Wat er daarna nog ontbreekt staat onder "Later".
   transactie te kiezen.
 - [ ] **Twee keer geboekt.** Zijn beide exemplaren van een dubbele transactie al geboekt, dan is er geen hint en zegt het bankrondje nog "Er mist
   iets". Pas na het tegenboeken van een van de twee verschijnt de hint.
+
+- [ ] **Btw-codes beheren.** De services om een btw-code te maken en te wijzigen bestaan, maar er is geen scherm en geen MCP-tool voor. Een eigen
+  code of een andere tekst op de factuur kan dus alleen via de database. Een oude eigen code voor verlegde btw zonder tekst wordt bij het definitief
+  maken geweigerd (B235), en de gebruiker kan die tekst in de app niet invullen. Bij een creditfactuur is er dan ook geen andere code mogelijk (B233).
 
 ### Overstappen zonder auditfile (issue 36)
 

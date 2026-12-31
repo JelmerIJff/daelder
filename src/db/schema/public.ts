@@ -272,7 +272,7 @@ export const vatCodes = pgTable(
         and coalesce(${t.deductionRubric}, '5b') = '5b'`,
     ),
     check('vat_codes_period_basis_check', sql`${t.periodBasis} in ('invoice_date', 'delivery_date')`),
-    // Same rules as validateVatCodeDef in src/core/vat-validation.ts.
+    // Same rules as validateVatCodeDef in src/core/vat-validation.ts, except what reverse charge needs on the invoice (B235).
     check(
       'vat_codes_mapping_check',
       // coalesce: a NULL comparison must not let a row pass the check.

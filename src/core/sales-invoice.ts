@@ -2,7 +2,7 @@ import { type JournalLineDraft, assertValidJournalLines } from './journal';
 import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 import { type DocumentKind, buildSalesEntry } from './postings';
 import { normalizeVatId, quarterOf } from './reports';
-import { type VatCodeDef, type VatTotal, documentVatTotals, vatOnBase } from './vat';
+import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
 import { EU_COUNTRIES, otherMemberState } from './vat-id';
 import { type VatPeriod, belongsInVatReturn } from './vat-period';
 
@@ -224,6 +224,11 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   }
   if (defs.some((d) => d.baseRubric === '3b')) {
     if (!inOtherMemberState(buyer)) add('buyer_country', 'Diensten met btw verlegd naar de EU vereisen een klant in een ander EU-land.');
+  }
+  // A code from before the rule in vat-validation.ts. Without VAT returns the code itself is refused above.
+  for (const d of input.vatPeriod === 'none' ? [] : defs) {
+    if (!isReverseChargedSale(d) || isReverseCharged(d.invoiceNote)) continue;
+    add('vat_note', `Bij btw-code ${d.code} is de btw verlegd, maar de tekst van die code zegt dat niet. De wet vraagt de woorden "btw verlegd" op de factuur. Zet ze in de tekst van de btw-code${input.kind === 'invoice' ? ', of gebruik een btw-code die ze heeft' : ''}.`);
   }
   const wrongVatId = customerVatIdError(input, defs);
   if (wrongVatId && !errors.some((e) => e.code === 'buyer_vat_id' || e.code === 'buyer_country')) add('buyer_vat_id', wrongVatId);

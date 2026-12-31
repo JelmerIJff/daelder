@@ -6,7 +6,7 @@ import { ServiceError } from '../../src/services/context';
 import { getAdministration, updateAdministration } from '../../src/services/administration';
 import { createContact, updateContact } from '../../src/services/contacts';
 import { createProduct, updateProduct } from '../../src/services/products';
-import { createVatCode } from '../../src/services/vat-codes';
+import { createVatCode, updateVatCode } from '../../src/services/vat-codes';
 import { getJournalEntry, reverseJournalEntry } from '../../src/services/journal';
 import { getIcpList, getVatReport } from '../../src/services/reports';
 import {
@@ -363,6 +363,18 @@ describe('finalization refusals', () => {
     expect((await finalizeSalesInvoice(T.ctx, { id: d.id })).status).toBe('final');
     expect((await getVatReport(T.ctx, { year: 2026, quarter: 2 })).rubrics['1e']).toMatchObject({ baseCents: 10000 });
   });
+
+  it('refuses an old own code for reverse charge that does not say so, until it does (B235)', async () => {
+    const { rows } = await asOwner<{ id: string }>(
+      `insert into vat_codes (administration_id, code, name, direction, rate_bps, mechanism, base_rubric, period_basis, requires_customer_vat_id) values ($1, 'OUDEU', 'Oud', 'sales', 0, 'none', '3b', 'delivery_date', true) returning id`,
+      [T.administrationId],
+    );
+    const d = await draft(T.ctx, (await germanCustomer(T.ctx)).id, { code: 'OUDEU' });
+    await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining('Bij btw-code OUDEU is de btw verlegd, maar de tekst van die code zegt dat niet.') });
+    expect((await getSalesInvoice(T.ctx, d.id)).status).toBe('draft');
+    await updateVatCode(T.ctx, { id: rows[0]!.id, invoiceNote: 'Btw verlegd' });
+    expect((await finalizeSalesInvoice(T.ctx, { id: d.id })).status).toBe('final');
+  });
 });
 
 describe('PDF', () => {
@@ -552,6 +564,21 @@ describe('invoices in English (B196)', () => {
       expect(text).toContain('Vrijgesteld onderwijs');
       expect(text).not.toMatch(/verlegd|reverse charge|VAT ID customer|Btw-id afnemer/i);
     }
+  });
+
+  it('an exempt line says so and has a dash for a rate; what a final invoice stored stays when the code changes (B235)', async () => {
+    const make = async (contactId: string) => createSalesInvoiceDraft(T.ctx, { contactId, invoiceDate: '2026-04-03', lines: [await line('VVRIJ', 'Cursus')] });
+    const en = await make(english);
+    const preview = (await pdf(en.id)).text;
+    expect(preview).toContain('Exempt from VAT');
+    expect(preview).not.toContain('0%');
+    const f = await finalizeSalesInvoice(T.ctx, { id: (await make(dutch)).id });
+    const { rows } = await asOwner<{ vat: { perCode: unknown[] } }>('select vat_snapshot as vat from sales_invoices where id = $1', [f.id]);
+    expect(rows[0]!.vat.perCode).toMatchObject([{ code: 'VVRIJ', note: 'Vrijgesteld van btw', hasRate: false }]);
+    const vvrij = await vatCodeId(T.administrationId, 'VVRIJ');
+    await updateVatCode(T.ctx, { id: vvrij, invoiceNote: 'Vrijgesteld onderwijs' });
+    expect((await pdf(f.id)).text).toContain('Vrijgesteld van btw');
+    expect((await pdf(en.id)).text).toContain('Vrijgesteld onderwijs');
   });
 
   it('a draft can use another language, and brings that of a new customer unless one is chosen', async () => {

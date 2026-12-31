@@ -21,7 +21,7 @@ import { type InvoiceTextValues, draftNumber, fillInvoiceText, unknownPlaceholde
 import { INVOICE_LANGUAGES, type InvoiceLanguage, invoiceLabels } from '@/core/invoice-language';
 import { directReceiptMessage, directReceiptWindow, findDirectReceipt } from '@/core/purchase-duplicates';
 import { printedPaymentLink } from '@/core/payment-link';
-import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import { type VatCodeDef, type VatTotal, saleHasRate, vatCodeMap } from '@/core/vat';
 import { vatClosedOn } from '@/core/vat-period';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
@@ -248,6 +248,14 @@ function toDef(c: VatRow): VatCodeDef {
     requiresCustomerVatId: c.requiresCustomerVatId,
     invoiceNote: c.invoiceNote,
   };
+}
+
+/** What an invoice prints about each VAT code; kept by a final invoice as well. */
+function printedVat(perCode: readonly VatTotal[], codes: ReadonlyMap<string, VatCodeDef>): VatSnapshot['perCode'] {
+  return perCode.map((t) => {
+    const d = codes.get(t.vatCode)!;
+    return { code: d.code, name: d.name, rateBps: d.rateBps, mechanism: d.mechanism, baseCents: t.baseCents, vatCents: t.chargedVatCents, note: d.invoiceNote, hasRate: saleHasRate(d) };
+  });
 }
 
 async function loadVatCodes(tx: Tx, administrationId: string): Promise<VatRow[]> {
@@ -788,10 +796,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       receiptId = receipt?.id ?? null;
     }
     const vatSnapshot: VatSnapshot = {
-      perCode: totals.perCode.map((t) => {
-        const d = defs.get(t.vatCode)!;
-        return { code: d.code, name: d.name, rateBps: d.rateBps, mechanism: d.mechanism, baseCents: t.baseCents, vatCents: t.chargedVatCents, note: d.invoiceNote };
-      }),
+      perCode: printedVat(totals.perCode, defs),
       credited: creditedRef,
       ...(adm.vatPeriod === 'none' ? { withoutVat: true as const } : {}),
       // The PDF is made when somebody first opens or mails it, and the unit of a product can change before that.
@@ -979,10 +984,7 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
       if (orig?.number) credited = { number: orig.number, invoiceDate: orig.invoiceDate };
     }
     vat = {
-      perCode: totals.perCode.map((t) => {
-        const d = codes.get(t.vatCode)!;
-        return { code: d.code, name: d.name, rateBps: d.rateBps, mechanism: d.mechanism, baseCents: t.baseCents, vatCents: t.chargedVatCents, note: d.invoiceNote };
-      }),
+      perCode: printedVat(totals.perCode, codes),
       credited,
       ...(adm.vatPeriod === 'none' ? { withoutVat: true as const } : {}),
     };

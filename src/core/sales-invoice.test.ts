@@ -250,6 +250,25 @@ describe('finalization checks', () => {
     }
   });
 
+  it('refuses reverse charge when the text of the code does not say so, on a credit note too (B235)', () => {
+    const withNote = (code: string, invoiceNote: string | null) => vatCodeMap([...STANDARD_VAT_CODES.filter((c) => c.code !== code), { ...codes.get(code)!, invoiceNote }]);
+    const nl = customer('NL', NL_ID);
+    for (const note of [null, ' ', 'Eigen tekst']) {
+      expect(validateFinalization(base({ codes: withNote('VEUD', note), lines: [line(100, 'VEUD')], buyer: deBuyer }))).toEqual([
+        { code: 'vat_note', message: 'Bij btw-code VEUD is de btw verlegd, maar de tekst van die code zegt dat niet. De wet vraagt de woorden "btw verlegd" op de factuur. Zet ze in de tekst van de btw-code, of gebruik een btw-code die ze heeft.' },
+      ]);
+      expect(errorCodes(base({ codes: withNote('VVERL', note), lines: [line(100, 'VVERL')], buyer: nl }))).toEqual(['vat_note']);
+      const credit = { kind: 'invoice' as const, status: 'final' as const, sameContact: true, totalCents: 100, alreadyCreditedCents: 0, invoiced: [{ vatCode: 'VVERL', baseCents: 100 }] };
+      // The code of a credit note is fixed (B233), so another code is no advice there.
+      expect(validateFinalization(base({ kind: 'credit_note', codes: withNote('VVERL', note), lines: [line(100, 'VVERL')], buyer: nl, credited: credit }))).toEqual([{ code: 'vat_note', message: expect.stringMatching(/Zet ze in de tekst van de btw-code\.$/) }]);
+    }
+    expect(errorCodes(base({ codes: withNote('VEUD', 'Reverse charge'), lines: [line(100, 'VEUD')], buyer: deBuyer }))).toEqual([]);
+    // A code that is not on the invoice does not matter, and other codes need no text.
+    expect(errorCodes(base({ codes: withNote('VEUD', null) }))).toEqual([]);
+    expect(errorCodes(base({ lines: [line(100, 'V0')] }))).toEqual([]);
+    expect(errorCodes(base({ codes: withNote('VVRIJ', null), lines: [line(100, 'VVRIJ')] }))).toEqual([]);
+  });
+
   it('without VAT returns the VAT id of the customer does not matter (B234)', () => {
     expect(validateFinalization(base({ vatPeriod: 'none', lines: [line(100, 'VGEEN')], buyer: customer('DE', NL_ID) }))).toEqual([]);
     expect(errorCodes(base({ vatPeriod: 'none', lines: [line(100, 'VEUD')], buyer: customer('DE', NL_ID) }))).toEqual(['vat_code']);
