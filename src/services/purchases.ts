@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
-import { StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
+import { MAX_DOCUMENT_LINE_COUNT, StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
 import {
   type ParsedExtraction,
   type PurchaseLineDraft,
@@ -18,6 +18,7 @@ import {
   purchaseWarnings,
   rememberedDefaults,
   separateReturnWarning,
+  statedVatText,
   toEuroCents,
 } from '@/core/purchase';
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
@@ -68,6 +69,7 @@ export const purchaseLineSchema = z.object({
   /** VAT as stated on the document (euro); null means computed. */
   vatCents: z.number().int().nullable(),
   foreignAmountCents: z.number().int().nullable(),
+  documentLineCount: z.number().int().describe('Voor hoeveel regels van het stuk van de leverancier deze regel staat. Het btw-bedrag mag per regel van het stuk ruim een halve cent afwijken van de berekende btw, en minstens 1 cent.'),
 });
 
 export const extractedSupplierSchema = z.object({
@@ -195,6 +197,7 @@ interface LineRow {
   amountCents: number | null;
   vatCents: number | null;
   foreignAmountCents: number | null;
+  documentLineCount: number;
 }
 
 function coreLines(rows: readonly LineRow[], books: Books): PurchaseLineDraft[] {
@@ -204,6 +207,7 @@ function coreLines(rows: readonly LineRow[], books: Books): PurchaseLineDraft[] 
     vatCode: books.codeById.get(l.vatCodeId)?.code ?? '?',
     description: l.description || null,
     ...(l.vatCents !== null ? { vatCents: l.vatCents } : {}),
+    documentLineCount: l.documentLineCount,
   }));
 }
 
@@ -235,7 +239,7 @@ function proposalRows(lines: readonly PurchaseLineDraft[], currency: string, fxR
   return lines.map((l) => {
     const vatCodeId = books.codeIdByCode.get(l.vatCode);
     if (!vatCodeId) throw new Error(`VAT code ${l.vatCode} is missing`);
-    if (currency === 'EUR') return { description: l.description ?? '', ledgerAccountId: l.accountId, vatCodeId, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
+    if (currency === 'EUR') return { description: l.description ?? '', ledgerAccountId: l.accountId, vatCodeId, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null, documentLineCount: 1 };
     return {
       description: l.description ?? '',
       ledgerAccountId: l.accountId,
@@ -243,12 +247,13 @@ function proposalRows(lines: readonly PurchaseLineDraft[], currency: string, fxR
       foreignAmountCents: l.amountCents,
       amountCents: fxRateE6 ? toEuroCents(l.amountCents, fxRateE6) : null,
       vatCents: l.vatCents !== undefined && fxRateE6 ? toEuroCents(l.vatCents, fxRateE6) : null,
+      documentLineCount: 1,
     };
   });
 }
 
 function sameLines(a: readonly LineRow[], b: readonly LineRow[]): boolean {
-  const key = (rows: readonly LineRow[]) => JSON.stringify(rows.map((l) => [l.description, l.ledgerAccountId, l.vatCodeId, l.amountCents, l.vatCents, l.foreignAmountCents]));
+  const key = (rows: readonly LineRow[]) => JSON.stringify(rows.map((l) => [l.description, l.ledgerAccountId, l.vatCodeId, l.amountCents, l.vatCents, l.foreignAmountCents, l.documentLineCount]));
   return key(a) === key(b);
 }
 
@@ -420,12 +425,13 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     amountCents: l.amountCents,
     vatCents: l.vatCents,
     foreignAmountCents: l.foreignAmountCents,
+    documentLineCount: l.documentLineCount,
   }));
   if (d.status === 'draft' && lineRows.length > 0 && d.totalCents === null && lineRows.every((l) => l.amountCents !== null)) {
     try {
       purchaseTotals(coreLines(lineRows, books), books.defs);
     } catch (e) {
-      if (e instanceof StatedVatError) warnings.push({ code: 'totals_mismatch', message: 'Het btw-bedrag op een regel wijkt meer af dan een afrondingsverschil van de berekende btw. Controleer de btw.' });
+      if (e instanceof StatedVatError) warnings.push({ code: 'totals_mismatch', message: statedVatText(e) });
     }
   }
   if (parsed && parsed.totalCents !== null && d.currency === 'EUR' && parsed.currency === 'EUR' && d.totalCents !== null) {
@@ -496,7 +502,7 @@ async function lockDraft(tx: Tx, ctx: Ctx, id: string): Promise<DocRow> {
 }
 
 function mapCoreError(e: unknown): never {
-  if (e instanceof StatedVatError) throw new ServiceError('validation', 'Het btw-bedrag wijkt meer af dan een afrondingsverschil van de berekende btw. Controleer de btw per regel.', e.message);
+  if (e instanceof StatedVatError) throw new ServiceError('validation', statedVatText(e), e.message);
   if (e instanceof UnbalancedEntryError) throw new ServiceError('validation', 'Het inkoopstuk heeft geen bedragen om te boeken.', e.errors);
   throw e;
 }
@@ -789,6 +795,8 @@ const lineInput = z
     foreignAmountCents: cents.optional(),
     /** VAT as stated on the document, in euro; leave out to compute. Only for codes with charged VAT. */
     vatCents: cents.nullable().optional(),
+    /** For how many lines of the supplier's document this line stands (B243). */
+    documentLineCount: z.number().int().min(1).max(MAX_DOCUMENT_LINE_COUNT).default(1),
   })
   .strict();
 
@@ -867,7 +875,7 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         if (l.vatCents != null && code.mechanism !== 'charged') throw new ServiceError('validation', `Regel ${i + 1}: bij ${code.code} staat geen btw-bedrag op het stuk.`);
         if (currency === 'EUR') {
           if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag ${books.vatPeriod === 'none' ? 'inclusief' : 'exclusief'} btw in.`);
-          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: code.id, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null };
+          return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: code.id, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null, documentLineCount: l.documentLineCount };
         }
         if (l.foreignAmountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag in ${currency} in.`);
         return {
@@ -877,6 +885,7 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
           foreignAmountCents: l.foreignAmountCents,
           amountCents: fxRateE6 ? toEuroCents(l.foreignAmountCents, fxRateE6) : (l.amountCents ?? null),
           vatCents: l.vatCents ?? null,
+          documentLineCount: l.documentLineCount,
         };
       });
     } else {
@@ -905,6 +914,7 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
           foreignAmountCents: currency === 'EUR' ? null : (l.foreignAmountCents ?? l.amountCents),
           amountCents: currency === 'EUR' ? (l.amountCents ?? l.foreignAmountCents) : fxRateE6 ? toEuroCents(l.foreignAmountCents ?? l.amountCents ?? 0, fxRateE6) : null,
           vatCents: l.vatCents,
+          documentLineCount: l.documentLineCount,
         }));
       }
     }

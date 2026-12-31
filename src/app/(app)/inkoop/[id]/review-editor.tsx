@@ -17,7 +17,8 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
-import { purchaseTotals, toEuroCents } from '@/core/purchase';
+import { type PurchaseLine, StatedVatError } from '@/core/postings';
+import { purchaseTotals, statedVatText, toEuroCents } from '@/core/purchase';
 import { vatCodeMap } from '@/core/vat';
 import type { ErrorDetail } from '@/lib/action';
 import { formatFxRateE6, parseFxRateE6 } from '@/lib/fx-rate';
@@ -91,6 +92,7 @@ export function ReviewEditor({
         return v === null || (v === 0 && doc.extraction?.totalCents === null) ? '' : plainEuro(v);
       })(),
       vat: l.vatCents === null ? '' : plainEuro(l.vatCents),
+      documentLineCount: String(l.documentLineCount),
     })),
   );
   /** Lines changed on this screen are never replaced by a new proposal. A ref, because an answer from the server can arrive after the change. */
@@ -114,8 +116,8 @@ export function ReviewEditor({
   const fxRateE6 = foreign ? parseFxRateE6(fxRate) : null;
 
   // Live totals in euro; a foreign amount needs a rate first.
-  const { totals, lineAmounts } = useMemo(() => {
-    const priced: { accountId: string; amountCents: number; vatCode: string; vatCents?: number }[] = [];
+  const { totals, lineAmounts, vatOff } = useMemo((): { totals: ReturnType<typeof purchaseTotals> | null; lineAmounts: (number | null)[]; vatOff: StatedVatError | null } => {
+    const priced: PurchaseLine[] = [];
     let complete = lines.length > 0;
     const amounts = lines.map((l) => {
       try {
@@ -131,22 +133,22 @@ export function ReviewEditor({
           return null;
         }
         const vatCents = l.vat.trim() === '' || code.mechanism !== 'charged' ? undefined : parseEuro(l.vat);
-        priced.push({ accountId: l.ledgerAccountId, amountCents: euro, vatCode: code.code, ...(vatCents !== undefined ? { vatCents } : {}) });
+        priced.push({ accountId: l.ledgerAccountId, amountCents: euro, vatCode: code.code, documentLineCount: Number(l.documentLineCount), ...(vatCents !== undefined ? { vatCents } : {}) });
         return euro;
       } catch {
         complete = false;
         return null;
       }
     });
-    if (!complete) return { totals: null, lineAmounts: amounts };
+    if (!complete) return { totals: null, lineAmounts: amounts, vatOff: null };
     if (!withVat) {
       const total = sumCents(amounts.filter((a) => a !== null));
-      return { totals: { subtotalCents: total, vatCents: 0, totalCents: total }, lineAmounts: amounts };
+      return { totals: { subtotalCents: total, vatCents: 0, totalCents: total }, lineAmounts: amounts, vatOff: null };
     }
     try {
-      return { totals: purchaseTotals(priced, defs), lineAmounts: amounts };
-    } catch {
-      return { totals: null, lineAmounts: amounts };
+      return { totals: purchaseTotals(priced, defs), lineAmounts: amounts, vatOff: null };
+    } catch (e) {
+      return { totals: null, lineAmounts: amounts, vatOff: e instanceof StatedVatError ? e : null };
     }
   }, [lines, defs, codeById, foreign, fxRateE6, withVat]);
 
@@ -162,12 +164,15 @@ export function ReviewEditor({
     fxRate,
     lines,
   });
+  /** Only a difference that rounding per line can explain asks for the number of lines on the document (B243). */
+  const askCountFor = vatOff?.difference?.countExplains ? vatOff.difference.vatCode : null;
+  const counted = withVat ? lines.flatMap((l, i) => (l.documentLineCount !== '1' || (askCountFor && codeById.get(l.vatCodeId)?.code === askCountFor) ? [i] : [])) : [];
   const setLine = (i: number, patch: Partial<PurchaseLineValues>) => editLines((p) => p.map((l, j) => (j === i ? { ...l, ...patch } : l)));
 
   /** A code without VAT on the document disables the VAT field, so what was in it goes too. */
   function pickVatCode(i: number, id: string) {
     const code = codeById.get(id);
-    setLine(i, code && code.mechanism !== 'charged' ? { vatCodeId: id, vat: '' } : { vatCodeId: id });
+    setLine(i, code && code.mechanism !== 'charged' ? { vatCodeId: id, vat: '', documentLineCount: '1' } : { vatCodeId: id });
   }
 
   function addLine() {
@@ -180,6 +185,7 @@ export function ReviewEditor({
         vatCodeId: (selectable.find((c) => c.id === last?.vatCodeId) ?? selectable.find((c) => c.code === 'I21') ?? selectable[0])?.id ?? last?.vatCodeId ?? '',
         amount: '',
         vat: '',
+        documentLineCount: '1',
       },
     ]);
   }
@@ -441,6 +447,21 @@ export function ReviewEditor({
               </Totals>
             </LineSheetFooter>
             </LineSheet>
+            {(vatOff || counted.length > 0) && (
+              <div className="flex flex-col gap-2" data-testid="document-line-counts">
+                {/* After a refusal the same text is in the error below. */}
+                {vatOff && error !== statedVatText(vatOff) && <p className="text-sm">{statedVatText(vatOff)}</p>}
+                {counted.length > 0 && (
+                  <FieldSheet>
+                    {counted.map((i) => (
+                      <Field key={i} label={`Aantal regels op het stuk bij regel ${i + 1}`} htmlFor={`line-${i}-count`} className="flex-[1_1_14rem]" hint="Alleen nodig als de leverancier de btw per regel afrondt. Per regel van het stuk mag de btw ruim een halve cent afwijken.">
+                        <Input id={`line-${i}-count`} value={lines[i]!.documentLineCount} onChange={(e) => setLine(i, { documentLineCount: e.target.value.trim() })} inputMode="numeric" />
+                      </Field>
+                    ))}
+                  </FieldSheet>
+                )}
+              </div>
+            )}
           </section>
           </ReadOnly>
 

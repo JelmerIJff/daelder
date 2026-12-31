@@ -4,12 +4,13 @@ import { today } from '../../src/core/today';
 import { setExtractor } from '../../src/lib/extraction';
 import { updateAdministration } from '../../src/services/administration';
 import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
+import { getJournalEntry } from '../../src/services/journal';
 import { type PurchaseDocument, bookPurchaseDocument, getPurchaseDocument, reversePurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { getVatReport } from '../../src/services/reports';
-import { asOwner, createTenant } from '../helpers/db';
+import { asOwner, createTenant, inAppTransaction } from '../helpers/db';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
 
-// PLAN.md fase 29, punt 1: reversing a purchase (B242).
+// PLAN.md fase 29, punt 1 en 2: reversing a purchase (B242) and VAT rounded per line (B243).
 
 type Tenant = Awaited<ReturnType<typeof createTenant>>;
 afterEach(() => setExtractor(null));
@@ -160,5 +161,49 @@ describe('reversing a purchase (B242)', () => {
     expect((await getPurchaseDocument(t.ctx, doc.id)).reversal).toEqual({ date: today(), vatDate: null, notice: null });
     await reversePurchaseDocument(t.ctx, { id: doc.id });
     expect((await reversalDates(doc.id))!.date).toBe(today());
+  });
+});
+
+describe('VAT that the supplier rounds per line (B243)', () => {
+  const PER_LINE = { total_amount: '60.52', amount_due: null, vat_lines: [{ rate_percent: '21', base_amount: '50.00', vat_amount: '10.52' }] };
+
+  it('books once the line says it stands for four lines of the document', async () => {
+    const t = await createTenant('Afronding per regel');
+    const doc = await upload(t, '2026-03-02', PER_LINE);
+    expect(doc.lines[0]).toMatchObject({ documentLineCount: 1, vatCents: 1052 });
+    expect(warning(doc, 'totals_mismatch')).toMatch(/verschil van EUR 0,02\..*hoeveel regels van het stuk/);
+    await expect(bookPurchaseDocument(t.ctx, { id: doc.id })).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining('verschil van EUR 0,02') });
+
+    const line = { ledgerAccountId: doc.lines[0]!.ledgerAccountId, vatCodeId: doc.lines[0]!.vatCodeId, amountCents: 5000 };
+    const save = (vatCents: number, documentLineCount: number) => updatePurchaseDocumentDraft(t.ctx, { id: doc.id, lines: [{ ...line, vatCents, documentLineCount }] });
+    // A misread amount stays refused with any count, and so does a count that is none.
+    for (const count of [4, 450, 500]) {
+      await save(1500, count);
+      await expect(bookPurchaseDocument(t.ctx, { id: doc.id }), String(count)).rejects.toThrow(/verschil van EUR 4,50\. Controleer de btw\.$/);
+    }
+    await save(1052, 2);
+    await expect(bookPurchaseDocument(t.ctx, { id: doc.id })).rejects.toThrow(/verschil van EUR 0,02/);
+    for (const count of [0, 1.5, 501]) await expect(save(1052, count), String(count)).rejects.toMatchObject({ code: 'validation' });
+
+    const saved = await save(1052, 4);
+    expect(saved).toMatchObject({ totalCents: 6052, lines: [{ documentLineCount: 4 }] });
+    expect(warning(saved, 'totals_mismatch')).toBeUndefined();
+    const booked = await bookPurchaseDocument(t.ctx, { id: doc.id });
+    expect((await getJournalEntry(t.ctx, booked.journalEntryId!)).lines.map((l) => [l.amountCents, l.vatRubric])).toEqual([[5000, null], [1052, '5b'], [-6052, null]]);
+    // A replacing draft keeps the count.
+    expect((await reversePurchaseDocument(t.ctx, { id: doc.id })).lines[0]).toMatchObject({ vatCents: 1052, documentLineCount: 4 });
+  });
+
+  it('the count of a booked document is fixed, and the database keeps it between 1 and 500', async () => {
+    const t = await createTenant('Afronding onveranderlijk');
+    const doc = await book(t, '2026-03-02');
+    const set = (id: string, count: number) => inAppTransaction({ userId: t.userId, administrationId: t.administrationId }, async (c) => {
+      await c.query('update purchase_document_lines set document_line_count = $2 where purchase_document_id = $1', [id, count]);
+    });
+    expect((await set(doc.id, 2))?.message).toMatch(/booked purchase document cannot be changed/);
+    const open = await upload(t, '2026-03-03', { invoice_number: 'VH-3' });
+    expect(await set(open.id, 500)).toBeUndefined();
+    for (const count of [0, 501]) expect((await set(open.id, count))?.message, String(count)).toMatch(/document_line_count_check/);
+    expect((await getPurchaseDocument(t.ctx, doc.id)).lines[0]!.documentLineCount).toBe(1);
   });
 });

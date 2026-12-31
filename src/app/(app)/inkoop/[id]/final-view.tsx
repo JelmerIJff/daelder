@@ -84,7 +84,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
                 const a = accountById.get(l.ledgerAccountId);
                 return (
                   <TableRow key={l.id} data-testid="purchase-line">
-                    <TableCell className="whitespace-normal">{l.description}</TableCell>
+                    <TableCell className="whitespace-normal">{l.description}{withVat && l.documentLineCount > 1 && <span className="block text-xs text-muted-foreground">Staat voor {l.documentLineCount} regels van het stuk.</span>}</TableCell>
                     <TableCell className="whitespace-normal max-md:hidden">{a ? `${a.code} ${a.name}` : ''}</TableCell>
                     {withVat && <TableCell className="max-md:hidden">{l.vatCode}</TableCell>}
                     {foreign && <TableCell className="text-right tabular-nums">{l.foreignAmountCents === null ? '' : formatEuro(l.foreignAmountCents).replace('EUR', doc.currency)}</TableCell>}

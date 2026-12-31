@@ -222,6 +222,25 @@ describe('from upload to booked journal entry through MCP', () => {
     await client.close();
   });
 
+  it('a line says for how many lines of the document it stands (B243)', async () => {
+    const C = await createTenant('MCP Inkoop afronding');
+    const client = await connect(C);
+    extractorAnswers(answer({ total_amount: '60.52', amount_due: null, vat_lines: [{ rate_percent: '21', base_amount: '50.00', vat_amount: '10.52' }] }));
+    type Doc = { id: string; status: string; warnings: { code: string; message: string }[]; lines: { ledgerAccountId: string; vatCodeId: string; documentLineCount: number }[] };
+    const draft = await call<Doc>(client, 'upload_purchase_document', { filename: 'f.pdf', content_base64: b64(pdfBytes()), idempotency_key: 'round-1' });
+    expect(draft.warnings).toContainEqual({ code: 'totals_mismatch', message: expect.stringMatching(/EUR 0,02.*hoeveel regels van het stuk/) });
+    const line = { ledger_account_id: draft.lines[0]!.ledgerAccountId, vat_code_id: draft.lines[0]!.vatCodeId, amount_cents: 5000, vat_cents: 1052 };
+    const update = (over: object, key: string) => ({ id: draft.id, new_supplier: { company_name: 'Afronding BV' }, lines: [{ ...line, ...over }], idempotency_key: key });
+    expect((await call<Doc>(client, 'update_purchase_document_draft', update({}, 'round-2'))).lines[0]!.documentLineCount).toBe(1);
+    expect(await callError(client, 'book_purchase_document', { id: draft.id, idempotency_key: 'round-3' })).toMatch(/verschil van EUR 0,02/);
+    const { new_supplier: _, ...counted } = update({ document_line_count: 4 }, 'round-4');
+    const saved = await call<Doc>(client, 'update_purchase_document_draft', counted);
+    expect(saved.lines[0]!.documentLineCount).toBe(4);
+    expect(saved.warnings.map((w) => w.code)).not.toContain('totals_mismatch');
+    expect(await call(client, 'book_purchase_document', { id: draft.id, idempotency_key: 'round-5' })).toMatchObject({ status: 'booked', totalCents: 6052 });
+    await client.close();
+  });
+
   it('without AI the app reads an e-invoice and a pdf, and a photo is left to fill in', async () => {
     setExtractor(null);
     const client = await connect(A);

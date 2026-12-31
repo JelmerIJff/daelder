@@ -288,6 +288,13 @@
       "when": 1798509600000,
       "tag": "0040_entry_documents",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798513200000,
+      "tag": "0041_document_line_count",
+      "breakpoints": true
     }
   ]
 }

@@ -299,3 +299,39 @@ test('reversing proposes the date of the booking, and today with an explanation 
   await expect(page.getByTestId('warnings')).toContainText('Dit concept vervangt een stuk waarvan de btw in het eerste kwartaal van 2026 staat', { timeout: 20_000 });
   expect(await dates(second)).toEqual([{ date: today, vat_date: today }]);
 });
+
+test('VAT rounded per line asks for the number of lines on the document, an ordinary line does not (B243)', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  const id = await upload(page, generatedPdf(), 'per-regel.pdf');
+  const count = page.getByLabel('Aantal regels op het stuk bij regel 1');
+  await expect(page.getByTestId('total-vat')).toHaveText('EUR 21,00');
+  await expect(count).toHaveCount(0);
+
+  // 4 x EUR 12,50 at 21%, rounded per line.
+  await page.getByLabel('Bedrag excl. btw regel 1').fill('50,00');
+  await page.getByLabel('Btw-bedrag regel 1').fill('10,52');
+  await expect(page.getByTestId('document-line-counts')).toContainText('een verschil van EUR 0,02');
+  await page.screenshot({ path: test.info().outputPath('line-count.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Boeken', exact: true }).click();
+  await expect(page.getByTestId('form-error')).toContainText('Rondt de leverancier de btw per regel af', { timeout: 20_000 });
+  await count.fill('4');
+  await expect(page.getByTestId('total-total')).toHaveText('EUR 60,52');
+  await expect(count).toBeVisible();
+  await page.getByRole('button', { name: 'Boeken', exact: true }).click();
+  await expect(page.getByTestId('journal-entry')).toBeVisible({ timeout: 20_000 });
+  expect(await journalLine(page, 'Te vorderen btw')).toEqual({ debit: 'EUR 10,52', credit: '' });
+  await expect(page.getByTestId('purchase-line')).toContainText('Staat voor 4 regels van het stuk.');
+  expect(await ownerQuery('select document_line_count from purchase_document_lines where purchase_document_id = $1', [id])).toEqual([{ document_line_count: 4 }]);
+});
+
+test('VAT that is far off is no rounding: the message stays, without the question about lines (B243)', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  await upload(page, generatedPdf(), 'verkeerd.pdf');
+  await page.getByLabel('Btw-bedrag regel 1').fill('90,00');
+  await expect(page.getByTestId('document-line-counts')).toContainText('een verschil van EUR 69,00. Controleer de btw.');
+  await expect(page.getByLabel('Aantal regels op het stuk bij regel 1')).toHaveCount(0);
+});

@@ -1,6 +1,7 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { type LegalFormProfile } from '@/core/legal-form-profiles';
+import { MAX_DOCUMENT_LINE_COUNT } from '@/core/postings';
 import { type Ctx, ServiceError } from '@/services/context';
 import { removeEntryDocument } from '@/services/entry-documents';
 import {
@@ -46,6 +47,13 @@ const lineInput = z
     amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in eurocent (zonder btw-aangifte: inclusief btw). Verplicht bij valuta EUR.'),
     foreign_amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in centen van de valuta van het stuk, alleen bij vreemde valuta (zonder btw-aangifte: inclusief btw).'),
     vat_cents: z.number().int().nullable().optional().describe('Btw zoals op het stuk in eurocent; weglaten om te berekenen. Alleen bij berekende btw.'),
+    document_line_count: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_DOCUMENT_LINE_COUNT)
+      .optional()
+      .describe('Voor hoeveel regels van het stuk deze regel staat, standaard 1. Alleen nodig als de leverancier de btw per regel afrondt en de waarschuwing totals_mismatch daarom verschijnt: het btw-bedrag mag per regel van het stuk ruim een halve cent afwijken van de berekende btw (0,605 cent bij 21%, minstens 1 cent). Tel de regels op het stuk; gebruik dit niet om een verkeerd gelezen btw-bedrag te laten passen.'),
   })
   .strict();
 
@@ -204,6 +212,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
             amountCents: l.amount_cents,
             foreignAmountCents: l.foreign_amount_cents,
             vatCents: l.vat_cents,
+            documentLineCount: l.document_line_count,
           })),
           idempotencyKey: a.idempotency_key,
         });

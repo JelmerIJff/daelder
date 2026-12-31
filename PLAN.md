@@ -2315,11 +2315,18 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   geboekt stuk en een definitieve memoriaalboeking zeggen in `reversal` welke datum wordt voorgesteld, voor het scherm en voor MCP (B242).
   Afwijking: de melding op het vervangende concept kijkt nu naar het kwartaal waarin de btw is teruggehaald, en bij `reverse_purchase_document`
   mag de datum weg. Een memoriaalboeking tegenboeken blijft alleen in de app (B41).
+- [x] **2. Btw die de leverancier per regel afrondt.** De app vouwt de regels van een stuk samen per tarief en staat dan 1 cent verschil toe
+  (B8a). Een gewone factuur met meer regels waarop de leverancier per regel afrondt, werd daardoor geweigerd.
+  Gebouwd: per regel een aantal regels van het stuk, met per regel van het stuk ruim een halve cent ruimte (0,605 cent bij 21%, zodat ook
+  btw uit een prijs inclusief btw past; minstens 1 cent), en een melding die het verschil noemt (B243). Migratie 0041.
+  Afwijking: het veld verschijnt alleen als een aantal het verschil kan verklaren; het maximum is 500, dus ongeveer EUR 3 ruimte per regel.
 
 **Wat de app hierna nog niet kan.**
 
 - **Oude tegenboekingen van inkoop en memoriaal.** Een tegenboeking van voor B242 houdt haar btw-datum. Is het stuk of de memoriaalboeking daarna
   met de oude datum opnieuw geboekt, dan staat de btw nog dubbel in het oude kwartaal; de app wijst zulke paren niet aan.
+- **Regels op het stuk tellen.** Het uitlezen geeft totalen per tarief. Het aantal regels moet je zelf tellen en invullen, ook bij een
+  e-factuur waarin de regels staan. De app kan het aantal niet controleren: met een groot aantal past ook een verschil dat geen afronding is.
 - **De correctie tot EUR 1.000 bij tegenboeken.** De app telt niet hoeveel er over een kwartaal al is gecorrigeerd, en stelt vandaag voor, ook
   als dat niet in het kwartaal van de eerstvolgende aangifte valt.
 

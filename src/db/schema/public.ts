@@ -840,6 +840,8 @@ export const purchaseDocumentLines = pgTable(
     amountCents: money('amount_cents'),
     vatCents: money('vat_cents'),
     foreignAmountCents: money('foreign_amount_cents'),
+    /** For how many lines of the supplier's document this line stands (B243). */
+    documentLineCount: integer('document_line_count').notNull().default(1),
   },
   (t) => [
     unique('purchase_document_lines_administration_id_id_key').on(t.administrationId, t.id),
@@ -847,6 +849,7 @@ export const purchaseDocumentLines = pgTable(
     foreignKey({ name: 'purchase_document_lines_document_fk', columns: [t.administrationId, t.purchaseDocumentId], foreignColumns: [purchaseDocuments.administrationId, purchaseDocuments.id] }).onDelete('cascade'),
     foreignKey({ name: 'purchase_document_lines_account_fk', columns: [t.administrationId, t.ledgerAccountId], foreignColumns: [ledgerAccounts.administrationId, ledgerAccounts.id] }),
     foreignKey({ name: 'purchase_document_lines_vat_code_fk', columns: [t.administrationId, t.vatCodeId], foreignColumns: [vatCodes.administrationId, vatCodes.id] }),
+    check('purchase_document_lines_document_line_count_check', sql`${t.documentLineCount} between 1 and 500`),
   ],
 );
 

@@ -376,7 +376,7 @@ export function proposePurchase(input: {
       actual = purchaseTotals(lines, codes).totalCents;
     } catch (err) {
       if (!(err instanceof StatedVatError)) throw err;
-      warnings.push({ code: 'totals_mismatch', message: 'Het btw-bedrag op een regel wijkt meer af dan een afrondingsverschil van de berekende btw. Controleer de btw.' });
+      warnings.push({ code: 'totals_mismatch', message: statedVatText(err) });
     }
     if (actual !== null && actual !== expected) {
       warnings.push({ code: 'totals_mismatch', message: `De regels tellen op tot ${formatEuro(actual)}, het stuk noemt ${formatEuro(expected)}: een verschil van ${formatEuro(Math.abs(expected - actual))}. Controleer de bedragen.` });
@@ -393,6 +393,16 @@ export function proposePurchase(input: {
 }
 
 // ===== Totals =====
+
+/** What to do about stated VAT that is outside the margin (B8a, B243). A larger difference cannot be rounding per line. */
+export function statedVatText(e: StatedVatError): string {
+  const start = 'Het btw-bedrag wijkt meer af dan een afrondingsverschil';
+  if (!e.difference) return `${start} van de berekende btw. Controleer de btw per regel.`;
+  const { vatCode, statedCents, computedCents, countExplains } = e.difference;
+  const difference = Math.abs(statedCents - computedCents);
+  const perLine = countExplains ? ' Rondt de leverancier de btw per regel af, vul dan in hoeveel regels van het stuk bij dit tarief horen.' : '';
+  return `${start}. Bij btw-code ${vatCode} staat ${formatEuro(statedCents)} op het stuk en is ${formatEuro(computedCents)} berekend: een verschil van ${formatEuro(difference)}. Controleer de btw.${perLine}`;
+}
 
 /** Subtotal, VAT (as stated, else computed) and total payable of a purchase document. */
 export function purchaseTotals(lines: readonly PurchaseLineDraft[], codes: ReadonlyMap<string, VatCodeDef>): { subtotalCents: Cents; vatCents: Cents; totalCents: Cents } {
