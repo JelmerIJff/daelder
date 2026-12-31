@@ -269,6 +269,7 @@ test('the choice can change at Instellingen until the first booking, and an audi
   await page.getByLabel('Auditfile (.xaf)').setInputFiles({ name: 'oud.xaf', mimeType: 'application/xml', buffer: Buffer.from(file) });
   await expect(page.getByTestId('import-preview')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('vat-mapping')).toHaveCount(0);
+  await page.getByTestId('starts-at-zero').check();
   await page.getByTestId('import-confirm').click();
   await page.getByRole('button', { name: 'Ja, importeren' }).click();
   await expect(page.getByTestId('import-result')).toContainText('Import voltooid', { timeout: 60_000 });

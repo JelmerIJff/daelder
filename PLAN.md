@@ -2341,6 +2341,12 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   Gebouwd: het saldo op de laatste dag van elk kwartaal en van het jaar, op de pagina Periodes, in de bevestiging en in `get_period_status`,
   met wat je nakijkt. Het houdt het afsluiten niet tegen (B247).
   Afwijking: de link gaat naar de grootboekkaart van het hele jaar, want die heeft geen keuze per kwartaal.
+- [x] **7. Een auditfile zonder beginbalans.** Het bestand werd zonder waarschuwing ingelezen, en alle saldi begonnen dan op nul.
+  Gebouwd: een eigen melding boven aan het voorbeeld en een vinkje bij de knop. Zonder vinkje weigert de service de import, en na de import
+  staat de waarschuwing er weer (B248). Inlezen kan niet via MCP, dus daar verandert niets.
+  Een beginbalans die het pakket als boeking op de eerste dag opneemt, in een dagboek van soort O of in periode 0, telt gewoon als beginbalans.
+  Afwijking: na de import is de tekst anders, want een ander bestand kiezen kan dan niet meer. Een beginbalans met alleen bedragen op omzet en
+  kosten telt ook als geen beginbalans.
 
 **Wat de app hierna nog niet kan.**
 
@@ -2362,6 +2368,11 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   nog de melding dat de opgeslagen transacties niet optellen, ook als er niets mis is.
 - **Welke overboeking open staat.** De app noemt het saldo van Kruisposten en Vraagposten, maar niet welke boekingen bij elkaar horen. Twee
   fouten die elkaar opheffen geven geen melding.
+- **Een beginbalans die niet volledig is.** De app ziet of een auditfile een beginbalans heeft, niet of er een rekening in ontbreekt.
+- **Een beginbalans als gewone boeking.** Boekt het vorige pakket de beginbalans in een gewoon dagboek, dan ziet de app dat niet: de melding
+  en het vinkje komen toch, en het vinkje noemt dat geval.
+- **Een beginbalans na de import toevoegen.** Is een auditfile zonder beginbalans ingelezen, dan is het saldo van een bankrekening niet meer
+  te verbeteren, en de andere saldi alleen met een memoriaalboeking. Eerdere imports zonder beginbalans wijst de app niet aan.
 
 ### Overstappen zonder auditfile (issue 36)
 
