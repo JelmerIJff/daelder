@@ -59,6 +59,8 @@ export const APP_PRIVILEGES: Record<string, Privilege[]> = {
   // Phase 22: a mail gets its result once after it was stored; a trigger refuses every other change
   invoice_emails: NO_DELETE,
   invoice_email_texts: FULL,
+  // Phase 27: written by the triggers of 0039_record_changes.sql (src/db/record-history.ts)
+  record_changes: READ_ONLY,
 };
 
 /** Tables that may never get UPDATE or DELETE for the app role, whatever the spec above says. */

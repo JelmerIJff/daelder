@@ -107,7 +107,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     boekingsregel. Niet via MCP: factuur definitief maken, factuur mailen
     (wat er is gemaild is wel te lezen), periode afsluiten of heropenen, beginnen met een auditfile of
     beginbalans, verwijderen, instellingen, mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een
-    administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp);
+    administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp),
+    en bij stamgegevens (zoals contacten, producten, rekeningen en bedrijfsgegevens) met de oude en de nieuwe waarde;
     write-tools accepteren een idempotency key.
 13. Toegang voor anderen: de eigenaar nodigt per administratie iemand uit met een link (7 dagen
     geldig, een keer te gebruiken, in te trekken), wijzigt de rol en

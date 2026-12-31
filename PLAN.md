@@ -345,6 +345,12 @@ overlap binnen dezelfde administratie en soort. Alleen INSERT voor de app-rol.
 `oauth_client_id`, `action`, `entity_type`, `entity_id`, `idempotency_key`,
 `summary` (jsonb), `request_id`. Alleen INSERT en SELECT. Elke muterende service
 loopt via een wrapper die de audit-regel in dezelfde transactie schrijft.
+`created_xact` koppelt de regel aan wat er in die transactie veranderde (B237).
+
+**record_changes**: de vroegere stand van stamgegevens (B237), geschreven door een trigger.
+`changed_at`, `created_xact`, `changed_by_user_id`, `table_name`, `record_id`, `operation`
+(`update`, `delete`), `old_values` en `new_values` (jsonb). Alleen SELECT voor de app-rol.
+Welke tabellen en kolommen staat in `src/db/record-history.ts`.
 
 **idempotency_keys**: PK `(administration_id, action, key)`, `request_hash`,
 `response` (jsonb). Zelfde sleutel en zelfde hash geeft het opgeslagen antwoord;
@@ -2182,9 +2188,11 @@ Wat er daarna nog ontbreekt staat onder "Later".
   begint het nieuwe jaar met de omzet van vorig jaar. De winst-en-verliesrekening doet dat wel goed (`src/core/reports.ts`).
   Gebouwd: beide staan standaard voor afsluiting, met het resultaat van open eerdere jaren op een eigen regel; "zoals geboekt" is te kiezen, ook via
   MCP (B236). Afwijking: is er geen verschil tussen de twee weergaven, dan toont het scherm geen uitleg en geen link.
-- [ ] **8. De vroegere stand van stamgegevens.** Het logboek bewaart alleen welke velden zijn gewijzigd bij rekeningen, btw-codes, relaties,
+- [x] **8. De vroegere stand van stamgegevens.** Het logboek bewaart alleen welke velden zijn gewijzigd bij rekeningen, btw-codes, relaties,
   producten en de administratie, niet de oude en nieuwe waarde. De brochure "Uw geautomatiseerde administratie en de fiscale bewaarplicht" vraagt
   ook de vroegere stand van vaste gegevens.
+  Gebouwd: de database bewaart bij elke wijziging en verwijdering de oude waarden, en "Wie deed wat" en `list_audit_log` tonen ze (B237, migratie
+  0039). Afwijking: per regel hoogstens 50 gegevens op het scherm en via MCP, de rest staat in de export. Van voor de migratie is niets terug te halen.
 - [ ] **9. Een bon bij een memoriaalboeking of een directe bankboeking.** Daar kan geen stuk aan hangen, terwijl er wel btw mee wordt afgetrokken.
 
 **Wat de app hierna nog niet kan.** Wat bij deze negen punten bleek te ontbreken en nu alleen een melding kreeg.
@@ -2210,6 +2218,9 @@ Wat er daarna nog ontbreekt staat onder "Later".
 - [ ] **Btw-codes beheren.** De services om een btw-code te maken en te wijzigen bestaan, maar er is geen scherm en geen MCP-tool voor. Een eigen
   code of een andere tekst op de factuur kan dus alleen via de database. Een oude eigen code voor verlegde btw zonder tekst wordt bij het definitief
   maken geweigerd (B235), en de gebruiker kan die tekst in de app niet invullen. Bij een creditfactuur is er dan ook geen andere code mogelijk (B233).
+
+- [ ] **De stand van een gegeven op een datum.** De oude waarden (B237) staan per wijziging in "Wie deed wat". De lijst is niet te filteren op een
+  contact, product of rekening, en de app laat niet zien hoe een gegeven er op een bepaalde dag uitzag. Dat is nu uit de wijzigingen af te leiden.
 
 ### Overstappen zonder auditfile (issue 36)
 

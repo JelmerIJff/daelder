@@ -187,7 +187,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'list_audit_log',
     {
       title: 'Wie deed wat',
-      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Met from en to beperk je de periode.',
+      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Bij stamgegevens (contacten, producten, rekeningen, bedrijfsgegevens) staan de oude en de nieuwe waarde. Met from en to beperk je de periode.',
       inputSchema: z.object({ from: date.optional(), to: date.optional().describe('Tot en met deze dag.'), limit: limit(100, 50), cursor: z.uuid().optional().describe('nextCursor van de vorige pagina.') }).strict(),
       outputSchema: page(auditLogItemSchema),
       annotations: readOnly,

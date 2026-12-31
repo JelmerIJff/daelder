@@ -272,12 +272,13 @@ describe('what may never be deleted', () => {
   }
 
   it('stays impossible to delete by itself, also for the owner role, on every table that was protected', async () => {
+    // Left out: record_change, which refuses nothing and records what is deleted (0039_record_changes.sql).
     const r = await asOwner<{ t: string; def: string }>(`
       select c.relname as t, pg_get_triggerdef(tg.oid) as def from pg_trigger tg join pg_class c on c.oid = tg.tgrelid join pg_namespace n on n.oid = c.relnamespace
-       where n.nspname = 'public' and not tg.tgisinternal and tg.tgname <> 'a_read_only' and tg.tgtype & 8 <> 0 order by 1, tg.tgname`);
+       where n.nspname = 'public' and not tg.tgisinternal and tg.tgname not in ('a_read_only', 'record_change') and tg.tgtype & 8 <> 0 order by 1, tg.tgname`);
     expect(r.rows.map((x) => x.t)).toEqual([
       'audit_log', 'documents', 'fiscal_year_closings', 'invoice_emails', 'journal_entries', 'journal_lines', 'ledger_accounts', 'ledger_accounts', 'ledger_imports', 'manual_entries', 'partners',
-      'period_locks', 'profit_distributions', 'purchase_document_lines', 'purchase_documents', 'sales_invoice_lines', 'sales_invoices', 'vat_returns',
+      'period_locks', 'profit_distributions', 'purchase_document_lines', 'purchase_documents', 'record_changes', 'sales_invoice_lines', 'sales_invoices', 'vat_returns',
     ]);
     for (const x of r.rows) expect(x.def).toMatch(/BEFORE DELETE ON public\.\w+ FOR EACH ROW WHEN \(\(NOT app\.is_being_deleted\(old\.administration_id\)\)\)/);
   });

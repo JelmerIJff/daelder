@@ -274,6 +274,13 @@
       "when": 1798502400000,
       "tag": "0038_exempt_note",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1798506000000,
+      "tag": "0039_record_changes",
+      "breakpoints": true
     }
   ]
 }

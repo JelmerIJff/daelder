@@ -518,10 +518,43 @@ export const auditLog = pgTable(
     idempotencyKey: text('idempotency_key'),
     summary: jsonb('summary').notNull().default({}),
     requestId: text('request_id'),
+    /** With occurredAt it finds what changed in record_changes; null from before 0039. */
+    createdXact: bigint('created_xact', { mode: 'number' }).default(sql`(pg_current_xact_id()::text)::bigint`),
   },
   (t) => [
     unique('audit_log_administration_id_id_key').on(t.administrationId, t.id),
+    index('audit_log_transaction_idx').on(t.administrationId, t.createdXact),
     check('audit_log_source_check', sql`${t.source} in ('ui', 'mcp', 'system')`),
+  ],
+);
+
+/**
+ * The earlier values of master data (0039_record_changes.sql, B237), written by a trigger on the tables in
+ * src/db/record-history.ts. The app only reads it.
+ */
+export const recordChanges = pgTable(
+  'record_changes',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    /** With createdXact the transaction, as in the audit log. */
+    changedAt: timestamp('changed_at', { withTimezone: true }).notNull().defaultNow(),
+    createdXact: bigint('created_xact', { mode: 'number' }).notNull().default(sql`(pg_current_xact_id()::text)::bigint`),
+    changedByUserId: text('changed_by_user_id'),
+    tableName: text('table_name').notNull(),
+    /** The id, or the columns that name the row with a slash in between. */
+    recordId: text('record_id').notNull(),
+    operation: text('operation').$type<'update' | 'delete'>().notNull(),
+    /** Update: the changed columns. Delete: the whole row. */
+    oldValues: jsonb('old_values').$type<Record<string, unknown>>().notNull(),
+    newValues: jsonb('new_values').$type<Record<string, unknown>>(),
+  },
+  (t) => [
+    unique('record_changes_administration_id_id_key').on(t.administrationId, t.id),
+    index('record_changes_transaction_idx').on(t.administrationId, t.createdXact),
+    index('record_changes_record_idx').on(t.administrationId, t.tableName, t.recordId),
+    check('record_changes_operation_check', sql`${t.operation} in ('update', 'delete')`),
+    check('record_changes_values_check', sql`(${t.operation} = 'delete') = (${t.newValues} is null)`),
   ],
 );
 
