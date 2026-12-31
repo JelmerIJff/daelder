@@ -15,7 +15,7 @@ export const metadata: Metadata = { title: 'Boekingsregels' };
 
 export default async function RegelsPage() {
   const ctx = await requireSessionCtx();
-  const [rules, ledger, vatCodes, profile, vatPeriod, partners] = await Promise.all([listBookingRules(ctx), allLedgerAccounts(ctx), allVatCodes(ctx), getLegalFormProfile(ctx), getVatPeriod(ctx), listPartners(ctx)]);
+  const [rules, ledger, vatCodes, profile, vatPeriod, partners] = await Promise.all([listBookingRules(ctx), allLedgerAccounts(ctx), allVatCodes(ctx, true), getLegalFormProfile(ctx), getVatPeriod(ctx), listPartners(ctx)]);
   const canConfirm = await sessionCan('bank_transaction.confirm_proposals');
   return (
     <div className="flex max-w-5xl flex-col">
@@ -31,7 +31,7 @@ export default async function RegelsPage() {
         canBookPrivate={hasPrivateBooking(profile)}
         partners={partners.items.map((p) => ({ id: p.id, name: p.name }))}
         ledgerAccounts={ledger.filter((a) => !a.archived && !(a.systemRole && ['debtors', 'creditors', 'vat_payable', 'vat_receivable', 'advances_payable'].includes(a.systemRole))).map((a) => ({ id: a.id, code: a.code, name: a.name }))}
-        vatCodes={vatCodes.filter((v) => !v.archived).map((v) => ({ id: v.id, code: v.code, name: v.name }))}
+        vatCodes={vatCodes.map((v) => ({ id: v.id, code: v.code, name: v.name, archived: v.archived }))}
       />
     </div>
   );

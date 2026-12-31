@@ -282,7 +282,7 @@ async function resolveLines(tx: Tx, administrationId: string, contact: typeof co
     const explicitAccount = l.revenueAccountId ?? product?.revenueAccountId;
     // Without VAT returns every line has the code without VAT; the stored defaults do not count.
     const vatCodeId =
-      vatPeriod === 'none' ? (l.vatCodeId ?? noVatCode(codes, 'sales').id) : l.vatCodeId ?? product?.vatCodeId ?? contact.defaultSalesVatCodeId ?? accounts.find((a) => a.id === explicitAccount)?.defaultVatCodeId ?? codes.find((c) => c.code === 'V21')?.id;
+      vatPeriod === 'none' ? (l.vatCodeId ?? noVatCode(codes, 'sales').id) : l.vatCodeId ?? product?.vatCodeId ?? contact.defaultSalesVatCodeId ?? accounts.find((a) => a.id === explicitAccount)?.defaultVatCodeId ?? codes.find((c) => c.code === 'V21' && !c.archivedAt)?.id;
     const code = codes.find((c) => c.id === vatCodeId);
     if (!code) throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code.`);
     if (code.direction !== 'sales') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor verkoop.`);

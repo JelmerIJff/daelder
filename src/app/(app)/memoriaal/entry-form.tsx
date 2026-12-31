@@ -18,6 +18,7 @@ import { formatEuro, parseEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
 import type { ErrorDetail } from '@/lib/action';
+import { selectableCodes } from '@/lib/vat-code-form';
 import type { ManualEntry } from '@/services/manual-entries';
 import Link from 'next/link';
 import { EntryDocuments } from '../stukken/entry-documents';
@@ -290,7 +291,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
                     <LineLabel>Btw-code</LineLabel>
                     <NativeSelect className={CELL_FIELD} aria-label={`Btw-code regel ${n}`} value={l.vatCodeId} onChange={(e) => patch(l.key, { vatCodeId: e.target.value })} disabled={locked}>
                       <option value="">Geen</option>
-                      {options.vatCodes.map((c) => (
+                      {selectableCodes(options.vatCodes, l.vatCodeId).map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.label}
                         </option>

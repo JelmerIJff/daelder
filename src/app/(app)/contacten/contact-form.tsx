@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { type ExtraLanguage, type InvoiceLanguage, LANGUAGE_NAMES, languageChoices } from '@/core/invoice-language';
 import type { ErrorDetail } from '@/lib/action';
+import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
 import type { Contact } from '@/services/contacts';
 import type { VatCode } from '@/services/vat-codes';
 import { type ContactValues, saveContact, setContactArchived } from './actions';
@@ -56,7 +57,7 @@ export function ContactForm({ contact, vatCodes, withVat, numbered, languagesOn 
   const [pending, start] = useTransition();
   const canSave = useCan()(contact ? 'contact.update' : 'contact.create');
   const set = (k: keyof ContactValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setV((p) => ({ ...p, [k]: e.target.value }));
-  const salesCodes = vatCodes.filter((c) => c.direction === 'sales');
+  const salesCodes = selectableCodes(vatCodes, contact?.defaultSalesVatCodeId).filter((c) => c.direction === 'sales');
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -139,7 +140,7 @@ export function ContactForm({ contact, vatCodes, withVat, numbered, languagesOn 
             <Field label="Standaard btw-code verkoop" htmlFor="defaultSalesVatCodeId" className="flex-[1_1_14rem]">
               <NativeSelect id="defaultSalesVatCodeId" value={v.defaultSalesVatCodeId} onChange={set('defaultSalesVatCodeId')}>
                 <option value="">Geen</option>
-                {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+                {salesCodes.map((c) => <option key={c.id} value={c.id}>{codeLabel(c)}</option>)}
               </NativeSelect>
             </Field>
           )}

@@ -11,13 +11,14 @@ import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
 import type { BookingRule } from '@/services/bank';
 import { type RuleValues, removeRule, saveRule, setRuleActive } from '../actions';
 
 interface Props {
   rules: BookingRule[];
   ledgerAccounts: { id: string; code: string; name: string }[];
-  vatCodes: { id: string; code: string; name: string }[];
+  vatCodes: { id: string; code: string; name: string; archived: boolean }[];
   privateLabel: string;
   canBookPrivate: boolean;
   /** The partners of a vof or maatschap; a private rule names one. Empty elsewhere. */
@@ -202,7 +203,7 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, ca
                   <Field label="Btw-code" htmlFor="rule-vat" className="flex-[1_1_12rem]">
                     <NativeSelect id="rule-vat" value={values.vatCodeId ?? ''} onChange={(e) => set('vatCodeId', e.target.value || null)}>
                       <option value="">Geen btw</option>
-                      {vatCodes.map((v) => <option key={v.id} value={v.id}>{v.code} - {v.name}</option>)}
+                      {selectableCodes(vatCodes, values.vatCodeId).map((v) => <option key={v.id} value={v.id}>{codeLabel(v)}</option>)}
                     </NativeSelect>
                   </Field>
                 )}

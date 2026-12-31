@@ -67,6 +67,8 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   de bank, de kolommenbalans, oude stamgegevens en stukken bij een boeking. Migraties 0037-0040, B230-B238, O33. Afwijkingen staan per punt
   onder "Fase 27" in paragraaf 9, met wat de app daarna nog niet kan. Fase 26 (bezittingen met afschrijving) is ontworpen en wacht op akkoord;
   de nummers van haar besluiten botsen met deze fase.
+- [ ] Fase 28: btw-codes beheren in de app, een te laat concept melden bij het afsluiten, en een dubbele banktransactie zelf kiezen. Zie
+  "Fase 28" in paragraaf 9.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2237,9 +2239,8 @@ Wat er daarna nog ontbreekt staat onder "Later".
 - [ ] **Twee keer geboekt.** Zijn beide exemplaren van een dubbele transactie al geboekt, dan is er geen hint en zegt het bankrondje nog "Er mist
   iets". Pas na het tegenboeken van een van de twee verschijnt de hint.
 
-- [ ] **Btw-codes beheren.** De services om een btw-code te maken en te wijzigen bestaan, maar er is geen scherm en geen MCP-tool voor. Een eigen
-  code of een andere tekst op de factuur kan dus alleen via de database. Een oude eigen code voor verlegde btw zonder tekst wordt bij het definitief
-  maken geweigerd (B235), en de gebruiker kan die tekst in de app niet invullen. Bij een creditfactuur is er dan ook geen andere code mogelijk (B233).
+- [x] **Btw-codes beheren.** Er was geen scherm om een btw-code te maken of te wijzigen, dus een oude eigen code voor verlegde btw kon haar
+  verplichte tekst (B235) niet krijgen. Gebouwd in fase 28, punt 1 (B239).
 
 - [ ] **Het btw-id op een creditfactuur.** Een creditfactuur krijgt het btw-id dat nu bij het contact staat, niet dat van de factuur die ze
   crediteert. Is het btw-id sindsdien gewijzigd, dan staat de correctie in de ICP-opgave onder het nieuwe nummer (B234).
@@ -2249,6 +2250,36 @@ Wat er daarna nog ontbreekt staat onder "Later".
 
 - [ ] **Een rekenblad of Word-bestand bij een boeking.** Een stuk (B238) is een pdf, foto of xml, net als een bon. Een berekening in Excel moet dus
   eerst als pdf worden opgeslagen, en dan zijn de formules niet meer te zien.
+
+### Fase 28: btw-codes, een laat concept en een dubbele banktransactie
+
+Drie punten uit "Wat de app hierna nog niet kan" van fase 27. Per punt staat wat er is gebouwd en wat er afwijkt.
+
+- [x] **1. Btw-codes beheren.** Een scherm onder Instellingen om een btw-code te maken, te wijzigen en te archiveren, voor wie mag boeken. De
+  services bestonden al. Via MCP blijft het bij lezen (`list_vat_codes`): SPEC.md punt 12 sluit instellingen uit.
+  Gebouwd: `/instellingen/btw-codes`, met een formulier dat alleen geldige combinaties aanbiedt en Nederlandse meldingen uit de service (B239).
+  Afwijking: de rubrieken 1c, 1d, 3a en 3c zijn niet te kiezen (B1), en een gearchiveerde code blijft zichtbaar in een concept, product, contact of
+  boekingsregel die hem al had. Een verkoopregel zonder code valt niet meer terug op een gearchiveerde V21. VGEEN en IGEEN zijn niet te
+  archiveren, want die zet de app zelf op regels zonder btw.
+- [ ] **2. Een te laat concept bij het afsluiten.** Het afsluiten van een kwartaal noemt ook een conceptfactuur met een latere factuurdatum
+  waarvan de btw in dat kwartaal hoort (B232).
+- [ ] **3. Een dubbele banktransactie zelf kiezen.** Het scherm laat de gebruiker de andere transactie kiezen, ook zonder hint, en wijst een
+  paar aan dat allebei al is geboekt.
+
+**Wat de app hierna nog niet kan.**
+
+- **Een boekingsregel met een gearchiveerde btw-code.** Een banktransactie boeken met een gearchiveerde code wordt geweigerd, dus zo'n regel moet
+  met de hand een andere code krijgen. Archiveren zegt niet welke producten, contacten en regels de code nog gebruiken.
+- **Tarief en rubriek vergelijken.** Een eigen code met 9% in rubriek 1a wordt geaccepteerd. Het formulier biedt de rubrieken aan die bij de
+  berekening horen, maar vergelijkt het tarief niet met hoog of laag.
+- **Een btw-code verbeteren of verwijderen.** Richting, berekening, rubrieken en de datum voor het kwartaal liggen na het maken vast, ook als de
+  code nog nergens is gebruikt, en verwijderen kan niet. Een tikfout daarin betekent archiveren en een nieuwe code maken.
+- **De eerste keuze op een nieuwe regel.** Een nieuwe factuurregel en een nieuw product beginnen met de verkoopcode die in het alfabet vooraan
+  staat. Dat was V0; een eigen code kan daar nu voor komen.
+- **Een gearchiveerde code in het voorstel voor een inkoop.** Het voorstel kan een gearchiveerde code kiezen, met "(gearchiveerd)" erbij. Een
+  waarschuwing die de code noemt en een passende actieve code voorstelt, ontbreekt.
+- **Standaardcodes die gearchiveerd zijn.** De gearchiveerde standaardcode van een product, contact of grootboekrekening komt nog op een nieuwe
+  verkoopregel.
 
 ### Overstappen zonder auditfile (issue 36)
 

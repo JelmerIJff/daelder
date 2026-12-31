@@ -21,6 +21,7 @@ import { purchaseTotals, toEuroCents } from '@/core/purchase';
 import { vatCodeMap } from '@/core/vat';
 import type { ErrorDetail } from '@/lib/action';
 import { formatFxRateE6, parseFxRateE6 } from '@/lib/fx-rate';
+import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
 import type { LedgerAccount } from '@/services/ledger-accounts';
 import type { PurchaseDocument } from '@/services/purchases';
 import type { VatCode } from '@/services/vat-codes';
@@ -109,6 +110,7 @@ export function ReviewEditor({
   const foreign = currency !== 'EUR';
   const defs = useMemo(() => vatCodeMap(vatCodes), [vatCodes]);
   const codeById = useMemo(() => new Map(vatCodes.map((c) => [c.id, c])), [vatCodes]);
+  const selectable = selectableCodes(vatCodes, null);
   const fxRateE6 = foreign ? parseFxRateE6(fxRate) : null;
 
   // Live totals in euro; a foreign amount needs a rate first.
@@ -175,7 +177,7 @@ export function ReviewEditor({
       {
         description: '',
         ledgerAccountId: last?.ledgerAccountId ?? accounts[0]?.id ?? '',
-        vatCodeId: last?.vatCodeId ?? vatCodes.find((c) => c.code === 'I21')?.id ?? vatCodes[0]?.id ?? '',
+        vatCodeId: (selectable.find((c) => c.id === last?.vatCodeId) ?? selectable.find((c) => c.code === 'I21') ?? selectable[0])?.id ?? last?.vatCodeId ?? '',
         amount: '',
         vat: '',
       },
@@ -399,7 +401,7 @@ export function ReviewEditor({
                           <Label htmlFor={`line-${i}-vat`} className={lineLabel}>Btw-code<span className="sr-only"> regel {n}</span></Label>
                           <NativeSelect id={`line-${i}-vat`} className={control} value={l.vatCodeId} onChange={(e) => pickVatCode(i, e.target.value)}>
                             {!vatCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>Kies een btw-code</option>}
-                            {vatCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+                            {selectableCodes(vatCodes, l.vatCodeId).map((c) => <option key={c.id} value={c.id}>{codeLabel(c)}</option>)}
                           </NativeSelect>
                         </TableCell>
                       )}

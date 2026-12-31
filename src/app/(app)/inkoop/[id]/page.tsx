@@ -25,9 +25,9 @@ export default async function InkoopstukPage({ params }: { params: Promise<{ id:
 
   if (doc.status !== 'draft') return <FinalView ctx={ctx} doc={doc} preview={preview} />;
 
-  const [contacts, accounts, vatCodes, vatPeriod] = await Promise.all([allContacts(ctx), allLedgerAccounts(ctx), allVatCodes(ctx), getVatPeriod(ctx)]);
+  const [contacts, accounts, vatCodes, vatPeriod] = await Promise.all([allContacts(ctx), allLedgerAccounts(ctx), allVatCodes(ctx, true), getVatPeriod(ctx)]);
   const categoryAccounts = accounts.filter((a) => !a.archived && ((a.type === 'expense' && !a.systemRole) || (a.type === 'asset' && !a.systemRole && a.code.startsWith('0')) || a.code === '1190'));
-  const purchaseCodes = vatCodes.filter((c) => c.direction === 'purchase' && !c.archived);
+  const purchaseCodes = vatCodes.filter((c) => c.direction === 'purchase');
   return (
     <ReviewEditor
       key={doc.id}
