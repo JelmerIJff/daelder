@@ -894,6 +894,8 @@ export const bankTransactions = pgTable(
     dedupeKey: text('dedupe_key').notNull(),
     dedupeSeq: integer('dedupe_seq').notNull(),
     journalEntryId: uuid('journal_entry_id'),
+    /** The same payment, stored earlier or already booked: this one counts nowhere (B231). */
+    duplicateOfId: uuid('duplicate_of_id'),
     raw: jsonb('raw').notNull().default({}),
     createdAt: createdAt(),
   },
@@ -901,6 +903,8 @@ export const bankTransactions = pgTable(
     unique('bank_transactions_administration_id_id_key').on(t.administrationId, t.id),
     unique('bank_transactions_dedupe_key').on(t.administrationId, t.bankAccountId, t.dedupeKey, t.dedupeSeq),
     foreignKey({ name: 'bank_transactions_bank_account_fk', columns: [t.administrationId, t.bankAccountId], foreignColumns: [bankAccounts.administrationId, bankAccounts.id] }),
+    foreignKey({ name: 'bank_transactions_duplicate_of_fk', columns: [t.administrationId, t.duplicateOfId], foreignColumns: [t.administrationId, t.id] }),
+    check('bank_transactions_duplicate_check', sql`${t.duplicateOfId} is null or (${t.duplicateOfId} <> ${t.id} and ${t.journalEntryId} is null)`),
   ],
 );
 

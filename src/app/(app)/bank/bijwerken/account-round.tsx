@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { useCan } from '@/components/access-provider';
@@ -88,7 +89,17 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
       {balance.status === 'mismatch' && (
         <Alert className="border-warning sm:ml-13 sm:w-auto" data-testid="round-mismatch">
           <AlertDescription>
-            <span className="font-semibold text-warning">Er mist iets {gap(balance.from, balance.to)}. Download die periode opnieuw.</span>{' '}
+            {account.firstPossibleDuplicateId ? (
+              <>
+                <span className="font-semibold text-warning">Het saldo klopt niet {gap(balance.from, balance.to)}.</span>{' '}
+                <Link className="underline underline-offset-4 hover:decoration-2" href={`/bank/verwerken?transactie=${account.firstPossibleDuplicateId}`}>
+                  {account.possibleDuplicateCount === 1 ? 'Er staat misschien 1 transactie dubbel in' : `Er staan misschien ${account.possibleDuplicateCount} transacties dubbel in`}
+                </Link>
+                . Kijk daar eerst naar. Klopt het dan nog niet, download de periode opnieuw.
+              </>
+            ) : (
+              <span className="font-semibold text-warning">Er mist iets {gap(balance.from, balance.to)}. Download die periode opnieuw.</span>
+            )}{' '}
             <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">(verschil {formatEuro(Math.abs(balance.differenceCents))})</span>
           </AlertDescription>
         </Alert>

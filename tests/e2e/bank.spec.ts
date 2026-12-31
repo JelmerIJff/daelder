@@ -1,5 +1,6 @@
 import { type Page, expect, test } from './test';
 import { CAMT_FIXTURE, ingCsv } from '../helpers/bank';
+import { camtBytes } from '../helpers/camt';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 // Bank: from an imported file to a booked journal entry with only the keyboard, then the other keys
@@ -304,4 +305,63 @@ test('a key pressed at the moment a transaction appears counts', async ({ page }
   });
   await page.keyboard.press('ArrowDown');
   await expect(page.getByTestId('direct-form')).toBeVisible();
+});
+
+test('a payment from a csv and a CAMT file: the round points at it, and marked as a duplicate it does not count', async ({ page }) => {
+  const administration = await signUp(page);
+  const account = 'NL61TEST0009999999';
+  const payment = { date: `${YEAR}-02-03`, amountCents: -2500, name: 'Cloudhost Noord', description: 'Hosting februari' };
+  // The CAMT file does not give the IBAN, so the import cannot see that it is the same payment.
+  await importFile(page, 'feb.csv', 'text/csv', ingCsv(account, [{ ...payment, iban: 'NL02XBNK0000000001' }], 0));
+  await importFile(page, 'feb.xml', 'application/xml', camtBytes({ account, from: `${YEAR}-02-01`, to: `${YEAR}-02-28`, openingCents: 0, txs: [payment] }));
+  await expect(page.getByTestId('unprocessed-count')).toHaveText('2 onverwerkt');
+
+  await page.goto('/bank/bijwerken');
+  const mismatch = page.getByTestId('round-mismatch');
+  await expect(mismatch).toContainText('Er staat misschien 1 transactie dubbel in. Kijk daar eerst naar.');
+  await expect(mismatch).not.toContainText('Er mist iets');
+  await mismatch.getByRole('link').click();
+
+  // The link opens the one that was stored later.
+  const rows = page.getByTestId('tx-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
+  await expect(rows.nth(1).getByTestId('duplicate-label')).toHaveText('Mogelijk dubbel');
+  await expect(rows.nth(0).getByTestId('duplicate-label')).toHaveCount(0);
+  await expect(page.getByTestId('possible-duplicate')).toContainText(`Cloudhost Noord, Hosting februari van 03-02-${YEAR}, EUR -25,00 (nog niet geboekt)`);
+  await page.getByRole('button', { name: 'Markeer als dubbel' }).click();
+  await expect(page.getByTestId('duplicate-form')).toContainText(`Is dit dezelfde betaling als Cloudhost Noord, Hosting februari van 03-02-${YEAR}, EUR -25,00?`);
+  await expect(page.getByTestId('duplicate-final')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Annuleren' }).click();
+  await expect(page.getByTestId('duplicate-form')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Markeer als dubbel' }).click();
+  await page.getByRole('button', { name: 'Ja, het is een dubbele' }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Bank, nog 1 te verwerken' })).toBeVisible();
+
+  await page.goto('/bank/bijwerken');
+  await expect(page.getByTestId('round-balance')).toHaveText('Saldo klopt');
+  await expect(mismatch).toHaveCount(0);
+
+  // It is kept among the processed ones, and can come back.
+  await page.goto('/bank/verwerken');
+  await page.getByRole('tab', { name: 'Verwerkt', exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().getByTestId('duplicate-label')).toHaveText('Dubbel, telt niet mee');
+  await expect(page.getByTestId('tx-duplicate')).toContainText('Deze transactie telt niet mee: ze is een dubbele van Cloudhost Noord');
+  await page.getByRole('button', { name: 'Toch niet dubbel' }).click();
+  await expect(page.getByTestId('tx-empty')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Bank, nog 2 te verwerken' })).toBeVisible();
+
+  // In a closed year the mark cannot go again, and the screen says so beforehand.
+  await ownerQuery("insert into period_locks (administration_id, kind, start_date, end_date) select id, 'full', $2, $3 from administrations where name = $1", [administration, `${YEAR}-01-01`, `${YEAR}-02-28`]);
+  await page.goto('/bank/verwerken');
+  await rows.nth(1).click();
+  await page.getByRole('button', { name: 'Markeer als dubbel' }).click();
+  await expect(page.getByTestId('duplicate-final')).toContainText('Dit is definitief');
+  await page.getByRole('button', { name: 'Ja, het is een dubbele' }).click();
+  await expect(rows).toHaveCount(1);
+  await page.getByRole('tab', { name: 'Verwerkt', exact: true }).click();
+  await expect(page.getByTestId('tx-duplicate')).toContainText('De markering kan er niet meer af');
+  await expect(page.getByRole('button', { name: 'Toch niet dubbel' })).toHaveCount(0);
 });

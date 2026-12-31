@@ -232,7 +232,7 @@ async function periodCounts(tx: Tx, ctx: Ctx, start: string, end: string): Promi
   const r = await tx.execute<{ bank: number; drafts: number; draft_sales: number; draft_manual: number }>(sql`
     select
       (select count(*)::int from bank_transactions t
-        where t.administration_id = ${ctx.administrationId} and t.journal_entry_id is null
+        where t.administration_id = ${ctx.administrationId} and t.journal_entry_id is null and t.duplicate_of_id is null
           and t.booking_date between ${start}::date and ${end}::date) as bank,
       (select count(*)::int from purchase_documents d
         where d.administration_id = ${ctx.administrationId} and d.status = 'draft'

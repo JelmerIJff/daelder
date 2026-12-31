@@ -14,6 +14,8 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/Opening balance refused: .* is not over/, 'Beginnen kan vanaf 1 januari na het jaar van de balans.'],
   [/lies before the opening balance/, 'Deze datum ligt voor de beginbalans. Wat daarvoor is gebeurd, zit al in de beginsaldi.'],
   [/Opening balance .* has .* (entries|line|document)/, 'De beginbalans is niet volledig of past niet bij de openstaande facturen.'],
+  // Phase 27 (0037_bank_duplicates.sql).
+  [/cannot be marked as a duplicate|bank_transactions_duplicate_check/, 'Als dubbel markeren kan alleen bij een transactie die niet is geboekt, naast een andere van dezelfde rekening, dag en bedrag die zelf wel telt.'],
   // Phase 15 (0021_foundation_or_association.sql); before the generic patterns below.
   [/foundation or association has no private booking/, 'Een stichting of vereniging heeft geen privé.'],
   [/account for advances needs a person/, 'Geef op wie dit heeft voorgeschoten.'],

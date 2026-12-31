@@ -43,7 +43,7 @@ export interface BankDay {
 }
 
 export interface BankBooks {
-  /** The stored transactions of a bank account per day. */
+  /** The stored transactions of a bank account per day, without the duplicates (B231). */
   daysOf: (bankAccountId: string) => BankDay[];
   /** Null for a day before the bookkeeping starts: there is nothing to compare with yet. */
   compare: (bankAccountId: string, imports: readonly RoundImport[], date: string) => LedgerComparison | null;
@@ -66,7 +66,7 @@ export async function loadBankBooks(tx: Tx, ctx: Ctx): Promise<BankBooks> {
     select bank_account_id as id, booking_date::text as date, sum(amount_cents)::text as cents,
            coalesce(sum(amount_cents) filter (where journal_entry_id is null), 0)::text as unbooked,
            (count(*) filter (where journal_entry_id is null))::int as open
-      from bank_transactions where administration_id = ${ctx.administrationId}
+      from bank_transactions where administration_id = ${ctx.administrationId} and duplicate_of_id is null
      group by bank_account_id, booking_date`);
   const booked = await tx.execute<{ id: string; date: string; cents: string }>(sql`
     select b.id, e.date::text as date, sum(l.amount_cents)::text as cents

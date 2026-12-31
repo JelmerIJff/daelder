@@ -260,6 +260,13 @@
       "when": 1798495200000,
       "tag": "0036_bunq_csv",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798498800000,
+      "tag": "0037_bank_duplicates",
+      "breakpoints": true
     }
   ]
 }

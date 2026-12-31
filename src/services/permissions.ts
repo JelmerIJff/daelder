@@ -47,6 +47,8 @@ export const PERMISSIONS = {
   'purchase_document.reverse': 'bookkeeper',
   'bank_transaction.book': 'bookkeeper',
   'bank_transaction.reverse': 'bookkeeper',
+  'bank_transaction.mark_duplicate': 'bookkeeper',
+  'bank_transaction.unmark_duplicate': 'bookkeeper',
   'bank_transaction.confirm_proposals': 'bookkeeper',
   'booking_rule.create': 'bookkeeper',
   'booking_rule.update': 'bookkeeper',

@@ -995,7 +995,7 @@ async function loadWorkCounts(tx: Tx, ctx: Ctx): Promise<WorkCounts> {
     })
     .from(bankTransactions)
     .innerJoin(bankAccounts, and(eq(bankAccounts.administrationId, bankTransactions.administrationId), eq(bankAccounts.id, bankTransactions.bankAccountId)))
-    .where(and(eq(bankTransactions.administrationId, ctx.administrationId), isNull(bankTransactions.journalEntryId)));
+    .where(and(eq(bankTransactions.administrationId, ctx.administrationId), isNull(bankTransactions.journalEntryId), isNull(bankTransactions.duplicateOfId)));
   const [drafts] = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(purchaseDocuments)

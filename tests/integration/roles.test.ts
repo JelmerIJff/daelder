@@ -100,6 +100,8 @@ const CALLS: Record<Action, (p: Person) => Promise<unknown>> = {
   'purchase_document.reverse': ({ ctx }) => purchases.reversePurchaseDocument(ctx, { id: id(), date: '2026-06-01' }),
   'bank_transaction.book': ({ ctx }) => bank.bookBankTransaction(ctx, { id: id(), booking: { type: 'private' } }),
   'bank_transaction.reverse': ({ ctx }) => bank.reverseBankBooking(ctx, { id: id() }),
+  'bank_transaction.mark_duplicate': ({ ctx }) => bank.markBankTransactionDuplicate(ctx, { id: id(), duplicateOfId: id() }),
+  'bank_transaction.unmark_duplicate': ({ ctx }) => bank.unmarkBankTransactionDuplicate(ctx, { id: id() }),
   'bank_transaction.confirm_proposals': ({ ctx }) => bank.confirmRuleProposals(ctx),
   'booking_rule.create': ({ ctx }) => bank.createBookingRule(ctx, { name: 'Regel', matchField: 'description', matchOperator: 'contains', matchValue: unique(), action: 'private' }),
   'booking_rule.update': ({ ctx }) => bank.updateBookingRule(ctx, { id: id(), name: 'x' }),

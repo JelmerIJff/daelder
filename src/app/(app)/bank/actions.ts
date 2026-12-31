@@ -17,7 +17,9 @@ import {
   getBankTransaction,
   importBankAccounts,
   listBankTransactions,
+  markBankTransactionDuplicate,
   reverseBankBooking,
+  unmarkBankTransactionDuplicate,
   updateBankAccount,
   updateBookingRule,
 } from '@/services/bank';
@@ -133,6 +135,17 @@ export async function reverseTransaction(id: string): Promise<ActionResult<BankT
   const ctx = await requireActionCtx();
   const r = await runAction(() => reverseBankBooking(ctx, { id }));
   if (r.ok) revalidatePath('/bank');
+  return r;
+}
+
+/** Marks a transaction as a duplicate of another one (B231), or takes that mark away with null. */
+export async function setDuplicateOf(id: string, duplicateOfId: string | null): Promise<ActionResult<BankTransaction>> {
+  const ctx = await requireActionCtx();
+  const r = await runAction(() => (duplicateOfId ? markBankTransactionDuplicate(ctx, { id, duplicateOfId }) : unmarkBankTransactionDuplicate(ctx, { id })));
+  if (r.ok) {
+    revalidatePath('/bank');
+    revalidatePath('/bank/bijwerken');
+  }
   return r;
 }
 

@@ -73,7 +73,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 7. Bank: import van CAMT.053 (xml, ook in de zip die een bank geeft) en CSV (van ING, begin met
    de bestanden in fixtures/, en van bunq). Een vast scherm helpt bij het bijwerken: tot welke dag de bank bij is, hoe je
    het bestand bij je eigen bank downloadt, en of het saldo aansluit. De app herinnert eraan. Idempotent: hetzelfde of een overlappend bestand opnieuw importeren
-   geeft geen dubbele transacties. Per transactie: koppelen aan een openstaande
+   geeft geen dubbele transacties. Staat een betaling er door twee formaten toch dubbel in, dan markeert de gebruiker er een als dubbel:
+   die blijft bewaard en telt niet mee. Per transactie: koppelen aan een openstaande
    factuur of bon (suggesties op bedrag, naam, factuurnummer in omschrijving),
    direct boeken op een grootboekrekening, of markeren als prive (bij een vof of maatschap:
    van welke vennoot; bij een bv: rekening-courant aandeelhouder). Een stichting of vereniging
@@ -101,7 +102,7 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     read en write). UI en MCP-tools roepen dezelfde functies in src/services aan;
     geen logica in de tools zelf. Lezen: transacties, documenten, facturen,
     btw-overzicht, rapporten, open posten, grootboekrekeningen. Schrijven:
-    factuurconcept, contact, bon uploaden, bankbestand importeren, transactie boeken,
+    factuurconcept, contact, bon uploaden, bankbestand importeren, transactie boeken of als dubbel markeren,
     boekingsregel. Niet via MCP: factuur definitief maken, factuur mailen
     (wat er is gemaild is wel te lezen), periode afsluiten of heropenen, beginnen met een auditfile of
     beginbalans, verwijderen, instellingen, mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een

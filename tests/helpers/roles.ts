@@ -17,7 +17,7 @@ const LINES: Record<string, Action[]> = {
   ],
   'Bonnen en banktransacties boeken en tegenboeken, boekingsregels': [
     'purchase_document.book', 'purchase_document.private_payment', 'purchase_document.reverse_private_payment', 'purchase_document.reverse',
-    'bank_transaction.book', 'bank_transaction.reverse', 'bank_transaction.confirm_proposals',
+    'bank_transaction.book', 'bank_transaction.reverse', 'bank_transaction.confirm_proposals', 'bank_transaction.mark_duplicate', 'bank_transaction.unmark_duplicate',
     'booking_rule.create', 'booking_rule.update', 'booking_rule.delete',
   ],
   'Facturen en memoriaal definitief maken, facturen mailen': ['sales_invoice.finalize', 'sales_invoice.mail', 'manual_entry.post', 'manual_entry.reverse', 'journal_entry.post', 'journal_entry.reverse'],

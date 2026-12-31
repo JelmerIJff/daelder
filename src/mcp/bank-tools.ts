@@ -16,7 +16,9 @@ import {
   listBankAccounts,
   listBankTransactions,
   listBookingRules,
+  markBankTransactionDuplicate,
   reverseBankBooking,
+  unmarkBankTransactionDuplicate,
   updateBookingRule,
 } from '@/services/bank';
 import { bankRoundSchema, confirmBankUpToDate, confirmBankUpToDateSchema, getBankRound } from '@/services/bank-round';
@@ -24,7 +26,7 @@ import { type Ctx, ServiceError } from '@/services/context';
 import { page, readOnly, run } from './server';
 
 /**
- * Phase 5 and 23 tools (PLAN.md 8): bank accounts, importing statements, processing transactions and
+ * Phase 5, 23 and 27 tools (PLAN.md 8): bank accounts, importing statements, processing transactions and
  * booking rules. Suggestions and rule proposals are proposals; only book_bank_transaction and
  * confirm_booking_proposals book. Deleting a rule and bank account settings are UI only.
  */
@@ -101,7 +103,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Banktransacties',
       description:
-        'Banktransacties. Bedragen in eurocent, positief is ontvangen. status unprocessed geeft de onverwerkte, oudste eerst (de volgorde van verwerken); anders nieuwste eerst. ruleProposal is het voorstel van een boekingsregel.',
+        'Banktransacties. Bedragen in eurocent, positief is ontvangen. status unprocessed geeft de onverwerkte, oudste eerst (de volgorde van verwerken); anders nieuwste eerst. ruleProposal is het voorstel van een boekingsregel. possibleDuplicateOfId wijst op een transactie die misschien dubbel is ingelezen; duplicateOfId is gevuld als ze zo is gemarkeerd (die telt nergens mee en staat bij processed).',
       inputSchema: z
         .object({
           bank_account_id: uuid.optional(),
@@ -242,6 +244,39 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
       }),
   );
 
+  server.registerTool(
+    'mark_bank_transaction_duplicate',
+    {
+      title: 'Banktransactie als dubbel markeren',
+      description:
+        'Markeert een onverwerkte transactie als dubbele van een andere: dezelfde betaling, twee keer ingelezen uit verschillende bestanden. Ze blijft bewaard maar telt nergens meer mee en kan niet worden geboekt. De andere staat op dezelfde rekening met dezelfde boekdatum en hetzelfde bedrag, en is zelf niet gemarkeerd. possibleDuplicateOfId is alleen een aanwijzing: twee echte betalingen van hetzelfde bedrag op een dag komen voor, dus vraag het de gebruiker. Is duplicateMarkIsFinal in get_bank_transaction true (een afgesloten boekjaar of een geïmporteerde periode), dan kan de markering niet meer weg: zeg dat erbij voor je markeert.',
+      inputSchema: z.object({ id: uuid.describe('De transactie die niet meer telt.'), duplicate_of_id: uuid.describe('De transactie die wel telt; geboekt of niet.'), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: bankTransactionSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return markBankTransactionDuplicate(ctx, { id: a.id, duplicateOfId: a.duplicate_of_id, idempotencyKey: a.idempotency_key });
+      }),
+  );
+
+  server.registerTool(
+    'unmark_bank_transaction_duplicate',
+    {
+      title: 'Toch geen dubbele banktransactie',
+      description: 'Haalt de markering als dubbel weg: de transactie telt weer mee en is weer onverwerkt. Kan niet in een afgesloten boekjaar of een geïmporteerde periode, want daar kan ze niet meer worden geboekt.',
+      inputSchema: z.object({ id: uuid, idempotency_key: idempotencyKey }).strict(),
+      outputSchema: bankTransactionSchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return unmarkBankTransactionDuplicate(ctx, { id: a.id, idempotencyKey: a.idempotency_key });
+      }),
+  );
+
   const ruleInput = {
     name: z.string().min(1).max(100),
     priority: z.number().int().min(0).max(10000).describe('Laagste nummer gaat voor; standaard 100.'),
@@ -338,7 +373,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Voorstellen van boekingsregels bevestigen',
       description:
-        'Boekt alle onverwerkte transacties waarvoor een boekingsregel een voorstel heeft (optioneel alleen ids of één rekening), elk als eigen boeking, met per boeking de waarschuwingen (bijvoorbeeld btw zonder factuur). Wat niet kan (bijvoorbeeld een afgesloten periode) komt terug in failed en blijft onverwerkt. Dat geldt ook voor een transactie die past bij een openstaande factuur of bon: koppel die met book_bank_transaction.',
+        'Boekt alle onverwerkte transacties waarvoor een boekingsregel een voorstel heeft (optioneel alleen ids of één rekening), elk als eigen boeking, met per boeking de waarschuwingen (bijvoorbeeld btw zonder factuur). Wat niet kan (bijvoorbeeld een afgesloten periode) komt terug in failed en blijft onverwerkt. Dat geldt ook voor een transactie die past bij een openstaande factuur of bon: koppel die met book_bank_transaction. En voor een transactie die mogelijk dubbel is ingelezen (possibleDuplicateOfId): markeer die met mark_bank_transaction_duplicate, of boek haar met book_bank_transaction als het een andere betaling is.',
       inputSchema: z
         .object({
           bank_account_id: uuid.optional(),
