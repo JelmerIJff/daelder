@@ -168,6 +168,7 @@ export interface FinalizationInput {
   credited?: {
     kind: DocumentKind;
     status: 'draft' | 'final';
+    number?: string | null;
     sameContact: boolean;
     totalCents: Cents;
     /** Total of the final credit notes that already credit this invoice. */
@@ -239,12 +240,20 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
         if (c.kind !== 'invoice' || c.status !== 'final') add('credited', 'Alleen een definitieve factuur kan worden gecrediteerd.');
         if (!c.sameContact) add('credited', 'De creditfactuur moet aan dezelfde klant zijn als de oorspronkelijke factuur.');
         if (totals.totalCents + c.alreadyCreditedCents > c.totalCents) add('credited', 'Er wordt meer gecrediteerd dan de oorspronkelijke factuur.');
-        // The total alone would let VAT be credited that was never invoiced (B77).
+        // The total alone would let VAT be credited that was never invoiced (B77), or leave the rubric of the invoice as
+        // it was and make another one negative (B233). A code that reports nothing stays possible.
         const base = (rows: readonly Pick<CreditedVat, 'vatCode' | 'baseCents'>[], code: string) => rows.filter((r) => r.vatCode === code).reduce((a, r) => a + r.baseCents, 0);
         for (const t of c.invoiced ? totals.perCode : []) {
-          if (input.codes.get(t.vatCode)?.mechanism !== 'charged') continue;
+          if (!belongsInVatReturn(input.codes.get(t.vatCode)!)) continue;
           if (t.baseCents + base(c.creditedBefore ?? [], t.vatCode) > base(c.invoiced!, t.vatCode)) {
-            add('credited', `Met btw-code ${t.vatCode} wordt meer gecrediteerd dan er met die code is gefactureerd.`);
+            const invoice = c.number ? `factuur ${c.number}` : 'de factuur';
+            const invoicedCodes = [...new Set(c.invoiced!.map((r) => r.vatCode))];
+            add(
+              'credited',
+              invoicedCodes.includes(t.vatCode)
+                ? `Met btw-code ${t.vatCode} wordt meer gecrediteerd dan er met die code op ${invoice} staat. Crediteer elk bedrag met de btw-code die het op de factuur heeft.`
+                : `Op ${invoice} staat geen btw-code ${t.vatCode}. Crediteer met dezelfde btw-code als de factuur: ${invoicedCodes.join(', ')}. Had de factuur zelf de verkeerde btw-code, crediteer hem dan helemaal met dezelfde code en maak een nieuwe factuur.`,
+            );
           }
         }
       }

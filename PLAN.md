@@ -2164,7 +2164,9 @@ Wat er daarna nog ontbreekt staat onder "Later".
   15 februari verschuldigd is (Wet OB art. 13 lid 1 onder a en art. 34g). Er komt geen waarschuwing (`src/core/sales-invoice.ts`).
   Gebouwd: de btw gaat naar het kwartaal waar ze hoort, of blijft staan als dat dicht is, met uitleg voor het definitief maken (B232). Afwijking:
   definitief maken kan niet via MCP, dus daar staat de uitleg bij het concept en de factuur (`vatDate`, `lateInvoice`).
-- [ ] **4. Een creditnota met een andere btw-code dan de factuur.** Dan blijft rubriek 1a staan en worden 3b of 1e en de ICP-lijst negatief.
+- [x] **4. Een creditnota met een andere btw-code dan de factuur.** Dan blijft rubriek 1a staan en worden 3b of 1e en de ICP-lijst negatief.
+  Gebouwd: elke btw-code die in de aangifte komt, moet op de factuur staan en heeft haar bedrag als grens (B233). De melding komt bij het definitief
+  maken; een concept laat haar niet vooraf zien, zoals de andere controles.
 - [ ] **5. Verlegd en EU zonder controle op het land.** VVERL wordt geaccepteerd voor een buitenlandse klant en komt dan in 1e in plaats van in de
   ICP-opgave. VEUD accepteert een btw-nummer van een ander land dan dat van de klant.
 - [ ] **6. De tekst op de factuur.** "Btw verlegd" is van een btw-code te halen, ook na gebruik, en een eigen code voor 3b of 1e vraagt geen tekst

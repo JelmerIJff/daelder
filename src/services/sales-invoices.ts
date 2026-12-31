@@ -730,6 +730,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       credited = {
         kind: orig.kind as 'invoice',
         status: orig.status as 'final',
+        number: orig.number,
         sameContact: orig.contactId === inv.contactId,
         totalCents: orig.totalCents ?? 0,
         alreadyCreditedCents: Number(prev?.sum ?? 0),

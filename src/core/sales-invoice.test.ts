@@ -210,6 +210,36 @@ describe('finalization checks', () => {
     const errs = validateFinalization(base({ kind: 'credit_note', credited: { ...credited, ...over }, ...(name.startsWith('the rest') ? { lines: [line(1250, 'V21')] } : {}) }));
     expect(errs.length === 0).toBe(ok);
   });
+
+  // The buyer has a VAT id and is in another member state, so that only the code itself can be refused.
+  const creditNote = (vatCode: string, amountCents: number, over: Partial<NonNullable<FinalizationInput['credited']>>, rest: Partial<FinalizationInput> = {}) =>
+    validateFinalization(base({ kind: 'credit_note', buyer: deBuyer, lines: [line(amountCents, vatCode)], credited: { ...credited, number: '2026-0007', ...over }, ...rest }));
+  const on = (vatCode: string, baseCents: number) => ({ totalCents: baseCents, invoiced: [{ vatCode, baseCents }] });
+
+  it.each(['VEUD', 'V0', 'VVERL'])('credit note: %s on an invoice with V21 is refused, with what to do (B233)', (vatCode) => {
+    expect(creditNote(vatCode, 100, on('V21', 10000))).toEqual([
+      { code: 'credited', message: `Op factuur 2026-0007 staat geen btw-code ${vatCode}. Crediteer met dezelfde btw-code als de factuur: V21. Had de factuur zelf de verkeerde btw-code, crediteer hem dan helemaal met dezelfde code en maak een nieuwe factuur.` },
+    ]);
+  });
+
+  it('credit note: a code that reports without charging has the cap of its invoice, over all credit notes (B233)', () => {
+    const before = (baseCents: number) => ({ alreadyCreditedCents: baseCents, creditedBefore: [{ vatCode: 'VEUD', rateBps: 0, baseCents, vatCents: 0 }] });
+    expect(creditNote('VEUD', 10000, on('VEUD', 10000))).toEqual([]);
+    expect(creditNote('VEUD', 6000, { ...on('VEUD', 10000), ...before(4000) })).toEqual([]);
+    // Another code on the invoice leaves room in the total, not for this code.
+    const mixed = { totalCents: 15000, invoiced: [{ vatCode: 'VEUD', baseCents: 10000 }, { vatCode: 'VGEEN', baseCents: 5000 }] };
+    expect(creditNote('VEUD', 6000, { ...mixed, ...before(4000) })).toEqual([]);
+    expect(creditNote('VEUD', 6001, { ...mixed, ...before(4000) })).toEqual([
+      { code: 'credited', message: 'Met btw-code VEUD wordt meer gecrediteerd dan er met die code op factuur 2026-0007 staat. Crediteer elk bedrag met de btw-code die het op de factuur heeft.' },
+    ]);
+  });
+
+  it.each<[string, () => unknown[]]>([
+    ['VGEEN on an invoice with V21', () => creditNote('VGEEN', 5000, on('V21', 10000))],
+    ['VVRIJ on an invoice with V21', () => creditNote('VVRIJ', 5000, on('V21', 10000))],
+    ['any code on an open item without lines', () => creditNote('VEUD', 5000, { totalCents: 10000, invoiced: null })],
+    ['without VAT returns, on an invoice that had VAT', () => creditNote('VGEEN', 5000, on('V21', 10000), { vatPeriod: 'none' })],
+  ])('credit note, still possible: %s (B233)', (_, errors) => expect(errors()).toEqual([]));
 });
 
 describe('VAT date', () => {

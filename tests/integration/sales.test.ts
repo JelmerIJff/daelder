@@ -8,6 +8,7 @@ import { createContact, updateContact } from '../../src/services/contacts';
 import { createProduct, updateProduct } from '../../src/services/products';
 import { createVatCode } from '../../src/services/vat-codes';
 import { getJournalEntry, reverseJournalEntry } from '../../src/services/journal';
+import { getIcpList, getVatReport } from '../../src/services/reports';
 import {
   createCreditNoteDraft,
   createSalesInvoiceDraft,
@@ -275,6 +276,35 @@ describe('journal entries (paragraph 7) and credit notes', () => {
     await expect(finalizeSalesInvoice(T.ctx, { id: cn.id })).rejects.toThrow('btw-code V21');
     await updateSalesInvoiceDraft(T.ctx, { id: cn.id, lines: await line('V0', 121000) });
     expect(await finalizeSalesInvoice(T.ctx, { id: cn.id })).toMatchObject({ vatCents: 0, totalCents: 121000 });
+  });
+
+  it('a credit note has the VAT code of its invoice, so that the same rubric goes down (B233)', async () => {
+    const t = await createTenant('Creditcode BV');
+    await completeSeller(t.ctx);
+    const german = (await germanCustomer(t.ctx)).id;
+    const lines = async (vat: string, unitPriceCents: number) => [{ description: 'Credit', unitPriceCents, vatCodeId: await vatCodeId(t.administrationId, vat) }];
+    const vat21 = await finalInvoice(t.ctx, german, { code: 'V21' });
+    const wrong = await createCreditNoteDraft(t.ctx, { invoiceId: vat21.id, invoiceDate: '2026-06-20' });
+    await updateSalesInvoiceDraft(t.ctx, { id: wrong.id, lines: await lines('VEUD', 10000) });
+    await expect(finalizeSalesInvoice(t.ctx, { id: wrong.id })).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining(`Op factuur ${vat21.number} staat geen btw-code VEUD. Crediteer met dezelfde btw-code als de factuur: V21.`) });
+
+    // 100,00 of EU services, credited in two parts of 40,00 and 60,00; a cent more is refused.
+    const eu = await finalInvoice(t.ctx, german, { code: 'VEUD' });
+    const report = async () => {
+      const { rubrics } = await getVatReport(t.ctx, { year: 2026, quarter: 2 });
+      return { '1a': rubrics['1a'], '3b': rubrics['3b'], icp: (await getIcpList(t.ctx, { year: 2026, quarter: 2 })).items.map((r) => r.servicesCents) };
+    };
+    const of21 = { baseCents: 10000, vatCents: 2100 };
+    const credit = async (cents: number) => {
+      const cn = await createCreditNoteDraft(t.ctx, { invoiceId: eu.id, invoiceDate: '2026-06-20' });
+      await updateSalesInvoiceDraft(t.ctx, { id: cn.id, lines: await lines('VEUD', cents) });
+      return finalizeSalesInvoice(t.ctx, { id: cn.id });
+    };
+    await credit(4000);
+    expect(await report()).toEqual({ '1a': of21, '3b': { baseCents: 6000, vatCents: 0 }, icp: [6000] });
+    await expect(credit(6001)).rejects.toThrow(`Met btw-code VEUD wordt meer gecrediteerd dan er met die code op factuur ${eu.number} staat`);
+    await credit(6000);
+    expect(await report()).toMatchObject({ '1a': of21, '3b': { baseCents: 0, vatCents: 0 } });
   });
 
   it('a credit note on a paid invoice is its own negative open item', async () => {
