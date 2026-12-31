@@ -38,9 +38,9 @@ describe('a late invoice (B232)', () => {
 
   it('goes in the return of the earlier quarter while that is open; the entry keeps the invoice date', async () => {
     const d = await draft(T.ctx, T.customer, LATE);
-    expect(d).toMatchObject({ vatDate: '2025-02-15', lateInvoice: { ...FACTS, moved: true, explanation: expect.stringContaining('De btw komt daarom in het eerste kwartaal van 2025') } });
+    expect(d).toMatchObject({ vatDate: '2025-02-15', lateInvoice: { ...FACTS, moved: true }, notices: [expect.stringContaining('De btw komt daarom in het eerste kwartaal van 2025')] });
     moved = await finalizeSalesInvoice(T.ctx, { id: d.id, confirmedVatDate: '2025-02-15' });
-    expect(moved).toMatchObject({ invoiceDate: '2025-04-02', vatDate: '2025-02-15', lateInvoice: { ...FACTS, moved: true, explanation: expect.stringContaining('De btw staat daarom in het eerste kwartaal van 2025') } });
+    expect(moved).toMatchObject({ invoiceDate: '2025-04-02', vatDate: '2025-02-15', lateInvoice: { ...FACTS, moved: true }, notices: [expect.stringContaining('De btw staat daarom in het eerste kwartaal van 2025')] });
     expect(await dates(T, moved)).toEqual({ date: '2025-04-02', vatDate: '2025-02-15' });
     expect(await rubric1a(T, 1)).toEqual({ baseCents: 10000, vatCents: 2100 });
     expect(await rubric1a(T, 2)).toEqual({ baseCents: 0, vatCents: 0 });
@@ -54,10 +54,10 @@ describe('a late invoice (B232)', () => {
 
   it('stays in the quarter of the invoice date when the earlier one is closed, with what to do', async () => {
     const d = await draft(T.ctx, T.customer, LATE);
-    expect(d.lateInvoice?.explanation).toContain('maar de btw van die periode is al afgesloten. Daarom komt de btw in het tweede kwartaal van 2025.');
+    expect(d.notices).toEqual([expect.stringContaining('maar de btw van die periode is al afgesloten. Daarom komt de btw in het tweede kwartaal van 2025.')]);
     const inv = await finalizeSalesInvoice(T.ctx, { id: d.id });
     expect(inv).toMatchObject({ vatDate: '2025-04-02', lateInvoice: { ...FACTS, moved: false } });
-    expect(inv.lateInvoice?.explanation).toMatch(/EUR 1\.000.*suppletie bij de Belastingdienst/);
+    expect(inv.notices).toEqual([expect.stringMatching(/EUR 1\.000.*suppletie bij de Belastingdienst/)]);
     expect(await dates(T, inv)).toEqual({ date: '2025-04-02', vatDate: '2025-04-02' });
     expect(await rubric1a(T, 1)).toEqual({ baseCents: 10000, vatCents: 2100 });
     expect(await rubric1a(T, 2)).toEqual({ baseCents: 10000, vatCents: 2100 });
@@ -72,7 +72,7 @@ describe('a late invoice (B232)', () => {
 
   it('an invoice in time, and EU services, are as they were', async () => {
     const inTime = await finalInvoice(T.ctx, T.customer, { invoiceDate: '2025-07-15', deliveryDate: '2025-06-30' });
-    expect(inTime).toMatchObject({ vatDate: '2025-07-15', lateInvoice: null });
+    expect(inTime).toMatchObject({ vatDate: '2025-07-15', lateInvoice: null, notices: [] });
     expect((await auditSummary(inTime.id)).lateInvoice).toBeUndefined();
     const eu = await finalInvoice(T.ctx, (await germanCustomer(T.ctx)).id, { code: 'VEUD', invoiceDate: '2025-10-02', deliveryDate: '2025-06-10' });
     expect(eu).toMatchObject({ vatDate: '2025-06-10', lateInvoice: null });
@@ -101,7 +101,7 @@ describe('a late invoice from before the books in Daelder (B232)', () => {
     await startWith(byBalance.ctx, 2025, { '1000': 10000, '0500': -10000 });
     for (const [t, dates, quarter] of [[byDate, LATE, 2], [byBalance, { invoiceDate: '2025-01-20', deliveryDate: '2024-11-12' }, 1]] as const) {
       const inv = await draft(t.ctx, t.customer, dates);
-      expect(inv.lateInvoice?.explanation).toContain('maar die periode ligt voor de start van je boekhouding in Daelder');
+      expect(inv.notices).toEqual([expect.stringContaining('maar die periode ligt voor de start van je boekhouding in Daelder')]);
       expect(await finalizeSalesInvoice(t.ctx, { id: inv.id })).toMatchObject({ vatDate: dates.invoiceDate, lateInvoice: { moved: false } });
       expect(await rubric1a(t, quarter)).toEqual({ baseCents: 10000, vatCents: 2100 });
     }

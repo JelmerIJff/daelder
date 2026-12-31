@@ -10,6 +10,7 @@ import {
   formatDateNl,
   formatInvoiceNumber,
   formatQuantity,
+  icpVatIdNotice,
   invoiceSeriesKey,
   invoiceTotals,
   invoiceVatTiming,
@@ -191,6 +192,80 @@ describe('finalization checks', () => {
 
   it('EU services with a customer VAT id in another member state pass', () => {
     expect(validateFinalization(base({ lines: [line(100, 'VEUD')], buyer: deBuyer }))).toEqual([]);
+  });
+
+  // B234: the VAT id decides whether reverse charge belongs in 1e, or in 3b and the ICP return.
+  const customer = (countryCode: string, vatId: string | null) => ({ ...deBuyer, countryCode, vatId });
+  const NL_ID = 'NL999999999B01';
+  it.each<[string, string, string, string | null, string[]]>([
+    ['reverse charge inside the Netherlands, German customer', 'VVERL', 'DE', 'DE123456789', ['buyer_vat_id']],
+    ['reverse charge inside the Netherlands, customer outside the EU', 'VVERL', 'US', 'US123456789', ['buyer_vat_id']],
+    ['reverse charge inside the Netherlands, Dutch customer with a German id', 'VVERL', 'NL', 'DE123456789', ['buyer_vat_id']],
+    ['reverse charge inside the Netherlands without a VAT id: said once', 'VVERL', 'DE', null, ['buyer_vat_id']],
+    ['reverse charge inside the Netherlands, Dutch customer', 'VVERL', 'NL', NL_ID, []],
+    ['reverse charge inside the Netherlands, customer abroad with a Dutch id', 'VVERL', 'DE', 'nl 9999.99999.b01', []],
+    ['0% inside the Netherlands has no VAT id to check', 'V0', 'DE', 'DE123456789', []],
+    ['EU services with an id of the same country', 'VEUD', 'DE', 'DE123456789', []],
+    ['EU services with an id of another member state', 'VEUD', 'DE', 'FR12345678901', []],
+    ['EU services, Greece writes EL', 'VEUD', 'GR', 'EL123456789', []],
+    ['EU services, GR is not how a Greek id starts', 'VEUD', 'GR', 'GR123456789', ['buyer_vat_id']],
+    ['EU services with a Dutch id', 'VEUD', 'DE', NL_ID, ['buyer_vat_id']],
+    ['EU services with an id without country letters', 'VEUD', 'DE', '123456789', ['buyer_vat_id']],
+    ['EU services with an id from outside the EU', 'VEUD', 'DE', 'CH123456789', ['buyer_vat_id']],
+    ['EU services with an id of Northern Ireland, which is for goods only', 'VEUD', 'IE', 'XI123456789', ['buyer_vat_id']],
+    ['EU services with a malformed id', 'VEUD', 'DE', 'DEHALLO', ['buyer_vat_id']],
+    ['EU services without a VAT id: said once', 'VEUD', 'DE', null, ['buyer_vat_id']],
+  ])('%s', (_, vatCode, countryCode, vatId, expected) => {
+    const over = { lines: [line(100, vatCode)], buyer: customer(countryCode, vatId) };
+    expect(errorCodes(base(over))).toEqual(expected);
+  });
+
+  it('what to do about reverse charge inside the Netherlands depends on where the customer is (B234)', () => {
+    const message = (countryCode: string, vatId: string) => validateFinalization(base({ lines: [line(100, 'VVERL')], buyer: customer(countryCode, vatId) }))[0]?.message;
+    const first = (id: string) => `Btw verlegd binnen Nederland kan alleen als het btw-id van de klant met NL begint. Bij deze klant staat ${id}.`;
+    expect(message('DE', 'DE123456789')).toBe(`${first('DE123456789')} Gebruik voor een dienst aan een ondernemer in een ander EU-land de btw-code voor diensten binnen de EU (rubriek 3b).`);
+    expect(message('US', 'US123456789')).toBe(first('US123456789'));
+    expect(message('NL', 'DE123456789')).toBe(first('DE123456789'));
+  });
+
+  it('own codes follow the same rules, by rubric (B234)', () => {
+    const own = vatCodeMap([
+      ...STANDARD_VAT_CODES,
+      { ...codes.get('VVERL')!, code: 'EIGEN1E' },
+      { ...codes.get('VEUD')!, code: 'EIGEN3B', requiresCustomerVatId: false },
+      { ...codes.get('V0')!, code: 'NUL' },
+    ]);
+    const check = (vatCode: string, buyer: FinalizationInput['buyer']) => errorCodes(base({ codes: own, lines: [line(100, vatCode)], buyer }));
+    expect(check('EIGEN1E', deBuyer)).toEqual(['buyer_vat_id']);
+    expect(check('EIGEN3B', customer('DE', NL_ID))).toEqual(['buyer_vat_id']);
+    expect(check('EIGEN3B', customer('DE', null))).toEqual(['buyer_vat_id']);
+    expect(check('EIGEN3B', deBuyer)).toEqual([]);
+    expect(check('NUL', deBuyer)).toEqual([]);
+  });
+
+  it('a credit note keeps the code of its invoice, also a wrong one (B233, B234)', () => {
+    for (const [vatCode, buyer] of [['VVERL', deBuyer], ['VEUD', customer('DE', NL_ID)]] as const) {
+      const credit = { kind: 'invoice' as const, status: 'final' as const, sameContact: true, totalCents: 100, alreadyCreditedCents: 0, invoiced: [{ vatCode, baseCents: 100 }] };
+      expect(validateFinalization(base({ kind: 'credit_note', lines: [line(100, vatCode)], buyer, credited: credit })), vatCode).toEqual([]);
+    }
+  });
+
+  it('without VAT returns the VAT id of the customer does not matter (B234)', () => {
+    expect(validateFinalization(base({ vatPeriod: 'none', lines: [line(100, 'VGEEN')], buyer: customer('DE', NL_ID) }))).toEqual([]);
+    expect(errorCodes(base({ vatPeriod: 'none', lines: [line(100, 'VEUD')], buyer: customer('DE', NL_ID) }))).toEqual(['vat_code']);
+  });
+
+  it('says that the ICP return carries an id of another member state than the customer is in (B234)', () => {
+    const notice = (countryCode: string, vatId: string | null, over: Partial<FinalizationInput> = {}) => icpVatIdNotice(base({ lines: [line(100, 'VEUD')], buyer: customer(countryCode, vatId), ...over }));
+    expect(notice('DE', 'FR 12 345678901')).toBe('Het btw-id van de klant begint met FR, maar de klant zit in Duitsland. In de ICP-opgave komt het btw-id FR12345678901. Controleer of dat klopt.');
+    expect(notice('DE', 'EL123456789')).toContain('begint met EL, maar');
+    expect(notice('DE', 'DE123456789')).toBeNull();
+    expect(notice('GR', 'EL123456789')).toBeNull();
+    // Refused, so there is nothing to confirm.
+    for (const [country, id] of [['DE', NL_ID], ['DE', null], ['US', 'FR12345678901'], ['NL', 'FR12345678901']] as const) expect(notice(country, id), `${country} ${id}`).toBeNull();
+    expect(notice('DE', 'FR12345678901', { lines: [line(100, 'V21')] })).toBeNull();
+    expect(notice('DE', 'FR12345678901', { kind: 'credit_note' })).toBeNull();
+    expect(notice('DE', 'FR12345678901', { vatPeriod: 'none' })).toBeNull();
   });
 
   const credited = { kind: 'invoice' as const, status: 'final' as const, sameContact: true, totalCents: 12100, alreadyCreditedCents: 0 };

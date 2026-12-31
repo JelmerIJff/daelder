@@ -400,14 +400,14 @@ test('an outdated draft screen does not overwrite a newer change', async ({ page
   expect(stored).toEqual([{ delivery_date: `${YEAR}-06-10`, reference: 'PO-1', notes: 'Nieuw scherm' }]);
 });
 
-test('a late invoice says before it is final in which quarter the VAT goes (B232)', async ({ page, context }) => {
+test('before an invoice is final, it says in which quarter late VAT goes (B232) and that a VAT id is of another country (B234)', async ({ page, context }) => {
   test.slow();
   const { administration, registrationPath } = createUserWithAdministration();
   await addVirtualAuthenticator(page);
   await registerAndSignIn(page, registrationPath, administration);
   await prepareInvoicing(page);
   const year = YEAR - 1;
-  const late = page.getByTestId('confirm-late-invoice');
+  const late = page.getByTestId('confirm-notice');
   const start = `Deze factuur is te laat: bij een levering op 10-01-${year} moest hij uiterlijk op 15-02-${year} zijn verstuurd.`;
 
   // The first quarter is open: the VAT goes there. The text follows the dates as they are typed.
@@ -443,4 +443,17 @@ test('a late invoice says before it is final in which quarter the VAT goes (B232
   await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
   await expect(page.getByTestId('invoice-number')).toHaveText(`${year}-0002`, { timeout: 20_000 });
   await expect(page.getByTestId('vat-date')).toHaveCount(0);
+
+  // A customer in Germany with a French VAT id.
+  await page.goto('/contacten');
+  await page.getByRole('link', { name: 'Klant BV' }).click();
+  await page.getByLabel('Land', { exact: true }).fill('DE');
+  await page.getByLabel('Btw-id').fill('FR12345678901');
+  await page.getByRole('button', { name: 'Contact opslaan' }).click();
+  await expect(page.getByTestId('form-success')).toBeVisible();
+  await draftInvoice(page, `${year}-10-02`);
+  await page.getByLabel('Btw-code regel 1').selectOption({ label: 'VEUD - Verkoop diensten EU, btw verlegd' });
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('confirm-notice')).toHaveText('Het btw-id van de klant begint met FR, maar de klant zit in Duitsland. In de ICP-opgave komt het btw-id FR12345678901. Controleer of dat klopt.');
+  await shot(page, 'btw-id-ander-land');
 });

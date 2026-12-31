@@ -32,7 +32,7 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
   const withoutIban = invoice.kind === 'invoice' && !administration.iban && ibansIn(footerIn(invoice.language, administration) ?? '').length === 0;
   const missingIban: MissingIban | undefined = !withoutIban ? undefined : sellerDetails ? 'here' : (await sessionCan('administration.update')) ? 'settings' : 'owner';
   const textSource = { customer: contact.companyName, attention: contact.attention, paymentTermDays: contact.paymentTermDays ?? administration.defaultPaymentTermDays, footer: Object.fromEntries(INVOICE_LANGUAGES.map((l) => [l, footerIn(l, administration)])) as TextSource['footer'] };
-  return <DraftEditor textSource={textSource} languages={languageChoices(administration.invoiceLanguages, invoice.language)} sellerDetails={sellerDetails} missingIban={missingIban} fixedPaymentLink={administration.paymentLink} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} closedVatRanges={closedVatRanges} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
+  return <DraftEditor textSource={textSource} buyer={{ countryCode: contact.countryCode, vatId: contact.vatId }} languages={languageChoices(administration.invoiceLanguages, invoice.language)} sellerDetails={sellerDetails} missingIban={missingIban} fixedPaymentLink={administration.paymentLink} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} closedVatRanges={closedVatRanges} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
 }
 
 /**

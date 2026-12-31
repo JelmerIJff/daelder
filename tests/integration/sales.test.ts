@@ -353,6 +353,16 @@ describe('finalization refusals', () => {
     expect((err.details as { code: string }[]).map((e) => e.code)).toEqual(['buyer_vat_id']);
     expect((await getInvoiceNumbering(T.ctx, { invoiceDate: '2026-06-15' })).nextValue).toBe(1);
   });
+
+  it('refuses reverse charge inside the Netherlands for a German VAT id, and takes a Dutch one (B234)', async () => {
+    const german = (await germanCustomer(T.ctx)).id;
+    const d = await draft(T.ctx, german, { code: 'VVERL' });
+    await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining('btw-code voor diensten binnen de EU (rubriek 3b)') });
+    expect((await getSalesInvoice(T.ctx, d.id)).status).toBe('draft');
+    await updateContact(T.ctx, { id: german, vatId: 'NL999999999B01' });
+    expect((await finalizeSalesInvoice(T.ctx, { id: d.id })).status).toBe('final');
+    expect((await getVatReport(T.ctx, { year: 2026, quarter: 2 })).rubrics['1e']).toMatchObject({ baseCents: 10000 });
+  });
 });
 
 describe('PDF', () => {

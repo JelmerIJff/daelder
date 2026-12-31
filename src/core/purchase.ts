@@ -3,6 +3,7 @@ import { type Cents, assertCents, divRoundHalfAwayFromZero, formatEuro, sumCents
 import { type PurchaseLine, StatedVatError, statedVatPerCode } from './postings';
 import { isIsoDate } from './sales-invoice';
 import { type VatCodeDef, documentVatTotals, vatOnBase } from './vat';
+import { EU_COUNTRIES } from './vat-id';
 import { type VatPeriod } from './vat-period';
 
 /**
@@ -195,10 +196,6 @@ export interface PurchaseWarning {
   /** The bank transaction that already booked these costs. */
   bankTransactionId?: string;
 }
-
-export const EU_COUNTRIES: ReadonlySet<string> = new Set([
-  'AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK',
-]);
 
 /** B18: a simplified invoice (receipt) is valid up to EUR 100 incl. VAT. Warns, never blocks. */
 export const SIMPLIFIED_INVOICE_LIMIT_CENTS = 10000;

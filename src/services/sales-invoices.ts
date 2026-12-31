@@ -8,6 +8,7 @@ import {
   addDays,
   buildSalesInvoiceEntry,
   formatInvoiceNumber,
+  icpVatIdNotice,
   invoiceSeriesKey,
   invoiceTotals,
   invoiceVatTiming,
@@ -105,10 +106,10 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
       latestInvoiceDate: z.string().describe('Uiterlijke factuurdatum: de 15e van de maand na de levering.'),
       belongsIn: z.object({ year: z.number().int(), quarter: z.number().int() }).describe('Het btw-kwartaal waar de btw hoort.'),
       moved: z.boolean().describe('true: de btw gaat naar dat kwartaal. false: dat kan niet meer, dus de btw blijft in het kwartaal van de factuurdatum.'),
-      explanation: z.string().describe('Uitleg voor de gebruiker, met wat er te doen staat.'),
     })
     .nullable()
-    .describe('Alleen bij een factuur die zo laat is dat de btw in een eerder kwartaal hoort dan dat van de factuurdatum; anders null.'),
+    .describe('Alleen bij een factuur die zo laat is dat de btw in een eerder kwartaal hoort dan dat van de factuurdatum; anders null. De uitleg staat in notices.'),
+  notices: z.array(z.string()).describe('Wat de gebruiker moet weten: over een te late factuur, en bij een concept ook over een btw-id uit een ander EU-land dan dat van de klant. De app toont dezelfde teksten voor het definitief maken. Leeg als er niets is.'),
   creditedInvoiceNumber: z.string().nullable(),
   /** Draft credit note: the VAT that final credit notes for the same invoice already credited (B73). */
   creditedBefore: z.array(z.object({ vatCode: z.string(), rateBps: z.number().int(), baseCents: z.number().int(), vatCents: z.number().int() })),
@@ -406,30 +407,34 @@ function toSummary(r: SummaryRow, open: Map<string, number>): SalesInvoiceSummar
   });
 }
 
-type VatTimingRow = { kind: string; status: string; invoiceDate: string; deliveryDate: string | null };
+type VatTimingRow = { kind: string; status: string; invoiceDate: string; deliveryDate: string | null; buyer: { countryCode: string; vatId: string | null } };
 
 /**
  * The VAT date of an invoice, and why it is late (B232). A draft gets what making it final would do now. A final
- * invoice keeps what is booked: whether its quarter was closed since does not matter.
+ * invoice keeps what is booked: whether its quarter was closed since does not matter. The notices are what the app
+ * shows before it makes the invoice final; what has to be checked before that (B234) is only said on a draft.
  */
-async function vatTimingView(tx: Tx, ctx: Ctx, inv: VatTimingRow, lines: { vatCode: string }[], bookedVatDate: string | null): Promise<Pick<SalesInvoice, 'vatDate' | 'lateInvoice'>> {
-  const none = { vatDate: null, lateInvoice: null };
+async function vatTimingView(tx: Tx, ctx: Ctx, inv: VatTimingRow, lines: { vatCode: string }[], bookedVatDate: string | null): Promise<Pick<SalesInvoice, 'vatDate' | 'lateInvoice' | 'notices'>> {
+  const none = { vatDate: null, lateInvoice: null, notices: [] };
   const final = inv.status === 'final';
   if ((final && bookedVatDate === null) || (await loadVatPeriod(tx, ctx.administrationId)) === 'none') return none;
   const codes = vatCodeMap((await loadVatCodes(tx, ctx.administrationId)).map(toDef));
   const closed = final ? [] : await loadClosedVatRanges(tx, ctx.administrationId);
   const closedOn = (date: string) => (final ? (bookedVatDate === date ? null : '') : vatClosedOn(closed, date));
+  const input = { ...inv, kind: inv.kind as 'invoice' | 'credit_note', lines, codes };
+  const icpNotice = final ? null : icpVatIdNotice(input);
   let timing: InvoiceVatTiming;
   try {
-    timing = invoiceVatTiming({ ...inv, kind: inv.kind as 'invoice' | 'credit_note', lines, codes }, closedOn);
+    timing = invoiceVatTiming(input, closedOn);
   } catch {
     // A draft with VAT codes that cannot be on one invoice: making it final refuses that.
-    return none;
+    return { ...none, notices: icpNotice ? [icpNotice] : [] };
   }
   const { late } = timing;
   return {
     vatDate: bookedVatDate ?? timing.vatDate,
-    lateInvoice: late && { ...lateFacts(late), explanation: lateInvoiceText(late, final ? 'final' : 'draft') },
+    lateInvoice: late && lateFacts(late),
+    notices: [late && lateInvoiceText(late, final ? 'final' : 'draft'), icpNotice].filter((n) => n !== null),
   };
 }
 
@@ -437,7 +442,7 @@ const lateFacts = (l: LateInvoice) => ({ deliveryDate: l.deliveryDate, latestInv
 
 async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> {
   const [row] = await tx
-    .select({ ...summaryColumns, notes: salesInvoices.notes, paymentLink: salesInvoices.paymentLink, version: versionColumn })
+    .select({ ...summaryColumns, notes: salesInvoices.notes, paymentLink: salesInvoices.paymentLink, version: versionColumn, buyer: { countryCode: contacts.countryCode, vatId: contacts.vatId } })
     .from(salesInvoices)
     .innerJoin(contacts, and(eq(contacts.administrationId, salesInvoices.administrationId), eq(contacts.id, salesInvoices.contactId)))
     .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));

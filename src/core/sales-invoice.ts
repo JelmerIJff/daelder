@@ -1,8 +1,9 @@
 import { type JournalLineDraft, assertValidJournalLines } from './journal';
 import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 import { type DocumentKind, buildSalesEntry } from './postings';
-import { quarterOf } from './reports';
+import { normalizeVatId, quarterOf } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, vatOnBase } from './vat';
+import { EU_COUNTRIES, otherMemberState } from './vat-id';
 import { type VatPeriod, belongsInVatReturn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
@@ -143,8 +144,6 @@ export function formatInvoiceNumber(format: string, invoiceDate: string, value: 
 
 // ===== Finalization =====
 
-export const EU_COUNTRIES = ['AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK'] as const;
-
 export interface PartyForInvoice {
   name: string | null;
   addressLine1: string | null;
@@ -224,9 +223,10 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
     add('buyer_vat_id', 'Bij btw verlegd moet het btw-id van de klant op de factuur. Vul het in bij het contact.');
   }
   if (defs.some((d) => d.baseRubric === '3b')) {
-    const cc = buyer.countryCode ?? '';
-    if (cc === 'NL' || !(EU_COUNTRIES as readonly string[]).includes(cc)) add('buyer_country', 'Diensten met btw verlegd naar de EU vereisen een klant in een ander EU-land.');
+    if (!inOtherMemberState(buyer)) add('buyer_country', 'Diensten met btw verlegd naar de EU vereisen een klant in een ander EU-land.');
   }
+  const wrongVatId = customerVatIdError(input, defs);
+  if (wrongVatId && !errors.some((e) => e.code === 'buyer_vat_id' || e.code === 'buyer_country')) add('buyer_vat_id', wrongVatId);
 
   if (errors.some((e) => e.code === 'vat_code' || e.code === 'line_quantity')) return errors;
   if (input.lines.length > 0) {
@@ -268,6 +268,42 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
     }
   }
   return errors;
+}
+
+const inOtherMemberState = (buyer: Pick<PartyForInvoice, 'countryCode'>) => buyer.countryCode !== 'NL' && EU_COUNTRIES.has(buyer.countryCode ?? '');
+
+/**
+ * The VAT id decides where reverse charge is reported (B234): with a Dutch id in 1e, with one of another member state in
+ * 3b and the ICP return. A credit note keeps the code of its invoice, also a wrong one (B233).
+ */
+function customerVatIdError({ kind, vatPeriod, buyer }: FinalizationInput, defs: readonly VatCodeDef[]): string | null {
+  if (kind !== 'invoice' || vatPeriod === 'none') return null;
+  const id = normalizeVatId(buyer.vatId);
+  // Without the customer's VAT id on the invoice, 1e is an ordinary 0% sale.
+  if (id && !id.startsWith('NL') && defs.some((d) => d.baseRubric === '1e' && d.requiresCustomerVatId)) {
+    const euCode = inOtherMemberState(buyer) ? ' Gebruik voor een dienst aan een ondernemer in een ander EU-land de btw-code voor diensten binnen de EU (rubriek 3b).' : '';
+    return `Btw verlegd binnen Nederland kan alleen als het btw-id van de klant met NL begint. Bij deze klant staat ${id}.${euCode}`;
+  }
+  if (defs.some((d) => d.baseRubric === '3b') && !otherMemberState(id)) {
+    const needed = 'Voor diensten binnen de EU vraagt de ICP-opgave het btw-id van de klant in een ander EU-land.';
+    if (!id) return `${needed} Vul het in bij het contact.`;
+    return `${needed} ${id} is dat niet.${id.startsWith('GR') ? ' Een Grieks btw-id begint met EL.' : ''} Pas het aan bij het contact.`;
+  }
+  return null;
+}
+
+/**
+ * What the user has to check before an invoice for the ICP return is final: the VAT id is of another member state than
+ * the customer is in (B234). That can be right, because a business can use the VAT id of another country.
+ */
+export function icpVatIdNotice(input: Pick<VatDateInput, 'kind' | 'codes' | 'lines' | 'vatPeriod'> & { buyer: Pick<PartyForInvoice, 'countryCode' | 'vatId'> }): string | null {
+  const { kind, vatPeriod, buyer } = input;
+  if (kind !== 'invoice' || vatPeriod === 'none' || !inOtherMemberState(buyer) || !input.lines.some((l) => input.codes.get(l.vatCode)?.baseRubric === '3b')) return null;
+  const country = otherMemberState(buyer.vatId);
+  if (!country || country === buyer.countryCode) return null;
+  const id = normalizeVatId(buyer.vatId)!;
+  const customerCountry = new Intl.DisplayNames(['nl'], { type: 'region' }).of(buyer.countryCode!);
+  return `Het btw-id van de klant begint met ${id.slice(0, 2)}, maar de klant zit in ${customerCountry}. In de ICP-opgave komt het btw-id ${id}. Controleer of dat klopt.`;
 }
 
 type VatDateInput = Pick<FinalizationInput, 'kind' | 'invoiceDate' | 'deliveryDate' | 'codes' | 'vatPeriod'> & { lines: readonly Pick<InvoiceLineInput, 'vatCode'>[] };
