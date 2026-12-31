@@ -5,6 +5,7 @@ import { POST as uploadViaUrl } from '../../src/app/api/uploads/route';
 import { setExtractor } from '../../src/lib/extraction';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { bookBankTransaction, importBankFile, listBankTransactions } from '../../src/services/bank';
+import { closeVatQuarter } from '../../src/services/closing';
 import { bookPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
@@ -186,6 +187,38 @@ describe('from upload to booked journal entry through MCP', () => {
     const refusal = await callError(client, 'book_purchase_document', { id: draft.id, idempotency_key: 'paid-2' });
     expect(refusal).toContain(`banktransactie ${payment!.id}`);
     expect(refusal).toMatch(/Vraag de gebruiker.*confirm_duplicate/);
+    await client.close();
+  });
+
+  it('reversing says beforehand what happens to the VAT, with and without a date (B242)', async () => {
+    const C = await createTenant('MCP Inkoop tegenboeken');
+    const client = await connect(C);
+    type Doc = { id: string; reversal: { date: string; vatDate: string | null; notice: string | null } | null };
+    const book = async (number: string) => {
+      extractorAnswers(answer({ invoice_number: number, invoice_date: '2026-03-20', due_date: null }));
+      const d = await uploadPurchaseDocument(C.ctx, { filename: 'f.pdf', bytes: pdfBytes() });
+      if (!d.contactId) await updatePurchaseDocumentDraft(C.ctx, { id: d.id, newSupplier: { companyName: 'Voorbeeld Hosting B.V.', vatId: 'NL000099998B57' } });
+      return call<Doc>(client, 'book_purchase_document', { id: d.id, idempotency_key: `book-${number}` });
+    };
+    const dates = async (id: string) => (await asOwner('select date::text, vat_date::text from journal_entries where purchase_document_id = $1 and reverses_entry_id is not null', [id])).rows[0];
+    const [open, later, closed] = [await book('T-1'), await book('T-2'), await book('T-3')];
+    expect(open.reversal).toEqual({ date: '2026-03-20', vatDate: '2026-03-20', notice: null });
+    const drafts = [
+      await call<Doc>(client, 'reverse_purchase_document', { id: open.id, idempotency_key: 'reverse-1' }),
+      await call<Doc>(client, 'reverse_purchase_document', { id: later.id, date: '2026-04-05', idempotency_key: 'reverse-2' }),
+    ];
+    expect(await dates(open.id)).toEqual({ date: '2026-03-20', vat_date: '2026-03-20' });
+    expect(await dates(later.id)).toEqual({ date: '2026-04-05', vat_date: '2026-03-20' });
+    expect(drafts[0]!.reversal).toBeNull();
+
+    for (const d of drafts) await updatePurchaseDocumentDraft(C.ctx, { id: d.id, invoiceDate: '2026-04-05' });
+    await closeVatQuarter(C.ctx, { year: 2026, quarter: 1 });
+    const { reversal } = await call<Doc>(client, 'get_purchase_document', { id: closed.id });
+    expect(reversal).toMatchObject({ vatDate: null, notice: expect.stringMatching(/EUR 1\.000.*suppletie/) });
+    await call(client, 'reverse_purchase_document', { id: closed.id, idempotency_key: 'reverse-3' });
+    expect(await dates(closed.id)).toEqual({ date: reversal!.date, vat_date: reversal!.date });
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === 'reverse_purchase_document')!.description).toMatch(/btw-datum van het stuk.*suppletie/);
     await client.close();
   });
 

@@ -376,7 +376,7 @@ export function invoiceVatTiming(input: VatDateInput, closedOn: (date: string) =
   return { vatDate: closedReason === null ? latest : invoiceDate, late: { deliveryDate, latestInvoiceDate: latest, invoiceDate, belongsIn, closedReason } };
 }
 
-const quarterName = ({ year, quarter }: { year: number; quarter: number }) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
+export const quarterName = ({ year, quarter }: { year: number; quarter: number }) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
 
 /** What the user has to know about a late invoice: what making it final will do, or what it did. */
 export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): string {
@@ -389,7 +389,7 @@ export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): s
 }
 
 /** What is allowed when VAT is not in the return where it belongs. `quarter`: how the text names that quarter. */
-const correctionLimit = (quarter: string) =>
+export const correctionLimit = (quarter: string) =>
   `Dat mag als de correctie over ${quarter} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.`;
 
 // ===== Drafts to make final before a quarter is closed (B240) =====

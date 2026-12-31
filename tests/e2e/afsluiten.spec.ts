@@ -231,3 +231,54 @@ test('a new memoriaal with a VAT correction above EUR 1.000 keeps its warning on
   await expect(page.getByTestId('entry-reversed')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('entry-warnings')).toHaveCount(0);
 });
+
+test('reversing a memoriaal proposes its own date, and today with an explanation once its quarter is closed (B242)', async ({ page }) => {
+  test.slow();
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  const post = async () => {
+    await page.goto('/memoriaal/nieuw');
+    await page.getByLabel('Datum', { exact: true }).fill(`${YEAR}-03-20`);
+    await page.getByLabel('Omschrijving', { exact: true }).fill('Btw vergeten');
+    await page.getByLabel('Rekening regel 1').selectOption({ label: '0510 - Privéstortingen' });
+    await page.getByLabel('Debet regel 1').fill('21,00');
+    await page.getByLabel('Rekening regel 2').selectOption({ label: '1500 - Te betalen btw' });
+    await page.getByLabel('Btw-code regel 2').selectOption({ label: 'V21 - Verkoop 21%' });
+    await page.getByLabel('Credit regel 2').fill('21,00');
+    await page.getByRole('button', { name: 'Definitief maken' }).click();
+    await expect(page.getByTestId('entry-posted')).toBeVisible({ timeout: 20_000 });
+  };
+  const dates = () =>
+    ownerQuery<{ date: string; vat_date: string }>(
+      'select e.date::text, e.vat_date::text from journal_entries e join administrations a on a.id = e.administration_id where a.name = $1 and e.manual_entry_id is not null and e.reverses_entry_id is not null order by e.entry_no',
+      [administration],
+    );
+  const box = page.getByTestId('reverse-box');
+
+  await post();
+  await page.getByRole('button', { name: 'Tegenboeken' }).click();
+  await expect(box.getByLabel('Datum tegenboeking')).toHaveValue(`${YEAR}-03-20`);
+  await expect(page.getByTestId('reverse-notice')).toHaveCount(0);
+  // A later date moves the entry, not the VAT.
+  await box.getByLabel('Datum tegenboeking').fill(`${YEAR}-04-05`);
+  await page.getByRole('button', { name: 'Ja, tegenboeken' }).click();
+  await expect(page.getByTestId('entry-reversed')).toBeVisible({ timeout: 20_000 });
+  expect(await dates()).toEqual([{ date: `${YEAR}-04-05`, vat_date: `${YEAR}-03-20` }]);
+
+  await post();
+  const url = page.url();
+  await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  await page.getByTestId('close-quarter-1').click();
+  await page.getByRole('button', { name: 'Ja, kwartaal afsluiten' }).click();
+  await expect(page.getByTestId('quarter-status-1')).toHaveText('Btw afgesloten', { timeout: 20_000 });
+  await page.goto(url);
+  await page.getByRole('button', { name: 'Tegenboeken' }).click();
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
+  await expect(box.getByLabel('Datum tegenboeking')).toHaveValue(today);
+  await expect(page.getByTestId('reverse-notice')).toContainText('hooguit EUR 1.000');
+  await page.screenshot({ path: test.info().outputPath('memoriaal-reverse.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Ja, tegenboeken' }).click();
+  await expect(page.getByTestId('entry-reversed')).toBeVisible({ timeout: 20_000 });
+  expect((await dates())[1]).toEqual({ date: today, vat_date: today });
+});

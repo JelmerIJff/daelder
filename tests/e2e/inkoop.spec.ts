@@ -259,3 +259,43 @@ test('leaving the app while files still wait asks first, and another page of the
     expect(row!.n).toBe('3');
   }).toPass({ timeout: 30_000 });
 });
+
+test('reversing proposes the date of the booking, and today with an explanation once its quarter is closed (B242)', async ({ page }) => {
+  test.setTimeout(90_000);
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  const booking = page.getByTestId('journal-entry');
+  const dates = (id: string) => ownerQuery<{ date: string; vat_date: string }>('select date::text, vat_date::text from journal_entries where purchase_document_id = $1 and reverses_entry_id is not null', [id]);
+
+  const first = await upload(page, generatedPdf(), 'open.pdf');
+  await page.getByRole('button', { name: 'Boeken', exact: true }).click();
+  await expect(booking).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Tegenboeken' }).click();
+  const form = page.getByTestId('reverse-form');
+  await expect(form.getByLabel('Datum tegenboeking')).toHaveValue('2026-03-02');
+  await expect(page.getByTestId('reverse-notice')).toHaveCount(0);
+  // A later date moves the entry, not the VAT.
+  await form.getByLabel('Datum tegenboeking').fill('2026-04-05');
+  await form.getByRole('button', { name: 'Tegenboeking bevestigen' }).click();
+  await expect(page).not.toHaveURL(new RegExp(first), { timeout: 20_000 });
+  expect(await dates(first)).toEqual([{ date: '2026-04-05', vat_date: '2026-03-02' }]);
+
+  // Booked again, and the quarter closed.
+  await page.getByRole('button', { name: 'Boeken', exact: true }).click();
+  await expect(booking).toBeVisible({ timeout: 20_000 });
+  const second = page.url().split('/').pop()!;
+  await page.goto('/rapporten/periodes?jaar=2026');
+  await page.getByTestId('close-quarter-1').click();
+  await page.getByRole('button', { name: 'Ja, kwartaal afsluiten' }).click();
+  await expect(page.getByTestId('quarter-status-1')).toHaveText('Btw afgesloten', { timeout: 20_000 });
+  await page.goto(`/inkoop/${second}`);
+  await page.getByRole('button', { name: 'Tegenboeken' }).click();
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
+  await expect(form.getByLabel('Datum tegenboeking')).toHaveValue(today);
+  await expect(page.getByTestId('reverse-notice')).toContainText('hooguit EUR 1.000');
+  await page.screenshot({ path: test.info().outputPath('reverse-notice.png'), fullPage: true });
+  await form.getByRole('button', { name: 'Tegenboeking bevestigen' }).click();
+  await expect(page.getByTestId('warnings')).toContainText('Dit concept vervangt een stuk waarvan de btw in het eerste kwartaal van 2026 staat', { timeout: 20_000 });
+  expect(await dates(second)).toEqual([{ date: today, vat_date: today }]);
+});

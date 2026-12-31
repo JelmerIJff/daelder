@@ -2305,6 +2305,24 @@ Drie punten uit "Wat de app hierna nog niet kan" van fase 27. Per punt staat wat
 - **De tekst over de correctie tot EUR 1.000.** De grens gaat over het bedrag aan btw en over de eerstvolgende aangifte. De tekst zegt dat niet,
   en bij een concept van twee kwartalen later komt de btw niet in de eerstvolgende aangifte.
 
+### Fase 29: acht verbeteringen aan btw, bank en afsluiten
+
+Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, wat er is gebouwd en wat er afwijkt.
+
+- [x] **1. Een inkoop of memoriaalboeking tegenboeken.** De tegenboeking kreeg haar eigen datum ook als btw-datum, en het scherm stelde vandaag voor. Werd het stuk
+  daarna opnieuw geboekt met de oude factuurdatum, dan stond de voorbelasting twee keer in het oude kwartaal en negatief in het nieuwe.
+  Gebouwd: de tegenboeking houdt de btw-datum van de boeking zolang die periode btw kan krijgen, en anders haar eigen datum met uitleg vooraf. Een
+  geboekt stuk en een definitieve memoriaalboeking zeggen in `reversal` welke datum wordt voorgesteld, voor het scherm en voor MCP (B242).
+  Afwijking: de melding op het vervangende concept kijkt nu naar het kwartaal waarin de btw is teruggehaald, en bij `reverse_purchase_document`
+  mag de datum weg. Een memoriaalboeking tegenboeken blijft alleen in de app (B41).
+
+**Wat de app hierna nog niet kan.**
+
+- **Oude tegenboekingen van inkoop en memoriaal.** Een tegenboeking van voor B242 houdt haar btw-datum. Is het stuk of de memoriaalboeking daarna
+  met de oude datum opnieuw geboekt, dan staat de btw nog dubbel in het oude kwartaal; de app wijst zulke paren niet aan.
+- **De correctie tot EUR 1.000 bij tegenboeken.** De app telt niet hoeveel er over een kwartaal al is gecorrigeerd, en stelt vandaag voor, ook
+  als dat niet in het kwartaal van de eerstvolgende aangifte valt.
+
 ### Overstappen zonder auditfile (issue 36)
 
 SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.

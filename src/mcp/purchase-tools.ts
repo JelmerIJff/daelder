@@ -275,8 +275,9 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     'reverse_purchase_document',
     {
       title: 'Inkoopstuk tegenboeken',
-      description: 'Boekt een geboekt inkoopstuk tegen op de opgegeven datum (in een open periode) en geeft het nieuwe concept terug dat het vervangt. Een (deels) betaald stuk wordt geweigerd.',
-      inputSchema: z.object({ id: uuid, date: z.iso.date(), idempotency_key: idempotencyKey }).strict(),
+      description:
+        'Boekt een geboekt inkoopstuk tegen en geeft het nieuwe concept terug dat het vervangt. De btw gaat uit het kwartaal waarin ze staat: de tegenboeking krijgt de btw-datum van het stuk, ook als ze zelf een latere datum heeft. Kan dat kwartaal geen btw meer krijgen, bijvoorbeeld omdat het is afgesloten, dan komt de correctie in het kwartaal van de tegenboeking. Dat mag tot EUR 1.000 aan btw; daarboven is een suppletie bij de Belastingdienst nodig. get_purchase_document zegt vooraf in reversal wat er gebeurt: leg een notice daar eerst voor aan de gebruiker. Een (deels) betaald stuk wordt geweigerd.',
+      inputSchema: z.object({ id: uuid, date: z.iso.date().optional().describe('Datum van de tegenboeking, in een open periode en niet voor de datum van de boeking. Weglaten: reversal.date uit get_purchase_document.'), idempotency_key: idempotencyKey }).strict(),
       outputSchema: purchaseDocumentSchema,
       annotations: write,
     },
