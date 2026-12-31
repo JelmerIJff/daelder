@@ -2330,6 +2330,13 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   een creditfactuur als er geld teruggaat, en de transactie daaraan koppelen. De waarschuwing bij een dienst uit het buitenland zegt nu in welk kwartaal de btw telt (B245).
   Afwijking: dit geldt ook voor binnenlands verlegde btw (VVERL), want ook die code vraagt het btw-id. Een regel van eerder blijft passen, en
   zegt waarom het voorstel niet te boeken is.
+- [x] **5. Het banksaldo bij twee bestanden van dezelfde dag.** Bevatten twee bestanden elk een deel van een dag, dan kon een betaling
+  wegvallen terwijl het bankrondje zei dat het saldo aansloot. Dat zag het pas met een bestand van een latere dag.
+  Gebouwd: het inlezen waarschuwt meteen als bestanden een dag delen en er van die dag transacties als dubbel zijn overgeslagen, ook op Bank
+  bijwerken. Bij een verschil zegt het bankrondje wat het herstelt: een bestand met hele dagen, of de zip van de bank (B246, B222 verbeterd).
+  Afwijking: de saldocontrole zelf is niet strenger, want aan saldi is niet te zien of een eindsaldo van halverwege de dag is. Een strengere
+  regel meldt ook een verschil bij volledige bestanden als het saldo terugkomt op een eerdere waarde. Een onterechte waarschuwing bij een
+  bestand van één dag dat die dag met een ander bestand deelt, met verschillende betalingen, is ook weg.
 
 **Wat de app hierna nog niet kan.**
 
@@ -2344,6 +2351,11 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
 - **Een factuur van buiten Daelder met rubriek 3b of verlegde btw.** De ontvangst is niet meer direct met die btw-code te boeken (B245),
   en een memoriaalboeking met zo'n code kan geen klant noemen: ze staat dan zonder btw-id in de opgaaf ICP, en het btw-overzicht meldt dat.
   Zulke omzet komt alleen goed in de aangifte en de opgaaf ICP met een verkoopfactuur in Daelder.
+- **Een dag in losse bestanden.** Valt een betaling weg doordat twee bestanden elk een deel van een dag bevatten, dan zegt het bankrondje op die
+  dag zelf nog dat de bestanden aansluiten; het verschil komt met een bestand van een latere dag. Komt het saldo op die dag terug op een
+  eerdere waarde, dan kan het inlezen waarschuwen terwijl er niets ontbreekt (B246). Bij bestanden zonder saldi, of als een deel tussen twee
+  delen ontbreekt, waarschuwt het inlezen niet. Een bestand van meer dagen dat zijn eerste of laatste dag met een ander bestand deelt, krijgt
+  nog de melding dat de opgeslagen transacties niet optellen, ook als er niets mis is.
 
 ### Overstappen zonder auditfile (issue 36)
 

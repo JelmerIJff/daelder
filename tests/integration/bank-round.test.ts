@@ -168,6 +168,107 @@ describe('the round', () => {
     expect((await getBankRound(T.ctx)).items[0]).toMatchObject({ updatedThrough: addDays(now, -1), missingDays: 0 });
   });
 
+  describe('two files with a part of the same day (B246)', () => {
+    const day = '2026-11-02';
+    const part = (openingCents: number, ...amounts: number[]) => month(A, day, day, openingCents, amounts.map((amountCents) => ({ date: day, amountCents, name: 'Cloudhost Noord' })));
+    const read = (ctx: Ctx, bytes: Uint8Array) => importBankFile(ctx, { filename: 'deel.xml', bytes });
+    const balance = async (ctx: Ctx) => (await getBankRound(ctx)).items[0]!.balance;
+    const later = month(A, '2026-11-03', '2026-11-20', 900, []);
+    const maybe = expect.stringMatching(/deel van 02-11-2026.*1 transactie van EUR -0,50 overgeslagen.*kan ook een andere betaling zijn.*saldo van die dag.*die hele dag/);
+
+    it.each([['in order', 0], ['the later one first', 1]])('an equal payment in both, %s: the import warns at once, the round with a later file, and the whole day adds it', async (name, first) => {
+      const T = await createTenant(`Rondje dagdeel ${name}`);
+      const files = [part(1000, -50), part(950, -50)];
+      expect(await read(T.ctx, files[first]!)).toMatchObject({ insertedCount: 1, warnings: [] });
+      const second = await read(T.ctx, files[1 - first]!);
+      expect(second).toMatchObject({ insertedCount: 0, duplicateCount: 1, warnings: [{ code: 'part_day_duplicate', message: maybe }] });
+      // The warning stays with the import.
+      const { rows } = await asOwner<{ warnings: unknown }>('select warnings from bank_imports where id = $1', [second.importId]);
+      expect(rows[0]!.warnings).toEqual(second.warnings);
+      expect(await balance(T.ctx)).toEqual({ status: 'ok', date: day, balanceCents: 950 });
+      await read(T.ctx, later);
+      expect(await balance(T.ctx)).toEqual({ status: 'mismatch', from: day, to: day, differenceCents: -50 });
+      // The same files again repair nothing, a file of the whole day does.
+      await read(T.ctx, files[0]!);
+      expect(await balance(T.ctx)).toMatchObject({ status: 'mismatch', differenceCents: -50 });
+      expect(await read(T.ctx, part(1000, -50, -50))).toMatchObject({ insertedCount: 1, duplicateCount: 1, warnings: [] });
+      expect(await balance(T.ctx)).toEqual({ status: 'ok', date: '2026-11-20', balanceCents: 900 });
+    });
+
+    it('the zip with both parts adds it too', async () => {
+      const T = await createTenant('Rondje dagdeel zip');
+      const files = [part(1000, -50), part(950, -50)];
+      for (const f of files) await read(T.ctx, f);
+      const zip = createZip(files.map((data, i) => ({ name: `deel-${i}.xml`, data })));
+      expect(await importBankFile(T.ctx, { filename: 'dag.zip', bytes: zip })).toMatchObject({ insertedCount: 1, duplicateCount: 1, warnings: [] });
+      expect(await balance(T.ctx)).toMatchObject({ status: 'ok', balanceCents: 900 });
+    });
+
+    it('two different payments give no warning, whatever the order', async () => {
+      for (const order of [[0, 1], [1, 0]]) {
+        const T = await createTenant(`Rondje dagdeel anders ${order.join('')}`);
+        const files = [part(1000, -50), part(950, -70)];
+        for (const i of order) expect(await read(T.ctx, files[i]!)).toMatchObject({ insertedCount: 1, warnings: [] });
+        expect(await balance(T.ctx)).toMatchObject({ status: 'ok', balanceCents: 880 });
+      }
+    });
+
+    it('a balance that comes back to an earlier value: the round is right about complete files, the import says it may be a duplicate', async () => {
+      const T = await createTenant('Rondje dagdeel terug');
+      expect((await read(T.ctx, part(100_000, 3000, -5000, 5000))).warnings).toEqual([]);
+      expect(await read(T.ctx, part(103_000, -5000))).toMatchObject({ insertedCount: 0, duplicateCount: 1, warnings: [{ code: 'part_day_duplicate' }] });
+      expect(await balance(T.ctx)).toEqual({ status: 'ok', date: day, balanceCents: 103_000 });
+    });
+
+    it('the same file again gives no warning', async () => {
+      const T = await createTenant('Rondje dagdeel zelfde');
+      for (const n of [1, 0]) expect(await read(T.ctx, part(1000, -50))).toMatchObject({ insertedCount: n, warnings: [] });
+    });
+
+    it('a part read a second time is not held for another payment', async () => {
+      const T = await createTenant('Rondje dagdeel opnieuw');
+      const files = [part(1000, -50), part(950, -70)];
+      for (const f of files) expect(await read(T.ctx, f)).toMatchObject({ insertedCount: 1, warnings: [] });
+      expect(await read(T.ctx, files[1]!)).toMatchObject({ insertedCount: 0, duplicateCount: 1, warnings: [] });
+    });
+
+    it('a file from before the start date shares no day with the files after it', async () => {
+      const T = await createTenant('Rondje dagdeel start');
+      const acc = await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });
+      await updateBankAccount(T.ctx, { id: acc.id, importStartDate: day });
+      // Only the closing balance of October is kept, on the first day.
+      await read(T.ctx, month(A, '2026-10-01', '2026-11-01', 1100, [{ date: '2026-10-05', amountCents: -100, name: 'Huur' }]));
+      const first = { date: day, amountCents: -50, name: 'Cloudhost Noord' };
+      expect(await read(T.ctx, month(A, day, '2026-11-10', 1000, [first]))).toMatchObject({ insertedCount: 1, warnings: [] });
+      // A longer file from the same day on has the payment of the first day too.
+      expect(await read(T.ctx, month(A, day, '2026-11-20', 1000, [first, { date: '2026-11-15', amountCents: -80, name: 'Klant Beta' }]))).toMatchObject({ insertedCount: 1, duplicateCount: 1, warnings: [] });
+    });
+
+    it('a file that ends on a day without a transaction of that day leaves the check of that day on', async () => {
+      const T = await createTenant('Rondje dagdeel ochtend');
+      // Downloaded on the morning of the second day.
+      expect((await read(T.ctx, month(A, '2026-11-01', day, 1000, [{ date: '2026-11-01', amountCents: -50, name: 'Huur' }]))).warnings).toEqual([]);
+      // A transaction of that day that came from elsewhere.
+      await read(T.ctx, part(5000, -30));
+      expect((await read(T.ctx, part(950, -70))).warnings.map((w) => w.code)).toEqual(['stored_balance_mismatch']);
+    });
+
+    it('a file of more days that shares a day is still checked against what is stored', async () => {
+      const T = await createTenant('Rondje dagdeel lang');
+      await read(T.ctx, part(1000, -50));
+      const long = month(A, day, '2026-11-20', 950, [{ date: day, amountCents: -70, name: 'Klant Alfa' }, { date: '2026-11-15', amountCents: -80, name: 'Klant Beta' }]);
+      expect((await read(T.ctx, long)).warnings.map((w) => w.code)).toEqual(['stored_balance_mismatch']);
+    });
+
+    it('a period that is missing before two files that share a day is still named', async () => {
+      const T = await createTenant('Rondje dagdeel gat');
+      await read(T.ctx, month(A, '2026-09-01', '2026-09-10', 2000, [{ date: '2026-09-05', amountCents: -100, name: 'Huur' }]));
+      // 11 to 30 September is never read. Nothing happened on 31 October.
+      expect((await read(T.ctx, month(A, '2026-10-01', '2026-10-31', 1000, [{ date: '2026-10-05', amountCents: -100, name: 'Huur' }]))).warnings.map((w) => w.code)).toEqual(['continuity_mismatch']);
+      expect((await read(T.ctx, month(A, '2026-10-31', '2026-11-30', 900, [{ date: '2026-11-05', amountCents: -50, name: 'Huur' }]))).warnings.map((w) => w.code)).toEqual(['continuity_mismatch']);
+    });
+  });
+
   it('a file from before the start does not make the start date up to date', async () => {
     const T = await createTenant('Rondje startdatum');
     const acc = await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });

@@ -120,6 +120,30 @@ test('a missing period is named, and gone after it is downloaded again', async (
   await expect(page.getByTestId('import-result')).toContainText(`${camtFile(missing).name}: 1 nieuw`);
 });
 
+test('two files that share a day: the import warns, a later file shows what is missing, and the whole day adds it (B246)', async ({ page }) => {
+  await signUp(page);
+  const part = (name: string, openingCents: number, count: number) => ({ ...camtFile({ account: IBAN, from: ago(2), openingCents, txs: Array.from({ length: count }, () => tx(2, -5_000)) }), name });
+  await upload(page, [part('ochtend.xml', 100_000, 1), part('avond.xml', 95_000, 1)]);
+  const mismatch = page.getByTestId('round-mismatch');
+  const warning = page.getByTestId('import-results').locator('[data-code="part_day_duplicate"]');
+  // The balance block has nothing to say on the day itself.
+  await expect(warning).toContainText('1 transactie van EUR -50,00 overgeslagen als dubbel');
+  await expect(page.getByTestId('round-balance')).toHaveText('Bestanden sluiten aan');
+  await expect(mismatch).toHaveCount(0);
+  await expectNoSidewaysScroll(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.screenshot({ path: test.info().outputPath('part-day.png'), fullPage: true });
+
+  await upload(page, [camtFile({ account: IBAN, from: ago(1), openingCents: 90_000, txs: [] })]);
+  await expect(mismatch).toContainText(`Er mist iets op ${longDate(ago(2))}. Download die periode opnieuw. In één bestand met hele dagen, of als zip van de bank.`);
+  await expect(mismatch).toContainText('(verschil EUR 50,00)');
+
+  await upload(page, [part('hele-dag.xml', 100_000, 2)]);
+  await expect(page.getByTestId('import-result')).toContainText('hele-dag.xml: 1 nieuw');
+  await expect(mismatch).toHaveCount(0);
+  await expect(page.getByTestId('round-balance')).toHaveText('Bestanden sluiten aan');
+});
+
 test('more than five files are summed up, and the broken one is named', async ({ page }) => {
   await signUp(page);
   const files = dailyFiles(IBAN, 0, [7, 6, 5, 4, 3, 2].map((d) => tx(d, 100))).map((f) => ({ name: f.name, mimeType: 'application/xml', buffer: Buffer.from(f.data) }));

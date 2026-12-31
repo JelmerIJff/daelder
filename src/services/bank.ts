@@ -13,6 +13,9 @@ import {
   dedupeKeyMaterial,
   normalizeIban,
   pairWithStored,
+  partDayWarnings,
+  sameFile,
+  sharedDays,
   statementWarnings,
   storedCheckWindow,
   storedPeriodWarning,
@@ -277,16 +280,21 @@ async function withDedupeKeys(tx: Tx, ctx: Ctx, bankAccountId: string, accountIb
   if (transactions.length === 0) return [];
   const dates = transactions.map((t) => t.bookingDate).sort();
   const stored = await tx
-    .select({ bookingDate: bankTransactions.bookingDate, amountCents: bankTransactions.amountCents, counterpartyIban: bankTransactions.counterpartyIban })
+    .select({ bookingDate: bankTransactions.bookingDate, amountCents: bankTransactions.amountCents, counterpartyIban: bankTransactions.counterpartyIban, importId: bankTransactions.importId })
     .from(bankTransactions)
     .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, bankAccountId), gte(bankTransactions.bookingDate, dates[0]!), lte(bankTransactions.bookingDate, dates.at(-1)!)))
     .orderBy(asc(bankTransactions.id));
   const storedAccounts = new Map<string, (string | null)[]>();
+  // Per key, in the same order: the import that stored it.
+  const storedImports = new Map<string, string[]>();
   for (const r of stored) {
     const k = dedupeKeyMaterial(accountIban, r);
     const list = storedAccounts.get(k);
     if (list) list.push(r.counterpartyIban);
     else storedAccounts.set(k, [r.counterpartyIban]);
+    const imports = storedImports.get(k);
+    if (imports) imports.push(r.importId);
+    else storedImports.set(k, [r.importId]);
   }
   const keys = transactions.map((t) => dedupeKeyMaterial(accountIban, t));
   const counts = new Map([...storedAccounts].map(([k, list]) => [k, list.length]));
@@ -296,13 +304,13 @@ async function withDedupeKeys(tx: Tx, ctx: Ctx, bankAccountId: string, accountIb
     if (list) list.push(i);
     else wanted.set(k, [i]);
   });
-  // Per transaction of the file that is stored: the stored counter account.
-  const pairs = new Map<number, string | null>();
+  // Per transaction of the file that is stored: the stored counter account, and the import that stored it.
+  const pairs = new Map<number, { account: string | null; importId: string }>();
   for (const [k, indexes] of wanted) {
     const accounts = storedAccounts.get(k);
     if (!accounts) continue;
     pairWithStored(accounts, indexes.map((i) => transactions[i]!.counterpartyIban)).forEach((at, n) => {
-      if (at >= 0) pairs.set(indexes[n]!, accounts[at]!);
+      if (at >= 0) pairs.set(indexes[n]!, { account: accounts[at]!, importId: storedImports.get(k)![at]! });
     });
   }
   const next = new Map<string, number>();
@@ -311,8 +319,9 @@ async function withDedupeKeys(tx: Tx, ctx: Ctx, bankAccountId: string, accountIb
     const isStored = pairs.has(i);
     const seq = isStored ? 0 : (next.get(k) ?? counts.get(k) ?? 0);
     if (!isStored) next.set(k, seq + 1);
-    const other = pairs.get(i);
-    return { t, key: dedupeHash(k), seq, isStored, otherAccount: other && t.counterpartyIban && other !== t.counterpartyIban ? other : null };
+    const pair = pairs.get(i);
+    const other = pair?.account;
+    return { t, key: dedupeHash(k), seq, isStored, storedByImportId: pair?.importId ?? null, otherAccount: other && t.counterpartyIban && other !== t.counterpartyIban ? other : null };
   });
 }
 
@@ -839,8 +848,23 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       if (w) warnings.push(w);
     }
 
-    // Everything now stored in the (whole) days of the file must add up to what the file says.
-    const window = warnings.length === 0 ? storedCheckWindow(s) : null;
+    const others = await tx
+      .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents })
+      .from(bankImports)
+      .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id)));
+    // Which import stored a transaction on the first or the last day of this file.
+    const storedOn = await tx
+      .selectDistinct({ importId: bankTransactions.importId, bookingDate: bankTransactions.bookingDate })
+      .from(bankTransactions)
+      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.bookingDate, [s.periodStart, s.periodEnd])));
+    const shared = sharedDays(
+      { ...s, days: rows.map((r) => r.t.bookingDate) },
+      others.map((o) => ({ ...o, days: storedOn.filter((r) => r.importId === o.id).map((r) => r.bookingDate) })),
+    );
+    // Everything now stored in the (whole) days of the file must add up to what the file says. A file with a part of
+    // one day says nothing about the total of that day (B246).
+    const partOfDay = s.periodStart === s.periodEnd && shared.length > 0;
+    const window = warnings.length === 0 && !partOfDay ? storedCheckWindow(s) : null;
     if (window) {
       const [{ total }] = (await tx
         .select({ total: sql<string>`coalesce(sum(${bankTransactions.amountCents}), 0)::text` })
@@ -857,6 +881,9 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       const w = storedPeriodWarning({ window, storedSumCents: Number(total) });
       if (w) warnings.push(w);
     }
+    // What an earlier import of this same file stored is no other payment.
+    const again = new Set(others.filter((o) => sameFile(o, s)).map((o) => o.id));
+    warnings.push(...partDayWarnings(shared, rows.filter((r) => r.isStored && !(r.storedByImportId && again.has(r.storedByImportId))).map((r) => r.t)));
 
     const document = await storeDocument(tx, ctx, {
       kind: 'bank_file',
