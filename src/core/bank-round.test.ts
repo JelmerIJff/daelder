@@ -132,6 +132,40 @@ describe('bankBalanceOn', () => {
     expect(bankBalanceOn([october, file('2026-12-01', '2026-12-28', 1500, 1510)], [days[0]!, days[2]!], '2026-11-15')).toBe(1500);
   });
 
+  it('a file that opens where another one ends does not vouch for what is before it', () => {
+    // The payment of 10 February is stored twice. The file from 15 April goes on from the first one, on a day without
+    // transactions, so its opening balance is not compared: the first file is only proven up to the file of February.
+    const first = file('2026-01-01', '2026-04-15', 100_000, 97_500);
+    const february = file('2026-02-01', '2026-02-28', 100_000, 97_500);
+    const next = file('2026-04-15', '2026-06-30', 97_500, 107_500);
+    const stored = [{ date: '2026-02-10', cents: -5000 }, { date: '2026-05-20', cents: 10_000 }];
+    expect(checkBalance([first, february, next], stored)).toEqual({ status: 'mismatch', from: '2026-02-01', to: '2026-06-30', differenceCents: 2500 });
+    expect(bankBalanceOn([first, february, next], stored, '2026-01-31')).toBe(100_000);
+    for (const date of ['2026-02-01', '2026-03-31', '2026-04-14', '2026-06-30']) expect(bankBalanceOn([first, february, next], stored, date), date).toBeNull();
+    // Without the file of February only the balance the first file opens with is sure.
+    expect(checkBalance([first, next], stored)).toEqual({ status: 'mismatch', from: '2026-01-01', to: '2026-06-30', differenceCents: 2500 });
+    expect(bankBalanceOn([first, next], stored, '2025-12-31')).toBe(100_000);
+    expect(bankBalanceOn([first, next], stored, '2026-03-31')).toBeNull();
+    // The same for a transaction that is missing.
+    expect(bankBalanceOn([first, next], [{ date: '2026-05-20', cents: 10_000 }], '2026-03-31')).toBeNull();
+    // With the right transactions the same files connect, and the balance is known on every day.
+    const right = [{ date: '2026-02-10', cents: -2500 }, { date: '2026-05-20', cents: 10_000 }];
+    expect(['2026-03-31', '2026-04-15', '2026-06-30'].map((date) => bankBalanceOn([first, february, next], right, date))).toEqual([97_500, 97_500, 107_500]);
+    // Something missing after the file that goes on leaves everything before it known.
+    expect(checkBalance([first, next], [right[0]!])).toEqual({ status: 'mismatch', from: '2026-04-15', to: '2026-06-30', differenceCents: 10_000 });
+    expect(bankBalanceOn([first, next], [right[0]!], '2026-03-31')).toBe(97_500);
+  });
+
+  it('a file inside another one narrows down where something is wrong', () => {
+    // Something of March is missing; the file of February shows that January is right.
+    const quarter = file('2026-01-01', '2026-03-31', 1000, 1300);
+    const february = file('2026-02-01', '2026-02-28', 1100, 1100);
+    const stored = [{ date: '2026-01-10', cents: 100 }];
+    expect(checkBalance([quarter, february], stored)).toEqual({ status: 'mismatch', from: '2026-02-01', to: '2026-03-31', differenceCents: 200 });
+    expect(bankBalanceOn([quarter, february], stored, '2026-01-31')).toBe(1100);
+    expect(bankBalanceOn([quarter, february], stored, '2026-02-01')).toBeNull();
+  });
+
   it('is unknown without a file with balances', () => {
     expect(bankBalanceOn([], days, '2026-10-31')).toBeNull();
     expect(bankBalanceOn([file('2026-10-01', '2026-10-31', null, null)], days, '2026-10-31')).toBeNull();
@@ -174,6 +208,14 @@ describe('compareWithLedger', () => {
 
   it('tells a difference that arose later from one at the start', () => {
     expect(compareWithLedger({ ...base, ledger: [...booked, opening, { date: '2026-01-20', cents: -500 }] })).toMatchObject({ differenceCents: 500, since: 'later', firstDay: '2026-01-01' });
+  });
+
+  it('says nothing about a day that a later file does not prove, even when the ledger has the same mistake', () => {
+    // Stored twice and booked twice: the ledger agrees with what is stored, not with the bank.
+    const imports = [file('2026-01-01', '2026-04-15', 100_000, 97_500), file('2026-04-15', '2026-06-30', 97_500, 107_500)];
+    const days = [{ date: '2026-02-10', cents: -5000, unbookedCents: 0 }, { date: '2026-05-20', cents: 10_000, unbookedCents: 0 }];
+    const ledger = [{ date: '2026-01-01', cents: 100_000 }, { date: '2026-02-10', cents: -5000 }, { date: '2026-05-20', cents: 10_000 }];
+    expect(compareWithLedger({ imports, days, ledger, date: '2026-03-31', startedOn: '2026-01-01' })).toMatchObject({ bankCents: null, differenceCents: null, since: null });
   });
 
   it('without a balance of the bank there is only the ledger', () => {

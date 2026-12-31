@@ -3,7 +3,7 @@ import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 import { type DocumentKind, buildSalesEntry } from './postings';
 import { normalizeVatId, quarterOf } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
-import { EU_COUNTRIES, otherMemberState } from './vat-id';
+import { EU_COUNTRIES, isVatId, otherMemberState } from './vat-id';
 import { type VatPeriod, belongsInVatReturn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
@@ -219,10 +219,12 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   const defs = usedCodes.filter((c): c is VatCodeDef => !!c);
   if (input.vatPeriod === 'none' && defs.some(belongsInVatReturn)) add('vat_code', 'Deze administratie doet geen btw-aangifte, dus de factuur kan geen btw hebben. Sla het concept opnieuw op.');
   if (defs.some((d) => d.direction !== 'sales')) add('vat_code', 'Gebruik op een verkoopfactuur alleen verkoopcodes.');
-  if (defs.some((d) => d.requiresCustomerVatId) && blank(buyer.vatId)) {
+  // An id of only spaces, dots or dashes is none.
+  if (defs.some((d) => d.requiresCustomerVatId) && !normalizeVatId(buyer.vatId)) {
     add('buyer_vat_id', 'Bij btw verlegd moet het btw-id van de klant op de factuur. Vul het in bij het contact.');
   }
-  if (defs.some((d) => d.baseRubric === '3b')) {
+  // A credit note keeps the code of its invoice (B233), also when the customer is somewhere else by now.
+  if (input.kind === 'invoice' && defs.some((d) => d.baseRubric === '3b')) {
     if (!inOtherMemberState(buyer)) add('buyer_country', 'Diensten met btw verlegd naar de EU vereisen een klant in een ander EU-land.');
   }
   // A code from before the rule in vat-validation.ts. Without VAT returns the code itself is refused above.
@@ -285,9 +287,12 @@ function customerVatIdError({ kind, vatPeriod, buyer }: FinalizationInput, defs:
   if (kind !== 'invoice' || vatPeriod === 'none') return null;
   const id = normalizeVatId(buyer.vatId);
   // Without the customer's VAT id on the invoice, 1e is an ordinary 0% sale.
-  if (id && !id.startsWith('NL') && defs.some((d) => d.baseRubric === '1e' && d.requiresCustomerVatId)) {
-    const euCode = inOtherMemberState(buyer) ? ' Gebruik voor een dienst aan een ondernemer in een ander EU-land de btw-code voor diensten binnen de EU (rubriek 3b).' : '';
-    return `Btw verlegd binnen Nederland kan alleen als het btw-id van de klant met NL begint. Bij deze klant staat ${id}.${euCode}`;
+  if (id && defs.some((d) => d.baseRubric === '1e' && d.requiresCustomerVatId)) {
+    if (!id.startsWith('NL')) {
+      const euCode = inOtherMemberState(buyer) ? ' Gebruik voor een dienst aan een ondernemer in een ander EU-land de btw-code voor diensten binnen de EU (rubriek 3b).' : '';
+      return `Btw verlegd binnen Nederland kan alleen als het btw-id van de klant met NL begint. Bij deze klant staat ${id}.${euCode}`;
+    }
+    if (!isVatId(id)) return `Btw verlegd binnen Nederland vraagt een geldig Nederlands btw-id van de klant, in de vorm NL123456789B01. Bij deze klant staat ${id}. Pas het aan bij het contact.`;
   }
   if (defs.some((d) => d.baseRubric === '3b') && !otherMemberState(id)) {
     const needed = 'Voor diensten binnen de EU vraagt de ICP-opgave het btw-id van de klant in een ander EU-land.';

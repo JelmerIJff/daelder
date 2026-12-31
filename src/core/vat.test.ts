@@ -126,4 +126,11 @@ describe('standard VAT codes (PLAN.md paragraph 7)', () => {
   it('a sale has a rate only when it is taxed, also at the zero rate (B235)', () => {
     expect(STANDARD_VAT_CODES.filter((c) => c.direction === 'sales').map((c) => [c.code, saleHasRate(c)])).toEqual([['V21', true], ['V9', true], ['V0', true], ['VVERL', false], ['VEUD', false], ['VVRIJ', false], ['VGEEN', false]]);
   });
+
+  it('an own code follows its rubric: export in 3a has no rate column, an own zero rate in 1e has (B235)', () => {
+    const v0 = STANDARD_VAT_CODES.find((c) => c.code === 'V0')!;
+    expect(saleHasRate({ ...v0, baseRubric: '3a' })).toBe(false);
+    expect(saleHasRate({ ...v0, requiresCustomerVatId: false })).toBe(true);
+    expect(saleHasRate({ ...v0, requiresCustomerVatId: true })).toBe(false);
+  });
 });

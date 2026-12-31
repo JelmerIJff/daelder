@@ -46,7 +46,7 @@ interface Walk {
   check: BalanceCheck;
   /** The first day of the oldest file. */
   firstDay: string;
-  /** The last day up to which the stored transactions connect with the files. */
+  /** The last day up to which the stored transactions are proven by a balance of a file. */
   connectedThrough: string;
   /** The balance at the end of a day, from the oldest file and the stored transactions. */
   balanceAt: (date: string) => Cents;
@@ -91,22 +91,26 @@ function walk(imports: readonly RoundImport[], days: DayTotals): Walk | null {
   const done = (check: BalanceCheck, connectedThrough: string): Walk => ({ check, firstDay: first.periodStart, connectedThrough, balanceAt: (date) => before(addDays(date, 1)) });
 
   let known = first;
+  // The last day up to which a balance of a file was equal to the stored transactions. A file that goes on is let
+  // through without that, so the first day of the file that is `known` is not enough: what is wrong can be before it.
+  let proven = addDays(first.periodStart, -1);
   for (const f of files) {
     const difference = f.opening - before(f.periodStart);
     if (difference !== 0 && !goesOn(f)) {
       const short = f.periodStart > known.periodEnd ? shortAt(known.periodEnd) : 0;
-      if (short !== 0) return done({ status: 'mismatch', from: known.periodStart, to: known.periodEnd, differenceCents: short }, addDays(known.periodStart, -1));
+      if (short !== 0) return done({ status: 'mismatch', from: addDays(proven, 1), to: known.periodEnd, differenceCents: short }, proven);
       // Missing in between, or, when this file starts inside an earlier one, before this file in that one.
       const between = f.periodStart > known.periodEnd;
       return done(
-        { status: 'mismatch', from: between ? known.periodEnd : known.periodStart, to: between ? addDays(f.periodStart, -1) : f.periodStart, differenceCents: difference },
-        between ? known.periodEnd : addDays(known.periodStart, -1),
+        { status: 'mismatch', from: between ? known.periodEnd : addDays(proven, 1), to: between ? addDays(f.periodStart, -1) : f.periodStart, differenceCents: difference },
+        between ? known.periodEnd : proven,
       );
     }
+    if (difference === 0 && addDays(f.periodStart, -1) > proven) proven = addDays(f.periodStart, -1);
     if (f.periodEnd >= known.periodEnd) known = f;
   }
   const short = shortAt(known.periodEnd);
-  if (short !== 0) return done({ status: 'mismatch', from: known.periodStart, to: known.periodEnd, differenceCents: short }, addDays(known.periodStart, -1));
+  if (short !== 0) return done({ status: 'mismatch', from: addDays(proven, 1), to: known.periodEnd, differenceCents: short }, proven);
   return done({ status: 'ok', date: known.periodEnd, balanceCents: before(addDays(known.periodEnd, 1)) }, known.periodEnd);
 }
 

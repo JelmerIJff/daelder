@@ -215,6 +215,10 @@ describe('finalization checks', () => {
     ['EU services with an id of Northern Ireland, which is for goods only', 'VEUD', 'IE', 'XI123456789', ['buyer_vat_id']],
     ['EU services with a malformed id', 'VEUD', 'DE', 'DEHALLO', ['buyer_vat_id']],
     ['EU services without a VAT id: said once', 'VEUD', 'DE', null, ['buyer_vat_id']],
+    // An id that only starts with NL, and a dash where the id should be.
+    ['reverse charge inside the Netherlands, an id that starts with NL but is none', 'VVERL', 'NL', 'NL123', ['buyer_vat_id']],
+    ['reverse charge inside the Netherlands, a dash for a VAT id', 'VVERL', 'NL', '-', ['buyer_vat_id']],
+    ['EU services, a dash for a VAT id', 'VEUD', 'DE', '-', ['buyer_vat_id']],
   ])('%s', (_, vatCode, countryCode, vatId, expected) => {
     const over = { lines: [line(100, vatCode)], buyer: customer(countryCode, vatId) };
     expect(errorCodes(base(over))).toEqual(expected);
@@ -248,6 +252,23 @@ describe('finalization checks', () => {
       const credit = { kind: 'invoice' as const, status: 'final' as const, sameContact: true, totalCents: 100, alreadyCreditedCents: 0, invoiced: [{ vatCode, baseCents: 100 }] };
       expect(validateFinalization(base({ kind: 'credit_note', lines: [line(100, vatCode)], buyer, credited: credit })), vatCode).toEqual([]);
     }
+  });
+
+  it('a credit note for EU services stays possible when the customer is elsewhere now (B233, B234)', () => {
+    const credit = { kind: 'invoice' as const, status: 'final' as const, sameContact: true, totalCents: 100, alreadyCreditedCents: 0, invoiced: [{ vatCode: 'VEUD', baseCents: 100 }] };
+    const creditNote = (buyer: FinalizationInput['buyer']) => errorCodes(base({ kind: 'credit_note', lines: [line(100, 'VEUD')], buyer, credited: credit }));
+    for (const countryCode of ['CH', 'NL']) expect(creditNote(customer(countryCode, 'DE123456789')), countryCode).toEqual([]);
+    // The VAT id belongs on the credit note too, and can be put back at the contact.
+    expect(creditNote(customer('DE', null))).toEqual(['buyer_vat_id']);
+    expect(creditNote(customer('DE', '-'))).toEqual(['buyer_vat_id']);
+    // An invoice to that customer is still refused.
+    expect(errorCodes(base({ lines: [line(100, 'VEUD')], buyer: customer('CH', 'DE123456789') }))).toEqual(['buyer_country']);
+  });
+
+  it('says what a Dutch VAT id looks like when reverse charge inside the Netherlands has another one (B234)', () => {
+    expect(validateFinalization(base({ lines: [line(100, 'VVERL')], buyer: customer('NL', 'NL123') }))).toEqual([
+      { code: 'buyer_vat_id', message: 'Btw verlegd binnen Nederland vraagt een geldig Nederlands btw-id van de klant, in de vorm NL123456789B01. Bij deze klant staat NL123. Pas het aan bij het contact.' },
+    ]);
   });
 
   it('refuses reverse charge when the text of the code does not say so, on a credit note too (B235)', () => {
@@ -328,6 +349,15 @@ describe('finalization checks', () => {
     ]);
   });
 
+  it('credit note with several codes: each code has its own cap (B233)', () => {
+    const invoice = { number: '2026-0007', totalCents: 20000, invoiced: [{ vatCode: 'VEUD', baseCents: 10000 }, { vatCode: 'V0', baseCents: 10000 }] };
+    const lines = (v0Cents: number) => base({ kind: 'credit_note', buyer: deBuyer, lines: [line(4000, 'VEUD'), line(v0Cents, 'V0')], credited: { ...credited, ...invoice } });
+    expect(validateFinalization(lines(10000))).toEqual([]);
+    expect(validateFinalization(lines(10001))).toEqual([
+      { code: 'credited', message: 'Met btw-code V0 wordt meer gecrediteerd dan er met die code op factuur 2026-0007 staat. Crediteer elk bedrag met de btw-code die het op de factuur heeft.' },
+    ]);
+  });
+
   it.each<[string, () => unknown[]]>([
     ['VGEEN on an invoice with V21', () => creditNote('VGEEN', 5000, on('V21', 10000))],
     ['VVRIJ on an invoice with V21', () => creditNote('VVRIJ', 5000, on('V21', 10000))],
@@ -351,6 +381,10 @@ describe('an invoice that is issued too late (B232)', () => {
     ['2026-01-31', '2026-02-15'],
     ['2025-11-30', '2025-12-15'],
     ['2025-12-01', '2026-01-15'],
+    ['2024-01-31', '2024-02-15'],
+    ['2024-02-29', '2024-03-15'],
+    ['2023-02-28', '2023-03-15'],
+    ['2024-12-31', '2025-01-15'],
   ])('a supply on %s is invoiced on %s at the latest', (delivery, latest) => expect(latestInvoiceDate(delivery)).toBe(latest));
 
   const closed: ClosedVatRange[] = [

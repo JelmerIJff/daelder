@@ -63,9 +63,10 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   B223-B225. Zie "Fase 24" in paragraaf 9. Fase 25 (Ponto) is uitgewerkt en nog niet gebouwd.
 - [x] Overstappen zonder auditfile (issue 36, 29-12-2026): beginbalans en openstaande facturen invullen. Migratie 0031, B198-B207, O31 en O32.
   Zie "Overstappen zonder auditfile" in paragraaf 9. Openstaande facturen inlezen uit UBL volgt apart.
-- [ ] Fase 27: negen punten waar de app gaat controleren, tonen of bewaren wat ze nu niet doet: btw op facturen, het saldo van de bank, de
-  kolommenbalans, oude stamgegevens en stukken bij een boeking. Zie "Fase 27" in paragraaf 9. Fase 26 (bezittingen met afschrijving) is
-  ontworpen en wacht op akkoord.
+- [x] Fase 27: negen punten waar de app nu controleert, toont of bewaart wat ze eerst niet deed (31-12-2026): btw op facturen, het saldo van
+  de bank, de kolommenbalans, oude stamgegevens en stukken bij een boeking. Migraties 0037-0040, B230-B238, O33. Afwijkingen staan per punt
+  onder "Fase 27" in paragraaf 9, met wat de app daarna nog niet kan. Fase 26 (bezittingen met afschrijving) is ontworpen en wacht op akkoord;
+  de nummers van haar besluiten botsen met deze fase.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2204,6 +2205,17 @@ Wat er daarna nog ontbreekt staat onder "Later".
   Gebouwd: stukken bij elke memoriaalboeking en elke banktransactie, in de app en via MCP, en in de export met de boeking erbij (B238, migratie
   0040). Afwijking: de rol Klaarzetten mag geen stuk toevoegen, ook niet bij een eigen concept; daarvoor is het recht om te boeken nodig.
 
+**Aangescherpt na de bouw.** Drie punten, elk met een test in `src/core`:
+
+- Punt 1: een bestand dat begint op de laatste dag van een ander en opent met diens eindsaldo wordt niet vergeleken (B220). Het saldo van de bank
+  is daarom alleen bekend tot en met de laatste dag waarop een saldo van een bestand gelijk was aan de opgeslagen transacties, en de periode om
+  opnieuw te downloaden begint daarna (B230).
+- Punt 4 en 5: een creditfactuur voor diensten binnen de EU kan ook als de klant sinds de factuur in een ander land zit, omdat B233 dezelfde
+  btw-code eist. De landregel voor 3b geldt alleen voor een factuur (B234).
+- Punt 5: verlegging binnen Nederland vraagt een btw-id in de Nederlandse vorm, en een btw-id van alleen een streepje telt als geen btw-id (B234).
+
+`src/core/vat-id.ts` heeft een eigen test, en open vraag O33 is nieuw (een betaling voor de factuur uitgaat).
+
 **Wat de app hierna nog niet kan.** Wat bij deze negen punten bleek te ontbreken en nu alleen een melding kreeg.
 
 - [ ] **Suppletie.** Hoort de btw van een late factuur (punt 3) in een kwartaal dat al is ingediend, dan zet de app haar in het lopende kwartaal en
@@ -2217,7 +2229,8 @@ Wat er daarna nog ontbreekt staat onder "Later".
   mee. Eindigt het bestand op 28 maart, dan vraagt het afsluiten op 31 maart om zelf te vergelijken, tot het volgende bestand er is.
 - [ ] **Een particulier als klant.** Zonder factuurplicht is de btw verschuldigd op het moment van de prestatie, niet op de factuurdatum. De app
   weet niet of een klant een particulier is. Hetzelfde voor een vrijwillige vooruitbetaling: de btw is dan verschuldigd bij ontvangst. Bron:
-  belastingdienst.nl, "Factuurstelsel".
+  belastingdienst.nl, "Factuurstelsel". Naar de wet geldt dat voor elke betaling die binnenkomt voordat de factuur uitgaat (WOB art. 13 lid 2,
+  open vraag O33): de app kijkt niet naar het moment van betalen. Speelt vooral bij een webwinkel of een betaallink.
 - [ ] **Een dubbele kiezen zonder hint.** Het scherm biedt "Markeer als dubbel" alleen aan bij een hint (precies een van de twee heeft een
   tegenrekening). Een ander paar met dezelfde rekening, datum en bedrag is alleen via MCP te markeren (B231). Het scherm mist een manier om de andere
   transactie te kiezen.
@@ -2227,6 +2240,9 @@ Wat er daarna nog ontbreekt staat onder "Later".
 - [ ] **Btw-codes beheren.** De services om een btw-code te maken en te wijzigen bestaan, maar er is geen scherm en geen MCP-tool voor. Een eigen
   code of een andere tekst op de factuur kan dus alleen via de database. Een oude eigen code voor verlegde btw zonder tekst wordt bij het definitief
   maken geweigerd (B235), en de gebruiker kan die tekst in de app niet invullen. Bij een creditfactuur is er dan ook geen andere code mogelijk (B233).
+
+- [ ] **Het btw-id op een creditfactuur.** Een creditfactuur krijgt het btw-id dat nu bij het contact staat, niet dat van de factuur die ze
+  crediteert. Is het btw-id sindsdien gewijzigd, dan staat de correctie in de ICP-opgave onder het nieuwe nummer (B234).
 
 - [ ] **De stand van een gegeven op een datum.** De oude waarden (B237) staan per wijziging in "Wie deed wat". De lijst is niet te filteren op een
   contact, product of rekening, en de app laat niet zien hoe een gegeven er op een bepaalde dag uitzag. Dat is nu uit de wijzigingen af te leiden.
