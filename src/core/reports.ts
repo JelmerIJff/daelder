@@ -222,7 +222,7 @@ export interface ResultAllocation {
  * An opening balance on 1 January is what earlier years left behind. On a revenue or expense account that is
  * result of an earlier year that was not closed, not result of the year it is dated in (B79).
  */
-function isResultOfEarlierYears(l: ReportLine): boolean {
+export function isResultOfEarlierYears(l: ReportLine): boolean {
   return l.sourceType === 'opening_balance' && l.date.endsWith('-01-01');
 }
 
@@ -382,15 +382,6 @@ export function balanceSheet(accounts: readonly ReportAccount[], lines: readonly
     balanced: assetsCents === liabilitiesAndEquityCents,
     ...appropriation,
   };
-}
-
-/** Whether a result of before the year of `date` is still to be appropriated (B119). */
-export function hasUnappropriatedResult(accounts: readonly ReportAccount[], lines: readonly ReportLine[], date: string): boolean {
-  const start = `${date.slice(0, 4)}-01-01`;
-  // Without the closing of the year itself: its result is not of an earlier year.
-  const sheet = balanceSheet(accounts, lines.filter((l) => !(l.fiscalYearClosingId && l.date >= start)), date);
-  const code = accounts.find((a) => a.systemRole === 'equity')?.code;
-  return sheet.priorYearsResultCents !== 0 || (code !== undefined && (sheet.balances[code] ?? 0) !== 0);
 }
 
 // ===== VAT report =====

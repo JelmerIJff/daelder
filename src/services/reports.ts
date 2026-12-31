@@ -15,7 +15,6 @@ import {
   ReportError,
   UNSUPPORTED_RUBRICS,
   balanceSheet,
-  hasUnappropriatedResult,
   daysOverdue,
   drillDown,
   icpList,
@@ -32,7 +31,7 @@ import {
   vatReturnDueDate,
   yearPeriod,
 } from '@/core/reports';
-import { type AnnualAccountsDates, annualAccountsDates, excessiveLoan, foundationAccountsDates } from '@/core/company-notices';
+import { type AnnualAccountsDates, type CompanyNotice, annualAccountsDates, annualAccountsNotice, excessiveLoan, foundationAccountsDates, longDate, unappropriatedYears } from '@/core/company-notices';
 import { type ResultWords, appropriatesResult } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { type AccountType } from '@/core/seed-data';
@@ -1079,10 +1078,8 @@ export async function getDashboardView(ctx: Ctx, input: z.input<typeof dashboard
   return { ...dashboard, ...((await getVatPeriod(ctx)) === 'none' ? { vat: null, previousQuarterVat: null } : {}), ...(notices ? { notices } : {}) };
 }
 
-const longDate = (iso: string) => new Intl.DateTimeFormat('nl-NL', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${iso}T00:00:00Z`));
-
-/** Signals for a bv (B87, B119, B120) and for a stichting or vereniging (B149), no advice; null for a legal form that has none. */
-async function getCompanyNotices(ctx: Ctx, date: string): Promise<{ code: string; message: string }[] | null> {
+/** Signals for a bv (B87, B119, B120, B249) and for a stichting or vereniging (B149), no advice; null for a legal form that has none. */
+async function getCompanyNotices(ctx: Ctx, date: string): Promise<CompanyNotice[] | null> {
   return read(ctx, async (tx) => {
     const profile = await loadProfile(tx, ctx.administrationId);
     if (profile.advancesAccount) return annualDocumentsNotice(tx, ctx, Number(date.slice(0, 4)) - 1);
@@ -1090,16 +1087,9 @@ async function getCompanyNotices(ctx: Ctx, date: string): Promise<{ code: string
     const books = await loadBooks(tx, ctx.administrationId);
     const lines = await loadLines(tx, ctx.administrationId, { dateTo: date });
     const sheet = balanceSheet(books.accounts, lines, date);
-    const notices: { code: string; message: string }[] = [];
-    const year = Number(date.slice(0, 4)) - 1;
     // The appropriation stands for the adoption: after it, only filing is left (B119).
-    if (hasUnappropriatedResult(books.accounts, lines, date)) {
-      const d = annualAccountsDates(year);
-      notices.push({
-        code: 'annual_accounts',
-        message: `Het resultaat van ${year} is nog niet bestemd. Zonder uitstel moet de jaarrekening uiterlijk ${longDate(d.adoptBy)} zijn vastgesteld en binnen acht dagen daarna zijn gedeponeerd bij KVK. Zijn alle aandeelhouders ook bestuurder, dan is deponeren met uitstel uiterlijk ${longDate(d.fileByAllDirectors)}; in andere gevallen uiterlijk ${longDate(d.latestFileBy)}. Je statuten kunnen anders bepalen.`,
-      });
-    }
+    const accounts = annualAccountsNotice(unappropriatedYears(books.accounts, lines, date), date);
+    const notices: CompanyNotice[] = accounts ? [accounts] : [];
     const current = books.accounts.find((a) => a.systemRole === 'shareholder_current_account');
     const loan = current ? excessiveLoan(date, sheet.balances[current.code] ?? 0) : null;
     if (loan) {

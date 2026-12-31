@@ -71,6 +71,11 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   (31-12-2026). Afwijkingen: btw-codes zijn via MCP alleen te lezen (SPEC.md punt 12), het afsluiten noemt ook concepten voor diensten binnen
   de EU met een leverdatum in het kwartaal, en een paar dat twee keer is geboekt krijgt een aanwijzing maar is pas na tegenboeken te markeren.
   B239-B241. Zie "Fase 28" in paragraaf 9.
+- [x] Fase 29: acht verbeteringen aan btw, bank en afsluiten (31-12-2026): de btw-datum van een tegenboeking, btw die de leverancier per
+  regel afrondt, Monaco, een directe bankboeking met een btw-code die het btw-id vraagt, twee bankbestanden van dezelfde dag, Kruisposten en
+  Vraagposten bij het afsluiten, een auditfile zonder beginbalans en de melding voor een bv over het resultaat. Afwijkingen: de saldocontrole
+  van de bank is niet strenger geworden, het inlezen waarschuwt; ook binnenlands verlegde btw (VVERL) is niet meer direct te boeken.
+  Migratie 0041, B242-B249. Zie "Fase 29" in paragraaf 9, met wat de app daarna nog niet kan.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2347,6 +2352,13 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   Een beginbalans die het pakket als boeking op de eerste dag opneemt, in een dagboek van soort O of in periode 0, telt gewoon als beginbalans.
   Afwijking: na de import is de tekst anders, want een ander bestand kiezen kan dan niet meer. Een beginbalans met alleen bedragen op omzet en
   kosten telt ook als geen beginbalans.
+- [x] **8. De melding voor een bv over het resultaat.** De melding noemde altijd het vorige jaar, ook als een ouder jaar nog niet was bestemd.
+  Gebouwd: de melding noemt het oudste jaar dat openstaat en de latere jaren erbij, en zegt welke termijnen voorbij zijn. De app telt wat er
+  op Onverdeeld resultaat blijft staan en gaat ervan uit dat het oudste resultaat het eerst is bestemd. Is er nooit iets op de rekening
+  geboekt, dan staan alle jaren open. Past het bedrag bij geen jaar, dan noemt ze geen jaar en geen termijnen (B249). Ze staat op het
+  dashboard en in `get_dashboard`; de velden zijn gelijk gebleven.
+  Afwijking: een winst en een even groot verlies die elkaar opheffen geven geen melding, zoals op de balans, en ook niet als er meer is
+  bestemd of uitgekeerd dan er was. De termijnen op de pagina Periodes horen bij het gekozen jaar en klopten al.
 
 **Wat de app hierna nog niet kan.**
 
@@ -2373,6 +2385,16 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   en het vinkje komen toch, en het vinkje noemt dat geval.
 - **Een beginbalans na de import toevoegen.** Is een auditfile zonder beginbalans ingelezen, dan is het saldo van een bankrekening niet meer
   te verbeteren, en de andere saldi alleen met een memoriaalboeking. Eerdere imports zonder beginbalans wijst de app niet aan.
+- **Het jaar van een resultaat van voor de start.** Bij een bv kun je niet vastleggen van welk jaar een resultaat uit een beginbalans of
+  auditfile is. Zolang dat bedrag er staat, noemt de melding meestal geen jaar, ook niet als er latere jaren openstaan.
+- **Een later jaar eerder bestemmen.** Bestem je met een memoriaalboeking alleen het resultaat van een later jaar, dan leest de app dat als een
+  deel van het oudste jaar.
+- **Een verlies tussen jaren met winst.** Is er iets bestemd en staat er een verlies tussen de jaren, dan leest de app wat er op Onverdeeld
+  resultaat blijft staan als het resultaat van de laatste jaren. Een ouder jaar waarvan een rest in een later resultaat is opgegaan, noemt de
+  melding dan niet, en soms noemt ze geen jaar.
+- **Vastgesteld en gedeponeerd.** De app weet alleen of het resultaat is bestemd. De melding over een oud jaar verdwijnt pas met die boeking.
+- **De melding voor een stichting of vereniging.** Die noemt het oudste jaar dat openstaat, maar zegt nog "uiterlijk 30 juni" als die datum
+  al voorbij is.
 
 ### Overstappen zonder auditfile (issue 36)
 
