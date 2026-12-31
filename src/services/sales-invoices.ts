@@ -3,12 +3,15 @@ import { z } from 'zod';
 import {
   type CreditedVat,
   type InvoiceLineInput,
+  type InvoiceVatTiming,
+  type LateInvoice,
   addDays,
   buildSalesInvoiceEntry,
   formatInvoiceNumber,
   invoiceSeriesKey,
   invoiceTotals,
-  invoiceVatDate,
+  invoiceVatTiming,
+  lateInvoiceText,
   lineTotalCents,
   validateFinalization,
   validateNumberFormat,
@@ -18,6 +21,7 @@ import { INVOICE_LANGUAGES, type InvoiceLanguage, invoiceLabels } from '@/core/i
 import { directReceiptMessage, directReceiptWindow, findDirectReceipt } from '@/core/purchase-duplicates';
 import { printedPaymentLink } from '@/core/payment-link';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import { vatClosedOn } from '@/core/vat-period';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
 import {
@@ -44,7 +48,7 @@ import { languageForCustomer, requireLanguageOn } from './invoice-languages';
 import { invoiceMailSchema, loadInvoiceMails } from './invoice-mail-history';
 import { checkedPaymentLink, refuseWrong } from './payment-link';
 import { mutate, parseInput, read } from './run';
-import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
+import { checkCodeFits, loadClosedVatRanges, loadVatPeriod, noVatCode } from './vat-period';
 
 // ===== Schemas =====
 
@@ -94,6 +98,17 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
   version: z.string(),
   notes: z.string().nullable(),
   paymentLink: z.string().nullable().describe('Link om online te betalen. Definitief: de link zoals hij op de factuur staat. Concept: de link die op dit concept is geplakt; zonder die link komt de vaste link uit de instellingen op de factuur, als die er is.'),
+  vatDate: z.string().nullable().describe('Btw-datum: bepaalt in welk btw-kwartaal de factuur valt. Concept: zoals het nu zou worden, of null als dat nog niet te zeggen is. Null in een administratie zonder btw-aangifte en bij een geïmporteerde factuur.'),
+  lateInvoice: z
+    .object({
+      deliveryDate: z.string(),
+      latestInvoiceDate: z.string().describe('Uiterlijke factuurdatum: de 15e van de maand na de levering.'),
+      belongsIn: z.object({ year: z.number().int(), quarter: z.number().int() }).describe('Het btw-kwartaal waar de btw hoort.'),
+      moved: z.boolean().describe('true: de btw gaat naar dat kwartaal. false: dat kan niet meer, dus de btw blijft in het kwartaal van de factuurdatum.'),
+      explanation: z.string().describe('Uitleg voor de gebruiker, met wat er te doen staat.'),
+    })
+    .nullable()
+    .describe('Alleen bij een factuur die zo laat is dat de btw in een eerder kwartaal hoort dan dat van de factuurdatum; anders null.'),
   creditedInvoiceNumber: z.string().nullable(),
   /** Draft credit note: the VAT that final credit notes for the same invoice already credited (B73). */
   creditedBefore: z.array(z.object({ vatCode: z.string(), rateBps: z.number().int(), baseCents: z.number().int(), vatCents: z.number().int() })),
@@ -391,6 +406,35 @@ function toSummary(r: SummaryRow, open: Map<string, number>): SalesInvoiceSummar
   });
 }
 
+type VatTimingRow = { kind: string; status: string; invoiceDate: string; deliveryDate: string | null };
+
+/**
+ * The VAT date of an invoice, and why it is late (B232). A draft gets what making it final would do now. A final
+ * invoice keeps what is booked: whether its quarter was closed since does not matter.
+ */
+async function vatTimingView(tx: Tx, ctx: Ctx, inv: VatTimingRow, lines: { vatCode: string }[], bookedVatDate: string | null): Promise<Pick<SalesInvoice, 'vatDate' | 'lateInvoice'>> {
+  const none = { vatDate: null, lateInvoice: null };
+  const final = inv.status === 'final';
+  if ((final && bookedVatDate === null) || (await loadVatPeriod(tx, ctx.administrationId)) === 'none') return none;
+  const codes = vatCodeMap((await loadVatCodes(tx, ctx.administrationId)).map(toDef));
+  const closed = final ? [] : await loadClosedVatRanges(tx, ctx.administrationId);
+  const closedOn = (date: string) => (final ? (bookedVatDate === date ? null : '') : vatClosedOn(closed, date));
+  let timing: InvoiceVatTiming;
+  try {
+    timing = invoiceVatTiming({ ...inv, kind: inv.kind as 'invoice' | 'credit_note', lines, codes }, closedOn);
+  } catch {
+    // A draft with VAT codes that cannot be on one invoice: making it final refuses that.
+    return none;
+  }
+  const { late } = timing;
+  return {
+    vatDate: bookedVatDate ?? timing.vatDate,
+    lateInvoice: late && { ...lateFacts(late), explanation: lateInvoiceText(late, final ? 'final' : 'draft') },
+  };
+}
+
+const lateFacts = (l: LateInvoice) => ({ deliveryDate: l.deliveryDate, latestInvoiceDate: l.latestInvoiceDate, belongsIn: l.belongsIn, moved: l.closedReason === null });
+
 async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> {
   const [row] = await tx
     .select({ ...summaryColumns, notes: salesInvoices.notes, paymentLink: salesInvoices.paymentLink, version: versionColumn })
@@ -417,7 +461,7 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     .where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.invoiceId, id)))
     .orderBy(asc(salesInvoiceLines.position));
   const [entry] = await tx
-    .select({ id: journalEntries.id })
+    .select({ id: journalEntries.id, vatDate: journalEntries.vatDate })
     .from(journalEntries)
     .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.salesInvoiceId, id), sql`${journalEntries.reversesEntryId} is null`));
   const [pdf] = await tx
@@ -436,6 +480,7 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     notes,
     paymentLink,
     version,
+    ...(await vatTimingView(tx, ctx, row, lines, entry?.vatDate ?? null)),
     creditedInvoiceNumber,
     creditedBefore: row.status === 'draft' ? await loadCreditedBefore(tx, ctx.administrationId, row.creditedInvoiceId) : [],
     journalEntryId: entry?.id ?? null,
@@ -637,9 +682,10 @@ export class DirectReceiptError extends ServiceError {
  * Gives the draft its number, freezes the seller and buyer data and books the journal entry, all
  * in one transaction. A failure (closed period, missing data) rolls back the number too: no gaps. A receipt that
  * is already booked as revenue would count twice, so that is refused until `confirmDirectReceipt` is given (B123).
+ * `confirmedVatDate` is the VAT date the user saw: refused when a quarter was closed or reopened since (B232).
  */
-export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expectedVersion?: string; confirmDirectReceipt?: boolean }): Promise<SalesInvoice> {
-  const { id, expectedVersion, confirmDirectReceipt } = parseInput(z.object({ id: z.uuid(), expectedVersion: z.string().max(50).optional(), confirmDirectReceipt: z.boolean().optional() }).strict(), input);
+export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expectedVersion?: string; confirmDirectReceipt?: boolean; confirmedVatDate?: string }): Promise<SalesInvoice> {
+  const { id, expectedVersion, confirmDirectReceipt, confirmedVatDate } = parseInput(z.object({ id: z.uuid(), expectedVersion: z.string().max(50).optional(), confirmDirectReceipt: z.boolean().optional(), confirmedVatDate: z.iso.date().optional() }).strict(), input);
   return mutate(ctx, { action: 'sales_invoice.finalize', entityType: 'sales_invoice', input: { id, confirmDirectReceipt: confirmDirectReceipt || undefined } }, async (tx) => {
     // Same lock order as every booking: the shared period guard before any row lock.
     await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
@@ -711,6 +757,15 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     });
     if (errors.length > 0) throw new FinalizationRefused('validation', errors.map((e) => e.message).join(' '), errors);
 
+    const closedRanges = await loadClosedVatRanges(tx, ctx.administrationId);
+    const { vatDate, late } = invoiceVatTiming(
+      { kind: inv.kind as 'invoice' | 'credit_note', invoiceDate: inv.invoiceDate, deliveryDate: inv.deliveryDate, lines: coreLines, codes: defs, vatPeriod: adm.vatPeriod },
+      (date) => vatClosedOn(closedRanges, date),
+    );
+    if (confirmedVatDate !== undefined && confirmedVatDate !== vatDate) {
+      throw new ServiceError('conflict', 'Er is intussen een btw-kwartaal afgesloten of heropend, dus de btw van deze factuur komt in een ander kwartaal dan je hebt bevestigd. Er is niets definitief gemaakt. Laad de nieuwste versie en maak de factuur dan opnieuw definitief.');
+    }
+
     const totals = invoiceTotals(coreLines, defs, creditedBefore);
     const dueDate = dueDateOf(inv, contact, adm);
     let receiptId: string | null = null;
@@ -772,7 +827,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     const label = inv.kind === 'credit_note' ? 'Creditfactuur' : 'Factuur';
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
       date: inv.invoiceDate,
-      vatDate: invoiceVatDate({ kind: inv.kind as 'invoice' | 'credit_note', invoiceDate: inv.invoiceDate, deliveryDate: inv.deliveryDate, lines: coreLines, codes: defs }),
+      vatDate,
       description: `${label} ${number} ${contact.companyName}`.slice(0, 500),
       sourceType: 'sales_invoice',
       salesInvoiceId: id,
@@ -788,7 +843,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
         salesInvoiceId: l.openItem === 'self' ? id : l.openItem === 'original' ? inv.creditedInvoiceId : null,
       })),
     });
-    return { result: await loadInvoice(tx, ctx, id), entityId: id, summary: { number, totalCents: totals.totalCents, entryNo: entry.entryNo, ...(receiptId ? { confirmedReceiptBookedDirectly: receiptId } : {}) } };
+    return { result: await loadInvoice(tx, ctx, id), entityId: id, summary: { number, totalCents: totals.totalCents, entryNo: entry.entryNo, vatDate, ...(late ? { lateInvoice: lateFacts(late) } : {}), ...(receiptId ? { confirmedReceiptBookedDirectly: receiptId } : {}) } };
   });
 }
 

@@ -1,6 +1,7 @@
 import { type JournalLineDraft, assertValidJournalLines } from './journal';
 import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 import { type DocumentKind, buildSalesEntry } from './postings';
+import { quarterOf } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, vatOnBase } from './vat';
 import { type VatPeriod, belongsInVatReturn } from './vat-period';
 
@@ -260,11 +261,13 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   return errors;
 }
 
+type VatDateInput = Pick<FinalizationInput, 'kind' | 'invoiceDate' | 'deliveryDate' | 'codes' | 'vatPeriod'> & { lines: readonly Pick<InvoiceLineInput, 'vatCode'>[] };
+
 /**
- * The VAT date of the journal entry. Codes on delivery date (EU services, B6/O6) use the delivery
- * date, others the invoice date (B10). A credit note always uses its own date (O4).
+ * The VAT date of an invoice that is issued in time. Codes on delivery date (EU services, B6/O6) use the
+ * delivery date, others the invoice date (B10). A credit note always uses its own date (O4).
  */
-export function invoiceVatDate(input: Pick<FinalizationInput, 'kind' | 'invoiceDate' | 'deliveryDate' | 'lines' | 'codes'>): string {
+function invoiceVatDate(input: VatDateInput): string {
   if (input.kind === 'credit_note') return input.invoiceDate;
   const bases = new Set(input.lines.map((l) => input.codes.get(l.vatCode)?.periodBasis ?? 'invoice_date'));
   const onDelivery = bases.has('delivery_date');
@@ -273,6 +276,61 @@ export function invoiceVatDate(input: Pick<FinalizationInput, 'kind' | 'invoiceD
     throw new Error('EU-diensten en andere btw-codes met een afwijkende leverdatum kunnen niet op een factuur; maak twee facturen.');
   }
   return onDelivery ? delivery : input.invoiceDate;
+}
+
+// ===== Issued too late (B232) =====
+
+/** An invoice that is issued so late that its VAT belongs in an earlier quarter than that of the invoice date. */
+export interface LateInvoice {
+  deliveryDate: string;
+  /** The last day on which the invoice could have been issued in time. */
+  latestInvoiceDate: string;
+  invoiceDate: string;
+  /** The quarter of `latestInvoiceDate`. */
+  belongsIn: { year: number; quarter: number };
+  /** Why that quarter takes no VAT any more, so that the VAT stays in the quarter of the invoice date. Null: the VAT goes to the quarter where it belongs. */
+  closedReason: string | null;
+}
+
+export interface InvoiceVatTiming {
+  /** The VAT date of the journal entry. The date of the entry itself is always the invoice date. */
+  vatDate: string;
+  late: LateInvoice | null;
+}
+
+/** The 15th of the month after the supply (Wet OB 1968 art. 34g). */
+export function latestInvoiceDate(deliveryDate: string): string {
+  return `${addDays(`${deliveryDate.slice(0, 7)}-01`, 31).slice(0, 7)}-15`;
+}
+
+/**
+ * The VAT date of the journal entry (B10, B232). The VAT of an invoice that is issued too late is due on the last
+ * day it could have been issued (Wet OB 1968 art. 13 lid 1 onder a), so in the quarter of that day. `closedOn`
+ * tells why a date takes no VAT entries any more, or null when it still does.
+ */
+export function invoiceVatTiming(input: VatDateInput, closedOn: (date: string) => string | null): InvoiceVatTiming {
+  const vatDate = invoiceVatDate(input);
+  const { kind, invoiceDate, deliveryDate } = input;
+  const defs = input.lines.flatMap((l) => input.codes.get(l.vatCode) ?? []);
+  if (kind === 'credit_note' || !deliveryDate || input.vatPeriod === 'none' || !defs.some(belongsInVatReturn) || defs.some((d) => d.periodBasis === 'delivery_date')) return { vatDate, late: null };
+  const latest = latestInvoiceDate(deliveryDate);
+  if (invoiceDate <= latest) return { vatDate, late: null };
+  const belongsIn = quarterOf(latest);
+  if (quarterName(belongsIn) === quarterName(quarterOf(invoiceDate))) return { vatDate, late: null };
+  const closedReason = closedOn(latest);
+  return { vatDate: closedReason === null ? latest : invoiceDate, late: { deliveryDate, latestInvoiceDate: latest, invoiceDate, belongsIn, closedReason } };
+}
+
+const quarterName = ({ year, quarter }: { year: number; quarter: number }) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
+
+/** What the user has to know about a late invoice: what making it final will do, or what it did. */
+export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): string {
+  const belongs = quarterName(late.belongsIn);
+  const invoiced = quarterName(quarterOf(late.invoiceDate));
+  const start = `Deze factuur is te laat: bij een levering op ${formatDateNl(late.deliveryDate)} moest hij uiterlijk op ${formatDateNl(late.latestInvoiceDate)} zijn verstuurd.`;
+  if (late.closedReason === null) return `${start} De btw ${status === 'draft' ? 'komt' : 'staat'} daarom in ${belongs}, niet in ${invoiced}.`;
+  const stays = status === 'draft' ? `maar ${late.closedReason}. Daarom komt de btw in ${invoiced}.` : `maar staat in ${invoiced}.`;
+  return `${start} De btw hoorde in ${belongs}, ${stays} Dat mag als de correctie over ${belongs} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.`;
 }
 
 // ===== Journal entry =====

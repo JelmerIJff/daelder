@@ -1,8 +1,9 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { addDays } from '@/core/sales-invoice';
 import { purchaseLinesWithVatIncluded, toEuroCents } from '@/core/purchase';
 import { type VatCodeDef, type VatDirection, vatCodeMap } from '@/core/vat';
-import { VAT_ACCOUNT_ROLES, type VatPeriod, belongsInVatReturn, codeWithoutVat } from '@/core/vat-period';
-import { administrations, manualEntries, products, purchaseDocumentLines, purchaseDocuments, salesInvoiceLines, salesInvoices, vatCodes, vatReturns } from '@/db/schema/public';
+import { type ClosedVatRange, VAT_ACCOUNT_ROLES, type VatPeriod, belongsInVatReturn, codeWithoutVat } from '@/core/vat-period';
+import { administrations, ledgerImports, manualEntries, periodLocks, products, purchaseDocumentLines, purchaseDocuments, salesInvoiceLines, salesInvoices, vatCodes, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { hasBookings } from './legal-form';
@@ -21,6 +22,30 @@ export async function loadVatPeriod(tx: Tx, administrationId: string): Promise<V
 
 export function getVatPeriod(ctx: Ctx): Promise<VatPeriod> {
   return read(ctx, (tx) => loadVatPeriod(tx, ctx.administrationId));
+}
+
+/**
+ * The dates that take no VAT entries any more: closed quarters, everything up to a closed fiscal year (B75), an
+ * imported period (B39) and everything before the start of the books.
+ */
+export async function loadClosedVatRanges(tx: Tx, administrationId: string): Promise<ClosedVatRange[]> {
+  const locks = await tx
+    .select({ kind: periodLocks.kind, from: periodLocks.startDate, to: periodLocks.endDate })
+    .from(periodLocks)
+    .where(and(eq(periodLocks.administrationId, administrationId), isNull(periodLocks.releasedAt)));
+  const imports = await tx.select({ format: ledgerImports.format, from: ledgerImports.periodStart, to: ledgerImports.periodEnd }).from(ledgerImports).where(eq(ledgerImports.administrationId, administrationId));
+  const [adm] = await tx.select({ start: administrations.bookkeepingStartDate }).from(administrations).where(eq(administrations.id, administrationId));
+  const beforeStart = 'die periode ligt voor de start van je boekhouding in Daelder';
+  return [
+    ...locks.map((l) => ({ from: l.kind === 'full' ? '' : l.from, to: l.to, reason: 'de btw van die periode is al afgesloten' })),
+    ...imports.map((i) => (i.format === 'opening_balance' ? { from: '', to: i.to, reason: beforeStart } : { from: i.from, to: i.to, reason: 'die periode is geïmporteerd uit een auditfile' })),
+    ...(adm?.start ? [{ from: '', to: addDays(adm.start, -1), reason: beforeStart }] : []),
+  ];
+}
+
+/** The same for a screen that shows where the VAT of a draft will go. */
+export function getClosedVatRanges(ctx: Ctx): Promise<ClosedVatRange[]> {
+  return read(ctx, (tx) => loadClosedVatRanges(tx, ctx.administrationId));
 }
 
 /** After the first booking or closed VAT quarter the choice for returns cannot change (B82). */

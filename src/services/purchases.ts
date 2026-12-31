@@ -23,7 +23,7 @@ import {
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { formatDateNl } from '@/core/sales-invoice';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
-import type { VatPeriod } from '@/core/vat-period';
+import { type VatPeriod, vatClosedOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { BusyError, inTurn } from '@/db/turns';
@@ -36,7 +36,7 @@ import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { ownerAccounts, requirePartner } from './partners';
-import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
+import { checkCodeFits, loadClosedVatRanges, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { inUploadTurn, limitUploads } from './upload-limit';
 import { LOCAL_READERS, READER_VERSION, isLocalType, readLocally } from './purchase-reader';
@@ -358,16 +358,6 @@ export class DuplicatePurchaseError extends ServiceError {
   constructor(public readonly duplicates: PurchaseWarning[]) {
     super('conflict', duplicates.map((w) => w.message).join(' '), duplicates);
   }
-}
-
-/** Why VAT cannot go on this date: closed, imported, or before the start of the bookkeeping. Null when it can. */
-async function vatClosedOn(tx: Tx, ctx: Ctx, date: string): Promise<string | null> {
-  const r = await tx.execute<{ closed: boolean; imported: boolean; early: boolean }>(sql`
-    select exists (select 1 from period_locks where administration_id = ${ctx.administrationId} and released_at is null and ${date}::date between start_date and end_date) as closed,
-           exists (select 1 from ledger_imports where administration_id = ${ctx.administrationId} and format <> 'opening_balance' and ${date}::date between period_start and period_end) as imported,
-           exists (select 1 from administrations where id = ${ctx.administrationId} and ${date}::date < bookkeeping_start_date) as early`);
-  const { closed, imported, early } = r.rows[0]!;
-  return closed ? 'de btw van die periode is al afgesloten' : imported ? 'die periode is geïmporteerd uit een auditfile' : early ? 'die datum ligt voor de start van je boekhouding in Daelder' : null;
 }
 
 /** Whether the reversed document had VAT in a VAT period that is closed (B78). */
@@ -961,7 +951,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       if (e instanceof Error && /afwijkende leverdatum/.test(e.message)) throw new ServiceError('validation', e.message);
       mapCoreError(e);
     }
-    const closed = vatDate === d.invoiceDate ? null : await vatClosedOn(tx, ctx, vatDate);
+    const closed = vatDate === d.invoiceDate ? null : vatClosedOn(await loadClosedVatRanges(tx, ctx.administrationId), vatDate);
     if (closed) {
       throw new ServiceError(
         'conflict',

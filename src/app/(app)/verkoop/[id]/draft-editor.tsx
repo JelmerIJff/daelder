@@ -21,8 +21,9 @@ import { type InvoiceLanguage, LANGUAGE_NAMES } from '@/core/invoice-language';
 import { draftNumber, fillInvoiceText, PLACEHOLDER_NAMES, unknownPlaceholders } from '@/core/invoice-text';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { hasPaymentAmount, normalizePaymentLink, paymentLinkErrors, paymentLinkHost } from '@/core/payment-link';
-import { addDays, formatQuantity, invoiceTotals, isIsoDate, lineTotalCents, parseQuantityMilli, signedAmount } from '@/core/sales-invoice';
+import { addDays, formatQuantity, invoiceTotals, invoiceVatTiming, isIsoDate, lateInvoiceText, lineTotalCents, parseQuantityMilli, signedAmount } from '@/core/sales-invoice';
 import { vatCodeMap } from '@/core/vat';
+import { type ClosedVatRange, vatClosedOn } from '@/core/vat-period';
 import type { ErrorDetail } from '@/lib/action';
 import type { LedgerAccount } from '@/services/ledger-accounts';
 import type { Product } from '@/services/products';
@@ -67,7 +68,7 @@ function Filled({ text, typed, id }: { text: string; typed: string; id: string }
   return <p id={id} className="px-3 pb-2 text-xs wrap-anywhere whitespace-pre-line text-muted-foreground"><span className="sr-only">Op de factuur: </span>{text}</p>;
 }
 
-export function DraftEditor({ textSource, languages, invoice, vatCodes, withVat, accounts, products, revenueWord, sellerDetails, missingIban, fixedPaymentLink }: { textSource: TextSource; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban; /** From the settings; used when nothing is pasted here. */ fixedPaymentLink: string | null }) {
+export function DraftEditor({ textSource, languages, invoice, vatCodes, withVat, closedVatRanges, accounts, products, revenueWord, sellerDetails, missingIban, fixedPaymentLink }: { textSource: TextSource; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; /** To say where the VAT of a late invoice goes. */ closedVatRanges: ClosedVatRange[]; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban; /** From the settings; used when nothing is pasted here. */ fixedPaymentLink: string | null }) {
   const router = useRouter();
   const may = useCan();
   const canEdit = may('sales_invoice.update_draft');
@@ -156,6 +157,18 @@ export function DraftEditor({ textSource, languages, invoice, vatCodes, withVat,
       ? `Leeg: de vaste link naar ${fixedHost}.`
       : `Plak bijvoorbeeld een betaalverzoek${total ? ` over ${total}` : ''}. Zo'n verzoek kan verlopen.`;
 
+  // Where the VAT goes with the dates and codes as they are typed now (B232).
+  const vatTiming = () => {
+    if (!withVat || !isIsoDate(invoiceDate)) return null;
+    try {
+      return invoiceVatTiming({ kind: invoice.kind, invoiceDate, deliveryDate: deliveryDate || null, lines: lines.map((l) => ({ vatCode: codeById.get(l.vatCodeId)?.code ?? '' })), codes: defs }, (date) => vatClosedOn(closedVatRanges, date));
+    } catch {
+      // Codes that cannot be on one invoice, or half a date: making it final says so.
+      return null;
+    }
+  };
+  const late = confirming === 'finalize' ? vatTiming()?.late : null;
+
   const values = (): DraftValues => ({ invoiceDate, deliveryDate, reference, notes, language, paymentLink: invoice.kind === 'invoice' ? paymentLink : undefined, lines });
   const setLine = (i: number, patch: Partial<LineValues>) => setLines((p) => p.map((l, j) => (j === i ? { ...l, ...patch } : l)));
 
@@ -198,9 +211,10 @@ export function DraftEditor({ textSource, languages, invoice, vatCodes, withVat,
   function finalize(confirmDirectReceipt?: boolean) {
     reset();
     setConfirming(null);
+    const confirmedVatDate = vatTiming()?.vatDate;
     start(async () => {
       const v = values();
-      const r = await saveAndFinalize(invoice.id, v, version, confirmDirectReceipt);
+      const r = await saveAndFinalize(invoice.id, v, version, { confirmDirectReceipt, confirmedVatDate });
       // A refusal to finalize still leaves the draft saved.
       if (r.savedVersion) setVersion(r.savedVersion);
       if (r.ok) router.refresh();
@@ -363,6 +377,7 @@ export function DraftEditor({ textSource, languages, invoice, vatCodes, withVat,
         <Alert data-testid="confirm-finalize">
           <AlertDescription className="flex flex-col gap-3">
             <p>Na definitief maken krijgt de factuur een nummer, wordt de journaalpost geboekt en kan de factuur niet meer worden gewijzigd. Wijzigingen worden eerst opgeslagen.</p>
+            {late && <p data-testid="confirm-late-invoice">{lateInvoiceText(late, 'draft')}</p>}
             {linkHost && (
               <p className="wrap-anywhere" data-testid="confirm-payment-link">
                 Online betalen gaat via <strong>{linkHost}</strong>{pasted && fixedHost && fixedHost !== linkHost && <>, niet via je vaste link naar {fixedHost}</>}.

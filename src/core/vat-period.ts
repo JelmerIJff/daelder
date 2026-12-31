@@ -33,3 +33,16 @@ export function codeWithoutVat<T extends CodeLike>(codes: Iterable<T>, direction
   const fitting = [...codes].filter((c) => c.direction === direction && !belongsInVatReturn(c));
   return fitting.find((c) => c.code === STANDARD_CODE[direction]) ?? fitting[0] ?? null;
 }
+
+/** Dates that take no VAT entries any more, and why. An empty `from` is everything up to and including `to`. */
+export interface ClosedVatRange {
+  from: string;
+  to: string;
+  /** Dutch, to follow "maar". */
+  reason: string;
+}
+
+/** Why this date takes no VAT entries any more, or null when it still does. */
+export function vatClosedOn(ranges: readonly ClosedVatRange[], date: string): string | null {
+  return ranges.find((r) => r.from <= date && date <= r.to)?.reason ?? null;
+}

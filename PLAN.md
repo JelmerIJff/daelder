@@ -2160,8 +2160,10 @@ Wat er daarna nog ontbreekt staat onder "Later".
   iemand csv en CAMT door elkaar inleest: de sleutel bevat de tegenrekening, en die ontbreekt soms in een van de twee (`src/services/bank.ts`).
   Gebouwd: de app wijst een mogelijk dubbele aan, en de gebruiker markeert haar; ze blijft bewaard en telt nergens mee (B231, migratie 0037).
   Afwijking: een gemarkeerde transactie staat bij Verwerkt, en `get_bank_round` geeft ook het aantal mogelijk dubbele.
-- [ ] **3. Een late factuur.** Een dienst van 10 januari met een factuur van 2 april komt in het tweede kwartaal, terwijl de btw uiterlijk op
+- [x] **3. Een late factuur.** Een dienst van 10 januari met een factuur van 2 april komt in het tweede kwartaal, terwijl de btw uiterlijk op
   15 februari verschuldigd is (Wet OB art. 13 lid 1 onder a en art. 34g). Er komt geen waarschuwing (`src/core/sales-invoice.ts`).
+  Gebouwd: de btw gaat naar het kwartaal waar ze hoort, of blijft staan als dat dicht is, met uitleg voor het definitief maken (B232). Afwijking:
+  definitief maken kan niet via MCP, dus daar staat de uitleg bij het concept en de factuur (`vatDate`, `lateInvoice`).
 - [ ] **4. Een creditnota met een andere btw-code dan de factuur.** Dan blijft rubriek 1a staan en worden 3b of 1e en de ICP-lijst negatief.
 - [ ] **5. Verlegd en EU zonder controle op het land.** VVERL wordt geaccepteerd voor een buitenlandse klant en komt dan in 1e in plaats van in de
   ICP-opgave. VEUD accepteert een btw-nummer van een ander land dan dat van de klant.
@@ -2179,6 +2181,8 @@ Wat er daarna nog ontbreekt staat onder "Later".
 - [ ] **Suppletie.** Hoort de btw van een late factuur (punt 3) in een kwartaal dat al is ingediend, dan zet de app haar in het lopende kwartaal en
   zegt dat erbij. Een correctie tot en met EUR 1.000 mag zo in de eerstvolgende aangifte; daarboven is een suppletie nodig, en die kan de app niet
   maken (issue 59). Bron: belastingdienst.nl, "Btw-aangifte corrigeren".
+- [ ] **Een te laat concept bij het afsluiten.** Het afsluiten telt conceptfacturen op factuurdatum. Een concept van april waarvan de btw in het eerste
+  kwartaal hoort (B232), wordt bij het afsluiten van dat kwartaal niet genoemd. Daarna kan de btw er niet meer in.
 - [ ] **Een fout beginsaldo van een bankrekening** is in de app niet te verbeteren (B198). Punt 1 meldt het verschil, maar de gebruiker kan er daarna
   niets mee.
 - [ ] **Het banksaldo na het laatste bestand.** Bevestigt iemand "geen transacties meer na ..." (B219), dan schuift het bekende saldo van de bank niet
@@ -2186,6 +2190,11 @@ Wat er daarna nog ontbreekt staat onder "Later".
 - [ ] **Een particulier als klant.** Zonder factuurplicht is de btw verschuldigd op het moment van de prestatie, niet op de factuurdatum. De app
   weet niet of een klant een particulier is. Hetzelfde voor een vrijwillige vooruitbetaling: de btw is dan verschuldigd bij ontvangst. Bron:
   belastingdienst.nl, "Factuurstelsel".
+- [ ] **Een dubbele kiezen zonder hint.** Het scherm biedt "Markeer als dubbel" alleen aan bij een hint (precies een van de twee heeft een
+  tegenrekening). Een ander paar met dezelfde rekening, datum en bedrag is alleen via MCP te markeren (B231). Het scherm mist een manier om de andere
+  transactie te kiezen.
+- [ ] **Twee keer geboekt.** Zijn beide exemplaren van een dubbele transactie al geboekt, dan is er geen hint en zegt het bankrondje nog "Er mist
+  iets". Pas na het tegenboeken van een van de twee verschijnt de hint.
 
 ### Overstappen zonder auditfile (issue 36)
 

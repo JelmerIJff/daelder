@@ -11,7 +11,7 @@ import { getContact } from '@/services/contacts';
 import { ServiceError } from '@/services/context';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { footerIn, getSalesInvoice } from '@/services/sales-invoices';
-import { getVatPeriod } from '@/services/vat-period';
+import { getClosedVatRanges, getVatPeriod } from '@/services/vat-period';
 import { DraftEditor, type MissingIban, type TextSource } from './draft-editor';
 import { FinalView } from './final-view';
 
@@ -25,14 +25,14 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
     throw e;
   });
   if (invoice.status === 'final') return <FinalView ctx={ctx} invoice={invoice} />;
-  const [vatCodes, accounts, products, vatPeriod, { words }, administration, contact] = await Promise.all([allVatCodes(ctx), allLedgerAccounts(ctx), allProducts(ctx), getVatPeriod(ctx), getLegalFormProfile(ctx), getAdministration(ctx), getContact(ctx, invoice.contactId)]);
+  const [vatCodes, accounts, products, vatPeriod, { words }, administration, contact, closedVatRanges] = await Promise.all([allVatCodes(ctx), allLedgerAccounts(ctx), allProducts(ctx), getVatPeriod(ctx), getLegalFormProfile(ctx), getAdministration(ctx), getContact(ctx, invoice.contactId), getClosedVatRanges(ctx)]);
   const sellerDetails = await missingSellerDetails(administration, invoice.invoiceDate, vatPeriod);
   // Not required, but without it the customer cannot see where to pay. A credit note asks for no payment, and
   // somebody can have put the IBAN in the footer.
   const withoutIban = invoice.kind === 'invoice' && !administration.iban && ibansIn(footerIn(invoice.language, administration) ?? '').length === 0;
   const missingIban: MissingIban | undefined = !withoutIban ? undefined : sellerDetails ? 'here' : (await sessionCan('administration.update')) ? 'settings' : 'owner';
   const textSource = { customer: contact.companyName, attention: contact.attention, paymentTermDays: contact.paymentTermDays ?? administration.defaultPaymentTermDays, footer: Object.fromEntries(INVOICE_LANGUAGES.map((l) => [l, footerIn(l, administration)])) as TextSource['footer'] };
-  return <DraftEditor textSource={textSource} languages={languageChoices(administration.invoiceLanguages, invoice.language)} sellerDetails={sellerDetails} missingIban={missingIban} fixedPaymentLink={administration.paymentLink} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
+  return <DraftEditor textSource={textSource} languages={languageChoices(administration.invoiceLanguages, invoice.language)} sellerDetails={sellerDetails} missingIban={missingIban} fixedPaymentLink={administration.paymentLink} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} closedVatRanges={closedVatRanges} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
 }
 
 /**
