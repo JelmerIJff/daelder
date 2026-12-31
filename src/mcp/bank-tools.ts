@@ -73,7 +73,7 @@ const bookingInput = (profile: LegalFormProfile) => z
       .object({
         type: z.literal('direct'),
         ledger_account_id: uuid.describe('Kosten-, omzet- of balansrekening (list_ledger_accounts); niet debiteuren, crediteuren of btw.'),
-        vat_code_id: uuid.nullable().default(null).describe('Btw-code (list_vat_codes); de btw wordt uit het bedrag gehaald. Zonder factuur geeft btw een waarschuwing. Weglaten in een administratie zonder btw-aangifte.'),
+        vat_code_id: uuid.nullable().default(null).describe('Btw-code (list_vat_codes); de btw wordt uit het bedrag gehaald. Zonder factuur geeft btw een waarschuwing. Een verkoopcode die het btw-id van de klant vraagt wordt geweigerd: maak dan een verkoopfactuur (bij geld terug aan de klant een creditfactuur) en koppel de transactie daaraan. Weglaten in een administratie zonder btw-aangifte.'),
       })
       .strict(),
     personBooking(profile),
@@ -286,7 +286,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     direction: z.enum(['in', 'out', 'any']).describe('in: ontvangsten, out: betalingen.'),
     action: withPrivate ? z.enum(['book', 'private']) : z.enum(['book']),
     ledger_account_id: uuid.nullable().describe(withPrivate ? 'Verplicht bij book, leeg bij private.' : 'Verplicht.'),
-    vat_code_id: uuid.nullable(),
+    vat_code_id: uuid.nullable().describe('Btw-code (list_vat_codes). Een verkoopcode die het btw-id van de klant vraagt wordt geweigerd: daar hoort een verkoopfactuur of creditfactuur bij.'),
     is_active: z.boolean(),
   };
   const partnerField = hasPartners ? { partner_id: uuid.nullable().optional().describe('De vennoot (list_partners): verplicht bij private, leeg bij book.') } : {};

@@ -144,6 +144,29 @@ describe('bank tools with the real MCP client', () => {
     await client.close();
   });
 
+  it('a sales code that asks the VAT id of the customer is refused in a booking and in a rule (B245)', async () => {
+    const T = await createTenant('MCP Bank btw-id');
+    const client = await connect(T);
+    await createBankAccount(T.ctx, { iban: 'NL13TEST0123456789', name: 'Zakelijk' });
+    await importBankFile(T.ctx, { filename: 'ing.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-04-01', amountCents: 100_000, name: 'Kunde GmbH' }]) });
+    // The client checks the answers against the output schemas that listTools gave it.
+    const { tools } = await client.listTools();
+    for (const name of ['book_bank_transaction', 'create_booking_rule', 'update_booking_rule']) expect(JSON.stringify(tools.find((t) => t.name === name)!.inputSchema), name).toContain('btw-id van de klant');
+    const [t] = (await call<{ items: Tx[] }>(client, 'list_bank_transactions', { status: 'unprocessed' })).items;
+    const [ledger_account_id, veud, v21] = [await accountId(T.administrationId, '8000'), await vatCodeId(T.administrationId, 'VEUD'), await vatCodeId(T.administrationId, 'V21')];
+    const refused = /validation.*Maak een verkoopfactuur/;
+    expect(await callError(client, 'book_bank_transaction', { id: t!.id, booking: { type: 'direct', ledger_account_id, vat_code_id: veud }, idempotency_key: 'veud-1' })).toMatch(refused);
+    const rule = { name: 'Duitse klant', match_field: 'counterparty_name', match_value: 'Kunde', ledger_account_id };
+    expect(await callError(client, 'create_booking_rule', { ...rule, vat_code_id: veud, idempotency_key: 'veud-2' })).toMatch(refused);
+    const made = await call<{ id: string }>(client, 'create_booking_rule', { ...rule, vat_code_id: v21, idempotency_key: 'veud-3' });
+    expect(await callError(client, 'update_booking_rule', { id: made.id, vat_code_id: veud, idempotency_key: 'veud-4' })).toMatch(refused);
+    // A rule from before: the proposal says why, and nothing is booked.
+    await asOwner('update booking_rules set vat_code_id = $1 where id = $2', [veud, made.id]);
+    expect((await call<{ items: Tx[] }>(client, 'list_bank_transactions', { status: 'unprocessed' })).items[0]!.ruleProposal).toMatchObject({ refusal: expect.stringContaining('Maak een verkoopfactuur') });
+    expect(await call(client, 'confirm_booking_proposals', { idempotency_key: 'veud-5' })).toEqual({ booked: [], failed: [{ id: t!.id, message: expect.stringContaining('Maak een verkoopfactuur') }] });
+    await client.close();
+  });
+
   it('imports the CSV of bunq', async () => {
     const T = await createTenant('MCP Bank bunq');
     const client = await connect(T);

@@ -1,4 +1,5 @@
 import { type JournalLineDraft, assertValidJournalLines, mergeLines } from './journal';
+import { type RuleDirection } from './booking-rules';
 import { type Cents, assertCents, formatEuro } from './money';
 import { buildBankDirectEntry, buildPrivateBankEntry, buildSettlementEntry } from './postings';
 import { type VatCodeDef } from './vat';
@@ -141,6 +142,23 @@ export interface BankBookingWarning {
   message: string;
 }
 
+const INVOICE_FOR: Record<RuleDirection, string> = {
+  in: 'verkoopfactuur voor deze klant',
+  out: 'creditfactuur voor deze klant',
+  any: 'verkoopfactuur voor deze klant, of een creditfactuur als je geld terugbetaalt,',
+};
+
+/**
+ * Why a VAT code cannot be used in a direct booking, or null when it can. A sale with the customer's VAT id is reported
+ * per customer: rubric 3b in the EC sales list, 1e on an invoice with that VAT id. A bank transaction has no customer,
+ * and an invoice is required, also for a prepayment (B245). Money that goes back to the customer needs a credit invoice.
+ * `money` is the direction of the transaction, or of the booking rule.
+ */
+export function directCodeRefusal(def: Pick<VatCodeDef, 'code' | 'direction' | 'baseRubric' | 'requiresCustomerVatId'>, money: RuleDirection): string | null {
+  if (def.direction !== 'sales' || !(def.requiresCustomerVatId || def.baseRubric === '3b')) return null;
+  return `Btw-code ${def.code} vraagt het btw-id van de klant, en een banktransactie heeft geen klant. Maak een ${INVOICE_FOR[money]} en koppel de transactie daaraan.`;
+}
+
 /**
  * A direct booking with VAT has no invoice or receipt behind it (PLAN.md fase 5). Input VAT is only
  * deductible with an invoice (B11); revenue with VAT belongs on a sales invoice.
@@ -172,6 +190,19 @@ export function bankBookingWarnings(input: {
   const def = input.codes.get(input.vatCode);
   if (!def || (def.mechanism === 'none' && !def.baseRubric)) return [];
   if (def.direction === 'purchase') {
+    // A service from abroad: the VAT belongs to the quarter in which it was supplied, and this entry has only the day of
+    // the payment (B166, B232, B245).
+    if (def.mechanism === 'reverse_charge' && def.periodBasis === 'delivery_date') {
+      const rubrics = [def.vatRubric ?? def.baseRubric, def.deductionRubric].filter((r) => r !== null).join(' en ');
+      return [
+        {
+          code: 'vat_without_document',
+          message:
+            `Btw geboekt zonder factuur of bon. Deze btw (rubriek ${rubrics}) telt nu mee in het kwartaal van de betaling. ` +
+            'Is de dienst in een ander kwartaal geleverd, maak deze boeking dan ongedaan, zet het stuk bij Inkoop met de leverdatum en koppel de betaling daaraan. Voorbelasting is alleen aftrekbaar met een factuur.',
+        },
+      ];
+    }
     return [{ code: 'vat_without_document', message: 'Btw geboekt zonder factuur of bon. Voorbelasting is alleen aftrekbaar met een factuur: upload het stuk bij Inkoop en koppel de betaling daaraan.' }];
   }
   return [{ code: 'revenue_without_invoice', message: 'Omzet met btw geboekt zonder verkoopfactuur. Maak een factuur en koppel de ontvangst daaraan, tenzij er geen factuurplicht is.' }];

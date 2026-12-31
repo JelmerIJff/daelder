@@ -18,7 +18,8 @@ import { type RuleValues, removeRule, saveRule, setRuleActive } from '../actions
 interface Props {
   rules: BookingRule[];
   ledgerAccounts: { id: string; code: string; name: string }[];
-  vatCodes: { id: string; code: string; name: string; archived: boolean }[];
+  /** `refusal`: why a rule cannot use the code (B245). It is not offered, and only shown on a rule that has it. */
+  vatCodes: { id: string; code: string; name: string; archived: boolean; refusal: string | null }[];
   privateLabel: string;
   canBookPrivate: boolean;
   /** The partners of a vof or maatschap; a private rule names one. Empty elsewhere. */
@@ -200,10 +201,10 @@ export function RulesManager({ rules, ledgerAccounts, vatCodes, privateLabel, ca
                   </NativeSelect>
                 </Field>
                 {withVat && (
-                  <Field label="Btw-code" htmlFor="rule-vat" className="flex-[1_1_12rem]">
+                  <Field label="Btw-code" htmlFor="rule-vat" hint={vatCodes.find((v) => v.id === values.vatCodeId)?.refusal ?? undefined} className="flex-[1_1_12rem]">
                     <NativeSelect id="rule-vat" value={values.vatCodeId ?? ''} onChange={(e) => set('vatCodeId', e.target.value || null)}>
                       <option value="">Geen btw</option>
-                      {selectableCodes(vatCodes, values.vatCodeId).map((v) => <option key={v.id} value={v.id}>{codeLabel(v)}</option>)}
+                      {selectableCodes(vatCodes.filter((v) => !v.refusal || v.id === values.vatCodeId), values.vatCodeId).map((v) => <option key={v.id} value={v.id}>{codeLabel(v)}</option>)}
                     </NativeSelect>
                   </Field>
                 )}

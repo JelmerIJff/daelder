@@ -2324,6 +2324,12 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   in 4a in plaats van 4b. Voor de btw geldt Monaco als Frankrijk.
   Gebouwd: een regel in de kern die het land voor de btw bepaalt, gebruikt bij verkoop, de ICP-melding, het inkoopvoorstel en de melding over een
   losse aangifte (B244). Het adres blijft Monaco. Geen afwijking.
+- [x] **4. Een directe bankboeking met een btw-code die een btw-id vraagt.** Zo'n boeking kwam zonder btw-id en zonder naam in rubriek 3b en
+  in de opgaaf ICP, in het kwartaal van de betaling.
+  Gebouwd: zo'n code wordt geweigerd in een directe boeking en in een boekingsregel, met wat je wel doet: een verkoopfactuur maken, of
+  een creditfactuur als er geld teruggaat, en de transactie daaraan koppelen. De waarschuwing bij een dienst uit het buitenland zegt nu in welk kwartaal de btw telt (B245).
+  Afwijking: dit geldt ook voor binnenlands verlegde btw (VVERL), want ook die code vraagt het btw-id. Een regel van eerder blijft passen, en
+  zegt waarom het voorstel niet te boeken is.
 
 **Wat de app hierna nog niet kan.**
 
@@ -2333,6 +2339,11 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   e-factuur waarin de regels staan. De app kan het aantal niet controleren: met een groot aantal past ook een verschil dat geen afronding is.
 - **De correctie tot EUR 1.000 bij tegenboeken.** De app telt niet hoeveel er over een kwartaal al is gecorrigeerd, en stelt vandaag voor, ook
   als dat niet in het kwartaal van de eerstvolgende aangifte valt.
+- **Directe boekingen in rubriek 3b van eerder.** Een directe bankboeking met VEUD van voor B245 blijft staan. Het btw-overzicht meldt het
+  ontbrekende btw-id, maar je moet de boeking zelf ongedaan maken en er een factuur voor maken.
+- **Een factuur van buiten Daelder met rubriek 3b of verlegde btw.** De ontvangst is niet meer direct met die btw-code te boeken (B245),
+  en een memoriaalboeking met zo'n code kan geen klant noemen: ze staat dan zonder btw-id in de opgaaf ICP, en het btw-overzicht meldt dat.
+  Zulke omzet komt alleen goed in de aangifte en de opgaaf ICP met een verkoopfactuur in Daelder.
 
 ### Overstappen zonder auditfile (issue 36)
 
