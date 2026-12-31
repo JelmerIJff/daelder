@@ -7,8 +7,21 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { closeQuarterAction, closeYearAction, setFiledOnAction } from './actions';
 
-/** `warning`: what the user has to know before closing, repeated in the confirmation. */
-export function CloseQuarterButton({ year, quarter, canClose, warning, payableLabel }: { year: number; quarter: number; canClose: boolean; warning: string | null; payableLabel: string }) {
+/** What the user has to know before closing, repeated in the confirmation. None of it holds up closing. */
+export function ClosingWarnings({ items, testId }: { items: readonly string[]; testId: string }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2 text-sm" data-testid={testId}>
+      {items.map((text) => (
+        <p key={text}>
+          <span className="font-semibold text-warning">Let op.</span> {text}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+export function CloseQuarterButton({ year, quarter, canClose, warnings, payableLabel }: { year: number; quarter: number; canClose: boolean; warnings: readonly string[]; payableLabel: string }) {
   const router = useRouter();
   const [asking, setAsking] = useState(false);
   const [filedOn, setFiledOn] = useState('');
@@ -29,11 +42,7 @@ export function CloseQuarterButton({ year, quarter, canClose, warning, payableLa
           <p className="text-sm">
             Kwartaal {quarter} {year} afsluiten? De aangifte ({payableLabel}) wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
           </p>
-          {warning && (
-            <p className="text-sm" data-testid={`close-quarter-warning-${quarter}`}>
-              <span className="font-semibold text-warning">Let op.</span> {warning}
-            </p>
-          )}
+          <ClosingWarnings items={warnings} testId={`close-quarter-warning-${quarter}`} />
           <Field label="Aangifte gedaan op (optioneel)" htmlFor={`filed-${quarter}`} className="w-full max-w-64">
             <Input id={`filed-${quarter}`} type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)} />
           </Field>
@@ -65,7 +74,7 @@ export function CloseQuarterButton({ year, quarter, canClose, warning, payableLa
   );
 }
 
-export function CloseYearButton({ year, disabled, explanation }: { year: number; disabled: boolean; explanation: string }) {
+export function CloseYearButton({ year, disabled, explanation, warnings }: { year: number; disabled: boolean; explanation: string; warnings: readonly string[] }) {
   const router = useRouter();
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +91,7 @@ export function CloseYearButton({ year, disabled, explanation }: { year: number;
       {asking && (
         <div role="alertdialog" aria-label={`Jaar ${year} afsluiten`} className="flex flex-col gap-3 border-y border-rule py-4" data-testid="close-year-confirm">
           <p className="text-sm">Boekjaar {year} afsluiten? {explanation} en het hele jaar gaat op slot. Dit kan in de app niet ongedaan worden gemaakt.</p>
+          <ClosingWarnings items={warnings} testId="close-year-warning" />
           <div className="flex flex-wrap items-center gap-2.5">
             <Button
               type="button"

@@ -56,6 +56,7 @@ import {
 import { type Tx } from '@/db/types';
 import { type AdvancesView, advancesSchema, loadAdvances } from './advances';
 import { type PeriodBankBalance, loadPeriodBankBalances, periodBankBalanceSchema } from './bank-balance';
+import { type ClearingBalance, clearingBalanceSchema, loadClearingBalances } from './clearing-balance';
 import { type Ctx, ServiceError, notFound } from './context';
 import { loadProfile } from './legal-form';
 import { type PartnerCapitalView, loadPartnerCapital } from './partners';
@@ -839,10 +840,12 @@ export const periodStatusSchema = z.object({
       vatReturn: z.object({ id: z.uuid(), periodStart: z.string(), periodEnd: z.string(), payableCents: z.number().int(), filedOn: z.string().nullable() }).nullable(),
       returnDueDate: z.string().describe('Uiterste datum voor de aangifte en voor de bijschrijving van de betaling: de laatste dag van de maand na het kwartaal, ook in een weekend.'),
       bankBalances: z.array(periodBankBalanceSchema).describe('Per bankrekening het saldo in het grootboek en bij de bank op de laatste dag van het kwartaal. Een verschil houdt het afsluiten niet tegen. Leeg als het kwartaal niet voorbij is of voor de start van de boekhouding ligt.'),
+      clearingBalances: z.array(clearingBalanceSchema).describe('Wat er op de laatste dag van het kwartaal nog op Kruisposten en Vraagposten staat. Leeg als dat niets is. Het kan kloppen en houdt het afsluiten niet tegen; message zegt wat je nakijkt.'),
       lateDraftSalesInvoices: lateDraftSalesInvoicesSchema.describe('Conceptfacturen met een factuurdatum na dit kwartaal waarvan de btw in dit kwartaal hoort, omdat de factuur te laat is of de btw op de leverdatum telt. Ze houden het afsluiten niet tegen. Geef advice door. Leeg als het kwartaal is afgesloten.'),
     }),
   ).describe('Leeg in een administratie zonder btw-aangifte.'),
   bankBalances: z.array(periodBankBalanceSchema).describe('Hetzelfde op 31 december, voor het afsluiten van het boekjaar.'),
+  clearingBalances: z.array(clearingBalanceSchema).describe('Kruisposten en Vraagposten op 31 december, voor het afsluiten van het boekjaar.'),
   reopenings: z
     .array(
       z.object({
@@ -891,11 +894,13 @@ export interface PeriodStatusView extends PeriodStatus {
 
 /**
  * With what to look at before closing: the balance of the bank against the ledger at the end of every period (B230),
- * and the later drafts whose VAT belongs in the quarter (B240). Warnings, not blockers.
+ * what stays on Kruisposten and Vraagposten (B247), and the later drafts whose VAT belongs in the quarter (B240).
+ * Warnings, not blockers.
  */
 export interface PeriodStatusWithWarnings extends PeriodStatusView {
-  quarters: (PeriodStatusView['quarters'][number] & { bankBalances: PeriodBankBalance[]; lateDraftSalesInvoices: LateDraftSalesInvoices })[];
+  quarters: (PeriodStatusView['quarters'][number] & { bankBalances: PeriodBankBalance[]; clearingBalances: ClearingBalance[]; lateDraftSalesInvoices: LateDraftSalesInvoices })[];
   bankBalances: PeriodBankBalance[];
+  clearingBalances: ClearingBalance[];
 }
 
 /** Closings of the year that were reopened (reopen.ts), oldest first. */
@@ -947,14 +952,21 @@ async function loadPeriodStatus(tx: Tx, ctx: Ctx, year: number): Promise<PeriodS
   return { ...status, ...(withoutQuarters ? { quarters: [] } : {}), reopenings: await loadReopenings(tx, ctx, year), ...annualAccounts };
 }
 
-/** Per quarter of a year: VAT lock, full lock, the VAT return, the bank balances and the late drafts; and whether the year is closed. */
+/** Per quarter of a year: VAT lock, full lock, the VAT return, the bank balances, what stays on Kruisposten and Vraagposten and the late drafts; and whether the year is closed. */
 export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStatusInput>): Promise<PeriodStatusWithWarnings> {
   const { year } = parseInput(periodStatusInput, input);
   return read(ctx, async (tx) => {
     const status = await loadPeriodStatus(tx, ctx, year);
     const balancesOn = await loadPeriodBankBalances(tx, ctx);
+    const clearingOn = await loadClearingBalances(tx, ctx);
     const lateDraftsOf = await loadLateDrafts(tx, ctx, quarterPeriod(year, 1).to);
-    return { ...status, quarters: status.quarters.map((q) => ({ ...q, bankBalances: balancesOn(q.to), lateDraftSalesInvoices: lateDraftsOf({ year, quarter: q.quarter }) })), bankBalances: balancesOn(yearPeriod(year).to) };
+    const yearEnd = yearPeriod(year).to;
+    return {
+      ...status,
+      quarters: status.quarters.map((q) => ({ ...q, bankBalances: balancesOn(q.to), clearingBalances: clearingOn(q.to), lateDraftSalesInvoices: lateDraftsOf({ year, quarter: q.quarter }) })),
+      bankBalances: balancesOn(yearEnd),
+      clearingBalances: clearingOn(yearEnd),
+    };
   });
 }
 

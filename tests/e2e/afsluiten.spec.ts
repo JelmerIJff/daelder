@@ -114,6 +114,45 @@ test('a bank balance that differs from the books is shown before closing, and do
   await expect(page.getByTestId('bank-balances-2')).toContainText('vergelijk het zelf met je bankafschrift');
 });
 
+test('what stays on Kruisposten is named before closing a quarter and the year, with a link, and does not stop it (B247)', async ({ page }) => {
+  test.slow();
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  await page.goto('/bank/bijwerken');
+  const buffer = Buffer.from(camtBytes({ account: 'NL00RABO0999999901', from: `${YEAR}-01-01`, to: `${YEAR}-12-31`, openingCents: 100_000, txs: [{ date: `${YEAR}-03-31`, amountCents: -25_000, name: 'Spaarrekening' }] }));
+  await page.getByTestId('import-input').setInputFiles([{ name: 'jaar.xml', mimeType: 'application/xml', buffer }]);
+  await expect(page.getByTestId('round-account')).toBeVisible({ timeout: 30_000 });
+  await page.goto('/bank/verwerken');
+  await page.getByRole('button', { name: /Tussen eigen rekeningen/ }).click();
+  await expect(page.getByTestId('tx-empty')).toBeVisible();
+
+  await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  const text = `Op 31 maart ${YEAR} staat er nog EUR 250,00 op Kruisposten. Dat kan kloppen`;
+  const quarter = page.getByTestId('clearing-balances-1');
+  await expect(quarter).toContainText(text);
+  await expect(quarter).toContainText('Dit houdt het afsluiten niet tegen.');
+  // A later quarter says it when it is its turn.
+  await expect(page.getByTestId('clearing-balances-2')).toHaveCount(0);
+  await expect(page.getByTestId('clearing-balances-year')).toContainText(`Op 31 december ${YEAR} staat er nog EUR 250,00 op Kruisposten.`);
+  await quarter.getByRole('link', { name: 'Grootboekkaart Kruisposten' }).click();
+  await expect(page.getByRole('heading', { name: '1090 Kruisposten' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('ledger-card')).toContainText('250,00');
+
+  await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  for (const q of [1, 2, 3, 4]) {
+    await page.getByTestId(`close-quarter-${q}`).click();
+    await expect(page.getByTestId(`close-quarter-warning-${q}`)).toContainText('staat er nog EUR 250,00 op Kruisposten.');
+    await page.getByRole('button', { name: 'Ja, kwartaal afsluiten' }).click();
+    await expect(page.getByTestId(`quarter-status-${q}`)).toHaveText('Btw afgesloten', { timeout: 20_000 });
+  }
+  await page.getByTestId('close-year').click();
+  await expect(page.getByTestId('close-year-warning')).toContainText(`Let op. Op 31 december ${YEAR} staat er nog EUR 250,00 op Kruisposten.`);
+  await page.getByRole('button', { name: 'Ja, jaar afsluiten' }).click();
+  await expect(page.getByTestId('year-status')).toContainText('Jaar afgesloten', { timeout: 20_000 });
+  await expect(page.getByTestId('clearing-balances-year')).toHaveCount(0);
+});
+
 test('closing a quarter names a later draft whose VAT belongs in it, with a link, and does not stop (B240)', async ({ page }) => {
   test.slow();
   const { administration, registrationPath } = createUserWithAdministration();

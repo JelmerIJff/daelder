@@ -211,7 +211,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'get_period_status',
     {
       title: 'Periodestatus',
-      description: 'Per kwartaal van een jaar: btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten; per bankrekening of het saldo in het grootboek op de laatste dag gelijk is aan dat van de bank; per kwartaal de conceptfacturen met een latere factuurdatum waarvan de btw er nog in hoort; en welke afsluitingen zijn heropend. Afsluiten kan alleen in de app, heropenen alleen met een script.',
+      description: 'Per kwartaal van een jaar: btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten; per bankrekening of het saldo in het grootboek op de laatste dag gelijk is aan dat van de bank; wat er op die dag nog op Kruisposten en Vraagposten staat (clearingBalances), met wat je dan nakijkt; per kwartaal de conceptfacturen met een latere factuurdatum waarvan de btw er nog in hoort; en welke afsluitingen zijn heropend. Afsluiten kan alleen in de app, heropenen alleen met een script.',
       inputSchema: z.object({ year: z.number().int().min(1900).max(9999) }).strict(),
       outputSchema: advancesAccount ? periodStatusWithDocumentsSchema : periodStatusSchema,
       annotations: readOnly,

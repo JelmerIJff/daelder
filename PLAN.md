@@ -2337,6 +2337,10 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   Afwijking: de saldocontrole zelf is niet strenger, want aan saldi is niet te zien of een eindsaldo van halverwege de dag is. Een strengere
   regel meldt ook een verschil bij volledige bestanden als het saldo terugkomt op een eerdere waarde. Een onterechte waarschuwing bij een
   bestand van één dag dat die dag met een ander bestand deelt, met verschillende betalingen, is ook weg.
+- [x] **6. Kruisposten en vraagposten bij het afsluiten.** Een saldo dat op een van die rekeningen bleef staan, werd nergens gemeld.
+  Gebouwd: het saldo op de laatste dag van elk kwartaal en van het jaar, op de pagina Periodes, in de bevestiging en in `get_period_status`,
+  met wat je nakijkt. Het houdt het afsluiten niet tegen (B247).
+  Afwijking: de link gaat naar de grootboekkaart van het hele jaar, want die heeft geen keuze per kwartaal.
 
 **Wat de app hierna nog niet kan.**
 
@@ -2356,6 +2360,8 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
   eerdere waarde, dan kan het inlezen waarschuwen terwijl er niets ontbreekt (B246). Bij bestanden zonder saldi, of als een deel tussen twee
   delen ontbreekt, waarschuwt het inlezen niet. Een bestand van meer dagen dat zijn eerste of laatste dag met een ander bestand deelt, krijgt
   nog de melding dat de opgeslagen transacties niet optellen, ook als er niets mis is.
+- **Welke overboeking open staat.** De app noemt het saldo van Kruisposten en Vraagposten, maar niet welke boekingen bij elkaar horen. Twee
+  fouten die elkaar opheffen geven geen melding.
 
 ### Overstappen zonder auditfile (issue 36)
 

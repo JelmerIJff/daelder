@@ -6,6 +6,7 @@ import { formatEuro } from '@/core/money';
 import { formatSharePercentage } from '@/core/partners';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { type PeriodBankBalance } from '@/services/bank-balance';
+import { type ClearingBalance } from '@/services/clearing-balance';
 import { type ClosingBlockers, getVatQuarter, listFiscalYearClosings } from '@/services/closing';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getPartnerCapital } from '@/services/partners';
@@ -151,6 +152,23 @@ function BankBalances({ items, testId }: { items: PeriodBankBalance[]; testId: s
   );
 }
 
+/** What stays on Kruisposten and Vraagposten on the last day (B247). */
+function ClearingBalances({ items, year, testId }: { items: ClearingBalance[]; year: number; testId: string }) {
+  if (items.length === 0) return null;
+  return (
+    <ul className="flex flex-col gap-2 text-sm text-muted-foreground" data-testid={testId}>
+      {items.map((c) => (
+        <li key={c.ledgerAccountId} className="wrap-anywhere">
+          {c.message} Dit houdt het afsluiten niet tegen.{' '}
+          <Link className="underline underline-offset-4" href={`/rapporten/grootboekkaart${qs({ rekening: c.ledgerAccountId, jaar: year })}`}>
+            Grootboekkaart {c.name}
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Earlier closings that were reopened; they stay visible after closing again. */
 function Reopenings({ items }: { items: Reopening[] }) {
   if (items.length === 0) return null;
@@ -179,6 +197,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const details = await Promise.all(status.quarters.map((q) => getVatQuarter(ctx, { year, quarter: q.quarter })));
   const { items: closings } = await listFiscalYearClosings(ctx);
   const yearClosing = closings.find((c) => c.year === year) ?? null;
+  const yearWarnings = status.clearingBalances.map((c) => c.message);
   const allVatLocked = status.quarters.every((q) => q.vatLocked);
   // What a vof or maatschap divides when the year is closed, with the proposal on percentage.
   const division = profile.hasPartners && !status.yearClosed ? await getPartnerCapital(ctx, { year }) : null;
@@ -240,12 +259,17 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                     {d.blockers && <Blockers b={d.blockers} year={year} quarter={q.quarter} />}
                     <LateDrafts drafts={q.lateDraftSalesInvoices} quarter={q.quarter} />
                     {/* Not while an earlier quarter comes first: that one shows it. */}
-                    {!d.blockers?.previousQuarterOpen && <BankBalances items={q.bankBalances} testId={`bank-balances-${q.quarter}`} />}
+                    {!d.blockers?.previousQuarterOpen && (
+                      <>
+                        <BankBalances items={q.bankBalances} testId={`bank-balances-${q.quarter}`} />
+                        <ClearingBalances items={q.clearingBalances} year={year} testId={`clearing-balances-${q.quarter}`} />
+                      </>
+                    )}
                     {canCloseQuarter && <CloseQuarterButton
                       year={year}
                       quarter={q.quarter}
                       canClose={d.canClose}
-                      warning={q.lateDraftSalesInvoices.count > 0 ? `${lateDraftsTitle(q.lateDraftSalesInvoices.count)} ${q.lateDraftSalesInvoices.advice}` : null}
+                      warnings={[...(q.lateDraftSalesInvoices.count > 0 ? [`${lateDraftsTitle(q.lateDraftSalesInvoices.count)} ${q.lateDraftSalesInvoices.advice}`] : []), ...q.clearingBalances.map((c) => c.message)]}
                       payableLabel={`${(d.payableCents ?? 0) < 0 ? 'terug te vragen' : 'te betalen'}: ${new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' }).format(Math.abs(d.payableCents ?? 0) / 100)}`}
                     />}
                   </>
@@ -297,17 +321,19 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
           <>
             {!allVatLocked && <p className="text-sm text-muted-foreground">Het jaar sluit pas als alle kwartalen vanaf de start van de boekhouding zijn afgesloten.</p>}
             <BankBalances items={status.bankBalances} testId="bank-balances-year" />
+            <ClearingBalances items={status.clearingBalances} year={year} testId="clearing-balances-year" />
             {canCloseYear &&
               (division ? (
                 <CloseYearDivision
                   key={year}
                   year={year}
                   explanation={words.closingExplanation}
+                  warnings={yearWarnings}
                   resultCents={division.undividedResultCents}
                   partners={division.partners.map((p) => ({ id: p.partnerId, name: p.name, percentage: p.profitSharePercentage, proposedCents: p.proposedShareCents ?? 0 }))}
                 />
               ) : (
-                <CloseYearButton year={year} disabled={false} explanation={words.closingExplanation} />
+                <CloseYearButton year={year} disabled={false} explanation={words.closingExplanation} warnings={yearWarnings} />
               ))}
           </>
         )}
