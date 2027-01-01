@@ -117,6 +117,7 @@ END $$;
 --> statement-breakpoint
 
 -- ===== No return over a quarter from that day on (0016, with the day added) =====
+-- Every return takes the period guard, so that the day cannot be set while a quarter from it is being closed.
 CREATE OR REPLACE FUNCTION app.check_no_vat_return() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (SELECT 1 FROM administrations a WHERE a.id = NEW.administration_id AND a.vat_period = 'none') THEN

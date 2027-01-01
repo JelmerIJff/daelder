@@ -14,7 +14,16 @@ export interface OutsideReturn {
   /** The last day of the quarter of which Daelder does not have the VAT itself: the last day of the quarter when it has none of it. */
   through: string;
   message: string;
+  /** Set when a balance stays on the VAT accounts with this return: the message says why and what to do. */
+  balanceLeft?: true;
 }
+
+/**
+ * Why a balance stays on the VAT accounts after the return of a quarter with figures of the previous package (B268).
+ * `books`: VAT of earlier quarters from the import, or VAT of the imported days that was transferred to Btw-afdracht already.
+ * `figures`: the VAT in the figures is not what the auditfile put on the VAT accounts in those days.
+ */
+export type BalanceLeft = 'books' | 'figures' | 'both';
 
 const TAKE_OVER = 'Neem ze over uit je vorige pakket en tel ze erbij op voordat je aangifte doet, ook bij een suppletie.';
 /** Of imported days the VAT is in the ledger, and no closing here takes it off the VAT accounts. */
@@ -22,9 +31,22 @@ const ADD_UP =
   'Tel de exacte bedragen van de twee pakketten bij elkaar op en rond daarna pas af. De btw over de dagen uit de auditfile staat nog op Te betalen btw en Te vorderen btw. Boek dat saldo met een memoriaalboeking zonder btw-codes naar Btw-afdracht, anders klopt Btw-afdracht niet met wat je betaalt.';
 const TAKE_OVER_IF_ANY = 'neem die dan over uit je vorige pakket en tel die erbij op voordat je aangifte doet, ook bij een suppletie.';
 
-const balanceLeftText = (closed: boolean) =>
-  `${closed ? 'Er' : 'Na het afsluiten'} staat ${closed ? '' : 'er '}nog een saldo op Te betalen btw of Te vorderen btw. Dat is btw van eerdere kwartalen, of btw van de geïmporteerde dagen die je al zelf naar Btw-afdracht hebt geboekt. ` +
+const BOOKS_LEFT =
+  'Dat is btw van eerdere kwartalen, of btw van de geïmporteerde dagen die je al zelf naar Btw-afdracht hebt geboekt. ' +
   'Is het het laatste, boek je eigen overboeking dan tegen. Anders boek je het saldo met een memoriaalboeking zonder btw-codes naar Btw-afdracht.';
+const SORT_OUT = 'Zoek in je vorige pakket uit waar dat verschil vandaan komt, en boek het met een memoriaalboeking zonder btw-codes naar de rekening waar het hoort.';
+const ON_ACCOUNTS = 'wat de auditfile in die dagen op de btw-rekeningen zette';
+
+/**
+ * What to say about a balance that stays on the VAT accounts, or null. While the quarter is open the figures can still
+ * change, and the form says what they differ from: then only what the books leave is said here.
+ */
+function balanceLeftText(left: BalanceLeft | null, closed: boolean): string | null {
+  if (left === null || (!closed && left === 'figures')) return null;
+  const stays = `${closed ? 'Er' : 'Na het afsluiten'} staat ${closed ? '' : 'er '}nog een saldo op Te betalen btw of Te vorderen btw`;
+  if (left === 'figures') return `${stays}: de btw in de cijfers van je vorige pakket is anders dan ${ON_ACCOUNTS}. ${SORT_OUT}`;
+  return `${stays}. ${BOOKS_LEFT}${closed && left === 'both' ? ` Daarnaast is de btw in de cijfers van je vorige pakket anders dan ${ON_ACCOUNTS}. ${SORT_OUT}` : ''}`;
+}
 
 /** The last imported day of a quarter with a return here of which an auditfile holds the first part; null for any other quarter. */
 export function importedThrough(range: Range, books: QuarterBooks): string | null {
@@ -38,10 +60,9 @@ export function importedThrough(range: Range, books: QuarterBooks): string | nul
  * a quarter with a return here: of the others the previous package has the whole return.
  *
  * `withPrior`: the closed return holds the figures of the previous package (B268); one from before that rule does not.
- * `balanceLeft`: closing with these figures leaves a balance on the VAT accounts: VAT of earlier quarters from the import, or
- * VAT of the imported days that was transferred to Btw-afdracht already.
+ * `balanceLeft`: why closing with these figures leaves a balance on the VAT accounts.
  */
-export function outsideReturn(range: Range, books: QuarterBooks, { withPrior = false, balanceLeft = false }: { withPrior?: boolean; balanceLeft?: boolean } = {}): OutsideReturn | null {
+export function outsideReturn(range: Range, books: QuarterBooks, { withPrior = false, balanceLeft = null }: { withPrior?: boolean; balanceLeft?: BalanceLeft | null } = {}): OutsideReturn | null {
   const state = quarterState(range, books);
   if (state === 'imported' || state === 'before_start' || isWithoutReturn(range.start, books)) return null;
   const { start, end } = range;
@@ -59,9 +80,9 @@ export function outsideReturn(range: Range, books: QuarterBooks, { withPrior = f
           ? `De dagen tot en met ${formatDateNl(fileEnd)} komen uit de auditfile. Hun cijfers tellen mee in deze aangifte. Vergelijk ze bij het afsluiten met het btw-overzicht van je vorige pakket over die dagen.`
           : `De cijfers tot en met ${formatDateNl(fileEnd)} komen uit je vorige pakket en zitten in deze aangifte.`,
         ...(later ? [`De dagen daarna tot en met ${formatDateNl(through)} zitten er niet in, want je boekhouding in Daelder begint op ${begins}. Had je toen al btw aan te geven, ${TAKE_OVER_IF_ANY}`] : []),
-        ...(balanceLeft ? [balanceLeftText(state !== 'open')] : []),
       ];
-      return { reason: 'imported', through, message: message.join(' ') };
+      const left = balanceLeftText(balanceLeft, state !== 'open');
+      return { reason: 'imported', through, message: [...message, ...(left ? [left] : [])].join(' '), ...(left ? { balanceLeft: true as const } : {}) };
     }
     const which = `De cijfers tot en met ${formatDateNl(through)} zitten niet in deze aangifte`;
     const why = later ? `: de dagen tot en met ${formatDateNl(fileEnd)} komen uit de auditfile, en je boekhouding in Daelder begint pas op ${begins}` : ', want die dagen komen uit de auditfile';

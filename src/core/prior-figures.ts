@@ -52,7 +52,7 @@ export const samePriorRubrics = (a: PriorRubrics, b: PriorRubrics): boolean => R
 /** Said when the VAT of the figures is not what the auditfile has on the VAT accounts. It can be right, so it holds nothing up. */
 export function priorVatWarning({ due5aCents, input5bCents }: Pick<RubricTotals, 'due5aCents' | 'input5bCents'>, on: VatOnAccounts): string | null {
   if (due5aCents === on.dueCents && input5bCents === on.deductibleCents) return null;
-  return `In de cijfers van je vorige pakket staat ${formatEuro(due5aCents)} verschuldigde btw en ${formatEuro(input5bCents)} voorbelasting. Volgens de auditfile is in die dagen ${formatEuro(on.dueCents)} op Te betalen btw geboekt en ${formatEuro(on.deductibleCents)} op Te vorderen btw. Dat kan kloppen, bijvoorbeeld als daar ook een betaling van een eerdere aangifte op staat. Kijk het na in je vorige pakket.`;
+  return `In de cijfers van je vorige pakket staat ${formatEuro(due5aCents)} verschuldigde btw en ${formatEuro(input5bCents)} voorbelasting. Volgens de auditfile is in die dagen ${formatEuro(on.dueCents)} op Te betalen btw geboekt en ${formatEuro(on.deductibleCents)} op Te vorderen btw. Dat kan kloppen, bijvoorbeeld als daar ook een betaling van een eerdere aangifte op staat. Kijk het na in je vorige pakket. Blijft er na het afsluiten een saldo op die rekeningen staan, dan staat dat bij het kwartaal.`;
 }
 
 /** The figures of the previous package in one return, as the reports count them. */

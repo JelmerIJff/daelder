@@ -557,7 +557,7 @@ describe('an invoice around the date without returns (B270)', () => {
     it('says what to do', () => {
       const input = { kind: 'invoice', invoiceDate: '2026-10-05', deliveryDate: '2026-09-20', lines: [{ vatCode: 'V21' }], codes } as const;
       expect(vatWithoutReturn(input, { vatDate: '2026-10-05', corrects: null }, setting)).toBe(
-        'De leverdatum ligt voor 01-10-2026, toen je nog btw-aangifte deed. Voor een levering van voor die dag geldt de vrijstelling niet, dus hier hoort btw op. Met een factuurdatum vanaf 01-10-2026 kan Daelder die btw in geen aangifte zetten. Geef de factuur een datum tot en met 30-09-2026 als je haar toen hebt uitgereikt, of vraag de Belastingdienst hoe je deze btw aangeeft.',
+        'De leverdatum ligt voor 01-10-2026, toen je nog btw-aangifte deed. Voor een levering van voor die dag geldt de vrijstelling niet, dus hier hoort btw op. Met een factuurdatum vanaf 01-10-2026 kan Daelder die btw in geen aangifte zetten, dus zo kan de factuur niet definitief worden. Geef de factuur een datum tot en met 30-09-2026 als je haar toen hebt uitgereikt, of vraag de Belastingdienst hoe je deze btw aangeeft.',
       );
     });
   });

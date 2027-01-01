@@ -451,6 +451,9 @@ describe('the VAT report', () => {
     const notice = { code: 'no_vat_return', message: 'Vanaf 01-10-2026 doe je geen btw-aangifte meer.' };
     for (const q of [Q4, { year: 2027 }, { from: '2026-10-01', to: '2026-10-31' }, { from: '2026-11-10', to: '2026-11-20' }]) expect((await getVatReport(t.ctx, q)).notices).toContainEqual(notice);
     for (const q of [Q3, { year: 2026 }, { from: '2026-09-30', to: '2026-12-31' }]) expect((await getVatReport(t.ctx, q)).notices.map((n) => n.code)).not.toContain('no_vat_return');
+    // Without a return there is none to check the yearly corrections with.
+    expect((await getVatReport(t.ctx, Q4)).notices.map((n) => n.code)).not.toContain('year_end_corrections');
+    expect((await getVatReport(t.ctx, { year: 2026 })).notices.map((n) => n.code)).toContain('year_end_corrections');
     await updateAdministration(t.ctx, { vatExemptFrom: null });
     expect((await getVatReport(t.ctx, Q4)).notices.map((n) => n.code)).not.toContain('no_vat_return');
   });
@@ -627,6 +630,18 @@ describe('a credit note from the day on an invoice with VAT of before it (B199)'
     const moved = await updateSalesInvoiceDraft(t.ctx, { id: before.id, invoiceDate: '2026-10-20' });
     expect(moved.notices).toEqual(['Vanaf 01-10-2026 doe je geen btw-aangifte meer. Met deze datum boek je zonder btw.']);
     await expect(finalizeSalesInvoice(t.ctx, { id: before.id })).rejects.toMatchObject(NO_VAT);
+  });
+
+  it('a draft that gets a date of before the day says that its lines have no VAT', async () => {
+    const t = await books('Credit terug', 2);
+    const orig = await september(t, [{ description: 'Uren', unitPriceCents: 10000 }]);
+    const d = await createCreditNoteDraft(t.ctx, { invoiceId: orig.id, invoiceDate: '2026-10-20' });
+    const moved = await updateSalesInvoiceDraft(t.ctx, { id: d.id, invoiceDate: '2026-09-30' });
+    expect(moved.lines).toMatchObject([{ vatCode: 'VGEEN', lineTotalCents: 12100 }]);
+    expect(moved.notices).toEqual(['De regels van deze creditfactuur hebben geen btw, maar de factuur had btw en met deze datum doe je nog btw-aangifte. Controleer de btw-codes en de bedragen.']);
+    // With the code of the invoice again it says nothing.
+    const fixed = await updateSalesInvoiceDraft(t.ctx, { id: d.id, lines: [{ description: 'Uren', unitPriceCents: 10000, vatCodeId: await vat(t, 'V21') }] });
+    expect(fixed).toMatchObject({ vatCents: 2100, notices: [] });
   });
 });
 

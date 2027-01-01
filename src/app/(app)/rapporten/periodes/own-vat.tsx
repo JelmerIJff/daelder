@@ -31,7 +31,7 @@ export function OwnVatNotice({ quarter, periodStart, ownVat, mayHandle }: { quar
     <div className="flex flex-col gap-2 text-sm">
       {handled ? (
         <p className="text-muted-foreground wrap-anywhere" data-testid={`own-vat-handled-${quarter}`}>
-          De btw van je eigen {ownVat.count === 1 ? 'boeking' : 'boekingen'} in dit kwartaal. {ownVatHandledText(handled)}
+          In dit kwartaal {ownVat.count === 1 ? 'staat 1 boeking' : `staan ${ownVat.count} boekingen`} van jezelf met btw. {ownVatHandledText(handled)}
         </p>
       ) : (
         <p className="font-semibold text-warning wrap-anywhere" data-testid={`own-vat-${quarter}`}>{ownVat.message}</p>

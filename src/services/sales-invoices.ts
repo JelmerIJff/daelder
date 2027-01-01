@@ -31,7 +31,7 @@ import { printedPaymentLink } from '@/core/payment-link';
 import { type VatCodeDef, type VatTotal, saleHasRate, vatCodeMap } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
 import { vatCalendar } from '@/core/vat-correction';
-import { type VatPeriod, belongsInVatReturn, bookedWithoutVatText, creditWithoutVatText, vatPeriodOn } from '@/core/vat-period';
+import { CREDIT_LINES_WITHOUT_VAT, type VatPeriod, belongsInVatReturn, bookedWithoutVatText, creditWithoutVatText, vatPeriodOn } from '@/core/vat-period';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
 import {
@@ -492,11 +492,13 @@ async function vatTimingView(
   const refusal = final ? null : vatWithoutReturn(input, timing, setting);
   if (refusal) return { ...none, notices: [refusal, icpNotice].filter((n) => n !== null) };
   const returnFollows = vatPeriodOn(setting, timing.vatDate) === 'quarter';
+  // A credit note made from the day without returns has lines without VAT, and keeps them when it gets an earlier date.
+  const linesWithoutVat = !final && setting.vatExemptFrom !== null && inv.creditedVatCents > 0 && !lines.some((l) => belongsInVatReturn(codes.get(l.vatCode)!));
   return {
     vatDate: booked?.vatDate ?? timing.vatDate,
     lateInvoice: timing.late && lateFacts(timing.late),
     correctsQuarter: booked ? booked.corrects : timing.corrects,
-    notices: [vatTimingText(timing, final ? 'final' : 'draft', { returnFollows }), icpNotice].filter((n) => n !== null),
+    notices: [vatTimingText(timing, final ? 'final' : 'draft', { returnFollows }), linesWithoutVat ? CREDIT_LINES_WITHOUT_VAT : null, icpNotice].filter((n) => n !== null),
   };
 }
 

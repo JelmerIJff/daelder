@@ -277,7 +277,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
       {posted && (
         <Alert data-testid="entry-posted">
           <AlertDescription>
-            Deze memoriaalboeking is definitief als post {entry?.entryNo} in het journaal en kan niet meer worden gewijzigd. Corrigeer met een nieuwe memoriaalboeking.
+            Deze memoriaalboeking is definitief als post {entry?.entryNo} in het journaal en kan niet meer worden gewijzigd. Wil je iets verbeteren, boek haar dan tegen en boek haar opnieuw.
           </AlertDescription>
         </Alert>
       )}

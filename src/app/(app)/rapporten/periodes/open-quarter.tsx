@@ -184,8 +184,21 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
     });
   }
 
-  // With the figures of the previous package as they are typed.
-  const payableCents = (shown?.parts && prior ? returnOfParts(shown.parts, prior).total.roundedCents : shown?.payableCents) ?? 0;
+  // The return with the figures of the previous package as they are typed: every amount on the screen follows the fields (B268).
+  const withTyped = (f: QuarterFigures | null): QuarterFigures | null => {
+    if (!f?.parts || !f.prior || !prior || typed === null) return f;
+    const vatReturn = returnOfParts(f.parts, prior);
+    const { due5aCents, input5bCents, totalCents } = priorTotals(prior);
+    return {
+      ...f,
+      vatReturn,
+      payableCents: vatReturn.total.roundedCents,
+      roundingCents: vatReturn.total.roundedCents - vatReturn.total.exactCents,
+      prior: { ...f.prior, rubrics: prior, due5aCents, input5bCents, totalCents },
+    };
+  };
+  const typedShown = withTyped(shown);
+  const payableCents = typedShown?.payableCents ?? 0;
   const priorWarning = proposal && prior ? priorVatWarning(priorTotals(prior), proposal.onVatAccounts) : null;
   const names = (groups: readonly Waiting[]) => new Intl.ListFormat('nl').format(groups.map(vatQuarterLabel));
   const along = toChoose.filter((g) => answerFor(g));
@@ -195,7 +208,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
   return (
     <>
       <div className={shown === null ? 'opacity-50' : undefined} aria-busy={shown === null}>
-        <ReturnFigures quarter={quarter} figures={shown ?? figures} />
+        <ReturnFigures quarter={quarter} figures={typedShown ?? figures} />
       </div>
       {children}
       {waiting.length > 0 && (
@@ -217,7 +230,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
               {waiting.map((g) => <WaitingLine key={vatQuarterLabel(g)} group={g} />)}
             </ul>
           )}
-          {choosing && along.length > 0 && shown && <ReturnParts quarter={quarter} figures={shown} />}
+          {choosing && along.length > 0 && typedShown && <ReturnParts quarter={quarter} figures={typedShown} />}
           <p role="status" className="text-muted-foreground empty:hidden">{computing ? 'De aangifte wordt opnieuw berekend...' : ''}</p>
         </div>
       )}
@@ -252,7 +265,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
                 </p>
               )}
               <p className="text-sm">
-                Kwartaal {quarter} {year} afsluiten? De aangifte{priorReady && ` (${payableCents < 0 ? 'terug te vragen' : 'te betalen'}: ${formatEuro(Math.abs(payableCents))})`} wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
+                Kwartaal {quarter} {year} afsluiten? De aangifte{!proposal && ` (${payableCents < 0 ? 'terug te vragen' : 'te betalen'}: ${formatEuro(Math.abs(payableCents))})`} wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
               </p>
               {(along.length > 0 || left.length > 0) && (
                 <p className="text-sm">

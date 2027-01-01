@@ -475,8 +475,9 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     const icp = await loadIcp(tx, ctx.administrationId, p, priors);
     const notices: { code: string; message: string }[] = [];
     const { vatExemptFrom } = await loadVatSetting(tx, ctx.administrationId);
-    if (vatExemptFrom !== null && p.from >= vatExemptFrom) notices.push({ code: 'no_vat_return', message: noReturnText(vatExemptFrom) });
-    if (includesYearEnd(p)) {
+    const withoutReturn = vatExemptFrom !== null && p.from >= vatExemptFrom;
+    if (withoutReturn) notices.push({ code: 'no_vat_return', message: noReturnText(vatExemptFrom) });
+    if (includesYearEnd(p) && !withoutReturn) {
       notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app (O7). Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
     }
     if (icp.missingVatIdCents !== 0 || icp.corrections.some((c) => !c.vatId)) {

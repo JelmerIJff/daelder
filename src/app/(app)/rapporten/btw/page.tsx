@@ -93,7 +93,7 @@ export default async function BtwPage({ searchParams }: { searchParams: Promise<
 
   const periodName = quarter ? `kwartaal ${quarter} ${year}` : String(year);
   const otherFigures = report.prior.some((p) => p.message);
-  const wrap = 'whitespace-normal hyphens-auto';
+  const wrap = 'whitespace-normal wrap-anywhere hyphens-auto';
   const narrow = '@max-xl/main:px-1.5';
   const periods = (q: { year: number; quarter: number }) => `/rapporten/periodes${qs({ jaar: q.year })}#kwartaal-${q.quarter}`;
   const link = 'underline underline-offset-4 hover:decoration-2';

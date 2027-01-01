@@ -152,6 +152,8 @@ test('the page Periodes after an import from 15 February up to and including 30 
   await expect(confirm).toBeDisabled();
   await dialog.getByLabel('Rubriek 5b, btw').fill('50,00');
   await expect(page.getByTestId('prior-total-4')).toHaveText('Aangifte over het hele kwartaal: EUR 29,00 terug te vragen.');
+  // The figures above the form follow what is typed.
+  await expect(page.getByTestId('quarter-payable-4')).toHaveText('EUR 29,00');
   await expect(dialog).toContainText('EUR 50,00 voorbelasting');
   await dialog.getByLabel('Rubriek 5b, btw').fill('1,00');
   await expect(page.getByTestId('prior-total-4')).toHaveText('Aangifte over het hele kwartaal: EUR 20,00 te betalen.');

@@ -18,9 +18,23 @@ describe('outsideReturn', () => {
     const open = 'De dagen tot en met 30-11-2025 komen uit de auditfile. Hun cijfers tellen mee in deze aangifte. Vergelijk ze bij het afsluiten met het btw-overzicht van je vorige pakket over die dagen.';
     const closed = 'De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte.';
     expect(q4()).toEqual({ reason: 'imported', through: '2025-11-30', message: open });
-    expect(q4({ balanceLeft: true })?.message).toBe(`${open} Na het afsluiten staat er nog een saldo op Te betalen btw of Te vorderen btw. ${causes}`);
+    const sortOut = 'Zoek in je vorige pakket uit waar dat verschil vandaan komt, en boek het met een memoriaalboeking zonder btw-codes naar de rekening waar het hoort.';
+    const left = 'Er staat nog een saldo op Te betalen btw of Te vorderen btw';
+    expect(q4({ balanceLeft: 'books' })).toEqual({ reason: 'imported', through: '2025-11-30', message: `${open} Na het afsluiten staat er nog een saldo op Te betalen btw of Te vorderen btw. ${causes}`, balanceLeft: true });
+    // The figures can still change while the quarter is open: the form says what they differ from.
+    expect(q4({ balanceLeft: 'figures' })).toEqual({ reason: 'imported', through: '2025-11-30', message: open });
+    expect(q4({ balanceLeft: 'both' })).toEqual(q4({ balanceLeft: 'books' }));
     expect(q4({ withPrior: true }, true)).toEqual({ reason: 'imported', through: '2025-11-30', message: closed });
-    expect(q4({ withPrior: true, balanceLeft: true }, true)?.message).toBe(`${closed} Er staat nog een saldo op Te betalen btw of Te vorderen btw. ${causes}`);
+    expect(q4({ withPrior: true, balanceLeft: 'books' }, true)).toEqual({ reason: 'imported', through: '2025-11-30', message: `${closed} ${left}. ${causes}`, balanceLeft: true });
+    expect(q4({ withPrior: true, balanceLeft: 'figures' }, true)).toEqual({
+      reason: 'imported',
+      through: '2025-11-30',
+      message: `${closed} ${left}: de btw in de cijfers van je vorige pakket is anders dan wat de auditfile in die dagen op de btw-rekeningen zette. ${sortOut}`,
+      balanceLeft: true,
+    });
+    expect(q4({ withPrior: true, balanceLeft: 'both' }, true)?.message).toBe(
+      `${closed} ${left}. ${causes} Daarnaast is de btw in de cijfers van je vorige pakket anders dan wat de auditfile in die dagen op de btw-rekeningen zette. ${sortOut}`,
+    );
   });
 
   it('is not in the return of a quarter that was closed without those figures', () => {

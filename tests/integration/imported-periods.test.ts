@@ -194,9 +194,14 @@ describe('the figures of the previous package in the return of a split quarter (
   it('takes other figures, and then the VAT accounts hold what the auditfile has more', async () => {
     const T = await split('Andere cijfers');
     const prior = await priorFigures(T.ctx, Q4, { '1a': { baseCents: 20000, vatCents: 4000 }, '5b': { baseCents: 0, vatCents: 1050 } });
+    // The figures can still change, so nothing is said about a balance yet.
+    expect((await getVatQuarter(T.ctx, Q4)).outsideReturn).not.toHaveProperty('balanceLeft');
     const closed = await closeVatQuarter(T.ctx, { ...Q4, prior });
     expect(closed).toMatchObject({ payableCents: 5000, prior: { source: 'entered', rubrics: prior, totalCents: 2950, warning: expect.stringContaining('EUR 40,00 verschuldigde btw en EUR 10,50 voorbelasting') }, vatReturn: { total: { exactCents: 5061 } } });
-    expect(closed.outsideReturn!.message).toContain('Er staat nog een saldo op Te betalen btw');
+    expect(closed.outsideReturn).toMatchObject({
+      balanceLeft: true,
+      message: expect.stringContaining('Er staat nog een saldo op Te betalen btw of Te vorderen btw: de btw in de cijfers van je vorige pakket is anders dan wat de auditfile in die dagen op de btw-rekeningen zette. Zoek in je vorige pakket uit waar dat verschil vandaan komt'),
+    });
     expect(await accounts(T)).toEqual([-200, -1050, -5000]);
 
     const r = await getVatReport(T.ctx, Q4);

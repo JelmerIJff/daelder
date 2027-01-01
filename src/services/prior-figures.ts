@@ -2,7 +2,7 @@ import { and, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type PriorPart, type PriorRubrics, type VatOnAccounts, otherPriorFiguresText, priorProposal, priorRubricsSchema, priorTotals, priorVatWarning } from '@/core/prior-figures';
 import { type QuarterBooks, type Range } from '@/core/quarter-state';
-import { importedThrough } from '@/core/split-quarter';
+import { type BalanceLeft, importedThrough } from '@/core/split-quarter';
 import { quarterOf } from '@/core/vat-closing';
 import { ledgerImports, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -55,12 +55,12 @@ export function priorFiguresView(o: { through: string; proposal: boolean; source
 }
 
 /**
- * Whether a balance stays on the VAT accounts after the return over this quarter with these figures: what the import left
+ * Why a balance stays on the VAT accounts after the return over this quarter with these figures, or null: what the import left
  * there from before, or had other than the figures. Of the quarter itself only the imported entries count, because its own
  * entries are cleared. VAT transfers count whenever they were booked, so that one booked later settles the balance.
  * Corrections count when an earlier return took them along, and the entries of a supplement never: they clear each other.
  */
-export async function hasVatBalanceLeft(tx: Tx, administrationId: string, { start }: Range, prior: Pick<PriorFigures, 'due5aCents' | 'input5bCents'>): Promise<boolean> {
+export async function vatBalanceLeft(tx: Tx, administrationId: string, { start }: Range, prior: Pick<PriorFigures, 'due5aCents' | 'input5bCents' | 'onVatAccounts'>): Promise<BalanceLeft | null> {
   const { rows } = await tx.execute<{ payable: string; receivable: string }>(sql`
     select coalesce(sum(x.amount_cents) filter (where x.system_role = 'vat_payable'), 0)::text as payable,
            coalesce(sum(x.amount_cents) filter (where x.system_role = 'vat_receivable'), 0)::text as receivable
@@ -76,7 +76,13 @@ export async function hasVatBalanceLeft(tx: Tx, administrationId: string, { star
                                 where c.administration_id = e.administration_id and c.entry_id = e.id
                                   and (r.id is null or r.kind <> 'return' or r.period_start >= ${start}::date))) x`);
   const { payable, receivable } = rows[0]!;
-  return BigInt(payable) + BigInt(prior.due5aCents) !== 0n || BigInt(receivable) - BigInt(prior.input5bCents) !== 0n;
+  const left = [BigInt(payable) + BigInt(prior.due5aCents), BigInt(receivable) - BigInt(prior.input5bCents)];
+  if (left.every((cents) => cents === 0n)) return null;
+  // What of it the figures explain: their VAT against what the auditfile put on the VAT accounts in those days. The rest is of the books.
+  const figures = [BigInt(prior.due5aCents) - BigInt(prior.onVatAccounts.dueCents), BigInt(prior.onVatAccounts.deductibleCents) - BigInt(prior.input5bCents)];
+  const ofFigures = figures.some((cents) => cents !== 0n);
+  const ofBooks = left.some((cents, i) => cents !== figures[i]);
+  return ofFigures && ofBooks ? 'both' : ofFigures ? 'figures' : 'books';
 }
 
 /** The figures in the return over a quarter, stored or still a proposal. */

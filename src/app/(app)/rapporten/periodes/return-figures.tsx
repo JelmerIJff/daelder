@@ -65,7 +65,7 @@ export function ReturnParts({ quarter, figures }: { quarter: number; figures: Qu
       <TableHeader>
         <TableRow>
           <TableHead className="text-xs whitespace-normal">Rubriek</TableHead>
-          <TableHead className={`${cell} text-xs whitespace-normal`}>Dit kwartaal</TableHead>
+          <TableHead className={`${cell} text-xs whitespace-normal`}>{prior ? 'In Daelder' : 'Dit kwartaal'}</TableHead>
           {withCorrections && <TableHead className={`${cell} text-xs whitespace-normal`}>Correcties</TableHead>}
           {prior && <TableHead className={`${cell} text-xs whitespace-normal`}>Vorig pakket</TableHead>}
           <TableHead className={`${cell} text-xs whitespace-normal`}>Aangifte, afgerond</TableHead>

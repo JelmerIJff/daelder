@@ -15,7 +15,7 @@ import { type Ctx, ServiceError, notFound } from './context';
 import { loadImports, toProcess } from './imported-periods';
 import { loadProfile } from './legal-form';
 import { type Partner, loadDistribution, loadPartnerAccounts, loadPartners, loadYearShares } from './partners';
-import { hasVatBalanceLeft, loadPriorProposal, priorFiguresSchema, priorFiguresView } from './prior-figures';
+import { loadPriorProposal, priorFiguresSchema, priorFiguresView, vatBalanceLeft } from './prior-figures';
 import { mutate, parseInput, read } from './run';
 import { userNames } from './user-names';
 import {
@@ -69,7 +69,12 @@ export const closingBlockersSchema = z.object({
 });
 export type ClosingBlockers = z.infer<typeof closingBlockersSchema>;
 
-export const outsideReturnSchema = z.object({ reason: z.enum(['imported', 'before_start']), through: z.string().describe('De laatste dag waarvan Daelder de btw niet zelf heeft.'), message: z.string() });
+export const outsideReturnSchema = z.object({
+  reason: z.enum(['imported', 'before_start']),
+  through: z.string().describe('De laatste dag waarvan Daelder de btw niet zelf heeft.'),
+  message: z.string(),
+  balanceLeft: z.literal(true).optional().describe('Gezet als er met deze aangifte een saldo op Te betalen btw of Te vorderen btw blijft staan: message zegt waardoor en wat de gebruiker doet.'),
+});
 
 export const ownVatSchema = z.object({
   count: z.number().int().describe('Aantal boekingen.'),
@@ -417,7 +422,7 @@ async function closedView(tx: Tx, ctx: Ctx, r: VatReturnRow): Promise<VatQuarter
     blockers: null,
     canClose: false,
     state: 'closed',
-    outsideReturn: outsideReturn(q, books, figures ? { withPrior: true, balanceLeft: await hasVatBalanceLeft(tx, ctx.administrationId, q, figures) } : {}),
+    outsideReturn: outsideReturn(q, books, figures ? { withPrior: true, balanceLeft: await vatBalanceLeft(tx, ctx.administrationId, q, figures) } : {}),
     prior: figures,
     ownVatNotDeclared: null,
     bookkeepingStart: books.start,
@@ -472,7 +477,7 @@ export async function getVatQuarter(ctx: Ctx, input: z.input<typeof vatQuarterIn
       blockers: c?.blockers ?? null,
       canClose: c !== null && state === 'open' && !hasBlockers(c.blockers),
       state,
-      outsideReturn: outsideReturn({ start, end }, books, { balanceLeft: figures !== null && (await hasVatBalanceLeft(tx, ctx.administrationId, { start, end }, figures)) }),
+      outsideReturn: outsideReturn({ start, end }, books, { balanceLeft: figures && (await vatBalanceLeft(tx, ctx.administrationId, { start, end }, figures)) }),
       prior: figures,
       ownVatNotDeclared: state === 'imported' ? await loadOwnVat(tx, ctx.administrationId, { start, end }) : null,
       bookkeepingStart: books.start,

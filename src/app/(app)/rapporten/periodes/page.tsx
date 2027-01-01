@@ -255,7 +255,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                 {imported && <p className="text-sm text-muted-foreground">Dit kwartaal komt uit de auditfile. De btw-aangifte erover heb je met je vorige pakket gedaan, dus hier is niets af te sluiten.</p>}
                 {noReturn && <p className="text-sm text-muted-foreground" data-testid={`no-return-${q.quarter}`}>{noReturnText(vatSetting.vatExemptFrom!)}</p>}
                 {d.ownVatNotDeclared && <OwnVatNotice key={q.from} quarter={q.quarter} periodStart={q.from} ownVat={d.ownVatNotDeclared} mayHandle={canHandleOwnVat} />}
-                {d.outsideReturn && <p className={d.prior && !open ? 'text-sm text-muted-foreground' : 'text-sm font-semibold text-warning'} data-testid={`outside-return-${q.quarter}`}>{d.outsideReturn.message}</p>}
+                {d.outsideReturn && <p className={d.prior && !open && !d.outsideReturn.balanceLeft ? 'text-sm text-muted-foreground' : 'text-sm font-semibold text-warning'} data-testid={`outside-return-${q.quarter}`}>{d.outsideReturn.message}</p>}
                 {!open && !noReturn && <ReturnFigures quarter={q.quarter} figures={figures} />}
                 {d.closed && d.closedAt && (
                   <p className="text-sm text-muted-foreground">

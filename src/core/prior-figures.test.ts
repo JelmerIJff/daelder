@@ -40,7 +40,7 @@ describe('what is said about them', () => {
   it('warns when their VAT is not what the auditfile has on the VAT accounts, per account', () => {
     expect(priorVatWarning({ due5aCents: 4200, input5bCents: 100 }, { dueCents: 4200, deductibleCents: 100 })).toBeNull();
     expect(priorVatWarning({ due5aCents: 4200, input5bCents: 100 }, { dueCents: 4300, deductibleCents: 200 })).toBe(
-      'In de cijfers van je vorige pakket staat EUR 42,00 verschuldigde btw en EUR 1,00 voorbelasting. Volgens de auditfile is in die dagen EUR 43,00 op Te betalen btw geboekt en EUR 2,00 op Te vorderen btw. Dat kan kloppen, bijvoorbeeld als daar ook een betaling van een eerdere aangifte op staat. Kijk het na in je vorige pakket.',
+      'In de cijfers van je vorige pakket staat EUR 42,00 verschuldigde btw en EUR 1,00 voorbelasting. Volgens de auditfile is in die dagen EUR 43,00 op Te betalen btw geboekt en EUR 2,00 op Te vorderen btw. Dat kan kloppen, bijvoorbeeld als daar ook een betaling van een eerdere aangifte op staat. Kijk het na in je vorige pakket. Blijft er na het afsluiten een saldo op die rekeningen staan, dan staat dat bij het kwartaal.',
     );
   });
 

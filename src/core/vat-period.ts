@@ -75,7 +75,7 @@ export const bookedWithoutVatText = (from: string) => `${noReturnFrom(from)} Met
  */
 export const supplyBeforeDayText = (from: string) =>
   `De leverdatum ligt voor ${formatDateNl(from)}, toen je nog btw-aangifte deed. Voor een levering van voor die dag geldt de vrijstelling niet, dus hier hoort btw op. ` +
-  `Met een factuurdatum vanaf ${formatDateNl(from)} kan Daelder die btw in geen aangifte zetten. Geef de factuur een datum tot en met ${formatDateNl(addDays(from, -1))} als je haar toen hebt uitgereikt, of vraag de Belastingdienst hoe je deze btw aangeeft.`;
+  `Met een factuurdatum vanaf ${formatDateNl(from)} kan Daelder die btw in geen aangifte zetten, dus zo kan de factuur niet definitief worden. Geef de factuur een datum tot en met ${formatDateNl(addDays(from, -1))} als je haar toen hebt uitgereikt, of vraag de Belastingdienst hoe je deze btw aangeeft.`;
 
 /** What a credit note without VAT on an invoice with VAT says (B199, B270). */
 export const creditWithoutVatText = (from: string) =>
@@ -89,6 +89,10 @@ export const howCorrectionCounts = (returnFollows: boolean) =>
   returnFollows
     ? 'Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.'
     : 'Je doet geen btw-aangifte meer, dus die gaat met een suppletie.';
+
+/** What a draft credit note says when none of its lines has VAT while its invoice had, and returns are still filed on its date (B270). */
+export const CREDIT_LINES_WITHOUT_VAT =
+  'De regels van deze creditfactuur hebben geen btw, maar de factuur had btw en met deze datum doe je nog btw-aangifte. Controleer de btw-codes en de bedragen.';
 
 /** Why books that would start on `start` cannot be taken over yet, or null: the day without returns does not lie before the start. `what`: what starts them. */
 export const dayBeforeStartText = ({ vatExemptFrom }: VatSetting, start: string, what: 'deze auditfile' | 'deze beginbalans'): string | null =>
