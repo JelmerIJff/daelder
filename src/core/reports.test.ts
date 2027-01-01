@@ -393,6 +393,14 @@ describe('imported lines in the VAT report', () => {
     expect(r.own.totalCents + r.corrections.totalCents + r.imported.totalCents).toBe(r.totalCents);
   });
 
+  it('an imported line is never a correction that went along, so the three parts exclude each other', () => {
+    const both = sale('2025-10-10', 10000, { imported: true, vatCounting: along });
+    const r = vatReport([...both, ...own], Q4);
+    expect([r.own.totalCents, r.corrections.totalCents, r.imported.totalCents, r.declared.totalCents, r.totalCents]).toEqual([8400, 0, 2100, 8400, 10500]);
+    expect(r.correctionEntryIds).toEqual([]);
+    expect(r.lines.filter((l) => l.imported).map((l) => l.countsOn)).toEqual(['2025-10-10', '2025-10-10']);
+  });
+
   it('what Daelder declares is the own part and the corrections', () => {
     const r = vatReport([...file, ...own, ...corrections], Q4);
     expect(r.declared).toMatchObject({ rubrics: { '1a': { baseCents: 41000, vatCents: 8610 } }, due5aCents: 8610, totalCents: 8610 });

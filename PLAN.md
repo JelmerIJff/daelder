@@ -2466,15 +2466,19 @@ Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat e
 - [x] **1. Een auditfile die midden in een kwartaal eindigt.** Zo'n bestand mag (B76), maar het kwartaal waarin het eindigt was daarna
   niet af te sluiten: de app zei "is al afgesloten", het boekjaar vroeg om dat kwartaal en het volgende kwartaal vroeg om het vorige. Nu
   sluit je dat kwartaal af in Daelder. De aangifte en de afsluitboeking gaan over de dagen na de import, en Periodes, het dashboard en
-  `get_vat_quarter` zeggen tot en met welke dag de cijfers uit het vorige pakket erbij moeten (B258). Het voorbeeld en het resultaat van
-  de import waarschuwen als de einddatum niet de laatste dag van een kwartaal is.
+  `get_vat_quarter` zeggen tot en met welke dag de cijfers uit het vorige pakket erbij moeten, dat je de exacte bedragen optelt en dan
+  pas afrondt, en dat je de btw over de geïmporteerde dagen zelf naar Btw-afdracht boekt (B258). Het voorbeeld en het resultaat van de
+  import waarschuwen als de einddatum niet de laatste dag van een kwartaal is. Voor het afsluiten van zo'n boekjaar zegt de app dat het
+  daarna niet meer kan worden heropend.
   Afwijking: onverwerkte banktransacties en conceptbonnen met een datum tot en met het einde van de import houden het afsluiten niet meer
-  tegen, want op die dagen kan niets worden geboekt. Een kwartaal dat deels voor de startdatum ligt, krijgt dezelfde zin met zijn eigen
-  datum. Migratie 0047.
+  tegen, want op die dagen kan niets worden geboekt; zo'n bon boeken wordt geweigerd voordat de app om een correctie vraagt. Een kwartaal
+  dat deels of helemaal voor de startdatum ligt, krijgt dezelfde zin met zijn eigen datum. Migratie 0047.
 - [x] **2. Boeken voor een geïmporteerde periode.** Na de import van een auditfile nam de app een boeking aan met een datum voor de eerste
   dag van de geïmporteerde periode. Die telde dubbel op de balans, want de beginbalans van het bestand bevat alles van daarvoor, en ze
   schoof de start van de boekhouding terug. Nu weigert de database zo'n datum of btw-datum, langs elke weg en via MCP (B259, migratie
   0047). Uitgezonderd zijn de afsluitboeking van een kwartaal of jaar en de tegenboeking van een boeking die daar al staat.
+  Staat er al zo'n boeking met btw in een kwartaal dat met het vorige pakket is aangegeven, dan zit die btw in geen aangifte van Daelder.
+  Periodes, `get_vat_quarter` en `get_period_status` noemen het aantal boekingen en het saldo, en zeggen wat je ermee doet (B258).
 - [x] **3. Eén regel voor de stand van een kwartaal.** Periodes, `get_vat_quarter` en `get_period_status` noemden een geïmporteerd
   kwartaal open en af te sluiten, terwijl afsluiten weigerde. De zin bij het jaar vroeg om alle kwartalen, ook bij een geïmporteerd jaar
   of een start halverwege. Nu beslist één regel overal: open, afgesloten, geïmporteerd of voor de start (B258). Een geïmporteerd kwartaal
@@ -2482,16 +2486,18 @@ Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat e
   noemt de kwartalen waar het jaar op wacht. De MCP-tools geven het veld `state` en `get_period_status` ook `quartersToClose`. Het
   dashboard en de pdf van het jaaroverzicht volgen dezelfde regel.
 - [x] **4. Correcties in de rapporten.** Vier dingen.
-  Een aangifte neemt alleen correcties mee met een btw-datum tot en met het einde van haar kwartaal; na het heropenen van een kwartaal nam
-  de nieuwe aangifte ook latere correcties mee (B261, migratie 0048).
+  Een aangifte neemt geen correctie mee die pas na het einde van haar kwartaal telt; na het heropenen van een kwartaal nam de nieuwe
+  aangifte ook latere correcties mee. De correcties op één kwartaal gaan samen mee of geen: wacht er één op een later kwartaal, dan
+  wachten ze allemaal (B261, migratie 0048).
   Regels uit een auditfile staan in het btw-rapport als eigen deel; wat Daelder aangeeft is het kwartaal zelf plus de meegenomen
   correcties, en dat is weer gelijk aan de aangifte, ook bij een kwartaal uit punt 1 (B260).
-  Het jaaroverzicht van het jaar van een verbeterd kwartaal noemt de correcties die nog niet zijn aangegeven en een btw-datum in een
-  later jaar hebben. Bij meegenomen correcties staat dat een 3b-bedrag niet in de aangifte zit maar op de ICP-lijst (B262).
+  Het jaaroverzicht telt zoals het btw-rapport, met regels voor wat uit correcties en uit de auditfile komt. Het jaaroverzicht van het
+  jaar van een verbeterd kwartaal noemt de correcties die nog niet zijn aangegeven en pas in een later jaar tellen. Bij meegenomen
+  correcties staat dat een 3b-bedrag niet in de aangifte zit maar op de ICP-lijst. De ICP-regel van een correctie en die van haar
+  tegenboeking staan op dezelfde lijst, en de ICP-lijst zegt het als ze regels uit de auditfile bevat (B262, B260).
   De rapporten zijn nu ook getest na het heropenen van een aangifte of suppletie, met een correctie die de btw verlaagt, met 3b in een
   suppletie, over de jaargrens, in de auditfile en op de balans.
-  Afwijking: het jaaroverzicht bestaat alleen als pdf, dus daar staat de nieuwe tabel. Het jaartotaal in die pdf telt het geïmporteerde
-  deel van een kwartaal uit punt 1 niet mee; het btw-rapport over het jaar wel.
+  Afwijking: het jaaroverzicht bestaat alleen als pdf, dus daar staat de nieuwe tabel.
 - [x] **5. Deponeren zonder uitstel bij een bv.** Voor een bv waarvan alle aandeelhouders bestuurder zijn noemde de app alleen 8 november,
   de datum met het langste uitstel. De melding, Periodes en `get_period_status` noemen nu ook 8 juni, de datum zonder uitstel (B257).
 

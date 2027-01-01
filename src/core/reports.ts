@@ -463,6 +463,9 @@ export interface VatReport extends RubricTotals {
   lines: VatDrillLine[];
 }
 
+/** An imported line counts on its VAT date: what the previous package declared is no correction in a return made here. */
+const countingOf = (l: ReportLine): VatCounting => (l.imported ? undefined : l.vatCounting) ?? { as: 'entry' };
+
 /**
  * The VAT return of a period with exact amounts (whole-euro rounding, B9, belongs to the VAT closing). An ordinary
  * entry counts on its VAT date and a correction as its `vatCounting` says (B256), without its rubric 3b (B253). So
@@ -475,7 +478,7 @@ export function vatReport(lines: readonly ReportLine[], period: Period): VatRepo
   const along = new Set<string>();
   for (const l of lines) {
     if (!l.vatRubric || !l.vatComponent) continue;
-    const counting = l.vatCounting ?? { as: 'entry' };
+    const counting = countingOf(l);
     if (counting.as === 'open' || counting.as === 'supplement') continue;
     const countsOn = counting.as === 'along' ? counting.on : l.vatDate;
     if (!inPeriod(countsOn, period)) continue;
@@ -486,7 +489,7 @@ export function vatReport(lines: readonly ReportLine[], period: Period): VatRepo
     selected.push({ ...l, vatRubric: l.vatRubric, vatComponent: l.vatComponent, countsOn, reportedCents: reportedCents(l) });
   }
   selected.sort((a, b) => (a.countsOn !== b.countsOn ? (a.countsOn < b.countsOn ? -1 : 1) : a.entryNo !== b.entryNo ? a.entryNo - b.entryNo : a.lineNo - b.lineNo));
-  const isAlong = (l: ReportLine) => l.vatCounting?.as === 'along';
+  const isAlong = (l: ReportLine) => countingOf(l).as === 'along';
   return {
     period,
     ...sumByRubric(selected),

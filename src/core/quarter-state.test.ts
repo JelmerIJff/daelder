@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type QuarterBooks, bookableFrom, openQuarters, quarterState } from './quarter-state';
+import { type QuarterBooks, bookableFrom, isPartlyImportedYear, openQuarters, quarterState } from './quarter-state';
 import { quarterRange } from './vat-closing';
 
 const books = (b: Partial<QuarterBooks> = {}): QuarterBooks => ({ locks: [], imports: [], start: null, vatStart: null, ...b });
@@ -39,6 +39,16 @@ describe('openQuarters', () => {
     expect(numbers(2025, books({ imports: [xaf('2025-01-01', '2025-11-30')], start: '2025-01-01' }))).toEqual([4]);
     expect(numbers(2025, books({ start: '2025-05-15', locks: [{ startDate: '2025-04-01', endDate: '2025-06-30' }] }))).toEqual([3, 4]);
   });
+});
+
+describe('isPartlyImportedYear', () => {
+  it.each([
+    ['a whole year', '2025-01-01', '2025-12-31', [false, false, false]],
+    ['up to and including November', '2025-01-01', '2025-11-30', [false, true, false]],
+    ['from February', '2025-02-15', '2025-12-31', [false, true, false]],
+    ['across two years', '2025-07-01', '2026-06-30', [false, true, true]],
+  ])('%s', (_n, from, to, expected) => expect([2024, 2025, 2026].map((y) => isPartlyImportedYear(y, { imports: [{ from, to, format: 'xaf_4_0' }] }))).toEqual(expected));
+  it('not for an opening balance', () => expect(isPartlyImportedYear(2025, { imports: [{ from: '2025-02-01', to: '2025-12-31', format: 'opening_balance' }] })).toBe(false));
 });
 
 describe('bookableFrom', () => {

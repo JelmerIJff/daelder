@@ -1,7 +1,7 @@
 -- Two rules around the period of an imported auditfile:
--- - no entry before its first day, as there is none before an opening balance (B76);
+-- - no entry before its first day, as there is none before an opening balance (B259);
 -- - a VAT quarter of which the first part was imported can be closed: its return and its closing entry are about the
---   days after the import (B40).
+--   days after the import (B258).
 -- The functions are those of 0031 and 0046 with these rules added.
 
 CREATE OR REPLACE FUNCTION app.check_ledger_import_entry() RETURNS trigger LANGUAGE plpgsql AS $$

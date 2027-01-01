@@ -326,7 +326,7 @@ function closingWarnings(file: XafFile, mapping: ImportMapping, result: ResultWo
   ];
 }
 
-/** Said in the preview and after the import of a file that stops inside a VAT quarter (B40, B76). */
+/** Said in the preview and after the import of a file that stops inside a VAT quarter (B258). */
 function splitQuarter(file: XafFile, filesVat: boolean): string[] {
   const warning = filesVat ? splitQuarterWarning(file.header.endDate) : null;
   return warning ? [warning] : [];

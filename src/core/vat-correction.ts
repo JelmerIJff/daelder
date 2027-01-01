@@ -154,7 +154,7 @@ const PURCHASE_RUBRICS: readonly Rubric[] = ['2a', '4a', '4b'];
 
 /**
  * What a correction changes in one rubric, in Dutch. `joinedOn`, for a correction that goes along in the return of a
- * later quarter: its VAT date. Rubric 3b is never in such a return, but on the ICP list of that day (B253).
+ * later quarter: the day it counts from. Rubric 3b is never in such a return, but on the ICP list of that day (B262).
  */
 export function rubricEffectText({ rubric, baseCents, vatCents }: { rubric: Rubric; baseCents: Cents; vatCents: Cents }, joinedOn?: string): string {
   const base = PURCHASE_RUBRICS.includes(rubric) ? 'inkoop' : 'omzet';
@@ -202,18 +202,28 @@ export function icpCorrections(lines: readonly IcpCorrectionLine[]): IcpCorrecti
 }
 
 export interface IcpReturn extends IcpList {
-  /** For rubric 2a: the corrections with a VAT date in the period. Not in `items` and the totals. */
+  /** For rubric 2a: the corrections that count from a day in the period. Not in `items` and the totals. */
   corrections: IcpCorrectionRow[];
 }
 
+/** A line for the list of a period; `corrects` is null for an ordinary entry. */
+export interface IcpReturnLine extends IcpLine {
+  corrects: {
+    /** The first day of the quarter whose 3b it changes. */
+    periodStart: string;
+    /** The day the correction counts from: its VAT date, or for a reversal not before that of the entry it reverses (`app.vat_correction_counts_from`). */
+    countsFrom: string;
+  } | null;
+}
+
 /**
- * The ICP list of a period (B253). `corrects` is the first day of the quarter whose 3b a line changes, or null for an
- * ordinary entry. A line of a correction is not in the list itself, but apart for rubric 2a, on the list of its VAT
- * date: the first quarter without a return when it was booked (B250), whose return can take it along. Where the
- * correction is declared, and whether the corrected quarter is reopened in the meantime, makes no difference.
+ * The ICP list of a period (B253). A line of a correction is not in the list itself, but apart for rubric 2a, on the list
+ * of the day it counts from (B262): the quarter whose return can take it along, so a correction and its reversal are on
+ * the same list. Where the correction is declared, and whether the corrected quarter is reopened in the meantime, makes
+ * no difference.
  */
-export function icpReturn(lines: readonly (IcpLine & { corrects: string | null })[], period: Period): IcpReturn {
+export function icpReturn(lines: readonly IcpReturnLine[], period: Period): IcpReturn {
   const inList = lines.filter((l) => l.corrects === null);
-  const corrections = lines.flatMap((l) => (l.corrects !== null && l.vatDate >= period.from && l.vatDate <= period.to ? [{ ...l, periodStart: l.corrects }] : []));
+  const corrections = lines.flatMap(({ corrects, ...l }) => (corrects && corrects.countsFrom >= period.from && corrects.countsFrom <= period.to ? [{ ...l, periodStart: corrects.periodStart }] : []));
   return { ...icpList(inList, period), corrections: icpCorrections(corrections) };
 }

@@ -5,7 +5,7 @@ import { auditLog, idempotencyKeys } from '@/db/schema/public';
 import { NoMembershipError, withAdministration } from '@/db/tenant';
 import { BusyError } from '@/db/turns';
 import { type Tx } from '@/db/types';
-import { type Ctx, NOT_SET_UP, RECENT_SIGN_IN_NEEDED, type ResolvedCtx, ServiceError } from './context';
+import { BEFORE_IMPORTED_PERIOD, type Ctx, IMPORTED_HISTORY, NOT_SET_UP, RECENT_SIGN_IN_NEEDED, type ResolvedCtx, ServiceError, beforeImportDetails } from './context';
 import { type Action, READ_ONLY_ACTIONS, READ_ONLY_REFUSAL, can, refusal } from './permissions';
 
 const TRIGGER_MESSAGES: [RegExp, string][] = [
@@ -33,7 +33,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/Opening balance .* has .* (entries|line|document)/, 'De beginbalans is niet volledig of past niet bij de openstaande facturen.'],
   // Before an auditfile (0047_imported_periods.sql); before the generic patterns below.
   [/VAT date .* lies before the imported ledger history/, 'Bij deze btw-code telt de leverdatum, en die ligt voor de geïmporteerde periode. De factuur hoort dus in een btw-aangifte van daarvoor: verwerk hem in je vorige pakket. Klopt de leverdatum niet, pas hem dan aan.'],
-  [/lies before the imported ledger history/, 'Deze datum ligt voor de geïmporteerde periode. Wat daarvoor is gebeurd, zit al in de beginbalans van de auditfile.'],
+  [/lies before the imported ledger history/, BEFORE_IMPORTED_PERIOD],
   // Phase 27 (0037_bank_duplicates.sql).
   [/cannot be marked as a duplicate|bank_transactions_duplicate_check/, 'Als dubbel markeren kan alleen bij een transactie die niet is geboekt, naast een andere van dezelfde rekening, dag en bedrag die zelf wel telt.'],
   // Phase 27 (0040_entry_documents.sql).
@@ -62,7 +62,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/legal form of administration .* is fixed|setup of administration .* is done/, 'De rechtsvorm ligt vast. Voor een andere rechtsvorm maak je een nieuwe administratie.'],
   [/closes at year end cannot change/, 'Of deze rekening bij de jaarafsluiting naar 0 gaat kan niet meer veranderen.'],
   // Phase 6 XAF import (0007_ledger_import.sql) and review fixes (0008); before the generic patterns.
-  [/holds imported ledger history|Imported entries cannot be reversed/, 'Geïmporteerde historie is alleen-lezen; corrigeer met een memoriaalboeking in een open periode.'],
+  [/holds imported ledger history|Imported entries cannot be reversed/, IMPORTED_HISTORY],
   [/only created by (that|their ledger) import|Ledger import .* has .* entries|imported (sales invoice|purchase document) of ledger import/, 'Geïmporteerde boekingen en stukken worden alleen door de import zelf gemaakt.'],
   [/Ledger import of .* refused/, 'Importeren kan alleen in een administratie zonder boekingen tot en met het einde van het geïmporteerde jaar.'],
   [/A ledger import needs a document|created_xact of a ledger import/, 'De import van de auditfile is onvolledig.'],
@@ -130,7 +130,7 @@ export function mapDbError(e: unknown): unknown {
   if (code === '23505') return new ServiceError('conflict', UNIQUE_MESSAGES.find(([re]) => re.test(detail))?.[1] ?? 'Bestaat al.', detail);
   if (code === '23514' || code === '23P01' || code === '23001' || code === '23502') {
     const message = TRIGGER_MESSAGES.find(([re]) => re.test(detail))?.[1] ?? 'Ongeldige waarde.';
-    return new ServiceError('validation', message, /lies before the imported ledger history/.test(detail) ? [{ code: 'before_imported_period', message }] : detail);
+    return new ServiceError('validation', message, /lies before the imported ledger history/.test(detail) ? beforeImportDetails(message) : detail);
   }
   // Drizzle puts the values of the query in its message, among them the token of a session (members.ts).
   if (e instanceof DrizzleQueryError) return new Error(`Database query failed: ${detail}`, { cause: err });

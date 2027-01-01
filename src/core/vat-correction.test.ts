@@ -151,7 +151,8 @@ describe('icpCorrections (B253: rubric 2a of the ICP return)', () => {
 
 describe('icpReturn (B253: the list of a period with the lines for rubric 2a)', () => {
   const customer = { vatId: 'DE123456789', name: 'Kunde GmbH', contactId: 'c1', countryCode: 'DE' };
-  const l3b = (reported: number, vatDate: string, corrects: string | null) => ({ amountCents: -reported, vatDate, vatRubric: '3b', vatComponent: 'base', customer, corrects }) as const;
+  const l3b = (reported: number, vatDate: string, periodStart: string | null, countsFrom = vatDate) =>
+    ({ amountCents: -reported, vatDate, vatRubric: '3b', vatComponent: 'base', customer, corrects: periodStart === null ? null : { periodStart, countsFrom } }) as const;
   const lines = [l3b(40000, '2026-07-10', null), l3b(-15000, '2026-08-01', '2026-01-01'), l3b(5000, '2026-09-30', '2026-04-01'), l3b(7000, '2026-10-01', '2026-01-01')];
   const list = (from: string, to: string) => {
     const r = icpReturn(lines, { from, to });
@@ -164,7 +165,13 @@ describe('icpReturn (B253: the list of a period with the lines for rubric 2a)', 
     expect(list('2026-01-01', '2026-03-31')).toEqual([[], 0, []]);
   });
 
-  it('a correction is on the list of its VAT date, and never on that of the quarter it corrects', () => {
+  it('a reversal is on the list of the correction it reverses, also when its own VAT date lies in an earlier quarter', () => {
+    const pair = [l3b(1250000, '2026-08-10', '2026-01-01'), l3b(-1250000, '2026-06-30', '2026-01-01', '2026-08-10'), l3b(5000, '2026-06-30', '2026-01-01', '2026-08-10')];
+    const of = (from: string, to: string) => icpReturn(pair, { from, to }).corrections.map((c) => [c.quarter, c.servicesCents]);
+    expect([of('2026-04-01', '2026-06-30'), of('2026-07-01', '2026-09-30')]).toEqual([[], [[1, 5000]]]);
+  });
+
+  it('a correction is on the list of the day it counts from, and never on that of the quarter it corrects', () => {
     const only = (vatDate: string) => (from: string, to: string) => icpReturn([l3b(12500, vatDate, '2026-04-01')], { from, to }).corrections.map((c) => [c.quarter, c.servicesCents]);
     for (const vatDate of ['2026-07-01', '2026-08-01', '2026-09-30']) {
       expect([only(vatDate)('2026-04-01', '2026-06-30'), only(vatDate)('2026-07-01', '2026-09-30'), only(vatDate)('2026-10-01', '2026-12-31')], vatDate).toEqual([[], [[2, 12500]], []]);

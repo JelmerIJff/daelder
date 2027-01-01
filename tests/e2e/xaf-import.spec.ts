@@ -1,7 +1,8 @@
 import path from 'node:path';
+import { insertEarly } from '../helpers/early-entry';
 import { miniXaf } from '../helpers/mini-xaf';
 import { expect, test } from './test';
-import { addVirtualAuthenticator, createUserWithAdministration, registerAndSignIn } from './helpers';
+import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 // XAF import through the UI with the anonymised auditfile and the suggested mapping.
 
@@ -89,21 +90,28 @@ test('an auditfile without an opening balance asks for a confirmation first', as
   await expect(page.getByTestId('import-result')).toContainText('dan zijn alle saldi op de balans op nul begonnen');
 });
 
-test('the page Periodes after an import up to and including 30 November', async ({ page }) => {
+test('the page Periodes after an import from 15 February up to and including 30 November', async ({ page }) => {
   const { administration, registrationPath } = createUserWithAdministration();
   await addVirtualAuthenticator(page);
   await registerAndSignIn(page, registrationPath, administration);
 
   await page.goto('/instellingen/import');
   await page.waitForLoadState('networkidle');
-  const file = miniXaf({ endDate: '2025-11-30', opening: [['1300', 2000], ['0500', -2000]], vat: true, txs: [{ date: '2025-10-10', lines: [['1300', 12100], ['8000', -10000, undefined, 'BTW1'], ['1500', -2100]] }] });
+  const file = miniXaf({ startDate: '2025-02-15', endDate: '2025-11-30', opening: [['1300', 2000], ['0500', -2000]], vat: true, txs: [{ date: '2025-10-10', lines: [['1300', 12100], ['8000', -10000, undefined, 'BTW1'], ['1500', -2100]] }, { date: '2025-10-11', lines: [['1300', 30000], ['8000', -30000, undefined, 'BTW2']] }] });
   await page.getByLabel('Auditfile (.xaf)').setInputFiles({ name: 'deel.xaf', mimeType: 'application/xml', buffer: Buffer.from(file) });
   await expect(page.getByTestId('import-preview')).toContainText('stel je daarom samen uit twee pakketten', { timeout: 30_000 });
   await page.getByTestId('import-confirm').click();
   await page.getByRole('button', { name: 'Ja, importeren' }).click();
   await expect(page.getByTestId('import-result')).toContainText('Import voltooid: boekjaar 2025', { timeout: 60_000 });
 
+  // A purchase with EUR 210.00 input VAT from before the import, as an administration can have from before the database refused it.
+  const [owner] = await ownerQuery<{ administrationId: string; userId: string }>('select m.administration_id as "administrationId", m.user_id as "userId" from memberships m join administrations a on a.id = m.administration_id where a.name = $1', [administration]);
+  await insertEarly(owner!, { date: '2025-01-10', lines: [['4900', 100000], ['1400', 21000, 'input'], ['0520', -121000]] });
+
   await page.goto('/rapporten/periodes?jaar=2025');
+  await expect(page.getByTestId('own-vat-1')).toContainText('In dit kwartaal staat 1 boeking van jezelf met btw, per saldo EUR 210,00 terug.');
+  await expect(page.getByTestId('own-vat-2')).toHaveCount(0);
+  await expect(page.getByTestId('year-warnings').getByRole('listitem')).toHaveText([/^Een deel van dit boekjaar komt uit de auditfile\. Na het afsluiten kan dit boekjaar niet meer worden heropend\.$/, /^Kwartaal 1: In dit kwartaal staat 1 boeking/]);
   const imported = page.getByTestId('quarter-3');
   await expect(page.getByTestId('quarter-status-3')).toHaveText('Geïmporteerd');
   await expect(imported).toContainText('Dit kwartaal komt uit de auditfile.');
@@ -122,7 +130,14 @@ test('the page Periodes after an import up to and including 30 November', async 
   await expect(page.getByTestId('quarter-payable-4')).toHaveText('EUR 0,00');
 
   // The VAT report has the imported part apart: the return of the quarter has none of it.
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await page.getByTestId('year-status').getByRole('button', { name: /afsluiten/ }).click();
+  await expect(page.getByRole('alertdialog')).toContainText('Na het afsluiten kan dit boekjaar niet meer worden heropend.');
+  await page.getByRole('button', { name: 'Annuleren' }).click();
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/rapporten/btw?jaar=2025&kwartaal=4');
+  await expect(page.getByTestId('vat-notices')).toContainText('Op de ICP-lijst staan ook de regels uit de auditfile.');
   await expect(page.getByTestId('rubric-row-1a')).toContainText('EUR 21,00');
   await expect(page.getByTestId('rubric-imported-1a').getByRole('cell')).toHaveText(['', 'Waarvan uit de auditfile', 'EUR 100,00', 'EUR 21,00']);
   await expect(page.getByTestId('rubric-imported-5b')).toHaveCount(0);

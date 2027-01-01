@@ -24,7 +24,7 @@ export interface YearOverviewView {
   profitAndLoss: ProfitAndLoss;
   balanceSheet: BalanceSheet;
   /** Empty when the administration files no VAT returns; then the page about VAT is left out. */
-  vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number; correctionsTotalCents: number; importedTotalCents: number; outsideReturn: OutsideReturn | null }[];
+  vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number; correctionsTotalCents: number; hasCorrections: boolean; importedTotalCents: number; hasImported: boolean; outsideReturn: OutsideReturn | null }[];
   supplements: { year: number; quarter: number; supplementNo: number; payableCents: number; filedOn: string | null }[];
   /** `netVatCents` is over the corrections of the year; `onQuarter` over all that is open on the corrected quarter. */
   openCorrections: { year: number; quarter: number; netVatCents: number; entries: readonly unknown[]; onQuarter: OpenCorrections }[];
@@ -144,15 +144,15 @@ export function renderYearOverviewHtml(v: YearOverviewView): string {
     const year = v.vatQuarters.reduce((a, q) => a + pick(q), 0);
     return `<tr><td>${esc(label)}</td>${cells}<td class="num">${eur(year)}</td></tr>`;
   }).join('');
-  const withCorrections = v.vatQuarters.some((q) => q.correctionsTotalCents !== 0);
-  const correctionsRow = withCorrections
-    ? `<tr><td class="muted">Waarvan correcties op eerdere kwartalen</td>${v.vatQuarters.map((q) => `<td class="num muted">${eur(q.correctionsTotalCents)}</td>`).join('')}<td class="num muted">${eur(v.vatQuarters.reduce((a, q) => a + q.correctionsTotalCents, 0))}</td></tr>`
-    : '';
-  // Of a quarter that was imported in part: what is not in its amounts, and why.
+  /** A part of the totals above it, shown when it has an amount in any rubric, also when its VAT adds up to zero. */
+  const partRow = (label: string, shown: boolean, pick: (q: YearOverviewView['vatQuarters'][number]) => number) =>
+    shown
+      ? `<tr><td class="muted">${label}</td>${v.vatQuarters.map((q) => `<td class="num muted">${eur(pick(q))}</td>`).join('')}<td class="num muted">${eur(v.vatQuarters.reduce((a, q) => a + pick(q), 0))}</td></tr>`
+      : '';
+  const correctionsRow = partRow('Waarvan correcties op eerdere kwartalen', v.vatQuarters.some((q) => q.hasCorrections), (q) => q.correctionsTotalCents);
+  const importedRow = partRow('Waarvan uit de auditfile', v.vatQuarters.some((q) => q.hasImported), (q) => q.importedTotalCents);
+  // Of a quarter that was imported in part: which days are not in its return.
   const split = v.vatQuarters.filter((q) => q.outsideReturn?.reason === 'imported');
-  const importedRow = split.some((q) => q.importedTotalCents !== 0)
-    ? `<tr><td class="muted">Daarnaast uit de auditfile, niet in het totaal</td>${v.vatQuarters.map((q) => `<td class="num muted">${eur(q.importedTotalCents)}</td>`).join('')}<td class="num muted">${eur(v.vatQuarters.reduce((a, q) => a + q.importedTotalCents, 0))}</td></tr>`
-    : '';
   const importedNotes = split.map((q) => `\n<p class="note">Kwartaal ${q.quarter}: ${esc(q.outsideReturn!.message)}</p>`).join('');
   return `<!doctype html>
 <html lang="nl"><head><meta charset="utf-8"><title>Jaaroverzicht ${v.year}</title>

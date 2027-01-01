@@ -1,7 +1,8 @@
--- A return takes along only the corrections with a VAT date up to the last day of its quarter (B251). Without this rule a
+-- A return takes along only corrections that count from a day up to the last day of its quarter (B261). Without this rule a
 -- quarter that is reopened and closed again would take along a correction that was booked in a later quarter, and its
--- closing entry would settle VAT of after its own date. All or nothing and the limit are about the same corrections;
--- the later ones wait for the return of their own quarter.
+-- closing entry would settle VAT of after its own date. All or nothing (B251) is checked here over the corrections the
+-- return can take. That those wait too while a later one is open on the same quarter, is a rule of the services: a
+-- correction booked afterwards must not make a return that was right wrong.
 -- The function check_vat_return is that of 0047 with this rule added.
 
 -- From which day a return can take a correction: its VAT date. For the reversal of a correction not before the VAT date

@@ -200,7 +200,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const details = await Promise.all(status.quarters.map((q) => getVatQuarter(ctx, { year, quarter: q.quarter })));
   const { items: closings } = await listFiscalYearClosings(ctx);
   const yearClosing = closings.find((c) => c.year === year) ?? null;
-  const yearWarnings = status.clearingBalances.map((c) => c.message);
+  const yearWarnings = [...status.warnings, ...status.clearingBalances.map((c) => c.message)];
   // What a vof or maatschap divides when the year is closed, with the proposal on percentage.
   const division = profile.hasPartners && !status.yearClosed ? await getPartnerCapital(ctx, { year }) : null;
   const [canCloseQuarter, canCloseSupplement, canCloseYear, canSetFiledOn, canAppropriate] = await Promise.all([
@@ -245,6 +245,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                   </Badge>
                 </div>
                 {imported && <p className="text-sm text-muted-foreground">Dit kwartaal komt uit de auditfile. De btw-aangifte erover heb je met je vorige pakket gedaan, dus hier is niets af te sluiten.</p>}
+                {d.ownVatNotDeclared && <p className="text-sm font-semibold text-warning" data-testid={`own-vat-${q.quarter}`}>{d.ownVatNotDeclared.message}</p>}
                 {d.outsideReturn && <p className="text-sm font-semibold text-warning" data-testid={`outside-return-${q.quarter}`}>{d.outsideReturn.message}</p>}
                 {!open && <ReturnFigures quarter={q.quarter} figures={figures} />}
                 {d.closed && d.closedAt && (
@@ -327,6 +328,15 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
               <p className="text-sm text-muted-foreground" data-testid="year-quarters-to-close">
                 Het jaar sluit pas als {status.quartersToClose.length === 1 ? 'kwartaal' : 'de kwartalen'} {new Intl.ListFormat('nl').format(status.quartersToClose.map(String))} {status.quartersToClose.length === 1 ? 'is' : 'zijn'} afgesloten.
               </p>
+            )}
+            {status.warnings.length > 0 && (
+              <ul className="flex flex-col gap-2 text-sm font-semibold text-warning" data-testid="year-warnings">
+                {status.warnings.map((w) => (
+                  <li key={w} className="wrap-anywhere">
+                    {w}
+                  </li>
+                ))}
+              </ul>
             )}
             <BankBalances items={status.bankBalances} testId="bank-balances-year" />
             <ClearingBalances items={status.clearingBalances} year={year} testId="clearing-balances-year" />

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { sumCents } from '@/core/money';
 import { type Period } from '@/core/reports';
+import { auditfiles } from '@/core/quarter-state';
 import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
@@ -10,9 +11,9 @@ import { type VatClosingLineInput, quarterOf, quarterRange, shiftDate } from '@/
 import { type CorrectionVerdict, correctableThrough, correctionTerm, correctionVatDate, correctionVerdict, isCorrectable, joiningQuarter, openCorrectionsText, supplementDueDate } from '@/core/vat-correction';
 import { type RubricLine, sumByRubric } from '@/core/vat-report';
 import { type JournalSourceType } from '@/db/journal-store';
-import { vatCorrections, vatReturns } from '@/db/schema/public';
+import { ledgerImports, vatCorrections, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
-import { type Ctx, ServiceError } from './context';
+import { BEFORE_IMPORTED_PERIOD, type Ctx, IMPORTED_HISTORY, ServiceError, beforeImportDetails } from './context';
 import { closedPeriods } from './direct-payments';
 
 /**
@@ -102,9 +103,22 @@ async function changedReturn(tx: Tx, ctx: Ctx, input: { vatDate: string; lines: 
   return inReturn(input.lines) && (await hasReturn(tx, ctx.administrationId, quarter)) ? quarter : null;
 }
 
-/** Whether a booking on `bookingDate` can still correct this quarter: in time, and in an open fiscal year. */
+/**
+ * The refusal of a booking date in or before the period of an auditfile, where the database takes no entry (B259); null
+ * for any other date. A quarter that was imported in part has a return here (B258), so without this a user would confirm
+ * a correction that cannot be booked. `reversal`: before the period the database decides, as an entry that was already
+ * there can be reversed.
+ */
+async function importRefusal(tx: Tx, ctx: Ctx, bookingDate: string, { reversal = false } = {}): Promise<ServiceError | null> {
+  const imports = auditfiles({ imports: await tx.select({ from: ledgerImports.periodStart, to: ledgerImports.periodEnd, format: ledgerImports.format }).from(ledgerImports).where(eq(ledgerImports.administrationId, ctx.administrationId)) });
+  if (imports.some((i) => i.from <= bookingDate && bookingDate <= i.to)) return new ServiceError('validation', IMPORTED_HISTORY);
+  if (!reversal && imports.some((i) => bookingDate < i.from)) return new ServiceError('validation', BEFORE_IMPORTED_PERIOD, beforeImportDetails(BEFORE_IMPORTED_PERIOD));
+  return null;
+}
+
+/** Whether a booking on `bookingDate` can still correct this quarter: in time, and in an open fiscal year that is not imported up to that day. */
 const takesCorrection = async (tx: Tx, ctx: Ctx, quarter: Quarter, bookingDate: string): Promise<boolean> =>
-  isCorrectable(quarter.end, today()) && !(await closedPeriods(tx, ctx)).isClosed(bookingDate, false);
+  isCorrectable(quarter.end, today()) && !(await closedPeriods(tx, ctx)).isClosed(bookingDate, false) && (await importRefusal(tx, ctx, bookingDate)) === null;
 
 /**
  * The quarter for which `placeVat` would ask a confirmation now, so that a draft can say it beforehand (B250). Null when
@@ -139,7 +153,9 @@ export async function placeVat(tx: Tx, ctx: Ctx, input: { vatDate: string; booki
     return { vatDate: input.vatDate, corrects: null };
   }
   assertInTime(quarter);
-  // Confirming would not help: a closed fiscal year takes no entry at all.
+  // Confirming would not help: an imported period and a closed fiscal year take no entry at all.
+  const refusal = await importRefusal(tx, ctx, input.bookingDate);
+  if (refusal) throw refusal;
   await refuseClosedYear(tx, ctx, quarter, input.bookingDate, input.inClosedYear);
   if (!input.vatCorrection) askConfirmation(quarter, 'Deze boeking');
   return onQuarter(tx, ctx.administrationId, quarter, input.bookingDate);
@@ -162,8 +178,8 @@ export async function placeVatOnQuarter(tx: Tx, ctx: Ctx, input: { quarter: Quar
 
 /**
  * Refuses an entry with VAT that names no quarter, on a date in a quarter whose return is closed in the app, and says
- * what to do about it (B250). Nothing for a quarter closed elsewhere, one that cannot be corrected any more or a closed
- * fiscal year: naming the quarter would not help there, and the database refuses the entry.
+ * what to do about it (B250). Nothing for a quarter closed elsewhere, one that cannot be corrected any more, a closed
+ * fiscal year or an imported day: naming the quarter would not help there, and the database refuses the entry.
  */
 export async function refuseUnnamedCorrection(tx: Tx, ctx: Ctx, input: { bookingDate: string; lines: readonly BookedLine[] }): Promise<void> {
   const quarter = quarterOf(input.bookingDate);
@@ -239,6 +255,8 @@ export async function placeReversal(
   }
   if (!target.hasReturn) throw new ServiceError('validation', reopenedQuarterText(target.quarter));
   if (reversalTermPassed(target)) throw new ServiceError('validation', reversalTermPassedText(target.quarter));
+  const refusal = await importRefusal(tx, ctx, input.bookingDate, { reversal: true });
+  if (refusal) throw refusal;
   await refuseClosedYear(tx, ctx, target.quarter, input.bookingDate, input.fixedDate ? undefined : 'Kies voor de tegenboeking een datum in een open boekjaar.');
   if (!input.vatCorrection) askConfirmation(target.quarter, 'Deze tegenboeking');
   return { ...(await onQuarter(tx, ctx.administrationId, target.quarter, input.bookingDate)), rubric3bPeriodStart: target.rubric3bPeriodStart };
@@ -289,6 +307,7 @@ export const correctionEntrySchema = z.object({
   entryNo: z.number().int(),
   date: z.string(),
   vatDate: z.string(),
+  countsFrom: z.string().describe('De dag vanaf wanneer een aangifte de correctie kan meenemen, en waarop haar 3b-bedrag op de ICP-lijst staat: de btw-datum, of bij een tegenboeking niet eerder dan die van de correctie die ze tegenboekt.'),
   description: z.string(),
   /** What it belongs to: the kind of booking and its document, transaction or manual entry. */
   sourceType: z.string(),
@@ -416,6 +435,7 @@ async function loadGroups(tx: Tx, administrationId: string, where: ReturnType<ty
         entryNo: Number(e.entry_no),
         date: e.date,
         vatDate: e.vat_date,
+        countsFrom: e.counts_from,
         description: e.description,
         sourceType: e.source_type,
         purchaseDocumentId: e.purchase_document_id,
@@ -432,8 +452,9 @@ async function loadGroups(tx: Tx, administrationId: string, where: ReturnType<ty
 
 /**
  * The corrections that are in no return or supplement yet, per corrected quarter, with what can happen to them (B251).
- * A quarter that was reopened has none: its corrections count again once it is closed. `through`: only those that the
- * return of the quarter ending on that day can take.
+ * A quarter that was reopened has none: its corrections count again once it is closed. `through`: only the corrected
+ * quarters whose corrections can all go along in the return of the quarter ending on that day. They go together or not at
+ * all, so when one of them counts from a later day, all of them wait for the return of that later quarter (B261).
  */
 export async function loadOpenCorrections(tx: Tx, administrationId: string, only: { periodStart?: string; through?: string } = {}): Promise<LoadedCorrections<OpenCorrectionGroup>[]> {
   const first = await firstQuarterWithoutReturn(tx, administrationId);
@@ -443,10 +464,9 @@ export async function loadOpenCorrections(tx: Tx, administrationId: string, only
     administrationId,
     sql`c.declared_in_vat_return_id is null
         and exists (select 1 from vat_returns r where r.administration_id = c.administration_id and r.period_start = c.period_start and r.kind = 'return' and r.reopened_at is null)
-        ${only.periodStart ? sql`and c.period_start = ${only.periodStart}::date` : sql``}
-        ${only.through ? sql`and app.vat_correction_counts_from(c.administration_id, c.entry_id) <= ${only.through}::date` : sql``}`,
+        ${only.periodStart ? sql`and c.period_start = ${only.periodStart}::date` : sql``}`,
   );
-  return groups.map(({ group, lines, countsFrom }) => {
+  return groups.filter((g) => only.through === undefined || g.countsFrom <= only.through).map(({ group, lines, countsFrom }) => {
     const { verdict } = correctionVerdict(lines);
     return {
       lines,
@@ -496,16 +516,19 @@ export function summarizeOpen(group: OpenCorrectionGroup): OpenCorrectionSummary
 }
 
 export const periodOpenCorrectionsSchema = correctionGroupSchema.extend({
-  entries: correctionGroupSchema.shape.entries.describe('De open correcties met een btw-datum in deze periode.'),
+  entries: correctionGroupSchema.shape.entries.describe('De open correcties die vanaf een dag in deze periode tellen (countsFrom): de btw-datum, of bij een tegenboeking niet eerder dan die van de correctie die ze tegenboekt.'),
   netVatCents: correctionGroupSchema.shape.netVatCents.describe('Per saldo van deze entries: verschil in verschuldigde btw min verschil in voorbelasting. Positief is te betalen.'),
-  onQuarter: openCorrectionSummarySchema.describe('Alles wat op het verbeterde kwartaal open staat, ook met een btw-datum buiten deze periode. Daarover gaan verdict en de uiterste dag.'),
+  onQuarter: openCorrectionSummarySchema.describe('Alles wat op het verbeterde kwartaal open staat, ook wat buiten deze periode telt. Daarover gaan verdict en de uiterste dag.'),
 });
 export type PeriodOpenCorrections = z.infer<typeof periodOpenCorrectionsSchema>;
 
-/** The open corrections with a VAT date in the period, per corrected quarter. The verdict is over all that is open on that quarter. */
+/**
+ * The open corrections that count from a day in the period, per corrected quarter (B262): a correction and its reversal
+ * stand together, as on the ICP list. The verdict is over all that is open on that quarter.
+ */
 export async function loadOpenCorrectionsIn(tx: Tx, administrationId: string, period: Period): Promise<PeriodOpenCorrections[]> {
   return (await loadOpenCorrections(tx, administrationId)).flatMap(({ group }) => {
-    const entries = group.entries.filter((e) => e.vatDate >= period.from && e.vatDate <= period.to);
+    const entries = group.entries.filter((e) => e.countsFrom >= period.from && e.countsFrom <= period.to);
     if (entries.length === 0) return [];
     const { year, quarter, periodStart, periodEnd } = group;
     const total = (rubric: Rubric, amount: 'baseCents' | 'vatCents') => sumCents(entries.flatMap((e) => e.rubrics.filter((r) => r.rubric === rubric).map((r) => r[amount])));

@@ -52,7 +52,7 @@ export function CorrectionEntries({ entries, along = false }: { entries: readonl
             {e.rubrics.length === 0 && <span className="block text-muted-foreground">Geen effect op een rubriek</span>}
             {e.rubrics.map((r) => (
               <span key={r.rubric} className="block text-muted-foreground tabular-nums">
-                {rubricEffectText(r, along ? e.vatDate : undefined)}
+                {rubricEffectText(r, along ? e.countsFrom : undefined)}
               </span>
             ))}
           </li>

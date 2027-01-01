@@ -1,7 +1,7 @@
 import { quartersToClose, shiftDate } from './vat-closing';
 
 /**
- * Whether a VAT quarter is closed in Daelder, by the previous package or not at all (B32, B39, B40, B76). Closing a
+ * Whether a VAT quarter is closed in Daelder, by the previous package or not at all (B258). Closing a
  * quarter, closing a year and the period status all go by this rule.
  */
 
@@ -37,6 +37,12 @@ export function quarterState({ start, end }: Range, books: QuarterBooks): Quarte
   if (books.locks.some((l) => [start, end].some((d) => l.startDate <= d && d <= l.endDate))) return 'closed';
   if (books.start !== null && end < books.start) return 'before_start';
   return 'open';
+}
+
+/** Whether an auditfile holds a part of the year and not all of it: such a year closes here and cannot be reopened afterwards. */
+export function isPartlyImportedYear(year: number, books: Pick<QuarterBooks, 'imports'>): boolean {
+  const [start, end] = [`${year}-01-01`, `${year}-12-31`];
+  return auditfiles(books).some((i) => i.from <= end && i.to >= start && !(i.from <= start && end <= i.to));
 }
 
 /** The quarters that have to be closed before the year can be: the ones that are still open. */

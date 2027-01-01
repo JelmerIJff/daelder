@@ -2,7 +2,6 @@ import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql }
 import { z } from 'zod';
 import {
   type BalanceSheet,
-  type IcpLine,
   LEDGER_VIEWS,
   type Period,
   type PeriodStatus,
@@ -34,11 +33,11 @@ import {
 import { type AnnualAccountsDates, type CompanyNotice, annualAccountsDates, annualAccountsNotice, excessiveLoan, foundationAccountsDates, longDate, unappropriatedYears } from '@/core/company-notices';
 import { type ResultWords, appropriatesResult } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
-import { QUARTER_STATES, type QuarterBooks, type QuarterState } from '@/core/quarter-state';
+import { QUARTER_STATES, type QuarterBooks, type QuarterState, isPartlyImportedYear } from '@/core/quarter-state';
 import { type AccountType } from '@/core/seed-data';
 import { type OutsideReturn, outsideReturn } from '@/core/split-quarter';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
-import { type IcpReturn, icpReturn } from '@/core/vat-correction';
+import { type IcpReturnLine, icpReturn } from '@/core/vat-correction';
 import { type RubricTotals } from '@/core/vat-report';
 import { today } from '@/core/today';
 import {
@@ -61,7 +60,7 @@ import { type Tx } from '@/db/types';
 import { type AdvancesView, advancesSchema, loadAdvances } from './advances';
 import { type PeriodBankBalance, loadPeriodBankBalances, periodBankBalanceSchema } from './bank-balance';
 import { type ClearingBalance, clearingBalanceSchema, loadClearingBalances } from './clearing-balance';
-import { loadQuarterBooks, outsideReturnSchema } from './closing';
+import { loadOwnVat, loadQuarterBooks, outsideReturnSchema } from './closing';
 import { type Ctx, ServiceError, notFound } from './context';
 import { loadProfile } from './legal-form';
 import { type PartnerCapitalView, loadPartnerCapital } from './partners';
@@ -305,8 +304,10 @@ export const icpListSchema = z.object({
   missingVatIdCents: z.number().int().describe('3b zonder btw-id van de klant.'),
   corrections: z
     .array(icpRowSchema.extend({ ...quarterSchema.shape, periodStart: z.string() }))
-    .describe('Voor rubriek 2a van de opgaaf ICP: per verbeterd kwartaal (year en quarter) en btw-id het bedrag met een plus of een min. Van correcties met een btw-datum in deze periode. Niet in items en totalCents, en niet in rubriek 3b van de btw-aangifte.'),
+    .describe('Voor rubriek 2a van de opgaaf ICP: per verbeterd kwartaal (year en quarter) en btw-id het bedrag met een plus of een min. Van correcties die vanaf een dag in deze periode tellen (countsFrom). Niet in items en totalCents, en niet in rubriek 3b van de btw-aangifte.'),
+  importedNotice: z.string().nullable().describe('Gevuld als de lijst ook geïmporteerde 3b-regels bevat: een aangifte die in Daelder is gemaakt, bevat die niet. Dezelfde tekst als de melding icp_imported in notices.'),
 });
+export type IcpListView = z.infer<typeof icpListSchema>;
 
 export const vatDrillLineSchema = z.object({
   entryId: z.uuid(),
@@ -356,7 +357,7 @@ export const vatReportSchema = z.object({
     .describe('De correcties op eerdere, afgesloten kwartalen die in een aangifte van deze periode zijn meegenomen, per verbeterd kwartaal. Ze zitten in rubrics, behalve hun rubriek 3b: die hoort bij het verbeterde kwartaal.'),
   openCorrections: z
     .array(periodOpenCorrectionsSchema)
-    .describe('Correcties met een btw-datum in deze periode die nog in geen aangifte of suppletie staan, per verbeterd kwartaal. Ze zitten niet in rubrics. Geef onQuarter.message door.'),
+    .describe('Correcties die vanaf een dag in deze periode tellen en nog in geen aangifte of suppletie staan, per verbeterd kwartaal. Ze zitten niet in rubrics. Geef onQuarter.message door.'),
   supplements: z.array(supplementLineSchema).describe('De afgesloten suppleties over de kwartalen van deze periode. Ze zitten niet in rubrics: die tonen de aangifte zelf.'),
   icp: icpListSchema.describe('Rubriek 3b per klant, voor de ICP-opgave (die buiten de app blijft).'),
   drillDown: z
@@ -387,10 +388,13 @@ export const vatReportInput = periodInput
   })
   .strict();
 
-/** 3b lines with the customer: from the sales invoice snapshot, else from a contact on the entry. For a correction with the quarter whose 3b it changes. */
-async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<(IcpLine & { corrects: string | null })[]> {
-  const rows = await tx.execute<{ amount_cents: number; vat_date: string; contact_id: string | null; name: string | null; vat_id: string | null; country_code: string | null; corrects: string | null }>(sql`
-    select l.amount_cents, e.vat_date, vc.rubric_3b_period_start::text as corrects,
+/**
+ * 3b lines with the customer: from the sales invoice snapshot, else from a contact on the entry. For a correction with
+ * the quarter whose 3b it changes and the day it counts from, which decides on which list it is (B262).
+ */
+async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<(IcpReturnLine & { imported: boolean })[]> {
+  const rows = await tx.execute<{ amount_cents: number; vat_date: string; counts_from: string | null; imported: boolean; contact_id: string | null; name: string | null; vat_id: string | null; country_code: string | null; corrects: string | null }>(sql`
+    select l.amount_cents, e.vat_date, vc.rubric_3b_period_start::text as corrects, cf.counts_from::text as counts_from, e.ledger_import_id is not null as imported,
            coalesce(s.contact_id, lc.id) as contact_id,
            coalesce(s.buyer_snapshot->>'companyName', lc.company_name) as name,
            case when s.id is not null then s.buyer_snapshot->>'vatId' else lc.vat_id end as vat_id,
@@ -398,6 +402,7 @@ async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promis
       from journal_lines l
       join journal_entries e on e.administration_id = l.administration_id and e.id = l.entry_id
       left join vat_corrections vc on vc.administration_id = e.administration_id and vc.entry_id = e.id
+      left join lateral (select case when vc.entry_id is not null then app.vat_correction_counts_from(vc.administration_id, vc.entry_id) end as counts_from) cf on true
       left join sales_invoices s on s.administration_id = e.administration_id and s.id = e.sales_invoice_id
       left join lateral (
         select c.id, c.company_name, c.vat_id, c.country_code
@@ -406,18 +411,30 @@ async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promis
          order by (l2.contact_id = l.contact_id) desc nulls last, l2.line_no
          limit 1) lc on true
      where l.administration_id = ${administrationId} and l.vat_rubric = '3b' and l.vat_component = 'base'
-       and e.vat_date between ${p.from} and ${p.to}`);
+       and coalesce(cf.counts_from, e.vat_date) between ${p.from} and ${p.to}`);
   return rows.rows.map((r) => ({
     amountCents: Number(r.amount_cents),
     vatDate: r.vat_date,
     vatRubric: '3b',
     vatComponent: 'base',
-    corrects: r.corrects,
+    corrects: r.corrects && r.counts_from ? { periodStart: r.corrects, countsFrom: r.counts_from } : null,
+    imported: r.imported,
     customer: r.contact_id || r.vat_id || r.name ? { contactId: r.contact_id, name: r.name, vatId: r.vat_id, countryCode: r.country_code } : null,
   }));
 }
 
+const IMPORTED_ICP = 'Op de ICP-lijst staan ook de regels uit de auditfile. Een btw-aangifte die je in Daelder maakt, bevat die niet.';
+
+/** The ICP list of a period, and whether it holds lines of an auditfile: no return made here has those. */
+async function loadIcp(tx: Tx, administrationId: string, p: Period): Promise<IcpListView> {
+  const lines = await loadIcpLines(tx, administrationId, p);
+  return { ...icpReturn(lines, p), importedNotice: lines.some((l) => l.imported) ? IMPORTED_ICP : null };
+}
+
 const IMPORTED_VAT = 'Wat uit de auditfile komt, zit niet in een aangifte die je in Daelder maakt. De aangifte over die dagen heb je met je vorige pakket gedaan, of doe je met de cijfers daaruit.';
+
+/** Whether a part of the VAT report has an amount in any rubric, also when its VAT adds up to zero. */
+const hasAmounts = ({ rubrics }: RubricTotals): boolean => RUBRICS.some((r) => rubrics[r].baseCents !== 0 || rubrics[r].vatCents !== 0);
 
 function includesYearEnd(p: Period): boolean {
   for (let y = Number(p.from.slice(0, 4)); y <= Number(p.to.slice(0, 4)); y++) if (p.from <= `${y}-12-31` && p.to >= `${y}-10-01`) return true;
@@ -438,7 +455,7 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     await requireVatReturns(tx, ctx.administrationId);
     const books = await loadBooks(tx, ctx.administrationId);
     const report = vatReport(await loadLines(tx, ctx.administrationId, { vatPeriod: p, withRubric: true }), p);
-    const icp: IcpReturn = icpReturn(await loadIcpLines(tx, ctx.administrationId, p), p);
+    const icp = await loadIcp(tx, ctx.administrationId, p);
     const notices: { code: string; message: string }[] = [];
     if (includesYearEnd(p)) {
       notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app (O7). Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
@@ -446,8 +463,9 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     if (icp.missingVatIdCents !== 0 || icp.corrections.some((c) => !c.vatId)) {
       notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan voor de ICP-opgave.' });
     }
+    if (icp.importedNotice) notices.push({ code: 'icp_imported', message: icp.importedNotice });
     const { due5aCents, input5bCents, totalCents } = report.imported;
-    const hasImported = RUBRICS.some((r) => report.imported.rubrics[r].baseCents !== 0 || report.imported.rubrics[r].vatCents !== 0);
+    const hasImported = hasAmounts(report.imported);
     let dd: VatReportView['drillDown'] = null;
     if (q.drillDown) {
       const lines = drillDown(report, q.drillDown.rubric, q.drillDown.component);
@@ -510,11 +528,11 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
 }
 
 /** ICP list on its own (rubric 3b per customer VAT id), with the corrections for its rubric 2a (B253). */
-export async function getIcpList(ctx: Ctx, input: PeriodInput): Promise<IcpReturn> {
+export async function getIcpList(ctx: Ctx, input: PeriodInput): Promise<IcpListView> {
   const p = period(parseInput(periodInput, input));
   return read(ctx, async (tx) => {
     await requireVatReturns(tx, ctx.administrationId);
-    return icpReturn(await loadIcpLines(tx, ctx.administrationId, p), p);
+    return loadIcp(tx, ctx.administrationId, p);
   });
 }
 
@@ -919,6 +937,9 @@ export const periodStatusSchema = z.object({
   ).describe('Leeg in een administratie zonder btw-aangifte.'),
   bankBalances: z.array(periodBankBalanceSchema).describe('Hetzelfde op 31 december, voor het afsluiten van het boekjaar.'),
   clearingBalances: z.array(clearingBalanceSchema).describe('Kruisposten en Vraagposten op 31 december, voor het afsluiten van het boekjaar.'),
+  warnings: z
+    .array(z.string())
+    .describe('Wat de gebruiker moet weten over een boekjaar met geïmporteerde boekingen: dat een deels geïmporteerd jaar na het afsluiten niet meer kan worden heropend, en per kwartaal dat eigen btw in geen aangifte zit (ownVatNotDeclared in get_vat_quarter). Houdt niets tegen. Geef dit door.'),
   reopenings: z
     .array(
       z.object({
@@ -977,6 +998,8 @@ export interface PeriodStatusWithWarnings extends PeriodStatusView {
   quarters: (PeriodStatusView['quarters'][number] & { bankBalances: PeriodBankBalance[]; clearingBalances: ClearingBalance[]; lateDraftSalesInvoices: LateDraftSalesInvoices; openCorrections: OpenCorrectionSummary | null; supplementCount: number })[];
   bankBalances: PeriodBankBalance[];
   clearingBalances: ClearingBalance[];
+  /** About a year with imported entries: that it cannot be reopened once it is closed, and VAT of its own that is in no return (B258). */
+  warnings: string[];
 }
 
 /** Closings of the year that were reopened (reopen.ts), oldest first. */
@@ -1053,12 +1076,26 @@ export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStat
       })),
       bankBalances: balancesOn(yearEnd),
       clearingBalances: clearingOn(yearEnd),
+      warnings: await importWarnings(tx, ctx, status),
     };
   });
 }
 
+async function importWarnings(tx: Tx, ctx: Ctx, status: PeriodStatusView): Promise<string[]> {
+  const out: string[] = [];
+  const books = await loadQuarterBooks(tx, ctx);
+  if (!status.yearClosed && isPartlyImportedYear(status.year, books)) {
+    out.push('Een deel van dit boekjaar komt uit de auditfile. Na het afsluiten kan dit boekjaar niet meer worden heropend.');
+  }
+  for (const q of status.quarters.filter((x) => x.state === 'imported')) {
+    const own = await loadOwnVat(tx, ctx.administrationId, { start: q.from, end: q.to });
+    if (own) out.push(`Kwartaal ${q.quarter}: ${own.message}`);
+  }
+  return out;
+}
+
 /**
- * The amounts of a quarter where it is one figure: what Daelder declares, with what comes from an auditfile apart. Of a
+ * The amounts of a quarter on the dashboard, where it is one figure: what Daelder declares, with what comes from an auditfile apart. Of a
  * quarter that was imported as a whole, the figures of the file are its amounts.
  */
 function quarterAmounts(r: VatReport, state: QuarterState, books: QuarterBooks): { totals: RubricTotals; importedTotalCents: number; outsideReturn: OutsideReturn | null } {
@@ -1244,13 +1281,14 @@ export interface YearOverview {
   profitAndLoss: ProfitAndLoss;
   balanceSheet: BalanceSheet;
   /**
-   * Per quarter its return (B256), or the figures of the auditfile when it was imported as a whole; what of the total comes from
-   * corrections on earlier quarters; and what of a partly imported quarter is not in it. Empty without VAT returns.
+   * Per quarter what the VAT report over it has (B256, B260): its own entries, the corrections that went along and what comes from
+   * an auditfile. Of the last two also the net VAT, and whether they have an amount in any rubric. `outsideReturn` says
+   * which days of a partly imported quarter are not in its return. Empty without VAT returns.
    */
-  vatQuarters: { quarter: number; period: Period; rubrics: VatReportView['rubrics']; due5aCents: number; input5bCents: number; totalCents: number; correctionsTotalCents: number; importedTotalCents: number; outsideReturn: OutsideReturn | null }[];
+  vatQuarters: { quarter: number; period: Period; rubrics: VatReportView['rubrics']; due5aCents: number; input5bCents: number; totalCents: number; correctionsTotalCents: number; hasCorrections: boolean; importedTotalCents: number; hasImported: boolean; outsideReturn: OutsideReturn | null }[];
   /** The supplements over the quarters of the year; not in `vatQuarters`. */
   supplements: SupplementLine[];
-  /** The corrections with a VAT date in the year that are in no return or supplement yet; not in `vatQuarters`. */
+  /** The corrections that count from a day in the year and are in no return or supplement yet; not in `vatQuarters`. */
   openCorrections: PeriodOpenCorrections[];
   /** The other open corrections on the quarters of the year: with a VAT date after it. Information only: they count in no amount here. */
   laterCorrections: PeriodOpenCorrections[];
@@ -1282,16 +1320,18 @@ export async function getYearOverview(ctx: Ctx, input: { year: number }): Promis
       balanceSheet: balanceSheet(books.accounts, lines, y.to),
       vatQuarters: quarters.map((quarter) => {
         const r = vatReport(vatLines, quarterPeriod(year, quarter));
-        const { totals, ...rest } = quarterAmounts(r, status.quarters[quarter - 1]!.state, quarterBooks);
         return {
           quarter,
           period: r.period,
-          rubrics: totals.rubrics,
-          due5aCents: totals.due5aCents,
-          input5bCents: totals.input5bCents,
-          totalCents: totals.totalCents,
+          rubrics: r.rubrics,
+          due5aCents: r.due5aCents,
+          input5bCents: r.input5bCents,
+          totalCents: r.totalCents,
           correctionsTotalCents: r.corrections.totalCents,
-          ...rest,
+          hasCorrections: hasAmounts(r.corrections),
+          importedTotalCents: r.imported.totalCents,
+          hasImported: hasAmounts(r.imported),
+          outsideReturn: outsideReturn({ start: r.period.from, end: r.period.to }, quarterBooks),
         };
       }),
       supplements: await loadSupplementLines(tx, ctx.administrationId, y),
