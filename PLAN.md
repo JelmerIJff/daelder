@@ -2459,6 +2459,13 @@ memoriaal en rapporten, en e2e `btw-correctie` en `suppletie`.
 - **De grens van EUR 1.000 over de tijd** (O34), **een inkoopfactuur die te laat binnenkomt** (O35) en **een kleine correctie na een
   suppletie** (O36) zijn open vragen in docs/beslissingen.md.
 
+### Fase 31: geïmporteerde perioden, correcties in de rapporten en vier losse punten
+
+Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat er nu is en wat er afwijkt.
+
+- [x] **5. Deponeren zonder uitstel bij een bv.** Voor een bv waarvan alle aandeelhouders bestuurder zijn noemde de app alleen 8 november,
+  de datum met het langste uitstel. De melding, Periodes en `get_period_status` noemen nu ook 8 juni, de datum zonder uitstel (B257).
+
 ### Overstappen zonder auditfile (issue 36)
 
 SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.

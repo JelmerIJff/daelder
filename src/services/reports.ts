@@ -916,6 +916,7 @@ export const periodStatusSchema = z.object({
       prepareBy: z.string().describe('Jaarrekening opmaken, zonder uitstel.'),
       adoptBy: z.string().describe('Vaststellen door de aandeelhouders, zonder uitstel.'),
       fileBy: z.string().describe('Deponeren bij KVK bij vaststelling op de laatste dag: acht dagen na de vaststelling.'),
+      fileByAllDirectorsWithoutExtension: z.string().describe('Uiterlijk deponeren als alle aandeelhouders ook bestuurder zijn, zonder uitstel: acht dagen na het opmaken, omdat ondertekenen door alle bestuurders dan meestal ook vaststellen is.'),
       fileByAllDirectors: z.string().describe('Uiterlijk deponeren als alle aandeelhouders ook bestuurder zijn, met het langste uitstel.'),
       latestFileBy: z.string().describe('Uiterlijk deponeren, met het langste uitstel.'),
     })

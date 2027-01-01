@@ -349,13 +349,15 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
               <dd className="text-right">{formatDateNl(terms.adoptBy)}</dd>
               <dt>Deponeren bij KVK, bij vaststelling op die laatste dag</dt>
               <dd className="text-right">{formatDateNl(terms.fileBy)}</dd>
+              <dt>Deponeren zonder uitstel, als alle aandeelhouders ook bestuurder zijn</dt>
+              <dd className="text-right">{formatDateNl(terms.fileByAllDirectorsWithoutExtension)}</dd>
               <dt>Deponeren met uitstel, als alle aandeelhouders ook bestuurder zijn</dt>
               <dd className="text-right">{formatDateNl(terms.fileByAllDirectors)}</dd>
               <dt>Deponeren met uitstel, in andere gevallen</dt>
               <dd className="text-right">{formatDateNl(terms.latestFileBy)}</dd>
             </dl>
             <p className="text-muted-foreground">
-              De eerste drie data gelden zonder uitstel. Dit is een signaal, geen advies; je statuten kunnen anders bepalen. Opstellen en deponeren doe je buiten Daelder.
+              De eerste vier data gelden zonder uitstel. Dit is een signaal, geen advies; je statuten kunnen anders bepalen. Opstellen en deponeren doe je buiten Daelder.
             </p>
           </div>
         )}
