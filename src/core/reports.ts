@@ -1,5 +1,6 @@
 import { EITHER_SIDE_ROLES } from './ledger-chart';
 import { type Cents } from './money';
+import { type QuarterBooks, type QuarterState, openQuarters, quarterState } from './quarter-state';
 import { type AccountType } from './seed-data';
 import { type Rubric, type VatComponent } from './vat';
 import { type RubricTotals, reportedCents, sumByRubric } from './vat-report';
@@ -791,11 +792,15 @@ export interface QuarterStatus {
   fullLocked: boolean;
   vatReturn: VatReturnInput | null;
   returnDueDate: string;
+  /** Who closes it: the same rule as closing itself. */
+  state: QuarterState;
 }
 
 export interface PeriodStatus {
   year: number;
   yearClosed: { closedAt: string } | null;
+  /** The quarters that are still to be closed before the year can be. */
+  quartersToClose: number[];
   quarters: QuarterStatus[];
 }
 
@@ -820,8 +825,10 @@ export function periodStatus(
   locks: readonly PeriodLockInput[],
   returns: readonly VatReturnInput[],
   closings: readonly { year: number; closedAt: string }[],
+  { imports, start }: Pick<QuarterBooks, 'imports' | 'start'> = { imports: [], start: null },
 ): PeriodStatus {
   const closing = closings.find((c) => c.year === year);
+  const books: QuarterBooks = { locks, imports, start, vatStart: null };
   const quarters = ([1, 2, 3, 4] as const).map((quarter) => {
     const p = quarterPeriod(year, quarter);
     return {
@@ -832,7 +839,8 @@ export function periodStatus(
       fullLocked: covered(locks.filter((l) => l.kind === 'full'), p),
       vatReturn: returns.find((r) => r.periodStart === p.from) ?? null,
       returnDueDate: vatReturnDueDate(year, quarter),
+      state: quarterState({ start: p.from, end: p.to }, books),
     };
   });
-  return { year, yearClosed: closing ? { closedAt: closing.closedAt } : null, quarters };
+  return { year, yearClosed: closing ? { closedAt: closing.closedAt } : null, quartersToClose: closing ? [] : openQuarters(year, books).map((q) => q.quarter), quarters };
 }

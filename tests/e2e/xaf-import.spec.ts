@@ -88,3 +88,35 @@ test('an auditfile without an opening balance asks for a confirmation first', as
   await expect(page.getByTestId('import-result')).toContainText('Import voltooid: boekjaar 2025', { timeout: 60_000 });
   await expect(page.getByTestId('import-result')).toContainText('dan zijn alle saldi op de balans op nul begonnen');
 });
+
+test('the page Periodes after an import up to and including 30 November', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+
+  await page.goto('/instellingen/import');
+  await page.waitForLoadState('networkidle');
+  const file = miniXaf({ endDate: '2025-11-30', opening: [['1300', 2000], ['0500', -2000]], txs: [] });
+  await page.getByLabel('Auditfile (.xaf)').setInputFiles({ name: 'deel.xaf', mimeType: 'application/xml', buffer: Buffer.from(file) });
+  await expect(page.getByTestId('import-preview')).toContainText('stel je daarom samen uit twee pakketten', { timeout: 30_000 });
+  await page.getByTestId('import-confirm').click();
+  await page.getByRole('button', { name: 'Ja, importeren' }).click();
+  await expect(page.getByTestId('import-result')).toContainText('Import voltooid: boekjaar 2025', { timeout: 60_000 });
+
+  await page.goto('/rapporten/periodes?jaar=2025');
+  const imported = page.getByTestId('quarter-3');
+  await expect(page.getByTestId('quarter-status-3')).toHaveText('Geïmporteerd');
+  await expect(imported).toContainText('Dit kwartaal komt uit de auditfile.');
+  await expect(imported).not.toContainText('Uiterste aangiftedatum');
+  await expect(page.getByTestId('blockers-3')).toHaveCount(0);
+  await expect(page.getByTestId('close-quarter-3')).toHaveCount(0);
+
+  await expect(page.getByTestId('quarter-status-4')).toHaveText('Open');
+  await expect(page.getByTestId('outside-return-4')).toContainText('De cijfers tot en met 30-11-2025 zitten niet in deze aangifte');
+  await expect(page.getByTestId('year-status')).toContainText('Het jaar sluit pas als kwartaal 4 is afgesloten.');
+  await page.getByTestId('close-quarter-4').click();
+  await page.getByRole('button', { name: 'Ja, kwartaal afsluiten' }).click();
+  await expect(page.getByTestId('quarter-status-4')).toHaveText('Btw afgesloten');
+  await expect(page.getByTestId('outside-return-4')).toBeVisible();
+  await expect(page.getByTestId('year-quarters-to-close')).toHaveCount(0);
+});

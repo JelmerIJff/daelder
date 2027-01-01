@@ -330,6 +330,13 @@
       "when": 1798531200000,
       "tag": "0046_correction_limit_by_rubric",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1798534800000,
+      "tag": "0047_imported_periods",
+      "breakpoints": true
     }
   ]
 }

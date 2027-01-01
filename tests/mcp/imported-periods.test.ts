@@ -1,0 +1,75 @@
+import '../helpers/storage';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { type VatQuarter, closeVatQuarter } from '../../src/services/closing';
+import { type Ctx } from '../../src/services/context';
+import { updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
+import { type PeriodStatusView } from '../../src/services/reports';
+import { createTenant } from '../helpers/db';
+import { startAppServer } from '../helpers/http-server';
+import { importAuditfile } from '../helpers/ledger-import';
+import { miniXaf } from '../helpers/mini-xaf';
+import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
+import { completeSeller, dutchCustomer, finalInvoice } from '../helpers/sales';
+import { signAccessToken } from '../helpers/tokens';
+import { callTool } from '../helpers/without-vat';
+
+// What the MCP tools say about the quarters of an auditfile up to and including 30 November 2025, and about a booking
+// before its first day.
+
+let server: Awaited<ReturnType<typeof startAppServer>>;
+let client: Client;
+let ctx: Ctx;
+beforeAll(async () => {
+  server = await startAppServer();
+  ({ ctx } = await createTenant('MCP geïmporteerde periode'));
+  await importAuditfile(ctx, miniXaf({ endDate: '2025-11-30', opening: [['1300', 50000], ['0500', -50000]], vat: true, txs: [{ date: '2025-10-10', lines: [['1300', 12100, 'A'], ['8000', -10000, undefined, 'BTW1'], ['1500', -2100]] }] }), 'mcp.xaf');
+  await completeSeller(ctx);
+  await finalInvoice(ctx, (await dutchCustomer(ctx)).id, { invoiceDate: '2025-12-10' });
+  const token = await signAccessToken({ userId: ctx.userId, administrationId: ctx.administrationId, scope: 'read write' });
+  client = new Client({ name: 'daelder-test', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${server.url}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+});
+afterAll(async () => {
+  await client?.close();
+  await server?.close();
+});
+
+const quarter = (q: number) => callTool<VatQuarter>(client, 'get_vat_quarter', { year: 2025, quarter: q });
+const status = () => callTool<PeriodStatusView>(client, 'get_period_status', { year: 2025 });
+
+describe('the quarters of an imported period', () => {
+  it('an imported quarter has no figures and cannot be closed', async () => {
+    expect(await quarter(3)).toMatchObject({ state: 'imported', canClose: false, closed: false, vatReturn: null, blockers: null, outsideReturn: null });
+  });
+
+  it('a partly imported quarter can be closed, with what is not in its return', async () => {
+    expect(await quarter(4)).toMatchObject({ state: 'open', canClose: true, payableCents: 2100, outsideReturn: { reason: 'imported', through: '2025-11-30', message: expect.stringContaining('vorige pakket') } });
+  });
+
+  it('the period status says the same, and which quarter the year waits for', async () => {
+    const before = await status();
+    expect(before.quarters.map((q) => [q.state, q.vatLocked])).toEqual([['imported', false], ['imported', false], ['imported', false], ['open', false]]);
+    expect(before.quartersToClose).toEqual([4]);
+    await closeVatQuarter(ctx, { year: 2025, quarter: 4 });
+    const after = await status();
+    expect(after.quarters.map((q) => q.state)).toEqual(['imported', 'imported', 'imported', 'closed']);
+    expect(after.quartersToClose).toEqual([]);
+    expect(await quarter(4)).toMatchObject({ state: 'closed', canClose: false, outsideReturn: { through: '2025-11-30' } });
+  });
+});
+
+describe('book_purchase_document', () => {
+  it('refuses a date before the imported period and takes one after it', async () => {
+    const upload = async (date: string) => {
+      extractorAnswers(answer({ invoice_date: date, delivery_date: null, due_date: null, invoice_number: `F-${date}` }));
+      const d = await uploadPurchaseDocument(ctx, { filename: `${date}.pdf`, bytes: pdfBytes() });
+      return (await updatePurchaseDocumentDraft(ctx, { id: d.id, newSupplier: { companyName: `Leverancier ${date}` } })).id;
+    };
+    const book = async (date: string) => client.callTool({ name: 'book_purchase_document', arguments: { id: await upload(date), idempotency_key: `boek-${date}` } });
+    const refused = await book('2024-12-31');
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain('validation: Deze datum ligt voor de geïmporteerde periode. Wat daarvoor is gebeurd, zit al in de beginbalans van de auditfile.');
+    expect((await book('2026-01-05')).isError).toBeFalsy();
+  });
+});

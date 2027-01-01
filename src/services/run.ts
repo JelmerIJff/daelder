@@ -30,6 +30,9 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/Opening balance refused: .* is not over/, 'Beginnen kan vanaf 1 januari na het jaar van de balans.'],
   [/lies before the opening balance/, 'Deze datum ligt voor de beginbalans. Wat daarvoor is gebeurd, zit al in de beginsaldi.'],
   [/Opening balance .* has .* (entries|line|document)/, 'De beginbalans is niet volledig of past niet bij de openstaande facturen.'],
+  // Before an auditfile (0047_imported_periods.sql); before the generic patterns below.
+  [/VAT date .* lies before the imported ledger history/, 'Bij deze btw-code telt de leverdatum, en die ligt voor de geïmporteerde periode. De factuur hoort dus in een btw-aangifte van daarvoor: verwerk hem in je vorige pakket. Klopt de leverdatum niet, pas hem dan aan.'],
+  [/lies before the imported ledger history/, 'Deze datum ligt voor de geïmporteerde periode. Wat daarvoor is gebeurd, zit al in de beginbalans van de auditfile.'],
   // Phase 27 (0037_bank_duplicates.sql).
   [/cannot be marked as a duplicate|bank_transactions_duplicate_check/, 'Als dubbel markeren kan alleen bij een transactie die niet is geboekt, naast een andere van dezelfde rekening, dag en bedrag die zelf wel telt.'],
   // Phase 27 (0040_entry_documents.sql).
@@ -125,8 +128,8 @@ export function mapDbError(e: unknown): unknown {
   if (code === '40P01' || code === '40001') return new ServiceError('conflict', 'Er liep tegelijk een andere wijziging. Probeer het opnieuw.', detail);
   if (code === '23505') return new ServiceError('conflict', UNIQUE_MESSAGES.find(([re]) => re.test(detail))?.[1] ?? 'Bestaat al.', detail);
   if (code === '23514' || code === '23P01' || code === '23001' || code === '23502') {
-    const known = TRIGGER_MESSAGES.find(([re]) => re.test(detail));
-    return new ServiceError('validation', known?.[1] ?? 'Ongeldige waarde.', detail);
+    const message = TRIGGER_MESSAGES.find(([re]) => re.test(detail))?.[1] ?? 'Ongeldige waarde.';
+    return new ServiceError('validation', message, /lies before the imported ledger history/.test(detail) ? [{ code: 'before_imported_period', message }] : detail);
   }
   // Drizzle puts the values of the query in its message, among them the token of a session (members.ts).
   if (e instanceof DrizzleQueryError) return new Error(`Database query failed: ${detail}`, { cause: err });

@@ -2463,6 +2463,24 @@ memoriaal en rapporten, en e2e `btw-correctie` en `suppletie`.
 
 Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat er nu is en wat er afwijkt.
 
+- [x] **1. Een auditfile die midden in een kwartaal eindigt.** Zo'n bestand mag (B76), maar het kwartaal waarin het eindigt was daarna
+  niet af te sluiten: de app zei "is al afgesloten", het boekjaar vroeg om dat kwartaal en het volgende kwartaal vroeg om het vorige. Nu
+  sluit je dat kwartaal af in Daelder. De aangifte en de afsluitboeking gaan over de dagen na de import, en Periodes, het dashboard en
+  `get_vat_quarter` zeggen tot en met welke dag de cijfers uit het vorige pakket erbij moeten (B258). Het voorbeeld en het resultaat van
+  de import waarschuwen als de einddatum niet de laatste dag van een kwartaal is.
+  Afwijking: onverwerkte banktransacties en conceptbonnen met een datum tot en met het einde van de import houden het afsluiten niet meer
+  tegen, want op die dagen kan niets worden geboekt. Een kwartaal dat deels voor de startdatum ligt, krijgt dezelfde zin met zijn eigen
+  datum. Migratie 0047.
+- [x] **2. Boeken voor een geïmporteerde periode.** Na de import van een auditfile nam de app een boeking aan met een datum voor de eerste
+  dag van de geïmporteerde periode. Die telde dubbel op de balans, want de beginbalans van het bestand bevat alles van daarvoor, en ze
+  schoof de start van de boekhouding terug. Nu weigert de database zo'n datum of btw-datum, langs elke weg en via MCP (B259, migratie
+  0047). Uitgezonderd zijn de afsluitboeking van een kwartaal of jaar en de tegenboeking van een boeking die daar al staat.
+- [x] **3. Eén regel voor de stand van een kwartaal.** Periodes, `get_vat_quarter` en `get_period_status` noemden een geïmporteerd
+  kwartaal open en af te sluiten, terwijl afsluiten weigerde. De zin bij het jaar vroeg om alle kwartalen, ook bij een geïmporteerd jaar
+  of een start halverwege. Nu beslist één regel overal: open, afgesloten, geïmporteerd of voor de start (B258). Een geïmporteerd kwartaal
+  heeft het label "Geïmporteerd", zonder aangiftedatum en knop; een kwartaal van voor de start heet "Voor de start". De zin bij het jaar
+  noemt de kwartalen waar het jaar op wacht. De MCP-tools geven het veld `state` en `get_period_status` ook `quartersToClose`. Het
+  dashboard en de pdf van het jaaroverzicht volgen dezelfde regel.
 - [x] **5. Deponeren zonder uitstel bij een bv.** Voor een bv waarvan alle aandeelhouders bestuurder zijn noemde de app alleen 8 november,
   de datum met het langste uitstel. De melding, Periodes en `get_period_status` noemen nu ook 8 juni, de datum zonder uitstel (B257).
 

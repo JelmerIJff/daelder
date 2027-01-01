@@ -507,6 +507,22 @@ describe('period status', () => {
     );
     expect(s.quarters.map((q) => q.vatLocked)).toEqual([false, true, false, false]);
   });
+
+  it('says which quarters were imported, which can be closed, and which the year waits for', () => {
+    const status = (to: string) => periodStatus(2025, [], [], [], { imports: [{ from: '2025-01-01', to, format: 'xaf_4_0' }], start: '2025-01-01' });
+    const full = status('2025-12-31');
+    expect(full.quarters.map((q) => [q.state, q.vatLocked])).toEqual(Array(4).fill(['imported', false]));
+    expect(full.quartersToClose).toEqual([]);
+    const partial = status('2025-11-30');
+    expect(partial.quarters.map((q) => q.state)).toEqual(['imported', 'imported', 'imported', 'open']);
+    expect(partial.quartersToClose).toEqual([4]);
+  });
+
+  it('a year in which the bookkeeping started halfway waits only for the quarters from the start', () => {
+    const s = periodStatus(2026, [{ kind: 'vat', startDate: '2026-04-01', endDate: '2026-06-30' }], [], [], { imports: [], start: '2026-05-15' });
+    expect(s.quarters.map((q) => q.state)).toEqual(['before_start', 'closed', 'open', 'open']);
+    expect(s.quartersToClose).toEqual([3, 4]);
+  });
 });
 
 describe('where the result went (B170)', () => {
