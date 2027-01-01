@@ -371,6 +371,34 @@ describe('corrections on a closed quarter in the VAT report (B256)', () => {
   });
 });
 
+describe('imported lines in the VAT report', () => {
+  const Q4 = quarterPeriod(2025, 4);
+  const sale = (vatDate: string, cents: number, extra: { imported?: boolean; vatCounting?: ReturnType<typeof vatCounting> } = {}) =>
+    entry(vatDate, [['1100', cents + Math.round(cents * 0.21)], ['8000', -cents, { vatRubric: '1a', vatComponent: 'base' }], ['1500', -Math.round(cents * 0.21), { vatRubric: '1a', vatComponent: 'vat' }]]).map((l) => ({ ...l, ...extra }));
+  const along = vatCounting('2025-12-20', { periodStart: '2025-07-01', declaredIn: { kind: 'return', periodStart: Q4.from, periodEnd: Q4.to } });
+  const file = [...sale('2025-10-10', 10000, { imported: true }), ...sale('2025-11-10', 20000, { imported: true })];
+  const own = sale('2025-12-10', 40000, { imported: false });
+  const corrections = sale('2025-12-20', 1000, { imported: false, vatCounting: along });
+
+  it.each([
+    ['a quarter that was imported', file, [0, 0, 6300]],
+    ['a quarter of which the first part was imported', [...file, ...own, ...corrections], [8400, 210, 6300]],
+    ['a quarter without an import', [...own, ...corrections], [8400, 210, 0]],
+  ] as const)('%s: own, corrections and imported add up to the total of every rubric', (_n, lines, expected) => {
+    const r = vatReport(lines, Q4);
+    expect([r.own.totalCents, r.corrections.totalCents, r.imported.totalCents]).toEqual(expected);
+    for (const rubric of RUBRICS) {
+      for (const c of ['baseCents', 'vatCents'] as const) expect(r.own.rubrics[rubric][c] + r.corrections.rubrics[rubric][c] + r.imported.rubrics[rubric][c]).toBe(r.rubrics[rubric][c]);
+    }
+    expect(r.own.totalCents + r.corrections.totalCents + r.imported.totalCents).toBe(r.totalCents);
+  });
+
+  it('what Daelder declares is the own part and the corrections', () => {
+    const r = vatReport([...file, ...own, ...corrections], Q4);
+    expect(r.declared).toMatchObject({ rubrics: { '1a': { baseCents: 41000, vatCents: 8610 } }, due5aCents: 8610, totalCents: 8610 });
+  });
+});
+
 describe('ICP list (rubric 3b per customer)', () => {
   const customer = (vatId: string | null, name: string, contactId: string, countryCode = 'DE') => ({ vatId, name, contactId, countryCode });
   const l3b = (amountCents: number, vatDate: string, c: ReturnType<typeof customer> | null) => ({ amountCents, vatDate, vatRubric: '3b' as const, vatComponent: 'base' as const, customer: c });

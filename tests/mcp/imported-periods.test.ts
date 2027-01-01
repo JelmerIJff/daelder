@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type VatQuarter, closeVatQuarter } from '../../src/services/closing';
 import { type Ctx } from '../../src/services/context';
 import { updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
-import { type PeriodStatusView } from '../../src/services/reports';
+import { type DashboardView, type PeriodStatusView, type VatReportView } from '../../src/services/reports';
 import { createTenant } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { importAuditfile } from '../helpers/ledger-import';
@@ -45,6 +45,18 @@ describe('the quarters of an imported period', () => {
 
   it('a partly imported quarter can be closed, with what is not in its return', async () => {
     expect(await quarter(4)).toMatchObject({ state: 'open', canClose: true, payableCents: 2100, outsideReturn: { reason: 'imported', through: '2025-11-30', message: expect.stringContaining('vorige pakket') } });
+  });
+
+  it('the VAT report and the dashboard keep the imported part apart', async () => {
+    expect(await callTool<VatReportView>(client, 'get_vat_report', { year: 2025, quarter: 4 })).toMatchObject({
+      totalCents: 4200,
+      parts: { '1a': { quarter: { vatCents: 2100 }, corrections: { vatCents: 0 }, imported: { vatCents: 2100 } } },
+      imported: { totalCents: 2100, message: expect.stringContaining('uit de auditfile') },
+    });
+    expect(await callTool<VatReportView>(client, 'get_vat_report', { year: 2026, quarter: 1 })).toMatchObject({ imported: null });
+    const d = await callTool<DashboardView>(client, 'get_dashboard', { date: '2025-12-20' });
+    expect(d.vat).toMatchObject({ state: 'open', totalCents: 2100, importedTotalCents: 2100, outsideReturn: { through: '2025-11-30' } });
+    expect(d.previousQuarterVat).toMatchObject({ quarter: 3, state: 'imported' });
   });
 
   it('the period status says the same, and which quarter the year waits for', async () => {

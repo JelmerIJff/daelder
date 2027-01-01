@@ -96,7 +96,7 @@ test('the page Periodes after an import up to and including 30 November', async 
 
   await page.goto('/instellingen/import');
   await page.waitForLoadState('networkidle');
-  const file = miniXaf({ endDate: '2025-11-30', opening: [['1300', 2000], ['0500', -2000]], txs: [] });
+  const file = miniXaf({ endDate: '2025-11-30', opening: [['1300', 2000], ['0500', -2000]], vat: true, txs: [{ date: '2025-10-10', lines: [['1300', 12100], ['8000', -10000, undefined, 'BTW1'], ['1500', -2100]] }] });
   await page.getByLabel('Auditfile (.xaf)').setInputFiles({ name: 'deel.xaf', mimeType: 'application/xml', buffer: Buffer.from(file) });
   await expect(page.getByTestId('import-preview')).toContainText('stel je daarom samen uit twee pakketten', { timeout: 30_000 });
   await page.getByTestId('import-confirm').click();
@@ -119,4 +119,19 @@ test('the page Periodes after an import up to and including 30 November', async 
   await expect(page.getByTestId('quarter-status-4')).toHaveText('Btw afgesloten');
   await expect(page.getByTestId('outside-return-4')).toBeVisible();
   await expect(page.getByTestId('year-quarters-to-close')).toHaveCount(0);
+  await expect(page.getByTestId('quarter-payable-4')).toHaveText('EUR 0,00');
+
+  // The VAT report has the imported part apart: the return of the quarter has none of it.
+  await page.goto('/rapporten/btw?jaar=2025&kwartaal=4');
+  await expect(page.getByTestId('rubric-row-1a')).toContainText('EUR 21,00');
+  await expect(page.getByTestId('rubric-imported-1a').getByRole('cell')).toHaveText(['', 'Waarvan uit de auditfile', 'EUR 100,00', 'EUR 21,00']);
+  await expect(page.getByTestId('rubric-imported-5b')).toHaveCount(0);
+  await expect(page.getByTestId('vat-imported')).toContainText('Van dit totaal komt EUR 21,00 te betalen uit de auditfile. Wat uit de auditfile komt, zit niet in een aangifte die je in Daelder maakt.');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+  await page.goto('/rapporten/btw?jaar=2026&kwartaal=1');
+  await expect(page.getByTestId('vat-imported')).toHaveCount(0);
+  await page.goto('/rapporten/periodes?jaar=2024');
+  await expect(page.getByTestId('quarter-status-4')).toHaveText('Voor de start');
 });

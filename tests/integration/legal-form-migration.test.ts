@@ -103,9 +103,13 @@ describe.each(versions)('an installation of %s', (version) => {
     // They leave corrections on a closed quarter out of a return (0042), so that table is there too, empty.
     await query('create table vat_corrections (administration_id uuid, entry_id uuid, period_start date, rubric_3b_period_start date, declared_in_vat_return_id uuid)');
     await query('grant select on vat_corrections to frugalbird_app');
+    // And from which day each of them can go along (0048).
+    await query(`create function app.vat_correction_counts_from(uuid, uuid) returns date language sql as 'select null::date'`);
+    await query('grant execute on function app.vat_correction_counts_from(uuid, uuid) to frugalbird_app');
     const closings = (fixture.expected as { closings: Awaited<ReturnType<typeof services.listFiscalYearClosings>> }).closings;
     before = { figures: await figures(), view: await releaseView(ctx(), { ...services, listFiscalYearClosings: async () => closings }), accounts: await accounts() };
     await query('drop table read_only_administrations');
+    await query('drop function app.vat_correction_counts_from(uuid, uuid)');
     await query('drop table vat_corrections');
     await query('alter table vat_returns drop column kind, drop column prior_payable_cents, drop column supplement_no');
     expect((await pendingMigrations(urls.ownerUrl))?.from).toBe(fixture.migration);

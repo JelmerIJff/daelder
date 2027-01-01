@@ -282,7 +282,7 @@ describe('refusals', () => {
     await memo(t, '2026-08-01', due(110000), Q1);
     await memo(t, '2026-08-02', due(-110000), Q1);
     expect(await quarter(t, Q1)).toMatchObject({ openCorrections: { verdict: 'nothing_to_declare' }, supplement: null });
-    expect((await refusal(supplement(t)))!.message).toMatch(/heffen elkaar op.*tellen als verwerkt zodra je het volgende kwartaal afsluit/);
+    expect((await refusal(supplement(t)))!.message).toMatch(/heffen elkaar op.*tellen als verwerkt zodra je Q3 2026 afsluit/);
   });
 
   it('the database errors of a supplement have a Dutch text', () => {

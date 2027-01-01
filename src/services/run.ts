@@ -12,6 +12,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   // Corrections on a closed VAT quarter (0042_vat_corrections.sql); before the generic patterns below.
   [/cannot take corrections of more than/, 'De correcties op een kwartaal zijn per saldo meer dan EUR 1.000. Die gaan niet mee in een aangifte: daarvoor is een suppletie nodig.'],
   [/must take every open correction/, 'De correcties op een kwartaal gaan samen in een aangifte of suppletie: allemaal, of geen.'],
+  [/cannot take a correction with a VAT date after its period/, 'Een correctie gaat niet mee in een aangifte over een kwartaal van voor haar btw-datum. Ze wacht op de aangifte over haar eigen kwartaal.'],
   [/can only take corrections on an earlier closed quarter/, 'In een aangifte gaan alleen correcties mee op een eerder kwartaal dat is afgesloten.'],
   [/A VAT correction is declared once/, 'Deze correctie staat al in een aangifte of suppletie.'],
   [/A VAT correction needs a line with a VAT rubric/, 'Een correctie op een btw-kwartaal heeft btw-codes nodig, ook op elke regel op Te betalen of Te vorderen btw.'],

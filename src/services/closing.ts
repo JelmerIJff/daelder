@@ -64,6 +64,8 @@ export const closingBlockersSchema = z.object({
 });
 export type ClosingBlockers = z.infer<typeof closingBlockersSchema>;
 
+export const outsideReturnSchema = z.object({ reason: z.enum(['imported', 'before_start']), through: z.string().describe('De laatste dag die niet in deze aangifte zit.'), message: z.string() });
+
 export const vatQuarterSchema = z.object({
   year: z.number().int(),
   quarter: z.number().int(),
@@ -86,8 +88,7 @@ export const vatQuarterSchema = z.object({
   state: z
     .enum(QUARTER_STATES)
     .describe('open: af te sluiten in Daelder zodra het kwartaal voorbij is en blockers leeg is. closed: afgesloten in Daelder. imported: de laatste dag van het kwartaal komt uit de geïmporteerde auditfile, dus de aangifte is met het vorige pakket gedaan; het kwartaal is hier niet af te sluiten, en vatReturn en blockers zijn null. before_start: het kwartaal ligt voor de start van de boekhouding.'),
-  outsideReturn: z
-    .object({ reason: z.enum(['imported', 'before_start']), through: z.string().describe('De laatste dag die niet in deze aangifte zit.'), message: z.string() })
+  outsideReturn: outsideReturnSchema
     .nullable()
     .describe('Als het eerste deel van het kwartaal niet in deze aangifte zit, omdat het uit de auditfile komt of voor de start van de boekhouding ligt: vatReturn is dan niet de hele aangifte. Geef message door voordat de gebruiker aangifte doet.'),
   /**
@@ -98,7 +99,7 @@ export const vatQuarterSchema = z.object({
   parts: vatReturnPartsSchema.nullable().describe('Exact per rubriek: het kwartaal zelf en de meegenomen correcties op eerdere kwartalen, samen vatReturn. Null als er geen aangifte is, of als ze is afgesloten voordat Daelder correcties bijhield.'),
   waitingCorrections: z
     .array(openCorrectionGroupSchema.extend({ choiceNeeded: z.boolean().describe('Bij het afsluiten kiest de gebruiker of deze correcties meegaan.') }))
-    .describe('Alleen bij het eerste kwartaal zonder aangifte: de open correcties per eerder, afgesloten kwartaal. Met choiceNeeded tellen ze niet mee in vatReturn zolang er niet is gekozen.'),
+    .describe('Alleen bij het eerste kwartaal zonder aangifte: de open correcties per eerder, afgesloten kwartaal, met een btw-datum tot en met de laatste dag van dit kwartaal. Latere wachten op de aangifte over hun eigen kwartaal. Met choiceNeeded tellen ze niet mee in vatReturn zolang er niet is gekozen.'),
   includedCorrections: z.array(correctionGroupSchema).describe('Alleen bij een afgesloten kwartaal: de correcties op eerdere kwartalen die in deze aangifte zijn meegenomen.'),
   openCorrections: openCorrectionGroupSchema.nullable().describe('Alleen bij een afgesloten kwartaal: de correcties op dit kwartaal die nog in geen aangifte of suppletie staan.'),
   supplement: openSupplementSchema.nullable().describe('Alleen bij een afgesloten kwartaal met openCorrections waarvan iets in een aangifte komt (verdict supplement of may_join): de cijfers voor het suppletieformulier als de suppletie nu wordt gemaakt, met al die correcties. Nog niet vastgelegd.'),
@@ -178,8 +179,9 @@ interface QuarterComputation {
 
 /**
  * What closing the quarter would file: its own entries, without those that correct another quarter, plus the
- * corrections that go along (B251). Corrections wait for the first quarter without a return only. Imported entries are
- * left out, with a rubric or not: the previous package files their VAT, and their balance stays on the VAT accounts.
+ * corrections that go along (B251). Corrections wait for the first quarter without a return only, and one with a VAT date
+ * after it, possible once a quarter was reopened, for the return of its own quarter. Imported entries are left out, with
+ * a rubric or not: the previous package files their VAT, and their balance stays on the VAT accounts.
  */
 async function computeQuarter(tx: Tx, ctx: Ctx, books: QuarterBooks, y: number, q: number, choices: readonly CorrectionChoice[] = []): Promise<QuarterComputation> {
   const { start, end } = quarterRange(y, q);
@@ -189,7 +191,7 @@ async function computeQuarter(tx: Tx, ctx: Ctx, books: QuarterBooks, y: number, 
   const previousOpen = books.start !== null && quarterState(prev, books) === 'open';
 
   const first = await firstQuarterWithoutReturn(tx, ctx.administrationId);
-  const waiting = first?.start === start ? await loadOpenCorrections(tx, ctx.administrationId) : [];
+  const waiting = first?.start === start ? await loadOpenCorrections(tx, ctx.administrationId, { through: end }) : [];
   const chosen = chooseCorrections(waiting, choices);
   const lines = await tx.execute<VatLineRow>(sql`
     select l.amount_cents::text as amount_cents, l.vat_rubric, l.vat_component, a.system_role
@@ -444,7 +446,7 @@ export const closeVatQuarterInput = z
  */
 export async function closeVatQuarter(ctx: Ctx, input: z.input<typeof closeVatQuarterInput>): Promise<VatQuarter> {
   const { idempotencyKey: key, ...data } = parseInput(closeVatQuarterInput, input);
-  return mutate(ctx, { action: 'vat_quarter.close', entityType: 'vat_return', input: data, idempotencyKey: key, stillHolds: vatReturnCounts }, async (tx) => {
+  return mutate(ctx, { action: 'vat_quarter.close', entityType: 'vat_return', input: data, idempotencyKey: key, stillHolds: (tx, r) => vatReturnCounts(tx, ctx.administrationId, r) }, async (tx) => {
     // First, before any booking or row lock: no booking of this administration runs until commit.
     await lockPeriods(tx);
     await requireVatReturns(tx, ctx.administrationId);

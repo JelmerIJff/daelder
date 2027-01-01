@@ -7,7 +7,7 @@ import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
 import { type VatClosingLineInput, quarterOf, quarterRange, shiftDate } from '@/core/vat-closing';
-import { type CorrectionVerdict, correctableThrough, correctionTerm, correctionVatDate, correctionVerdict, isCorrectable, openCorrectionsText, supplementDueDate } from '@/core/vat-correction';
+import { type CorrectionVerdict, correctableThrough, correctionTerm, correctionVatDate, correctionVerdict, isCorrectable, joiningQuarter, openCorrectionsText, supplementDueDate } from '@/core/vat-correction';
 import { type RubricLine, sumByRubric } from '@/core/vat-report';
 import { type JournalSourceType } from '@/db/journal-store';
 import { vatCorrections, vatReturns } from '@/db/schema/public';
@@ -325,7 +325,7 @@ export const openCorrectionGroupSchema = correctionGroupSchema.extend({
     .enum(['nothing_to_declare', 'may_join', 'supplement'] satisfies CorrectionVerdict[])
     .describe('may_join: per saldo hooguit EUR 1.000, mag mee in de volgende aangifte als de gebruiker dat bij het afsluiten kiest. supplement: meer dan EUR 1.000, gaat nooit mee en vraagt een suppletie. nothing_to_declare: er komt niets van in een aangifte, bijvoorbeeld alleen rubriek 3b.'),
   supplementDueDate: z.string().nullable().describe('Uiterste dag voor een suppletie: acht weken na de dag waarop de eerste open correctie is geboekt, of eerder als de fout eerder is gezien. Verplicht is een suppletie alleen bij verdict supplement. Null bij nothing_to_declare.'),
-  joinsQuarter: quarterSchema.nullable().describe('Het kwartaal van de aangifte waarin ze mee kunnen. Null bij verdict supplement.'),
+  joinsQuarter: quarterSchema.nullable().describe('Het kwartaal van de aangifte waarin ze mee kunnen: het eerste zonder aangifte, of een later kwartaal als daar een btw-datum van deze correcties in ligt. Een correctie gaat nooit mee in een aangifte over een kwartaal van voor haar btw-datum. Null bij verdict supplement.'),
   ...correctionTermFields,
 });
 export type OpenCorrectionGroup = z.infer<typeof openCorrectionGroupSchema>;
@@ -334,6 +334,8 @@ export type OpenCorrectionGroup = z.infer<typeof openCorrectionGroupSchema>;
 export interface LoadedCorrections<T extends CorrectionGroup = CorrectionGroup> {
   group: T;
   lines: VatClosingLineInput[];
+  /** The first day on which a return can take all of them: see `app.vat_correction_counts_from`. */
+  countsFrom: string;
 }
 
 /** One journal line for `buildVatClosing`, as the queries here and in closing.ts select it. */
@@ -363,6 +365,7 @@ interface CorrectionLineRow extends VatLineRow {
   bank_transaction_id: string | null;
   manual_entry_id: string | null;
   booked_on: string;
+  counts_from: string;
 }
 
 function effects(lines: readonly RubricLine[]): Pick<CorrectionGroup, 'rubrics' | 'netVatCents'> {
@@ -394,7 +397,7 @@ async function loadGroups(tx: Tx, administrationId: string, where: ReturnType<ty
   const { rows } = await tx.execute<CorrectionLineRow>(sql`
     select c.entry_id, c.period_start::text, e.entry_no::text, e.date::text, e.vat_date::text, e.description, e.source_type,
            e.purchase_document_id, e.sales_invoice_id, e.bank_transaction_id, e.manual_entry_id,
-           (e.created_at at time zone 'Europe/Amsterdam')::date::text as booked_on,
+           (e.created_at at time zone 'Europe/Amsterdam')::date::text as booked_on, app.vat_correction_counts_from(c.administration_id, c.entry_id)::text as counts_from,
            l.amount_cents::text, l.vat_rubric, l.vat_component, a.system_role
       from vat_corrections c
       join journal_entries e on e.administration_id = c.administration_id and e.id = c.entry_id
@@ -423,15 +426,16 @@ async function loadGroups(tx: Tx, administrationId: string, where: ReturnType<ty
         ...effects(ofEntry.map(toClosingLine)),
       };
     });
-    return { group: { ...quarterRef(q), periodStart: q.start, periodEnd: q.end, entries, ...effects(lines) }, lines };
+    return { group: { ...quarterRef(q), periodStart: q.start, periodEnd: q.end, entries, ...effects(lines) }, lines, countsFrom: ofQuarter.map((r) => r.counts_from).sort().at(-1)! };
   });
 }
 
 /**
  * The corrections that are in no return or supplement yet, per corrected quarter, with what can happen to them (B251).
- * A quarter that was reopened has none: its corrections count again once it is closed.
+ * A quarter that was reopened has none: its corrections count again once it is closed. `through`: only those that the
+ * return of the quarter ending on that day can take.
  */
-export async function loadOpenCorrections(tx: Tx, administrationId: string, only: { periodStart?: string } = {}): Promise<LoadedCorrections<OpenCorrectionGroup>[]> {
+export async function loadOpenCorrections(tx: Tx, administrationId: string, only: { periodStart?: string; through?: string } = {}): Promise<LoadedCorrections<OpenCorrectionGroup>[]> {
   const first = await firstQuarterWithoutReturn(tx, administrationId);
   if (!first) return [];
   const groups = await loadGroups(
@@ -439,17 +443,19 @@ export async function loadOpenCorrections(tx: Tx, administrationId: string, only
     administrationId,
     sql`c.declared_in_vat_return_id is null
         and exists (select 1 from vat_returns r where r.administration_id = c.administration_id and r.period_start = c.period_start and r.kind = 'return' and r.reopened_at is null)
-        ${only.periodStart ? sql`and c.period_start = ${only.periodStart}::date` : sql``}`,
+        ${only.periodStart ? sql`and c.period_start = ${only.periodStart}::date` : sql``}
+        ${only.through ? sql`and app.vat_correction_counts_from(c.administration_id, c.entry_id) <= ${only.through}::date` : sql``}`,
   );
-  return groups.map(({ group, lines }) => {
+  return groups.map(({ group, lines, countsFrom }) => {
     const { verdict } = correctionVerdict(lines);
     return {
       lines,
+      countsFrom,
       group: {
         ...group,
         verdict,
         supplementDueDate: verdict === 'nothing_to_declare' ? null : dueDateOf(group),
-        joinsQuarter: verdict === 'supplement' ? null : quarterRef(first),
+        joinsQuarter: verdict === 'supplement' ? null : quarterRef(joiningQuarter(first, countsFrom)),
         ...correctionTerm(group.periodEnd, today(), verdict === 'nothing_to_declare' ? 'nothing' : 'open'),
       },
     };

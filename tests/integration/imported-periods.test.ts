@@ -1,6 +1,7 @@
 import '../helpers/storage';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ownerDb } from '../../src/db/admin';
+import { renderYearOverviewHtml } from '../../src/lib/pdf/year-overview-html';
 import { updateAdministration } from '../../src/services/administration';
 import { bookBankTransaction, importBankFile, listBankTransactions } from '../../src/services/bank';
 import { closeFiscalYear, closeVatQuarter, getVatQuarter } from '../../src/services/closing';
@@ -9,9 +10,10 @@ import { confirmLedgerImport, uploadLedgerFile } from '../../src/services/ledger
 import { createManualEntryDraft, postManualEntry } from '../../src/services/manual-entries';
 import { bookPurchaseDocument, registerPrivatePayment, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { reopenPeriod } from '../../src/services/reopen';
-import { getPeriodStatus } from '../../src/services/reports';
+import { getDashboard, getPeriodStatus, getVatReport, getYearOverview } from '../../src/services/reports';
+import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { ingCsv } from '../helpers/bank';
-import { accountId, asOwner, createTenant, ownerUrl } from '../helpers/db';
+import { accountId, asOwner, createTenant, ownerUrl, vatCodeId } from '../helpers/db';
 import { importAuditfile, suggestedMapping } from '../helpers/ledger-import';
 import { miniXaf } from '../helpers/mini-xaf';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
@@ -84,6 +86,102 @@ describe('a quarter of which the first part was imported', () => {
 
     expect(await closeFiscalYear(T.ctx, { year: 2025 })).toMatchObject({ year: 2025, resultCents: 20000 + 10000 + 10050 + 11 });
     expect(await closeVatQuarter(T.ctx, { year: 2026, quarter: 1 })).toMatchObject({ closed: true, payableCents: 0 });
+  });
+});
+
+describe('imported VAT in the reports', () => {
+  /** October and November imported with a rubric, a sale in December booked here. */
+  const split = async (name: string) => {
+    const T = await imported(name, { endDate: '2025-11-30', withRubric: ['2025-02-10', '2025-10-10', '2025-11-12'] });
+    await sale(T.ctx, '2025-12-10', 10050);
+    return T;
+  };
+  const Q4 = { year: 2025, quarter: 4 };
+
+  it('the VAT report of a partly imported quarter keeps the imported part apart; the rest is the return', async () => {
+    const T = await split('Rapport Q4');
+    for (const moment of ['open', 'closed']) {
+      const closing = moment === 'open' ? await getVatQuarter(T.ctx, Q4) : await closeVatQuarter(T.ctx, Q4);
+      const r = await getVatReport(T.ctx, Q4);
+      expect(r, moment).toMatchObject({ rubrics: { '1a': { baseCents: 30050, vatCents: 6311 } }, totalCents: 6311, parts: { '1a': { imported: { baseCents: 20000, vatCents: 4200 } } }, imported: { due5aCents: 4200, input5bCents: 0, totalCents: 4200, message: expect.stringContaining('zit niet in een aangifte die je in Daelder maakt') } });
+      for (const [rubric, stored] of Object.entries(closing.vatReturn!.rubrics)) {
+        const { quarter, corrections, imported: file } = r.parts[rubric as keyof typeof r.parts];
+        for (const c of ['baseCents', 'vatCents'] as const) {
+          expect([moment, rubric, c, quarter[c] + corrections[c]]).toEqual([moment, rubric, c, stored.exact[c]]);
+          expect(quarter[c] + corrections[c] + file[c]).toBe(r.rubrics[rubric as keyof typeof r.rubrics][c]);
+        }
+      }
+    }
+  });
+
+  it('the year is the sum of its quarters, per part', async () => {
+    const T = await split('Rapport jaar');
+    const sums = async (q: { quarter?: number }) => Object.values((await getVatReport(T.ctx, { year: 2025, ...q })).parts).flatMap((p) => [p.quarter, p.corrections, p.imported].flatMap((a) => [a.baseCents, a.vatCents]));
+    const quarters = await Promise.all([1, 2, 3, 4].map((quarter) => sums({ quarter })));
+    expect(await sums({})).toEqual(quarters[0]!.map((_, i) => quarters.reduce((a, q) => a + q[i]!, 0)));
+    expect((await getVatReport(T.ctx, { year: 2025 })).parts['1a']).toEqual({ quarter: { baseCents: 10050, vatCents: 2111 }, corrections: { baseCents: 0, vatCents: 0 }, imported: { baseCents: 30000, vatCents: 6300 } });
+  });
+
+  it('the dashboard and the year overview give what Daelder declares, and the imported part apart', async () => {
+    const T = await split('Dashboard en jaaroverzicht');
+    const d = await getDashboard(T.ctx, { date: '2025-12-20' });
+    expect(d.vat).toMatchObject({ ...Q4, state: 'open', due5aCents: 2111, totalCents: 2111, importedTotalCents: 4200, outsideReturn: { through: '2025-11-30' } });
+    // A quarter that was imported as a whole has the figures of the file, and is not open.
+    expect(d.previousQuarterVat).toMatchObject({ quarter: 3, state: 'imported', totalCents: 0, importedTotalCents: 0, outsideReturn: null });
+    expect((await getDashboard(T.ctx, { date: '2025-04-20' })).previousQuarterVat).toMatchObject({ quarter: 1, state: 'imported', totalCents: 2100, importedTotalCents: 0, outsideReturn: null });
+
+    const o = await getYearOverview(T.ctx, { year: 2025 });
+    expect(o.vatQuarters.map((q) => [q.totalCents, q.rubrics['1a'].baseCents, q.importedTotalCents])).toEqual([[2100, 10000, 0], [0, 0, 0], [0, 0, 0], [2111, 10050, 4200]]);
+    const html = renderYearOverviewHtml({ ...o, generatedOn: '2026-01-02' });
+    expect(html).toMatch(/>geïmporteerd<.*>geïmporteerd<.*>geïmporteerd<.*>open</);
+    expect(html).toMatch(/Daarnaast uit de auditfile, niet in het totaal<.*EUR 42,00/);
+    expect(html).toContain('Kwartaal 4: De cijfers tot en met 30-11-2025 zitten niet in deze aangifte');
+  });
+
+  it('a year without an import says nothing about one, and a quarter before the start is not called open', async () => {
+    const T = await createTenant('Halverwege zonder import');
+    await updateAdministration(T.ctx, { bookkeepingStartDate: '2025-07-01' });
+    const html = renderYearOverviewHtml({ ...(await getYearOverview(T.ctx, { year: 2025 })), generatedOn: '2026-01-02' });
+    expect(html).toMatch(/>voor de start<.*>voor de start<.*>open<.*>open</);
+    expect(html).not.toMatch(/auditfile|geïmporteerd/);
+    expect(await getDashboard(T.ctx, { date: '2025-08-01' })).toMatchObject({ vat: { state: 'open', outsideReturn: null }, previousQuarterVat: { state: 'before_start' } });
+  });
+});
+
+describe('a correction on a partly imported quarter', () => {
+  const Q4 = { year: 2025, quarter: 4 };
+  const memo = async (T: Tenant, date: string, vatCents: number) => {
+    const [cash, turnover, vat] = await Promise.all(['0510', '8000', '1500'].map((code) => accountId(T.administrationId, code)));
+    const base = Math.round(vatCents / 0.21);
+    const vatCodeIdV21 = await vatCodeId(T.administrationId, 'V21');
+    const d = await createManualEntryDraft(T.ctx, {
+      date, description: 'Vergeten omzet', correctsQuarter: Q4,
+      lines: [{ ledgerAccountId: cash!, amountCents: base + vatCents }, { ledgerAccountId: turnover!, amountCents: -base, vatCodeId: vatCodeIdV21 }, { ledgerAccountId: vat!, amountCents: -vatCents, vatCodeId: vatCodeIdV21 }],
+    });
+    return postManualEntry(T.ctx, { id: d.id });
+  };
+
+  it('goes into a supplement with only the days after the import, and says so', async () => {
+    const T = await imported('Suppletie na import', { endDate: '2025-11-30', withRubric: ['2025-10-10', '2025-11-12'] });
+    await sale(T.ctx, '2025-12-10', 10000);
+    await closeVatQuarter(T.ctx, { ...Q4, filedOn: '2026-01-20' });
+    await memo(T, '2025-12-15', 105000);
+    const before = await getVatQuarter(T.ctx, Q4);
+    const figures = { priorPayableCents: 2100, payableCents: 105000, vatReturn: { rubrics: { '1a': { exact: { baseCents: 510000, vatCents: 107100 } } }, total: { exactCents: 107100 } } };
+    const message = expect.stringMatching(/tot en met 30-11-2025 zitten niet in deze aangifte.*ook bij een suppletie/);
+    expect(before).toMatchObject({ outsideReturn: { through: '2025-11-30', message }, openCorrections: { netVatCents: 105000, verdict: 'supplement' }, supplement: figures });
+    expect(await closeVatSupplement(T.ctx, Q4)).toMatchObject(figures);
+    expect(await getVatQuarter(T.ctx, Q4)).toMatchObject({ outsideReturn: { message }, openCorrections: null, supplements: [figures] });
+    // The report over the quarter is still the return, with the imported part apart.
+    expect(await getVatReport(T.ctx, Q4)).toMatchObject({ parts: { '1a': { quarter: { vatCents: 2100 }, corrections: { vatCents: 0 }, imported: { vatCents: 4200 } } }, supplements: [{ ...Q4, payableCents: 105000 }] });
+  });
+
+  it('a small one goes along in the next return, which the import does not touch', async () => {
+    const T = await imported('Correctie na import', { endDate: '2025-11-30', withRubric: ['2025-10-10'] });
+    await closeVatQuarter(T.ctx, Q4);
+    await memo(T, '2025-12-15', 8400);
+    expect(await closeVatQuarter(T.ctx, { year: 2026, quarter: 1, corrections: [{ ...Q4, include: true }] })).toMatchObject({ payableCents: 8400, outsideReturn: null });
+    await expect(memo(T, '2025-11-15', 8400)).rejects.toBeInstanceOf(ServiceError);
   });
 });
 

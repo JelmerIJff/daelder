@@ -29,6 +29,8 @@ export interface ReportLine {
   vatDate: string;
   /** How the entry counts in the VAT report; without it like an ordinary entry. */
   vatCounting?: VatCounting;
+  /** The entry comes from an auditfile: no return made here holds its VAT. */
+  imported?: boolean;
   sourceType: string;
   /** Set on the closing entry of a fiscal year closing (PLAN.md 5.6). */
   fiscalYearClosingId?: string | null;
@@ -449,9 +451,12 @@ export interface VatDrillLine extends ReportLine {
 
 export interface VatReport extends RubricTotals {
   period: Period;
-  /** The two parts of the totals: the entries of the period, and the corrections that went along in its returns. */
+  /** The three parts of the totals: the entries of the period, the corrections that went along in its returns, and what comes from an auditfile. */
   own: RubricTotals;
   corrections: RubricTotals;
+  imported: RubricTotals;
+  /** `own` and `corrections` together: what the returns made here hold. */
+  declared: RubricTotals;
   /** The corrections that went along, also those that add no amount because they only have rubric 3b. */
   correctionEntryIds: string[];
   /** Every line that counts in the period: the drill-down. */
@@ -460,8 +465,9 @@ export interface VatReport extends RubricTotals {
 
 /**
  * The VAT return of a period with exact amounts (whole-euro rounding, B9, belongs to the VAT closing). An ordinary
- * entry counts on its VAT date and a correction as its `vatCounting` says (B256), without its rubric 3b (B253). So the
- * report over a closed quarter is its return. The drill-down of each rubric adds up to its amount.
+ * entry counts on its VAT date and a correction as its `vatCounting` says (B256), without its rubric 3b (B253). So
+ * `declared` over a closed quarter is its return; imported lines are in the totals and a part of their own. The
+ * drill-down of each rubric adds up to its amount.
  */
 export function vatReport(lines: readonly ReportLine[], period: Period): VatReport {
   assertPeriod(period);
@@ -484,8 +490,10 @@ export function vatReport(lines: readonly ReportLine[], period: Period): VatRepo
   return {
     period,
     ...sumByRubric(selected),
-    own: sumByRubric(selected.filter((l) => !isAlong(l))),
+    own: sumByRubric(selected.filter((l) => !isAlong(l) && !l.imported)),
     corrections: sumByRubric(selected.filter(isAlong)),
+    imported: sumByRubric(selected.filter((l) => l.imported)),
+    declared: sumByRubric(selected.filter((l) => !l.imported)),
     correctionEntryIds: [...along],
     lines: selected,
   };

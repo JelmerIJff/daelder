@@ -232,14 +232,15 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
             const imported = q.state === 'imported';
             const open = !imported && !d.closed && !q.vatLocked;
             const figures: QuarterFigures = { vatReturn: d.vatReturn, payableCents: d.payableCents, roundingCents: d.roundingCents, parts: d.parts };
-            const label = imported ? 'Geïmporteerd' : q.fullLocked ? 'Jaar afgesloten' : q.vatLocked ? 'Btw afgesloten' : 'Open';
+            const beforeStart = q.state === 'before_start';
+            const label = imported ? 'Geïmporteerd' : q.fullLocked ? 'Jaar afgesloten' : q.vatLocked ? 'Btw afgesloten' : beforeStart ? 'Voor de start' : 'Open';
             return (
               <section key={q.quarter} id={`kwartaal-${q.quarter}`} className="flex scroll-mt-20 flex-col md:scroll-mt-4 gap-3 border-t border-rule pt-4 pb-8" data-testid={`quarter-${q.quarter}`} aria-label={`Kwartaal ${q.quarter}`}>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-lg">
                     Kwartaal {q.quarter} <span className="text-sm font-normal text-muted-foreground">({formatDateNl(q.from)} - {formatDateNl(q.to)})</span>
                   </h2>
-                  <Badge variant={imported || q.vatLocked || q.fullLocked ? 'secondary' : 'outline'} data-testid={`quarter-status-${q.quarter}`}>
+                  <Badge variant={imported || beforeStart || q.vatLocked || q.fullLocked ? 'secondary' : 'outline'} data-testid={`quarter-status-${q.quarter}`}>
                     {label}
                   </Badge>
                 </div>

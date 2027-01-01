@@ -2481,6 +2481,17 @@ Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat e
   heeft het label "Geïmporteerd", zonder aangiftedatum en knop; een kwartaal van voor de start heet "Voor de start". De zin bij het jaar
   noemt de kwartalen waar het jaar op wacht. De MCP-tools geven het veld `state` en `get_period_status` ook `quartersToClose`. Het
   dashboard en de pdf van het jaaroverzicht volgen dezelfde regel.
+- [x] **4. Correcties in de rapporten.** Vier dingen.
+  Een aangifte neemt alleen correcties mee met een btw-datum tot en met het einde van haar kwartaal; na het heropenen van een kwartaal nam
+  de nieuwe aangifte ook latere correcties mee (B261, migratie 0048).
+  Regels uit een auditfile staan in het btw-rapport als eigen deel; wat Daelder aangeeft is het kwartaal zelf plus de meegenomen
+  correcties, en dat is weer gelijk aan de aangifte, ook bij een kwartaal uit punt 1 (B260).
+  Het jaaroverzicht van het jaar van een verbeterd kwartaal noemt de correcties die nog niet zijn aangegeven en een btw-datum in een
+  later jaar hebben. Bij meegenomen correcties staat dat een 3b-bedrag niet in de aangifte zit maar op de ICP-lijst (B262).
+  De rapporten zijn nu ook getest na het heropenen van een aangifte of suppletie, met een correctie die de btw verlaagt, met 3b in een
+  suppletie, over de jaargrens, in de auditfile en op de balans.
+  Afwijking: het jaaroverzicht bestaat alleen als pdf, dus daar staat de nieuwe tabel. Het jaartotaal in die pdf telt het geïmporteerde
+  deel van een kwartaal uit punt 1 niet mee; het btw-rapport over het jaar wel.
 - [x] **5. Deponeren zonder uitstel bij een bv.** Voor een bv waarvan alle aandeelhouders bestuurder zijn noemde de app alleen 8 november,
   de datum met het langste uitstel. De melding, Periodes en `get_period_status` noemen nu ook 8 juni, de datum zonder uitstel (B257).
 
