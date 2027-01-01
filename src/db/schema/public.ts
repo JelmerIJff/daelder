@@ -999,7 +999,14 @@ export const vatReturns = pgTable(
     periodStart: date('period_start').notNull(),
     periodEnd: date('period_end').notNull(),
     rubrics: jsonb('rubrics').notNull(),
+    /** To pay (negative: to receive). Of a supplement the difference with what was declared before. */
     payableCents: money('payable_cents').notNull(),
+    /** The return of a quarter, or a supplement over a quarter that has one (0042_vat_corrections.sql, B252). */
+    kind: text('kind').notNull().default('return'),
+    /** Only of a supplement: what the return and the earlier supplements over the quarter came to. */
+    priorPayableCents: money('prior_payable_cents'),
+    /** Only of a supplement, set by a trigger: 1, 2, 3 over one quarter in the order of closing, the reopened ones included. */
+    supplementNo: integer('supplement_no'),
     filedOn: date('filed_on'),
     closedByUserId: text('closed_by_user_id'),
     createdVia: text('created_via').notNull(),
@@ -1013,7 +1020,34 @@ export const vatReturns = pgTable(
   },
   (t) => [
     unique('vat_returns_administration_id_id_key').on(t.administrationId, t.id),
-    uniqueIndex('vat_returns_period_key').on(t.administrationId, t.periodStart).where(sql`${t.reopenedAt} is null`),
+    uniqueIndex('vat_returns_period_key').on(t.administrationId, t.periodStart).where(sql`${t.reopenedAt} is null and ${t.kind} = 'return'`),
+    uniqueIndex('vat_returns_supplement_key').on(t.administrationId, t.periodStart, t.supplementNo).where(sql`${t.kind} = 'supplement'`),
+    check('vat_returns_kind_check', sql`${t.kind} in ('return', 'supplement')`),
+    check('vat_returns_supplement_check', sql`(${t.kind} = 'supplement') = (${t.priorPayableCents} is not null) and (${t.kind} = 'supplement') = (${t.supplementNo} is not null)`),
+  ],
+);
+
+/**
+ * A journal entry that corrects a VAT quarter which is already closed (0042_vat_corrections.sql, B250). Made together
+ * with the entry; only `declaredInVatReturnId` changes, once, by closing the return or supplement it goes into.
+ */
+export const vatCorrections = pgTable(
+  'vat_corrections',
+  {
+    administrationId: administrationId(),
+    entryId: uuid('entry_id').notNull(),
+    /** The first day of the quarter it corrects. */
+    periodStart: date('period_start').notNull(),
+    /** The quarter of which rubric 3b changes; null without lines in 3b (B253). */
+    rubric3bPeriodStart: date('rubric_3b_period_start'),
+    /** Null: open. */
+    declaredInVatReturnId: uuid('declared_in_vat_return_id'),
+    createdXact: bigint('created_xact', { mode: 'number' }).notNull().default(sql`(pg_current_xact_id()::text)::bigint`),
+  },
+  (t) => [
+    primaryKey({ name: 'vat_corrections_pkey', columns: [t.administrationId, t.entryId] }),
+    foreignKey({ name: 'vat_corrections_entry_fk', columns: [t.administrationId, t.entryId], foreignColumns: [journalEntries.administrationId, journalEntries.id] }),
+    foreignKey({ name: 'vat_corrections_vat_return_fk', columns: [t.administrationId, t.declaredInVatReturnId], foreignColumns: [vatReturns.administrationId, vatReturns.id] }),
   ],
 );
 
@@ -1067,6 +1101,8 @@ export const manualEntries = pgTable(
     date: date('date').notNull(),
     description: text('description').notNull(),
     lines: jsonb('lines').notNull(),
+    /** The first day of the closed VAT quarter it corrects; null: it counts in the quarter of its own date (0043, B250). */
+    correctsPeriodStart: date('corrects_period_start'),
     postedAt: timestamp('posted_at', { withTimezone: true }),
     postedByUserId: text('posted_by_user_id'),
     createdByUserId: text('created_by_user_id'),
@@ -1074,7 +1110,10 @@ export const manualEntries = pgTable(
     createdAt: createdAt(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [unique('manual_entries_administration_id_id_key').on(t.administrationId, t.id)],
+  (t) => [
+    unique('manual_entries_administration_id_id_key').on(t.administrationId, t.id),
+    check('manual_entries_corrects_period_start_check', sql`extract(day from ${t.correctsPeriodStart}) = 1 and extract(month from ${t.correctsPeriodStart}) in (1, 4, 7, 10)`),
+  ],
 );
 
 /** A document with a manual entry or a bank transaction (0040_entry_documents.sql, B238): exactly one of the two. */

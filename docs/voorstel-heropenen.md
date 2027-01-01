@@ -144,5 +144,9 @@ pnpm prod exec app daelder reopen --administration <id> --quarter 2027-Q1 --emai
 1. **Vergeten bon met btw in een ingediend kwartaal van een heropend jaar.** De kosten horen in het oude jaar, de btw in de
    volgende aangifte. Dat vraagt een boeking met een boekdatum en een latere btw-datum die de gebruiker zelf kiest, en dat kan
    de app nu niet. Voorstel: buiten dit onderdeel houden en tot die tijd de bon in de eerste open periode boeken (B21).
+   Sinds fase 30 kan het voor een open boekjaar: de bon wordt een correctie op het kwartaal
+   ([voorstel-suppletie.md](voorstel-suppletie.md), B250).
 2. **Suppletie.** Een correctie die via een suppletie is aangegeven, mag niet ook in de volgende aangifte komen. De app heeft
    daar nog geen boeking voor. Los van heropenen op te lossen.
+   Sinds fase 30 telt een correctie in precies een aangifte of suppletie ([voorstel-suppletie.md](voorstel-suppletie.md),
+   B251 en B252).

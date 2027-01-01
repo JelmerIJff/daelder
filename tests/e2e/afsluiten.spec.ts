@@ -7,7 +7,7 @@ import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, regi
 
 const YEAR = new Date().getFullYear() - 1;
 
-test('close a VAT quarter, get refused on a new invoice in it, and post a memoriaal entry', async ({ page }) => {
+test('close a VAT quarter, book a new invoice in it as a correction, and post a memoriaal entry', async ({ page }) => {
   // Many screens in one test: close to the default 30 s when the dev server still has to compile them.
   test.slow();
   const { administration, registrationPath } = createUserWithAdministration();
@@ -37,12 +37,13 @@ test('close a VAT quarter, get refused on a new invoice in it, and post a memori
   // The next quarter is open and may be closed now (it has ended, nothing is blocking it)
   await expect(page.getByTestId('quarter-status-2')).toHaveText('Open');
 
-  // A new invoice with VAT in the closed quarter is refused, in Dutch
+  // A new invoice with VAT in the closed quarter becomes a correction on it, and the confirmation says so (B250)
   await draftInvoice(page, `${YEAR}-03-10`);
   await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('confirm-finalize')).toContainText('boekt daarom een correctie op die aangifte');
   await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
-  await expect(page.getByTestId('form-error')).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId('form-error')).toContainText(/afgesloten|btw/i);
+  await expect(page.getByTestId('invoice-number')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('vat-correction-note')).toHaveText(`Correctie op de btw-aangifte over Q1 ${YEAR}`);
 
   // Memoriaal: create a draft, post it, see it in the list and in the journal
   const today = new Date().toISOString().slice(0, 10);
@@ -261,9 +262,9 @@ test('a new memoriaal with a VAT correction above EUR 1.000 keeps its warning on
   await page.getByRole('button', { name: 'Definitief maken' }).click();
   await expect(page).toHaveURL(/\/memoriaal\/[0-9a-f-]{36}$/, { timeout: 20_000 });
   await expect(page.getByTestId('entry-posted')).toBeVisible();
-  await expect(page.getByTestId('entry-warnings')).toContainText('Btw-afdracht');
+  await expect(page.getByTestId('entry-warnings')).toContainText('veranderen de btw samen met meer dan EUR 1.000');
   await page.reload();
-  await expect(page.getByTestId('entry-warnings')).toContainText('Btw-afdracht');
+  await expect(page.getByTestId('entry-warnings')).toContainText('veranderen de btw samen met meer dan EUR 1.000');
   // Reversed on the same day: no effect left, so no warning either
   await page.getByRole('button', { name: 'Tegenboeken' }).click();
   await page.getByRole('button', { name: 'Ja, tegenboeken' }).click();
@@ -315,9 +316,10 @@ test('reversing a memoriaal proposes its own date, and today with an explanation
   await page.getByRole('button', { name: 'Tegenboeken' }).click();
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
   await expect(box.getByLabel('Datum tegenboeking')).toHaveValue(today);
-  await expect(page.getByTestId('reverse-notice')).toContainText('hooguit EUR 1.000');
+  await expect(page.getByTestId('reverse-notice')).toContainText('De tegenboeking wordt een correctie op die aangifte.');
   await page.screenshot({ path: test.info().outputPath('memoriaal-reverse.png'), fullPage: true });
   await page.getByRole('button', { name: 'Ja, tegenboeken' }).click();
   await expect(page.getByTestId('entry-reversed')).toBeVisible({ timeout: 20_000 });
-  expect((await dates())[1]).toEqual({ date: today, vat_date: today });
+  // The VAT of a correction counts in the first quarter without a return (B250).
+  expect((await dates())[1]).toEqual({ date: today, vat_date: `${YEAR}-06-30` });
 });

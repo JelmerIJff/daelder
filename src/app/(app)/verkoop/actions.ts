@@ -112,16 +112,17 @@ export async function deleteDraft(id: string): Promise<ActionResult> {
 /**
  * Saves the draft first, then finalizes it. A refusal leaves the saved draft in place. `directReceipt` is
  * the question before a receipt counts twice; `confirmDirectReceipt` answers it with yes. `confirmedVatDate` is
- * the VAT date that followed from what the screen showed.
+ * the VAT date that followed from what the screen showed. When the invoice corrects a closed VAT return, the result
+ * names the quarter in `vatCorrection` until that is confirmed with the option of the same name. Both can be needed.
  */
-export async function saveAndFinalize(id: string, v: DraftValues, version: string, { confirmDirectReceipt, confirmedVatDate }: { confirmDirectReceipt?: boolean; confirmedVatDate?: string } = {}): Promise<ActionResult & { savedVersion?: string; directReceipt?: boolean }> {
+export async function saveAndFinalize(id: string, v: DraftValues, version: string, { confirmDirectReceipt, confirmedVatDate, vatCorrection }: { confirmDirectReceipt?: boolean; confirmedVatDate?: string; vatCorrection?: boolean } = {}): Promise<ActionResult & { savedVersion?: string; directReceipt?: boolean }> {
   const saved = await saveDraft(id, v, version);
   if (!saved.ok) return saved;
   const ctx = await requireActionCtx();
   let directReceipt = false;
   const result = await runAction(async () => {
     try {
-      await finalizeSalesInvoice(ctx, { id, expectedVersion: saved.data.version, confirmDirectReceipt, confirmedVatDate });
+      await finalizeSalesInvoice(ctx, { id, expectedVersion: saved.data.version, confirmDirectReceipt, confirmedVatDate, vatCorrection });
     } catch (e) {
       directReceipt = e instanceof DirectReceiptError;
       throw e;

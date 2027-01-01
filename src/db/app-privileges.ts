@@ -42,6 +42,8 @@ export const APP_PRIVILEGES: Record<string, Privilege[]> = {
   // Phase 6
   // The filing date can be set once after closing (0008); everything else is immutable.
   vat_returns: NO_DELETE,
+  // Where a correction is declared can be set once (0042); a trigger refuses every other change.
+  vat_corrections: NO_DELETE,
   fiscal_year_closings: APPEND_ONLY,
   manual_entries: FULL,
   ledger_imports: APPEND_ONLY,

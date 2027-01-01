@@ -17,19 +17,22 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { CORRECTION_LIMIT_TEXT, CorrectionQuestion } from '@/components/vat-correction';
 import { type InvoiceLanguage, LANGUAGE_NAMES } from '@/core/invoice-language';
 import { draftNumber, fillInvoiceText, PLACEHOLDER_NAMES, unknownPlaceholders } from '@/core/invoice-text';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { hasPaymentAmount, normalizePaymentLink, paymentLinkErrors, paymentLinkHost } from '@/core/payment-link';
-import { addDays, formatQuantity, icpVatIdNotice, invoiceTotals, invoiceVatTiming, isIsoDate, lateInvoiceText, lineTotalCents, parseQuantityMilli, signedAmount } from '@/core/sales-invoice';
+import { addDays, formatQuantity, icpVatIdNotice, invoiceTotals, invoiceVatTiming, isIsoDate, lineTotalCents, parseQuantityMilli, signedAmount, vatTimingText } from '@/core/sales-invoice';
 import { vatCodeMap } from '@/core/vat';
-import { type ClosedVatRange, vatClosedOn } from '@/core/vat-period';
+import { vatCalendar } from '@/core/vat-correction';
+import { type ClosedVatRange } from '@/core/vat-period';
 import type { ErrorDetail } from '@/lib/action';
 import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
 import type { LedgerAccount } from '@/services/ledger-accounts';
 import type { Product } from '@/services/products';
 import type { SalesInvoice } from '@/services/sales-invoices';
 import type { VatCode } from '@/services/vat-codes';
+import type { QuarterRef } from '@/services/vat-corrections';
 import { type DraftValues, type LineValues, deleteDraft, saveAndFinalize, saveDraft } from '../actions';
 import { StatusBadge } from '../status-badge';
 import { TitleRow } from '../title-row';
@@ -53,6 +56,15 @@ const ADD_IBAN = {
   settings: 'Sla dan het concept op en vul het IBAN in bij Instellingen.',
   owner: 'Sla dan het concept op en vraag de eigenaar om het IBAN in te vullen bij Instellingen.',
 };
+
+/** What the user confirmed, each with the values it was asked about: a change makes the answer void. */
+interface Confirmed {
+  directReceipt?: string;
+  correction?: string;
+}
+
+/** A question before the invoice is final. `confirmed`: the other question, when that was answered first. */
+type Question = { about: string; confirmed: Confirmed } & ({ kind: 'directReceipt'; message: string } | { kind: 'correction'; quarter: QuarterRef });
 
 /** What the texts of this invoice can refer to, besides its date. */
 export interface TextSource {
@@ -99,8 +111,8 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
   const [saved, setSaved] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<'finalize' | 'delete' | null>(null);
-  // The question before a receipt counts twice, with the values it was asked about: a change makes it void.
-  const [directReceipt, setDirectReceipt] = useState<{ message: string; about: string } | null>(null);
+  // Asked before a receipt counts twice, and before it corrects a closed VAT return when the screen did not say so.
+  const [question, setQuestion] = useState<Question | null>(null);
   const [pending, start] = useTransition();
   // False in the server HTML: what is typed before React runs would show on screen but never be saved.
   const ready = useSyncExternalStore(noSubscription, () => true, () => false);
@@ -163,7 +175,7 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
   const vatTiming = () => {
     if (!withVat || !isIsoDate(invoiceDate)) return null;
     try {
-      return invoiceVatTiming({ kind: invoice.kind, invoiceDate, deliveryDate: deliveryDate || null, lines: typedCodes(), codes: defs }, (date) => vatClosedOn(closedVatRanges, date));
+      return invoiceVatTiming({ kind: invoice.kind, invoiceDate, deliveryDate: deliveryDate || null, lines: typedCodes(), codes: defs }, vatCalendar(closedVatRanges));
     } catch {
       // Codes that cannot be on one invoice, or half a date: making it final says so.
       return null;
@@ -171,8 +183,8 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
   };
   // What to know before it is final. Via MCP a draft carries the same texts.
   const notices = () => {
-    const late = vatTiming()?.late;
-    return [late ? lateInvoiceText(late, 'draft') : null, withVat ? icpVatIdNotice({ kind: invoice.kind, lines: typedCodes(), codes: defs, buyer }) : null].filter((n) => n !== null);
+    const timing = vatTiming();
+    return [timing && vatTimingText(timing, 'draft'), withVat ? icpVatIdNotice({ kind: invoice.kind, lines: typedCodes(), codes: defs, buyer }) : null].filter((n) => n !== null);
   };
 
   const values = (): DraftValues => ({ invoiceDate, deliveryDate, reference, notes, language, paymentLink: invoice.kind === 'invoice' ? paymentLink : undefined, lines });
@@ -201,7 +213,7 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
     setDetails(undefined);
     setOutdated(false);
     setSaved(null);
-    setDirectReceipt(null);
+    setQuestion(null);
   }
 
   function save() {
@@ -215,17 +227,19 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
     });
   }
 
-  function finalize(confirmDirectReceipt?: boolean) {
+  function finalize(confirmed: Confirmed) {
     reset();
     setConfirming(null);
     const confirmedVatDate = vatTiming()?.vatDate;
     start(async () => {
       const v = values();
-      const r = await saveAndFinalize(invoice.id, v, version, { confirmDirectReceipt, confirmedVatDate });
+      const about = JSON.stringify(v);
+      const r = await saveAndFinalize(invoice.id, v, version, { confirmDirectReceipt: confirmed.directReceipt === about, vatCorrection: confirmed.correction === about, confirmedVatDate });
       // A refusal to finalize still leaves the draft saved.
       if (r.savedVersion) setVersion(r.savedVersion);
       if (r.ok) router.refresh();
-      else if (r.directReceipt) setDirectReceipt({ message: r.error, about: JSON.stringify(v) });
+      else if (r.directReceipt) setQuestion({ kind: 'directReceipt', message: r.error, about, confirmed });
+      else if (r.vatCorrection) setQuestion({ kind: 'correction', quarter: r.vatCorrection, about, confirmed });
       else fail(r);
     });
   }
@@ -240,6 +254,8 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
   }
 
   const kind = invoice.kind;
+  // The confirmation box says so, and its button confirms it (B250).
+  const corrects = confirming === 'finalize' && vatTiming()?.corrects;
   const amountOf = (cents: number) => <Money cents={signedAmount(kind, cents)} bare />;
 
   // autoComplete off: otherwise the browser puts the old field values back when an outdated screen is reloaded.
@@ -385,6 +401,7 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
           <AlertDescription className="flex flex-col gap-3">
             <p>Na definitief maken krijgt de factuur een nummer, wordt de journaalpost geboekt en kan de factuur niet meer worden gewijzigd. Wijzigingen worden eerst opgeslagen.</p>
             {notices().map((n) => <p key={n} data-testid="confirm-notice">{n}</p>)}
+            {corrects && <p>{CORRECTION_LIMIT_TEXT}</p>}
             {linkHost && (
               <p className="wrap-anywhere" data-testid="confirm-payment-link">
                 Online betalen gaat via <strong>{linkHost}</strong>{pasted && fixedHost && fixedHost !== linkHost && <>, niet via je vaste link naar {fixedHost}</>}.
@@ -393,21 +410,24 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
             )}
             {missingIban && <p className="font-semibold">Er staat geen IBAN op deze factuur, dus je klant ziet niet waar het geld heen moet. Wil je het erop? {ADD_IBAN[missingIban]}</p>}
             <div className="flex flex-wrap gap-2.5">
-              <Button type="button" onClick={() => finalize()} disabled={pending}>Ja, definitief maken</Button>
+              <Button type="button" onClick={() => finalize({ correction: corrects ? JSON.stringify(values()) : undefined })} disabled={pending}>Ja, definitief maken</Button>
               <Button type="button" variant="outline" onClick={() => setConfirming(null)}>Annuleren</Button>
             </div>
           </AlertDescription>
         </Alert>
       )}
-      {directReceipt && directReceipt.about === JSON.stringify(values()) && (
+      {question?.kind === 'correction' && question.about === JSON.stringify(values()) && (
+        <CorrectionQuestion quarter={question.quarter} kind="invoice" pending={pending} onConfirm={() => finalize({ ...question.confirmed, correction: question.about })} onCancel={() => setQuestion(null)} />
+      )}
+      {question?.kind === 'directReceipt' && question.about === JSON.stringify(values()) && (
         <Alert data-testid="confirm-direct-receipt" role="alert">
           <AlertDescription className="flex flex-col gap-3">
             <p className="font-semibold">Deze ontvangst lijkt al geboekt. Er is niets definitief gemaakt.</p>
-            <p>{directReceipt.message}</p>
+            <p>{question.message}</p>
             <p><Link className="underline" href="/bank/verwerken">Naar de banktransacties</Link> (tabblad Verwerkt).</p>
             <div className="flex flex-wrap gap-2.5">
-              <Button type="button" onClick={() => finalize(true)} disabled={pending}>Toch definitief maken</Button>
-              <Button type="button" variant="outline" onClick={() => setDirectReceipt(null)}>Annuleren</Button>
+              <Button type="button" onClick={() => finalize({ ...question.confirmed, directReceipt: question.about })} disabled={pending}>Toch definitief maken</Button>
+              <Button type="button" variant="outline" onClick={() => setQuestion(null)}>Annuleren</Button>
             </div>
           </AlertDescription>
         </Alert>

@@ -17,7 +17,7 @@ import { userNames } from './user-names';
  * Written outside `mutate`: accepting an invitation (0018_access.sql), scripts/reopen.ts and scripts/read-only.ts, and
  * by the database when master data changed without an audit row (0039_record_changes.sql).
  */
-type OtherAction = 'master_data.change' | 'member.join' | 'fiscal_year.reopen' | 'vat_quarter.reopen' | 'administration.read_only_on' | 'administration.read_only_off';
+type OtherAction = 'master_data.change' | 'member.join' | 'fiscal_year.reopen' | 'vat_quarter.reopen' | 'vat_supplement.reopen' | 'administration.read_only_on' | 'administration.read_only_off';
 
 export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'export.request': 'Export gemaakt',
@@ -64,6 +64,8 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'journal_entry.reverse': 'Journaalpost tegengeboekt',
   'vat_quarter.close': 'Btw-kwartaal afgesloten',
   'vat_quarter.reopen': 'Btw-kwartaal heropend',
+  'vat_supplement.close': 'Btw-suppletie afgesloten',
+  'vat_supplement.reopen': 'Btw-suppletie heropend',
   'vat_return.set_filed_on': 'Datum van de aangifte vastgelegd',
   'fiscal_year.close': 'Boekjaar afgesloten',
   'fiscal_year.reopen': 'Boekjaar heropend',

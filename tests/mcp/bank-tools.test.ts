@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { bookBankTransaction, createBankAccount, createBookingRule, importBankFile, listBankTransactions } from '../../src/services/bank';
+import { closeVatQuarter } from '../../src/services/closing';
 import { BUNQ_FIXTURE, CAMT_FIXTURE, CSV_FIXTURE, FIXTURE_IBAN, ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
@@ -102,6 +103,25 @@ describe('bank tools with the real MCP client', () => {
     const reversed = await call<{ status: string; reversedBookings: number }>(client, 'reverse_bank_booking', { id, idempotency_key: 'rev-a-1' });
     expect(reversed).toMatchObject({ status: 'unprocessed', reversedBookings: 1 });
     expect((await call<{ paid: boolean }>(client, 'get_sales_invoice', { id: inv.id })).paid).toBe(false);
+    await client.close();
+  });
+
+  it('a VAT code in a closed quarter is refused with the question, for booking and for reversing (B250, B254)', async () => {
+    const C = await createTenant('MCP Bank correctie');
+    const client = await connect(C);
+    await closeVatQuarter(C.ctx, { year: 2026, quarter: 1 });
+    await importBankFile(C.ctx, { filename: 'c.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-02-10', amountCents: -12100, name: 'Voorbeeld Hosting B.V.' }]) });
+    const id = (await listBankTransactions(C.ctx, { status: 'unprocessed' })).items[0]!.id;
+    const booking = { type: 'direct', ledger_account_id: await accountId(C.administrationId, '4220'), vat_code_id: await vatCodeId(C.administrationId, 'I21') };
+    const question = /De btw van Q1 2026 is al afgesloten.*Leg dit voor aan de gebruiker.*vat_correction: true/;
+    expect(await callError(client, 'book_bank_transaction', { id, booking, idempotency_key: 'corr-1' })).toMatch(question);
+    const booked = await call<{ status: string; booking: object }>(client, 'book_bank_transaction', { id, booking, vat_correction: true, idempotency_key: 'corr-1' });
+    expect(booked.booking).toMatchObject({ correctsQuarter: { year: 2026, quarter: 1 } });
+    expect(await call(client, 'get_bank_transaction', { id })).toMatchObject({ booking: { reversal: { correctsQuarter: { year: 2026, quarter: 1 }, notice: expect.stringContaining('De tegenboeking wordt ook een correctie op die aangifte.') } } });
+    expect(await callError(client, 'reverse_bank_booking', { id, idempotency_key: 'corr-2' })).toMatch(question);
+    expect(await call(client, 'reverse_bank_booking', { id, vat_correction: true, idempotency_key: 'corr-2' })).toMatchObject({ booking: null, reversalCorrectsQuarter: { year: 2026, quarter: 1 } });
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === 'reverse_bank_booking')!.description).toContain('booking.reversal');
     await client.close();
   });
 

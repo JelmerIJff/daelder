@@ -12,6 +12,7 @@ import { invoiceMailAvailable, listInvoiceMails } from '@/services/invoice-mails
 import { getJournalEntry } from '@/services/journal';
 import type { SalesInvoice } from '@/services/sales-invoices';
 import { ImportedBadge } from '@/components/imported-badge';
+import { CorrectionNote } from '@/components/vat-correction';
 import { isImportedInvoice } from '@/lib/imported';
 import { todayInNetherlands } from '@/services/reports';
 import { getVatPeriod } from '@/services/vat-period';
@@ -51,6 +52,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
           </AlertDescription>
         </Alert>
       )}
+      {invoice.correctsQuarter && <CorrectionNote quarter={invoice.correctsQuarter} />}
       <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-rule pt-4 @2xl/main:grid-cols-4">
         <div><dt className="text-muted-foreground">Factuurdatum</dt><dd>{formatDateNl(invoice.invoiceDate)}</dd></div>
         <div><dt className="text-muted-foreground">Leverdatum</dt><dd>{invoice.deliveryDate ? formatDateNl(invoice.deliveryDate) : '-'}</dd></div>

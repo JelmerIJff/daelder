@@ -66,6 +66,7 @@ export const PERMISSIONS = {
   'journal_entry.reverse': 'bookkeeper',
   // Closing, and starting with an auditfile or an opening balance
   'vat_quarter.close': 'bookkeeper',
+  'vat_supplement.close': 'bookkeeper',
   'vat_return.set_filed_on': 'bookkeeper',
   'fiscal_year.close': 'bookkeeper',
   'ledger_file.upload': 'bookkeeper',

@@ -26,6 +26,7 @@ import { type BookingRuleDef, type RuleDirection, ruleFinder, sortRules, validat
 import { type LegalFormProfile, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
 import { formatEuro } from '@/core/money';
+import { formatDateNl } from '@/core/sales-invoice';
 import { shiftDate } from '@/core/vat-closing';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { type VatPeriod } from '@/core/vat-period';
@@ -54,6 +55,8 @@ import { entryDocumentSchema, loadEntryDocuments } from './entry-documents';
 import { loadProfile, missingAccount } from './legal-form';
 import { loadDuplicateCandidates, loadPossibleDuplicates } from './bank-duplicates';
 import { ownerAccounts, requirePartner } from './partners';
+import { fixedDateReversalOf, fixedDateReversalSchema, vatOfEntry } from './reversals';
+import { type QuarterRef, correctedQuarterOf, placeReversal, placeVat, quarterLabel, quarterRef, quarterSchema, recordVatCorrection, unconfirmedCorrection } from './vat-corrections';
 import { checkAccountFits, checkCodeFits, loadVatPeriod } from './vat-period';
 import { can, refusal } from './permissions';
 import { mutate, parseInput, read, requirePermission } from './run';
@@ -154,6 +157,8 @@ const bookingViewSchema = z.object({
   entryNo: z.number().int(),
   date: z.string(),
   description: z.string(),
+  correctsQuarter: quarterSchema.nullable().describe('Het btw-kwartaal waarvan de aangifte al was afgesloten bij het boeken: de boeking is een correctie daarop. Null bij een gewone boeking.'),
+  reversal: fixedDateReversalSchema.describe('Wat tegenboeken op de datum van de transactie nu zou doen: het kwartaal waarop het een correctie wordt, en wat de gebruiker vooraf moet weten. Beide null als er niets over te zeggen is; in een afgesloten boekjaar of een elders afgesloten periode wordt tegenboeken geweigerd.'),
   lines: z.array(
     z.object({
       ledgerAccountId: z.uuid(),
@@ -196,6 +201,7 @@ export const bankTransactionSchema = bankTransactionSummarySchema.extend({
     .describe('De transacties waarvan deze als dubbele te markeren is: dezelfde rekening, boekdatum en hetzelfde bedrag. Hooguit 20, die uit een ander bestand eerst. Leeg als deze transactie niet te markeren is, bijvoorbeeld omdat ze is geboekt.'),
   duplicateMarkIsFinal: z.boolean().describe('Of een markering als dubbel hier niet meer weg kan, omdat de transactie in een afgesloten boekjaar of een geïmporteerde periode valt.'),
   reversedBookings: z.number().int(),
+  reversalCorrectsQuarter: quarterSchema.nullable().describe('Het btw-kwartaal op de afgesloten aangifte waarvan de laatste tegenboeking van deze transactie een correctie is. Null bij een gewone tegenboeking of zonder tegenboeking.'),
   documents: z.array(entryDocumentSchema).describe('Stukken bij deze transactie, zoals een contract of brief.'),
   warnings: z.array(warningSchema),
 });
@@ -456,6 +462,8 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
       entryNo: e!.entryNo,
       date: e!.date,
       description: e!.description,
+      correctsQuarter: await correctedQuarterOf(tx, ctx.administrationId, e!.id),
+      reversal: await fixedDateReversalOf(tx, ctx, e!),
       lines: lines.map(({ l, code, name }) => ({
         ledgerAccountId: l.ledgerAccountId,
         ledgerAccountCode: code,
@@ -468,10 +476,11 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
       })),
     };
   }
-  const [{ n }] = (await tx
-    .select({ n: sql<number>`count(*)::int` })
+  const reversals = await tx
+    .select({ id: journalEntries.id })
     .from(journalEntries)
-    .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.bankTransactionId, t.id), isNotNull(journalEntries.reversesEntryId)))) as [{ n: number }];
+    .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.bankTransactionId, t.id), isNotNull(journalEntries.reversesEntryId)))
+    .orderBy(desc(journalEntries.entryNo));
   const lockedThrough = await lockedThroughDate(tx, ctx);
   return bankTransactionSchema.parse({
     ...summaryOf(t, ruleOf, hints),
@@ -488,7 +497,8 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
       : null,
     duplicateCandidates: (await loadDuplicateCandidates(tx, ctx, t)).map((c) => ({ ...c, counterpartyName: cut(c.counterpartyName), counterpartyIban: cut(c.counterpartyIban), description: cut(c.description) })),
     duplicateMarkIsFinal: lockedThrough !== null && t.bookingDate <= lockedThrough,
-    reversedBookings: n,
+    reversedBookings: reversals.length,
+    reversalCorrectsQuarter: await correctedQuarterOf(tx, ctx.administrationId, reversals[0]?.id ?? null),
     documents: await loadEntryDocuments(tx, ctx, { bankTransactionId: t.id }),
     warnings,
   });
@@ -813,15 +823,21 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
           'Is dit een andere betaling? Importeer dan een bestand waar alle transacties van die dag in staan.',
       });
     }
-    const vatClosed = await tx.execute<{ n: number }>(sql`
-      select count(*)::int as n from bank_transactions t
+    // With a return closed in the app, a booking with VAT is a correction on it (B250).
+    const vatClosed = await tx.execute<{ n: number; correctable: boolean }>(sql`
+      select count(*)::int as n, exists (select 1 from period_locks p where p.administration_id = t.administration_id and p.vat_return_id is not null and p.released_at is null
+                                          and t.booking_date between p.start_date and p.end_date) as correctable
+        from bank_transactions t
        where t.administration_id = ${ctx.administrationId} and t.import_id = ${importId}::uuid
          and exists (select 1 from period_locks p where p.administration_id = t.administration_id and p.kind = 'vat' and p.released_at is null
-                      and t.booking_date between p.start_date and p.end_date)`);
-    if ((vatClosed.rows[0]?.n ?? 0) > 0) {
+                      and t.booking_date between p.start_date and p.end_date)
+       group by 2 order by 2 desc`);
+    for (const { n, correctable } of vatClosed.rows) {
       periodWarnings.push({
         code: 'vat_period_closed',
-        message: `${vatClosed.rows[0]!.n} transactie(s) vallen in een kwartaal waarvan de btw al is afgesloten: die kunnen alleen zonder btw worden geboekt.`,
+        message:
+          `${n} transactie(s) vallen in een kwartaal waarvan de btw al is afgesloten: ` +
+          (correctable ? 'zonder btw boek je ze gewoon, en met een btw-code wordt de boeking een correctie op die aangifte. Dat vraagt Daelder je dan per transactie te bevestigen.' : 'die kunnen alleen zonder btw worden geboekt.'),
       });
     }
     const [earliest] = await tx
@@ -1004,13 +1020,14 @@ export const bankBookingInput = z.discriminatedUnion('type', [
 ]);
 export type BankBookingInput = z.input<typeof bankBookingInput>;
 
-export const bookBankTransactionInput = z.object({ id: uuid, booking: bankBookingInput, idempotencyKey }).strict();
+/** `vatCorrection`: the user confirmed that a booking with VAT corrects a closed return (B250). */
+export const bookBankTransactionInput = z.object({ id: uuid, booking: bankBookingInput, vatCorrection: z.boolean().optional(), idempotencyKey }).strict();
 
 const BLOCKED_ROLES = new Set(['debtors', 'creditors', 'vat_payable', 'vat_receivable']);
 
 const takePeriodGuard = (tx: Tx, ctx: Ctx) => tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
 
-async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof bankBookingInput>) {
+async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof bankBookingInput>, vatCorrection: boolean | undefined) {
   // Period guard before any row lock, as everywhere else (journal-store), so booking and closing cannot deadlock.
   await takePeriodGuard(tx, ctx);
   const t = await lockTransaction(tx, ctx, id);
@@ -1110,10 +1127,12 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
     if (e instanceof Error && /Reverse charge is a purchase mechanism/.test(e.message)) throw new ServiceError('validation', 'Een verleggingscode hoort bij inkoop; kies een andere btw-code.');
     throw e;
   }
+  // The booking stays on the date of the transaction (B28); only its VAT moves when the return is closed (B250).
+  const placement = await placeVat(tx, ctx, { vatDate: t.bookingDate, bookingDate: t.bookingDate, lines, vatCorrection });
   const label = [t.counterpartyName, t.description].filter(Boolean).join(': ') || 'banktransactie';
   const entry = await insertJournalEntry(tx, ctx.administrationId, {
     date: t.bookingDate,
-    vatDate: t.bookingDate,
+    vatDate: placement.vatDate,
     description: `Bank ${label}`.slice(0, 500),
     sourceType: 'bank_transaction',
     bankTransactionId: t.id,
@@ -1133,6 +1152,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       };
     }),
   });
+  await recordVatCorrection(tx, ctx, { entryId: entry.id, placement, lines });
   await tx.update(bankTransactions).set({ journalEntryId: entry.id }).where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.id, t.id)));
   // Remember the IBAN for the contact, for later suggestions (contact_ibans, PLAN.md 5.4).
   const iban = normalizeIban(t.counterpartyIban);
@@ -1145,7 +1165,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
   }
   // Every one of these warnings is about VAT.
   const warnings = books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, codes: books.defs, writtenOff });
-  return { entry, warnings, type: spec.type, partner: owner?.partner ?? null };
+  return { entry, warnings, type: spec.type, partner: owner?.partner ?? null, corrects: placement.corrects };
 }
 
 /** A sales code belongs on a revenue account, a purchase code on an expense or asset account. */
@@ -1176,12 +1196,15 @@ function checkDirectAccount(account: AccountRow, books: Books) {
   if (books.bankLedgers.has(account.id)) throw new ServiceError('validation', 'Een overboeking tussen eigen rekeningen boek je als "tussen eigen rekeningen" (Kruisposten).');
 }
 
-/** Books an unprocessed transaction. Returns the transaction with its booking and any warnings. */
+/**
+ * Books an unprocessed transaction. Returns the transaction with its booking and any warnings. With VAT in a quarter
+ * whose return is closed it is a correction on that quarter, and refuses until `vatCorrection` is given (B250).
+ */
 export async function bookBankTransaction(ctx: Ctx, input: z.input<typeof bookBankTransactionInput>): Promise<BankTransaction> {
   const data = parseInput(bookBankTransactionInput, input);
-  return mutate(ctx, { action: 'bank_transaction.book', entityType: 'bank_transaction', input: { id: data.id, booking: data.booking }, idempotencyKey: data.idempotencyKey }, async (tx) => {
-    const { entry, warnings, type } = await bookInTx(tx, ctx, data.id, data.booking);
-    return { result: await loadView(tx, ctx, data.id, warnings), entityId: data.id, summary: { type, entryNo: entry.entryNo } };
+  return mutate(ctx, { action: 'bank_transaction.book', entityType: 'bank_transaction', input: { id: data.id, booking: data.booking, vatCorrection: data.vatCorrection || undefined }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+    const { entry, warnings, type, corrects } = await bookInTx(tx, ctx, data.id, data.booking, data.vatCorrection);
+    return { result: await loadView(tx, ctx, data.id, warnings), entityId: data.id, summary: { type, entryNo: entry.entryNo, ...(corrects ? { correctsQuarter: quarterRef(corrects) } : {}) } };
   });
 }
 
@@ -1189,12 +1212,13 @@ export async function bookBankTransaction(ctx: Ctx, input: z.input<typeof bookBa
  * Reverses the current booking and the transaction is unprocessed again; paid invoices become open
  * again. The reversal is always dated on the original booking (B28): a bank booking follows the
  * statement, so the bank ledger account keeps matching the bank on every date and a new booking
- * lands in the same period. When that period is closed, the database refuses and the correction
- * goes through a manual entry in an open period (B21). `date`, if given, must be that date.
+ * lands in the same period. When its VAT is in a return that was closed in the app, the reversal is a correction on
+ * it and refuses until `vatCorrection` is given (B254). In a closed fiscal year or a period closed elsewhere it is
+ * refused, and the correction goes through a manual entry in an open period (B21). `date`, if given, must be that date.
  */
-export async function reverseBankBooking(ctx: Ctx, input: { id: string; date?: string; idempotencyKey?: string }): Promise<BankTransaction> {
-  const data = parseInput(z.object({ id: uuid, date: z.iso.date().optional(), idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'bank_transaction.reverse', entityType: 'bank_transaction', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+export async function reverseBankBooking(ctx: Ctx, input: { id: string; date?: string; vatCorrection?: boolean; idempotencyKey?: string }): Promise<BankTransaction> {
+  const data = parseInput(z.object({ id: uuid, date: z.iso.date().optional(), vatCorrection: z.boolean().optional(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'bank_transaction.reverse', entityType: 'bank_transaction', input: { id: data.id, date: data.date, vatCorrection: data.vatCorrection || undefined }, idempotencyKey: data.idempotencyKey }, async (tx) => {
     await takePeriodGuard(tx, ctx);
     const t = await lockTransaction(tx, ctx, data.id);
     if (!t.journalEntryId) throw new ServiceError('validation', 'Deze transactie is nog niet geboekt.');
@@ -1204,11 +1228,13 @@ export async function reverseBankBooking(ctx: Ctx, input: { id: string; date?: s
     if (data.date && data.date !== original.date) {
       throw new ServiceError('validation', `Een bankboeking wordt tegengeboekt op de datum van de transactie (${original.date}). Is die periode afgesloten, corrigeer dan met een memoriaalboeking.`);
     }
+    const hasVat = (await vatOfEntry(tx, ctx, original.id)) === 'return';
+    const placement = await placeReversal(tx, ctx, { original, hasVat, vatDate: original.vatDate, bookingDate: date, vatCorrection: data.vatCorrection, fixedDate: true });
     const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, original.id))).orderBy(asc(journalLines.lineNo));
     await tx.update(bankTransactions).set({ journalEntryId: null }).where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.id, t.id)));
     const reversal = await insertJournalEntry(tx, ctx.administrationId, {
       date,
-      vatDate: date,
+      vatDate: placement.vatDate,
       description: `Tegenboeking van boeking ${original.entryNo}`,
       sourceType: 'bank_transaction',
       bankTransactionId: t.id,
@@ -1227,7 +1253,8 @@ export async function reverseBankBooking(ctx: Ctx, input: { id: string; date?: s
         purchaseDocumentId: l.purchaseDocumentId,
       })),
     });
-    return { result: await loadView(tx, ctx, t.id), entityId: t.id, summary: { reverses: original.id, entryNo: reversal.entryNo } };
+    await recordVatCorrection(tx, ctx, { entryId: reversal.id, placement, lines });
+    return { result: await loadView(tx, ctx, t.id), entityId: t.id, summary: { reverses: original.id, entryNo: reversal.entryNo, ...(placement.corrects ? { correctsQuarter: quarterRef(placement.corrects) } : {}) } };
   });
 }
 
@@ -1327,6 +1354,11 @@ function openItemMessage(t: TxRow, items: readonly OpenItem[]): string {
   return `De transactie van ${nl(t.bookingDate)} van ${formatEuro(t.amountCents)} past bij ${names.join(' en ')} (nog open). De regel zou dit dubbel boeken. Verwerk deze transactie apart en koppel die aan het openstaande stuk.`;
 }
 
+/** Why the bulk action leaves a transaction whose VAT would correct a closed return to the user (B250). */
+function correctionMessage(t: TxRow, quarter: QuarterRef): string {
+  return `De transactie van ${formatDateNl(t.bookingDate)} van ${formatEuro(t.amountCents)} valt in ${quarterLabel(quarter)}, waarvan de btw al is afgesloten. Met deze regel wordt de boeking een correctie op die aangifte. Verwerk deze transactie apart, dan kun je dat bevestigen.`;
+}
+
 /** Why the bulk action leaves a transaction that may be a duplicate to the user (B231). */
 function possibleDuplicateMessage(t: TxRow, other: { booked: boolean }): string {
   const nl = (d: string) => `${d.slice(8, 10)}-${d.slice(5, 7)}-${d.slice(0, 4)}`;
@@ -1338,7 +1370,8 @@ function possibleDuplicateMessage(t: TxRow, other: { booked: boolean }): string 
  * booking rule proposes, each as its own booking. A transaction that cannot be booked (closed period,
  * archived account) is reported and left unprocessed. So is a transaction that fits an open invoice or
  * purchase document, or that may be stored twice (B231): the rule would book its costs or revenue and the VAT a second
- * time. That is a choice for the user, as when processing a single transaction.
+ * time. And one whose VAT would correct a closed return (B250). That is a choice for the user, as when processing a
+ * single transaction.
  */
 export async function confirmRuleProposals(
   ctx: Ctx,
@@ -1381,13 +1414,13 @@ async function confirmProposals(ctx: Ctx, input: { bankAccountId?: string; ids?:
   const breathe = breather();
   const byId = new Map(items.map((i) => [i.id, i]));
   const match = matcher(items, ibans);
-  const candidates: { id: string; proposal: NonNullable<ReturnType<typeof proposalFor>>; skip: string | null }[] = [];
+  const candidates: { t: TxRow; proposal: NonNullable<ReturnType<typeof proposalFor>>; skip: string | null }[] = [];
   for (const t of rows) {
     const proposal = proposalFor(t, ruleOf);
     if (proposal) {
       const duplicate = hints.get(t.id)?.other;
       const [best] = duplicate ? [] : match(t, 1);
-      candidates.push({ id: t.id, proposal, skip: duplicate ? possibleDuplicateMessage(t, duplicate) : best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : null });
+      candidates.push({ t, proposal, skip: duplicate ? possibleDuplicateMessage(t, duplicate) : best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : null });
     }
     await breathe();
   }
@@ -1408,20 +1441,21 @@ async function confirmProposals(ctx: Ctx, input: { bankAccountId?: string; ids?:
     }
   }
   const failed: { id: string; message: string }[] = [];
-  for (const c of candidates) {
-    if (c.skip) {
-      failed.push({ id: c.id, message: c.skip });
+  for (const { t, proposal, skip } of candidates) {
+    if (skip) {
+      failed.push({ id: t.id, message: skip });
       continue;
     }
-    const booking: BankBookingInput = c.proposal.action === 'private' ? { type: 'private', partnerId: c.proposal.partnerId } : { type: 'direct', ledgerAccountId: c.proposal.ledgerAccountId!, vatCodeId: c.proposal.vatCodeId };
+    const booking: BankBookingInput = proposal.action === 'private' ? { type: 'private', partnerId: proposal.partnerId } : { type: 'direct', ledgerAccountId: proposal.ledgerAccountId!, vatCodeId: proposal.vatCodeId };
     try {
-      const key = prefix ? `${prefix}${c.id}` : undefined;
-      const r = await bookBankTransaction(ctx, { id: c.id, booking, idempotencyKey: key });
-      booked.push({ id: c.id, entryId: r.journalEntryId!, warnings: r.warnings });
+      const key = prefix ? `${prefix}${t.id}` : undefined;
+      const r = await bookBankTransaction(ctx, { id: t.id, booking, idempotencyKey: key });
+      booked.push({ id: t.id, entryId: r.journalEntryId!, warnings: r.warnings });
     } catch (e) {
       if (!(e instanceof ServiceError)) throw e;
       if (e.code === 'forbidden') throw e;
-      failed.push({ id: c.id, message: e.message });
+      const quarter = unconfirmedCorrection(e);
+      failed.push({ id: t.id, message: quarter ? correctionMessage(t, quarter) : e.message });
     }
   }
   const result: ConfirmProposalsResult = { booked, failed };

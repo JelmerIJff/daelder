@@ -22,7 +22,8 @@ import {
   toEuroCents,
 } from '@/core/purchase';
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
-import { closedServiceDateText, movedReversalText } from '@/core/purchase-reversal';
+import { quarterOf } from '@/core/vat-closing';
+import { closedServiceDateText, correctedReversalText, movedReversalText, undoneCorrectionText } from '@/core/purchase-reversal';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { type VatPeriod, vatClosedOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -38,6 +39,7 @@ import { readDocument, storeDocument } from './documents';
 import { type EntryDocumentTarget, entryDocumentTargetInput, requireEntryDocumentTarget } from './entry-documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { ownerAccounts, requirePartner } from './partners';
+import { type QuarterRef, correctedQuarterOf, expectedCorrection, placeReversal, placeVat, quarterRef, quarterSchema, recordVatCorrection, undoneCorrection } from './vat-corrections';
 import { checkCodeFits, loadClosedVatRanges, loadVatPeriod, noVatCode } from './vat-period';
 import { reversalOf, reversalSchema, vatOfEntry } from './reversals';
 import { mutate, parseInput, read, requirePermission } from './run';
@@ -130,10 +132,12 @@ export const purchaseDocumentSchema = purchaseDocumentSummarySchema.extend({
   replacedById: z.uuid().nullable(),
   bookedAt: z.string().nullable(),
   journalEntryId: z.uuid().nullable(),
+  correctsQuarter: quarterSchema.nullable().describe('Het btw-kwartaal waarvan de aangifte al is afgesloten en waarop het stuk een correctie is. Bij een concept: waarop het een correctie wordt als het nu wordt geboekt; boeken vraagt daarvoor een bevestiging. Null als dat niet zo is, en bij een concept waarvan nog een datum, bedrag of koers ontbreekt.'),
   privatePaymentEntryIds: z.array(z.uuid()),
   reversal: reversalSchema
     .nullable()
     .describe('Wat tegenboeken nu zou doen. Null als het stuk niet is geboekt of uit een vorig pakket komt.'),
+  reversalCorrectsQuarter: quarterSchema.nullable().describe('Bij een tegengeboekt stuk: het btw-kwartaal op de afgesloten aangifte waarvan de tegenboeking een correctie is. Null bij een gewone tegenboeking of zonder tegenboeking.'),
   lines: z.array(purchaseLineSchema),
   extraction: extractionSummarySchema.nullable(),
   warnings: z.array(purchaseWarningSchema),
@@ -341,7 +345,7 @@ async function duplicatesOf(tx: Tx, ctx: Ctx, d: DocRow) {
 /** A payment of this document that is already booked as costs, by a booking rule or directly (B71). */
 async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | 'invoiceNumber' | 'invoiceDate' | 'dueDate' | 'totalCents' | 'status' | 'extractionId'>, supplierName: string | null, vatPeriod: VatPeriod, hasVat: boolean): Promise<{ payment: DirectPayment; warning: PurchaseWarning } | null> {
   if (!d.invoiceDate) return null;
-  const { locks, isClosed } = await closedPeriods(tx, ctx);
+  const { locks, isClosed, isFinal, takesCorrection } = await closedPeriods(tx, ctx);
   // A document from a closed quarter gets a later date to be booked. Its own date must still find the payment.
   const [ext] = d.extractionId && locks > 0
     ? await tx.select({ status: extractions.status, result: extractions.result }).from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId)))
@@ -354,11 +358,17 @@ async function directPaymentOf(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'contactId' | '
   if (payments.length === 0) return null;
   const payment = findDirectPayment({ ...d, closedDate, supplierName, supplierIbans: await ibansOf(tx, ctx, d.contactId) }, payments);
   if (!payment) return null;
-  // Without VAT a booking in a closed VAT quarter can still be reversed, as long as the year is open.
-  const periodClosed = isClosed(payment.bookingDate, payment.hasVat);
+  const booked = d.status === 'booked';
+  // As long as the year is open, a booking in a closed VAT quarter can still be reversed: without VAT, or as a
+  // correction on a return that was closed here (B28, B254).
+  const periodClosed = isFinal(payment.bookingDate, payment.hasVat);
   // The same goes for the document, unless a manual entry on its date must take out VAT.
-  const documentPeriodClosed = isClosed(d.invoiceDate, hasVat || (periodClosed && payment.hasVat));
-  return { payment, warning: directPaymentWarning(payment, { booked: d.status === 'booked', periodClosed, documentPeriodClosed, withVat: vatPeriod !== 'none' }) };
+  const documentPeriodClosed = isFinal(d.invoiceDate, hasVat || (periodClosed && payment.hasVat));
+  // The VAT that the manual entry takes out: of the document's quarter, or of the payment's when it comes later. A
+  // draft that still has to get a date in an open period corrects nothing.
+  const vatDate = !documentPeriodClosed ? d.invoiceDate : booked ? payment.bookingDate : null;
+  const corrects = payment.hasVat && vatDate && takesCorrection(vatDate) ? quarterRef(quarterOf(vatDate)) : null;
+  return { payment, warning: directPaymentWarning(payment, { booked, periodClosed, documentPeriodClosed, withVat: vatPeriod !== 'none', corrects }) };
 }
 
 /** Booking refused because this supplier's invoice number is already booked, or its payment is already booked as costs; `confirmDuplicate` books anyway. */
@@ -370,21 +380,49 @@ export class DuplicatePurchaseError extends ServiceError {
 
 type EntryRow = typeof journalEntries.$inferSelect;
 
-/** The entry that booked a document, whether it has VAT for a return, and the VAT date of its reversal. */
-async function bookingOf(tx: Tx, ctx: Ctx, id: string): Promise<{ entry: EntryRow; hasVat: boolean; reversalVatDate: string | null } | null> {
+/** The entry that booked a document, whether it has VAT for a return, and its reversal. */
+async function bookingOf(tx: Tx, ctx: Ctx, id: string): Promise<{ entry: EntryRow; hasVat: boolean; reversal: EntryRow | null } | null> {
   const entries = await tx
     .select()
     .from(journalEntries)
     .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.purchaseDocumentId, id), eq(journalEntries.sourceType, 'purchase_document')));
   const entry = entries.find((e) => !e.reversesEntryId);
   if (!entry) return null;
-  return { entry, hasVat: (await vatOfEntry(tx, ctx, entry.id)) === 'return', reversalVatDate: entries.find((e) => e.reversesEntryId === entry.id)?.vatDate ?? null };
+  return { entry, hasVat: (await vatOfEntry(tx, ctx, entry.id)) === 'return', reversal: entries.find((e) => e.reversesEntryId === entry.id) ?? null };
 }
 
 /** The VAT dates of the document that a draft replaces and of its reversal. Null without one, or without VAT. */
-async function replacedVatDates(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'replacesId'>): Promise<{ vatDate: string; reversalVatDate: string } | null> {
+async function replacedVatDates(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'replacesId'>): Promise<{ vatDate: string; reversalVatDate: string; correction: { belongs: QuarterRef; corrected: QuarterRef; undone: { reopened: boolean } | null } | null } | null> {
   const booked = d.replacesId ? await bookingOf(tx, ctx, d.replacesId) : null;
-  return booked?.hasVat && booked.reversalVatDate ? { vatDate: booked.entry.vatDate, reversalVatDate: booked.reversalVatDate } : null;
+  if (!booked?.hasVat || !booked.reversal) return null;
+  const corrected = await correctedQuarterOf(tx, ctx.administrationId, booked.reversal.id);
+  // The document can itself have been a correction (B254).
+  const belongs = (await correctedQuarterOf(tx, ctx.administrationId, booked.entry.id)) ?? quarterRef(quarterOf(booked.entry.vatDate));
+  return { vatDate: booked.entry.vatDate, reversalVatDate: booked.reversal.vatDate, correction: corrected && { belongs, corrected, undone: await undoneCorrection(tx, ctx.administrationId, booked.entry.id, booked.reversal.id) } };
+}
+
+/** The booking of a document: its totals, journal lines and the VAT date by the ordinary rules. Null while a date, amount, rate or account is missing. */
+function buildBooking(d: Pick<DocRow, 'invoiceDate' | 'deliveryDate' | 'currency' | 'fxRateE6'>, rows: readonly LineRow[], books: Books) {
+  const { creditors, vatPayable, vatReceivable } = books.roles;
+  if (!creditors || !vatPayable || !vatReceivable || !d.invoiceDate || (d.currency !== 'EUR' && !d.fxRateE6)) return null;
+  if (rows.length === 0 || rows.some((l) => l.amountCents === null)) return null;
+  const lines = coreLines(rows, books);
+  const totals = purchaseTotals(lines, books.defs);
+  const entryLines = buildPurchaseEntry({ kind: 'invoice', lines, codes: books.defs, accounts: { creditors, vatPayable, vatReceivable } });
+  const vatDate = purchaseVatDate({ invoiceDate: d.invoiceDate, deliveryDate: d.deliveryDate, vatCodes: lines.map((l) => l.vatCode), codes: books.defs, creditNote: totals.totalCents < 0 });
+  return { invoiceDate: d.invoiceDate, lines, totals, entryLines, vatDate };
+}
+
+/** The closed quarter that a draft would correct if it were booked now (B250). A supplier that is still missing changes nothing about that. */
+async function draftCorrects(tx: Tx, ctx: Ctx, d: DocRow, rows: readonly LineRow[], books: Books): Promise<QuarterRef | null> {
+  let booking: ReturnType<typeof buildBooking>;
+  try {
+    booking = buildBooking(d, rows, books);
+  } catch {
+    // The amounts or dates cannot be booked as they are; booking says why.
+    return null;
+  }
+  return booking && expectedCorrection(tx, ctx, { vatDate: booking.vatDate, bookingDate: booking.invoiceDate, lines: booking.entryLines });
 }
 
 async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument> {
@@ -455,7 +493,9 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
   }
   warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
   const replaced = d.status === 'draft' ? await replacedVatDates(tx, ctx, d) : null;
-  const moved = replaced && movedReversalText(replaced.vatDate, replaced.reversalVatDate);
+  const correction = replaced?.correction;
+  const reversedCorrection = correction && (correction.undone ? undoneCorrectionText(correction.corrected, correction.undone.reopened) : correctedReversalText(correction.belongs, correction.corrected));
+  const moved = replaced && (reversedCorrection ?? movedReversalText(replaced.vatDate, replaced.reversalVatDate));
   if (moved) warnings.push({ code: 'replaces_filed_document', message: moved });
   const booked = d.status === 'booked' && !d.isImported ? await bookingOf(tx, ctx, id) : null;
 
@@ -475,7 +515,9 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     replacedById: replacement?.id ?? null,
     bookedAt: d.bookedAt?.toISOString() ?? null,
     journalEntryId: booking?.id ?? null,
+    correctsQuarter: d.status === 'draft' ? await draftCorrects(tx, ctx, d, lineRows, books) : await correctedQuarterOf(tx, ctx.administrationId, booking?.id ?? null),
     reversal: booked && (await reversalOf(tx, ctx, booked.entry, 'stuk')),
+    reversalCorrectsQuarter: await correctedQuarterOf(tx, ctx.administrationId, entries.find((e) => booking && e.reversesEntryId === booking.id)?.id ?? null),
     privatePaymentEntryIds: entries.filter((e) => e.sourceType === 'private_payment' && !e.reversesEntryId && !reversedPayments.has(e.id)).map((e) => e.id),
     lines,
     extraction: ext
@@ -937,11 +979,12 @@ export async function deletePurchaseDocumentDraft(ctx: Ctx, input: { id: string 
 /**
  * Books a confirmed draft: the journal entry of paragraph 7 in the same transaction, and the
  * supplier remembers the category and VAT code of the largest line. When a booked document of the
- * supplier has the same invoice number, it refuses until `confirmDuplicate` is given (B71).
+ * supplier has the same invoice number, it refuses until `confirmDuplicate` is given (B71). When the return over
+ * its VAT is closed, it is a correction on that quarter and refuses until `vatCorrection` is given (B250).
  */
-export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confirmDuplicate?: boolean; idempotencyKey?: string }): Promise<PurchaseDocument> {
-  const { id, confirmDuplicate, idempotencyKey: key } = parseInput(z.object({ id: z.uuid(), confirmDuplicate: z.boolean().optional(), idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.book', entityType: 'purchase_document', input: { id, confirmDuplicate: confirmDuplicate || undefined }, idempotencyKey: key }, async (tx) => {
+export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confirmDuplicate?: boolean; vatCorrection?: boolean; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const { id, confirmDuplicate, vatCorrection, idempotencyKey: key } = parseInput(z.object({ id: z.uuid(), confirmDuplicate: z.boolean().optional(), vatCorrection: z.boolean().optional(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.book', entityType: 'purchase_document', input: { id, confirmDuplicate: confirmDuplicate || undefined, vatCorrection: vatCorrection || undefined }, idempotencyKey: key }, async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
     const d = await lockDraft(tx, ctx, id);
     const books = await loadBooks(tx, ctx.administrationId);
@@ -959,19 +1002,17 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       .where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, id)))
       .orderBy(asc(purchaseDocumentLines.position));
     if (rows.length === 0 || rows.some((l) => l.amountCents === null)) throw new ServiceError('validation', 'Vul de bedragen van alle regels in.');
-    const lines = coreLines(rows, books);
-    let totals: ReturnType<typeof purchaseTotals>;
-    let entryLines: ReturnType<typeof buildPurchaseEntry>;
-    let vatDate: string;
+    let built: ReturnType<typeof buildBooking>;
     try {
-      totals = purchaseTotals(lines, books.defs);
-      entryLines = buildPurchaseEntry({ kind: 'invoice', lines, codes: books.defs, accounts: { creditors, vatPayable, vatReceivable } });
-      vatDate = purchaseVatDate({ invoiceDate: d.invoiceDate, deliveryDate: d.deliveryDate, vatCodes: lines.map((l) => l.vatCode), codes: books.defs, creditNote: totals.totalCents < 0 });
+      built = buildBooking(d, rows, books);
     } catch (e) {
       if (e instanceof Error && /afwijkende leverdatum/.test(e.message)) throw new ServiceError('validation', e.message);
       mapCoreError(e);
     }
-    const closed = vatDate === d.invoiceDate ? null : vatClosedOn(await loadClosedVatRanges(tx, ctx.administrationId), vatDate);
+    if (!built) throw new Error('A draft with everything filled in has a booking');
+    const { lines, totals, entryLines, vatDate } = built;
+    const placement = await placeVat(tx, ctx, { vatDate, bookingDate: d.invoiceDate, lines: entryLines, vatCorrection });
+    const closed = placement.corrects || vatDate === d.invoiceDate ? null : vatClosedOn(await loadClosedVatRanges(tx, ctx.administrationId), vatDate);
     if (closed) {
       throw new ServiceError('conflict', closedServiceDateText(vatDate, closed, await replacedVatDates(tx, ctx, d)));
     }
@@ -987,7 +1028,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id)));
     const entry = await insertJournalEntry(tx, ctx.administrationId, {
       date: d.invoiceDate,
-      vatDate,
+      vatDate: placement.vatDate,
       description: ['Inkoop', contact.companyName, d.invoiceNumber].filter(Boolean).join(' ').slice(0, 500),
       sourceType: 'purchase_document',
       purchaseDocumentId: id,
@@ -1004,13 +1045,14 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
         purchaseDocumentId: l.accountId === creditors ? id : null,
       })),
     });
+    await recordVatCorrection(tx, ctx, { entryId: entry.id, placement, lines: entryLines });
 
     const remember = rememberedDefaults(rows.map((r) => ({ accountId: r.ledgerAccountId, vatCode: r.vatCodeId, amountCents: r.amountCents ?? 0, isCategory: isCategoryAccount(books.accountById.get(r.ledgerAccountId)) })));
     await tx
       .update(contacts)
       .set({ isSupplier: true, ...(remember ? { defaultExpenseAccountId: remember.accountId, defaultPurchaseVatCodeId: remember.vatCode } : {}) })
       .where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, contact.id)));
-    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}), ...(paid ? { confirmedPaymentBookedDirectly: paid.payment.id } : {}) } };
+    return { result: await loadView(tx, ctx, id), entityId: id, summary: { totalCents: totals.totalCents, entryNo: entry.entryNo, ...(placement.corrects ? { correctsQuarter: quarterRef(placement.corrects) } : {}), ...(duplicates.length > 0 ? { confirmedDuplicateOf: duplicates.map((m) => m.document.id) } : {}), ...(paid ? { confirmedPaymentBookedDirectly: paid.payment.id } : {}) } };
   });
 }
 
@@ -1107,11 +1149,12 @@ async function privatePaymentsOf(tx: Tx, ctx: Ctx, id: string): Promise<{ id: st
  * Reverses a booked document: a reversal entry dated in an open period, the document becomes
  * "reversed" and a new draft with the same file and lines replaces it. Without a date it gets the
  * proposed one. The VAT goes out of the quarter it is in, or when that is closed, out of the quarter
- * of the reversal (B242). A paid document is refused; reverse the payment first.
+ * of the reversal (B242). When the return of that quarter is closed in the app, the reversal is a correction on it and
+ * refuses until `vatCorrection` is given (B254). A paid document is refused; reverse the payment first.
  */
-export async function reversePurchaseDocument(ctx: Ctx, input: { id: string; date?: string; idempotencyKey?: string }): Promise<PurchaseDocument> {
-  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date().optional(), idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.reverse', entityType: 'purchase_document', input: { id: data.id, date: data.date }, idempotencyKey: data.idempotencyKey }, async (tx) => {
+export async function reversePurchaseDocument(ctx: Ctx, input: { id: string; date?: string; vatCorrection?: boolean; idempotencyKey?: string }): Promise<PurchaseDocument> {
+  const data = parseInput(z.object({ id: z.uuid(), date: z.iso.date().optional(), vatCorrection: z.boolean().optional(), idempotencyKey }).strict(), input);
+  return mutate(ctx, { action: 'purchase_document.reverse', entityType: 'purchase_document', input: { id: data.id, date: data.date, vatCorrection: data.vatCorrection || undefined }, idempotencyKey: data.idempotencyKey }, async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock_shared(app.period_guard_key(${ctx.administrationId}::uuid))`);
     const [d] = await tx.select().from(purchaseDocuments).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, data.id))).for('update');
     if (!d) throw notFound('Inkoopstuk');
@@ -1128,8 +1171,9 @@ export async function reversePurchaseDocument(ctx: Ctx, input: { id: string; dat
     const original = booked.entry;
     const proposal = await reversalOf(tx, ctx, booked.entry, 'stuk');
     const date = data.date ?? proposal.date;
-    const vatDate = proposal.vatDate ?? date;
     if (date < original.date) throw new ServiceError('validation', 'Een tegenboeking kan niet eerder gedateerd zijn dan de oorspronkelijke boeking.');
+    const placement = await placeReversal(tx, ctx, { original, hasVat: booked.hasVat, vatDate: proposal.vatDate ?? date, bookingDate: date, vatCorrection: data.vatCorrection });
+    const { vatDate } = placement;
     const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, original.id))).orderBy(asc(journalLines.lineNo));
 
     await tx.update(purchaseDocuments).set({ status: 'reversed' }).where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, d.id)));
@@ -1153,6 +1197,7 @@ export async function reversePurchaseDocument(ctx: Ctx, input: { id: string; dat
         purchaseDocumentId: l.purchaseDocumentId,
       })),
     });
+    await recordVatCorrection(tx, ctx, { entryId: reversal.id, placement, lines });
 
     const { id: _id, status: _s, bookedAt: _b, bookedByUserId: _u, createdAt: _c, updatedAt: _up, replacesId: _r, ...copy } = d;
     const [draft] = await tx.insert(purchaseDocuments).values({ ...copy, status: 'draft', replacesId: d.id }).returning({ id: purchaseDocuments.id });
@@ -1160,6 +1205,6 @@ export async function reversePurchaseDocument(ctx: Ctx, input: { id: string; dat
     if (rows.length) {
       await tx.insert(purchaseDocumentLines).values(rows.map(({ id: _lid, purchaseDocumentId: _p, ...l }) => ({ ...l, purchaseDocumentId: draft!.id })));
     }
-    return { result: await loadView(tx, ctx, draft!.id), entityId: draft!.id, summary: { reversed: d.id, entryNo: reversal.entryNo, date, vatDate } };
+    return { result: await loadView(tx, ctx, draft!.id), entityId: draft!.id, summary: { reversed: d.id, entryNo: reversal.entryNo, date, vatDate, ...(placement.corrects ? { correctsQuarter: quarterRef(placement.corrects) } : {}) } };
   });
 }

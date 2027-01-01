@@ -18,7 +18,7 @@ import {
   updatePurchaseDocumentDraft,
   uploadPurchaseDocument,
 } from '@/services/purchases';
-import { page, readOnly, run } from './server';
+import { page, readOnly, run, vatCorrectionArg } from './server';
 
 /**
  * Phase 4 tools (PLAN.md 8): receipts and purchase invoices. An upload is read by the extraction
@@ -81,7 +81,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     'get_purchase_document',
     {
       title: 'Inkoopstuk',
-      description: 'Een inkoopstuk met regels, het voorstel van de extractie (leverancier zoals gelezen), waarschuwingen en de journaalpost.',
+      description: 'Een inkoopstuk met regels, het voorstel van de extractie (leverancier zoals gelezen), waarschuwingen en de journaalpost. correctsQuarter zegt bij een concept op welke al afgesloten btw-aangifte het een correctie wordt als je het nu boekt: leg dat voor aan de gebruiker voordat je boekt met vat_correction. reversal zegt hetzelfde over tegenboeken, of waarom dat niet meer kan, en reversalCorrectsQuarter bij een tegengeboekt stuk op welke aangifte dat een correctie is.',
       inputSchema: z.object({ id: uuid }).strict(),
       outputSchema: purchaseDocumentSchema,
       annotations: readOnly,
@@ -223,10 +223,11 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     'book_purchase_document',
     {
       title: 'Inkoopstuk boeken',
-      description: 'Boekt een gecontroleerd concept: journaalpost op kosten, btw en crediteuren. De leverancier onthoudt de kostenrekening en btw-code. Corrigeren kan daarna alleen met reverse_purchase_document. Is hetzelfde factuurnummer van deze leverancier al geboekt, of is de bankbetaling al rechtstreeks als kosten geboekt, dan weigert de tool met een verwijzing naar dat stuk of die transactie: leg dat eerst voor aan de gebruiker.',
+      description: 'Boekt een gecontroleerd concept: journaalpost op kosten, btw en crediteuren. De leverancier onthoudt de kostenrekening en btw-code. Corrigeren kan daarna alleen met reverse_purchase_document. Is hetzelfde factuurnummer van deze leverancier al geboekt, of is de bankbetaling al rechtstreeks als kosten geboekt, dan weigert de tool met een verwijzing naar dat stuk of die transactie: leg dat eerst voor aan de gebruiker. Hoort de btw in een kwartaal waarvan de aangifte al is afgesloten, dan weigert de tool ook en vraagt ze vat_correction. correctsQuarter van het concept noemt dat kwartaal vooraf.',
       inputSchema: z
         .object({
           id: uuid,
+          vat_correction: vatCorrectionArg,
           confirm_duplicate: z
             .boolean()
             .optional()
@@ -240,7 +241,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     (a) =>
       run(() => {
         requireWrite(ctx);
-        return bookPurchaseDocument(ctx, { id: a.id, confirmDuplicate: a.confirm_duplicate, idempotencyKey: a.idempotency_key }).catch((e: unknown) => {
+        return bookPurchaseDocument(ctx, { id: a.id, confirmDuplicate: a.confirm_duplicate, vatCorrection: a.vat_correction, idempotencyKey: a.idempotency_key }).catch((e: unknown) => {
           if (!(e instanceof DuplicatePurchaseError)) throw e;
           const ids = e.duplicates.map((w) => w.purchaseDocumentId ?? `banktransactie ${w.bankTransactionId}`).join(', ');
           throw new ServiceError(e.code, `${e.message} Niet geboekt. Al geboekt als: ${ids}. Vraag de gebruiker of dit iets anders is, of dat het stuk volgens deze melding toch geboekt moet worden; boek het alleen na bevestiging met confirm_duplicate: true.`);
@@ -285,15 +286,22 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     {
       title: 'Inkoopstuk tegenboeken',
       description:
-        'Boekt een geboekt inkoopstuk tegen en geeft het nieuwe concept terug dat het vervangt. De btw gaat uit het kwartaal waarin ze staat: de tegenboeking krijgt de btw-datum van het stuk, ook als ze zelf een latere datum heeft. Kan dat kwartaal geen btw meer krijgen, bijvoorbeeld omdat het is afgesloten, dan komt de correctie in het kwartaal van de tegenboeking. Dat mag tot EUR 1.000 aan btw; daarboven is een suppletie bij de Belastingdienst nodig. get_purchase_document zegt vooraf in reversal wat er gebeurt: leg een notice daar eerst voor aan de gebruiker. Een (deels) betaald stuk wordt geweigerd.',
-      inputSchema: z.object({ id: uuid, date: z.iso.date().optional().describe('Datum van de tegenboeking, in een open periode en niet voor de datum van de boeking. Weglaten: reversal.date uit get_purchase_document.'), idempotency_key: idempotencyKey }).strict(),
+        'Boekt een geboekt inkoopstuk tegen en geeft het nieuwe concept terug dat het vervangt. De btw gaat uit het kwartaal waarin ze staat: de tegenboeking krijgt de btw-datum van het stuk, ook als ze zelf een latere datum heeft. Is de aangifte over dat kwartaal al afgesloten, dan weigert de tool en vraagt ze vat_correction: de tegenboeking wordt dan een correctie op die aangifte. get_purchase_document zegt vooraf in reversal wat er gebeurt: leg een notice daar eerst voor aan de gebruiker. Een (deels) betaald stuk wordt geweigerd.',
+      inputSchema: z
+        .object({
+          id: uuid,
+          date: z.iso.date().optional().describe('Datum van de tegenboeking, in een open periode en niet voor de datum van de boeking. Weglaten: reversal.date uit get_purchase_document.'),
+          vat_correction: vatCorrectionArg,
+          idempotency_key: idempotencyKey,
+        })
+        .strict(),
       outputSchema: purchaseDocumentSchema,
       annotations: write,
     },
     (a) =>
       run(() => {
         requireWrite(ctx);
-        return reversePurchaseDocument(ctx, { id: a.id, date: a.date, idempotencyKey: a.idempotency_key });
+        return reversePurchaseDocument(ctx, { id: a.id, date: a.date, vatCorrection: a.vat_correction, idempotencyKey: a.idempotency_key });
       }),
   );
 }

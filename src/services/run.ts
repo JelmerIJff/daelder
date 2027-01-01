@@ -9,6 +9,22 @@ import { type Ctx, NOT_SET_UP, RECENT_SIGN_IN_NEEDED, type ResolvedCtx, ServiceE
 import { type Action, READ_ONLY_ACTIONS, READ_ONLY_REFUSAL, can, refusal } from './permissions';
 
 const TRIGGER_MESSAGES: [RegExp, string][] = [
+  // Corrections on a closed VAT quarter (0042_vat_corrections.sql); before the generic patterns below.
+  [/cannot take corrections of more than/, 'De correcties op een kwartaal zijn per saldo meer dan EUR 1.000. Die gaan niet mee in een aangifte: daarvoor is een suppletie nodig.'],
+  [/must take every open correction/, 'De correcties op een kwartaal gaan samen in een aangifte of suppletie: allemaal, of geen.'],
+  [/can only take corrections on an earlier closed quarter/, 'In een aangifte gaan alleen correcties mee op een eerder kwartaal dat is afgesloten.'],
+  [/A VAT correction is declared once/, 'Deze correctie staat al in een aangifte of suppletie.'],
+  [/A VAT correction needs a line with a VAT rubric/, 'Een correctie op een btw-kwartaal heeft btw-codes nodig, ook op elke regel op Te betalen of Te vorderen btw.'],
+  [/VAT correction needs a closed quarter/, 'Van dit kwartaal is geen btw-aangifte afgesloten, dus een boeking kan het niet verbeteren.'],
+  [/VAT date .* of a VAT correction must lie in/, 'De btw van een correctie hoort in het eerste kwartaal waarvan nog geen aangifte is afgesloten.'],
+  [/cannot be reopened while a (supplementary|later) one/, 'Over dit kwartaal is een suppletie gemaakt. Die gaat voor: heropen eerst de laatste suppletie.'],
+  [/[Ss]upplementary VAT return \S+ needs the return of its quarter/, 'Van dit kwartaal is geen btw-aangifte afgesloten, dus er is geen suppletie over te maken.'],
+  [/[Ss]upplementary VAT return \S+ needs corrections/, 'Er staan geen correcties op dit kwartaal open, dus er is niets voor een suppletie.'],
+  [/closing entry of supplementary VAT return .* in an open period/, 'De boeking van een suppletie krijgt de datum van vandaag, en die ligt in een afgesloten periode.'],
+  [/supplementary VAT return needs the filing date/, 'Vul eerst de indieningsdatum in van de vorige aangifte of suppletie over dit kwartaal.'],
+  [/[Ss]upplementary VAT return/, 'De suppletie past niet bij de eerdere aangifte of bij de correcties op dit kwartaal.'],
+  [/reversal of entry .* must be a VAT correction/, 'De tegenboeking hoort een correctie te zijn op het kwartaal waarin de btw is aangegeven, en dat klopt niet.'],
+  [/VAT correction/, 'De correctie past niet bij de boeking of bij de aangifte.'],
   // Start with an opening balance (0031_opening_balance.sql); before the generic patterns below.
   [/VAT date .* lies before the opening balance/, 'Bij deze btw-code telt de leverdatum, en die ligt voor de beginbalans. De factuur hoort dus in een btw-aangifte van voor de start: verwerk hem in je vorige pakket. Klopt de leverdatum niet, pas hem dan aan.'],
   [/Opening balance refused: .* is not over/, 'Beginnen kan vanaf 1 januari na het jaar van de balans.'],

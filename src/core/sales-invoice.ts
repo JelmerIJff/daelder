@@ -4,6 +4,7 @@ import { type DocumentKind, buildSalesEntry } from './postings';
 import { normalizeVatId, quarterOf, quarterPeriod } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
 import { EU_COUNTRIES, countryForVat, isVatId, otherMemberState } from './vat-id';
+import type { VatCalendar } from './vat-correction';
 import { type VatPeriod, belongsInVatReturn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
@@ -346,7 +347,7 @@ export interface LateInvoice {
   invoiceDate: string;
   /** The quarter of `latestInvoiceDate`. */
   belongsIn: { year: number; quarter: number };
-  /** Why that quarter takes no VAT any more, so that the VAT stays in the quarter of the invoice date. Null: the VAT goes to the quarter where it belongs. */
+  /** Why that quarter takes no VAT any more; null when it still does. Then the invoice is a correction on it, or else the VAT stays in the quarter of the invoice date. */
   closedReason: string | null;
 }
 
@@ -354,6 +355,11 @@ export interface InvoiceVatTiming {
   /** The VAT date of the journal entry. The date of the entry itself is always the invoice date. */
   vatDate: string;
   late: LateInvoice | null;
+  /**
+   * The quarter with a return closed in the app that the invoice is a correction on (B250): where the VAT belongs, or that
+   * of the invoice date when the quarter where it belongs takes no correction.
+   */
+  corrects: { year: number; quarter: number } | null;
 }
 
 /** The 15th of the month after the supply (Wet OB 1968 art. 34g). */
@@ -363,29 +369,60 @@ export function latestInvoiceDate(deliveryDate: string): string {
 
 /**
  * The VAT date of the journal entry (B10, B232). The VAT of an invoice that is issued too late is due on the last
- * day it could have been issued (Wet OB 1968 art. 13 lid 1 onder a), so in the quarter of that day. `closedOn`
- * tells why a date takes no VAT entries any more, or null when it still does.
+ * day it could have been issued (Wet OB 1968 art. 13 lid 1 onder a), so in the quarter of that day. When the return of
+ * the quarter where the VAT belongs is closed in the app, the invoice is a correction on it (B250). When that quarter takes
+ * no VAT any more and no correction either, the VAT stays on the ordinary date, and the same goes for the return of that
+ * quarter. A credit note never is a correction.
  */
-export function invoiceVatTiming(input: VatDateInput, closedOn: (date: string) => string | null): InvoiceVatTiming {
-  const vatDate = invoiceVatDate(input);
-  const { kind, invoiceDate, deliveryDate } = input;
+export function invoiceVatTiming(input: VatDateInput, { closedOn, correctionOn }: VatCalendar): InvoiceVatTiming {
+  const { kind, invoiceDate } = input;
+  const ordinary = invoiceVatDate(input);
   const defs = input.lines.flatMap((l) => input.codes.get(l.vatCode) ?? []);
-  if (kind === 'credit_note' || !deliveryDate || input.vatPeriod === 'none' || !defs.some(belongsInVatReturn) || defs.some((d) => d.periodBasis === 'delivery_date')) return { vatDate, late: null };
+  if (kind === 'credit_note' || input.vatPeriod === 'none' || !defs.some(belongsInVatReturn)) return { vatDate: ordinary, late: null, corrects: null };
+  const late = lateFor(input, defs, closedOn);
+  const due = late?.latestInvoiceDate ?? ordinary;
+  for (const date of [due, ordinary]) {
+    if (closedOn(date) === null) return { vatDate: date, late, corrects: null };
+    const correction = correctionOn(date, invoiceDate);
+    if (correction !== null) return { vatDate: correction, late, corrects: quarterOf(date) };
+  }
+  return { vatDate: ordinary, late, corrects: null };
+}
+
+function lateFor({ invoiceDate, deliveryDate }: VatDateInput, defs: readonly VatCodeDef[], closedOn: VatCalendar['closedOn']): LateInvoice | null {
+  if (!deliveryDate || defs.some((d) => d.periodBasis === 'delivery_date')) return null;
   const latest = latestInvoiceDate(deliveryDate);
-  if (invoiceDate <= latest) return { vatDate, late: null };
+  if (invoiceDate <= latest) return null;
   const belongsIn = quarterOf(latest);
-  if (quarterName(belongsIn) === quarterName(quarterOf(invoiceDate))) return { vatDate, late: null };
-  const closedReason = closedOn(latest);
-  return { vatDate: closedReason === null ? latest : invoiceDate, late: { deliveryDate, latestInvoiceDate: latest, invoiceDate, belongsIn, closedReason } };
+  if (quarterName(belongsIn) === quarterName(quarterOf(invoiceDate))) return null;
+  return { deliveryDate, latestInvoiceDate: latest, invoiceDate, belongsIn, closedReason: closedOn(latest) };
 }
 
 export const quarterName = ({ year, quarter }: { year: number; quarter: number }) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
 
-/** What the user has to know about a late invoice: what making it final will do, or what it did. */
-export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): string {
+/**
+ * What the user has to know about where the VAT of an invoice goes: what making it final will do, or what it did. Null
+ * when it simply goes with the invoice.
+ */
+export function vatTimingText({ late, corrects }: Pick<InvoiceVatTiming, 'late' | 'corrects'>, status: 'draft' | 'final'): string | null {
+  const start = late && `Deze factuur is te laat: bij een levering op ${formatDateNl(late.deliveryDate)} moest hij uiterlijk op ${formatDateNl(late.latestInvoiceDate)} zijn verstuurd.`;
+  const joins = 'Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.';
+  if (corrects && late && quarterName(corrects) !== quarterName(late.belongsIn)) {
+    const belongs = quarterName(late.belongsIn);
+    const counts = quarterName(corrects);
+    return status === 'draft'
+      ? `${start} De btw hoorde in ${belongs}, maar ${late.closedReason}. Daarom telt de btw in ${counts}. ${correctionLimit(belongs)} De aangifte over ${counts} is al afgesloten, dus definitief maken boekt een correctie op die aangifte. ${joins}`
+      : `${start} De btw hoorde in ${belongs}, maar telt in ${counts}. ${correctionLimit(belongs)} De aangifte over ${counts} was al afgesloten, dus de factuur is een correctie op die aangifte.`;
+  }
+  if (corrects) {
+    const belongs = `${start ? `${start} De btw` : 'De btw van deze factuur'} hoort in ${quarterName(corrects)}`;
+    return status === 'draft'
+      ? `${belongs}, en die aangifte is al afgesloten. Definitief maken boekt daarom een correctie op die aangifte. ${joins}`
+      : `${belongs}, maar die aangifte was al afgesloten. De factuur is een correctie op die aangifte.`;
+  }
+  if (!late) return null;
   const belongs = quarterName(late.belongsIn);
   const invoiced = quarterName(quarterOf(late.invoiceDate));
-  const start = `Deze factuur is te laat: bij een levering op ${formatDateNl(late.deliveryDate)} moest hij uiterlijk op ${formatDateNl(late.latestInvoiceDate)} zijn verstuurd.`;
   if (late.closedReason === null) return `${start} De btw ${status === 'draft' ? 'komt' : 'staat'} daarom in ${belongs}, niet in ${invoiced}.`;
   const stays = status === 'draft' ? `maar ${late.closedReason}. Daarom komt de btw in ${invoiced}.` : `maar staat in ${invoiced}.`;
   return `${start} De btw hoorde in ${belongs}, ${stays} ${correctionLimit(belongs)}`;
@@ -393,7 +430,7 @@ export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): s
 
 /** What is allowed when VAT is not in the return where it belongs. `quarter`: how the text names that quarter. */
 export const correctionLimit = (quarter: string) =>
-  `Dat mag als de correctie over ${quarter} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.`;
+  `Dat mag als de correctie over ${quarter} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Daelder maakt die alleen over een kwartaal waarvan de aangifte in Daelder is afgesloten.`;
 
 // ===== Drafts to make final before a quarter is closed (B240) =====
 
@@ -408,39 +445,40 @@ export interface DraftVatInQuarter {
 
 /**
  * The drafts dated after the quarter whose VAT goes in it when they are made final now, so before it is closed. The
- * VAT date is that of finalizing (`invoiceVatTiming` with the same `closedOn`), so this never names another quarter.
- * A quarter that takes no VAT any more has none: making the draft final no longer puts the VAT there.
+ * VAT date is that of finalizing (`invoiceVatTiming` with the same calendar), so this never names another quarter.
+ * A quarter that takes no VAT any more has none: making the draft final no longer puts the VAT there. Nor does a draft
+ * count that becomes a correction on an earlier quarter.
  */
 export function draftsWithVatInQuarter<T extends DraftVatInput>(
   quarter: { year: number; quarter: number },
   drafts: readonly T[],
-  { closedOn, ...administration }: Pick<VatDateInput, 'codes' | 'vatPeriod'> & { closedOn: (date: string) => string | null },
+  { calendar, ...administration }: Pick<VatDateInput, 'codes' | 'vatPeriod'> & { calendar: VatCalendar },
 ): (T & DraftVatInQuarter)[] {
   return drafts.flatMap((draft) => {
     if (draft.kind === 'credit_note' || !draft.deliveryDate) return [];
-    let vatDate: string;
+    let timing: InvoiceVatTiming;
     try {
-      ({ vatDate } = invoiceVatTiming({ ...draft, ...administration }, closedOn));
+      timing = invoiceVatTiming({ ...draft, ...administration }, calendar);
     } catch {
       // VAT codes that cannot be on one invoice: making it final refuses that.
       return [];
     }
+    const { vatDate, corrects } = timing;
     const { year, quarter: q } = quarterOf(vatDate);
-    if (year !== quarter.year || q !== quarter.quarter || closedOn(vatDate) !== null) return [];
+    if (corrects || year !== quarter.year || q !== quarter.quarter || calendar.closedOn(vatDate) !== null) return [];
     if (draft.invoiceDate <= quarterPeriod(year, q).to) return [];
     return [{ ...draft, vatDate, latestInvoiceDate: latestInvoiceDate(draft.deliveryDate) }];
   });
 }
 
-/** What to do about these drafts, and what happens otherwise. Null when there are none. */
-export function lateDraftsAdvice(drafts: readonly (DraftVatInQuarter & Pick<VatDateInput, 'deliveryDate'>)[]): string | null {
+/** What to do about these drafts, and what happens otherwise (B250). Null when there are none. */
+export function lateDraftsAdvice(drafts: readonly unknown[]): string | null {
   if (drafts.length === 0) return null;
-  const onDelivery = (d: (typeof drafts)[number]) => d.vatDate === d.deliveryDate;
-  return [
-    `Maak ${drafts.length === 1 ? 'dit concept' : 'deze concepten'} definitief voordat je dit kwartaal afsluit.`,
-    ...(drafts.every(onDelivery) ? [] : [`Anders komt de btw in het kwartaal van de factuurdatum. ${correctionLimit('dit kwartaal')}`]),
-    ...(drafts.some(onDelivery) ? ['Een factuur waarvan de btw op de leverdatum telt, zoals een dienst aan een bedrijf in een ander EU-land, kan na het afsluiten niet meer definitief worden met die leverdatum.'] : []),
-  ].join(' ');
+  const one = drafts.length === 1;
+  return (
+    `Maak ${one ? 'dit concept' : 'deze concepten'} definitief voordat je dit kwartaal afsluit. ` +
+    `Daarna kan het ook nog, maar dan ${one ? 'wordt de factuur een correctie' : 'worden de facturen correcties'} op dit kwartaal. Is dat samen meer dan EUR 1.000 aan btw, dan is een suppletie nodig.`
+  );
 }
 
 // ===== Journal entry =====

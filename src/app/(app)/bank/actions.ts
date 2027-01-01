@@ -121,19 +121,20 @@ export async function loadTransaction(id: string): Promise<ActionResult<BankTran
   return runAction(() => getBankTransaction(ctx, id));
 }
 
-export async function bookTransaction(id: string, booking: BankBookingInput): Promise<ActionResult<BankTransaction>> {
+/** `vatCorrection`: the user confirmed that the booking corrects a closed VAT return (B250). */
+export async function bookTransaction(id: string, booking: BankBookingInput, vatCorrection: boolean): Promise<ActionResult<BankTransaction>> {
   const ctx = await requireActionCtx();
-  const r = await runAction(() => bookBankTransaction(ctx, { id, booking }));
+  const r = await runAction(() => bookBankTransaction(ctx, { id, booking, vatCorrection }));
   if (r.ok) revalidatePath('/bank');
   // What is still owed to a person, shown on the processing page, changed.
   if (r.ok && booking.type === 'repay_advance') revalidatePath('/bank/verwerken');
   return r;
 }
 
-/** Reverses the booking on the date of the transaction (B28). */
-export async function reverseTransaction(id: string): Promise<ActionResult<BankTransaction>> {
+/** Reverses the booking on the date of the transaction (B28). `vatCorrection`: as with booking (B254). */
+export async function reverseTransaction(id: string, vatCorrection: boolean): Promise<ActionResult<BankTransaction>> {
   const ctx = await requireActionCtx();
-  const r = await runAction(() => reverseBankBooking(ctx, { id }));
+  const r = await runAction(() => reverseBankBooking(ctx, { id, vatCorrection }));
   if (r.ok) revalidatePath('/bank');
   return r;
 }

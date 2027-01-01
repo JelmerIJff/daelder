@@ -30,6 +30,7 @@ import * as numbers from '../../src/services/record-numbers';
 import * as sales from '../../src/services/sales-invoices';
 import { removeLogo, uploadLogo } from '../../src/services/settings';
 import * as vat from '../../src/services/vat-codes';
+import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { FIXTURE_IBAN, ingCsv } from '../helpers/bank';
 import { accountId, forgetInvoicePdfs, vatCodeId } from '../helpers/db';
 import { type Person, tenantWithRoles } from '../helpers/members';
@@ -116,6 +117,7 @@ const CALLS: Record<Action, (p: Person) => Promise<unknown>> = {
   'journal_entry.post': ({ ctx }) => journal.postJournalEntry(ctx, { date: '2026-06-01', description: 'Post', lines: LINES() }),
   'journal_entry.reverse': ({ ctx }) => journal.reverseJournalEntry(ctx, { entryId: id(), date: '2026-06-01' }),
   'vat_quarter.close': ({ ctx }) => closing.closeVatQuarter(ctx, { year: 2024, quarter: 1 }),
+  'vat_supplement.close': ({ ctx }) => closeVatSupplement(ctx, { year: 2024, quarter: 1 }),
   'vat_return.set_filed_on': ({ ctx }) => closing.setVatReturnFiledOn(ctx, { vatReturnId: id(), filedOn: '2026-06-01' }),
   'fiscal_year.close': ({ ctx }) => closing.closeFiscalYear(ctx, { year: 2023 }),
   'ledger_file.upload': ({ ctx }) => ledgerImport.uploadLedgerFile(ctx, { filename: 'x.xaf', bytes: new TextEncoder().encode('geen auditfile') }),

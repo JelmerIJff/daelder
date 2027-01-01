@@ -54,6 +54,7 @@ export const RECORD_HISTORY: Record<string, RecordHistory> = {
   bank_imports: { none: 'What was in a bank file, never changed.' },
   bank_transactions: { none: 'Data of the bank, never changed; only its booking and duplicate mark are, both in the audit log.' },
   vat_returns: { none: 'Closed periods; the filing date is set once.' },
+  vat_corrections: { none: 'Fixed with their booking; where one is declared is set once, by closing.' },
   fiscal_year_closings: { none: 'Closed periods never change, except for one reopening with its reason.' },
   profit_distributions: { none: 'Fixed with the closing of the year.' },
   manual_entries: { none: 'Transactions: a draft is work in progress, a posted one never changes.' },

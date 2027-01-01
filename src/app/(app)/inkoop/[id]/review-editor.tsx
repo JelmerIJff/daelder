@@ -15,6 +15,7 @@ import { LINE_CONTROL } from '@/components/ui/control';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
+import { CorrectionNotice, CorrectionQuestion } from '@/components/vat-correction';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { type PurchaseLine, StatedVatError } from '@/core/postings';
@@ -26,6 +27,7 @@ import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
 import type { LedgerAccount } from '@/services/ledger-accounts';
 import type { PurchaseDocument } from '@/services/purchases';
 import type { VatCode } from '@/services/vat-codes';
+import type { QuarterRef } from '@/services/vat-corrections';
 import { TitleRow } from '../../verkoop/title-row';
 import { TotalRow, Totals } from '../../verkoop/totals';
 import { type PurchaseDraftValues, type PurchaseLineValues, type SaveResult, chooseSupplier, deleteDraft, retryExtraction, saveAndBook, saveDraft } from '../actions';
@@ -39,6 +41,21 @@ const cell = 'block bg-field p-0 whitespace-normal @3xl/form:table-cell @3xl/for
 const lineLabel = 'px-3 pt-2 text-xs @3xl/form:sr-only';
 const control = `${LINE_CONTROL} @3xl/form:h-11 @3xl/form:pb-0`;
 const head = 'h-10 px-3 first:pl-3';
+
+/** What the user confirmed, each with what it was asked about: a change of that makes the answer void. */
+interface Confirmed {
+  duplicate?: string;
+  correction?: string;
+}
+
+/** A question before booking. `confirmed`: the other question, when that was answered first. */
+type Question = { about: string; confirmed: Confirmed } & ({ kind: 'duplicate'; warnings: PurchaseDocument['warnings'] } | { kind: 'correction'; quarter: QuarterRef });
+
+/** Another number or supplier makes the question about a duplicate void. */
+const aboutDuplicate = (invoiceNumber: string, contactId: string | null) => JSON.stringify([invoiceNumber, contactId]);
+
+/** Which quarter the VAT belongs in follows from the dates, the codes and whether it is a credit note. */
+const aboutCorrection = (invoiceDate: string, deliveryDate: string, vatCodeIds: string[], totalCents: number | null) => JSON.stringify([invoiceDate, deliveryDate, vatCodeIds, totalCents === null ? null : totalCents < 0]);
 
 interface ContactOption {
   id: string;
@@ -105,8 +122,8 @@ export function ReviewEditor({
   const [details, setDetails] = useState<ErrorDetail[] | undefined>();
   const [saved, setSaved] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  /** Set when booking was refused because this number of this supplier is already booked. */
-  const [duplicate, setDuplicate] = useState<{ warnings: PurchaseDocument['warnings']; invoiceNumber: string; contactId: string | null } | null>(null);
+  /** Set when booking was refused until the user confirms something. */
+  const [question, setQuestion] = useState<Question | null>(null);
   const [pending, start] = useTransition();
 
   const foreign = currency !== 'EUR';
@@ -164,6 +181,12 @@ export function ReviewEditor({
     fxRate,
     lines,
   });
+  const duplicateKey = creating ? null : aboutDuplicate(invoiceNumber, contactId);
+  const correctionKey = aboutCorrection(invoiceDate, deliveryDate, lines.map((l) => l.vatCodeId), totals?.totalCents ?? null);
+  /** The question about a correction that is on screen: a change of what it was asked about makes it void, and booking then checks again. */
+  const askedCorrection = question?.kind === 'correction' && question.about === correctionKey ? question : null;
+  /** The closed return that booking corrects, as the saved draft says it (B250). A change on the screen makes that void too; booking then asks. */
+  const announced = doc.correctsQuarter && !askedCorrection && correctionKey === aboutCorrection(doc.invoiceDate ?? '', doc.deliveryDate ?? '', doc.lines.map((l) => l.vatCodeId), doc.totalCents) ? doc.correctsQuarter : null;
   /** Only a difference that rounding per line can explain asks for the number of lines on the document (B243). */
   const askCountFor = vatOff?.difference?.countExplains ? vatOff.difference.vatCode : null;
   const counted = withVat ? lines.flatMap((l, i) => (l.documentLineCount !== '1' || (askCountFor && codeById.get(l.vatCodeId)?.code === askCountFor) ? [i] : [])) : [];
@@ -212,7 +235,7 @@ export function ReviewEditor({
     setError(null);
     setDetails(undefined);
     setSaved(null);
-    setDuplicate(null);
+    setQuestion(null);
   }
 
   /** The supplier that was just created becomes a normal choice, so a second save does not create it again. */
@@ -224,7 +247,7 @@ export function ReviewEditor({
     setCreating(false);
   }
 
-  function done(r: SaveResult, message: string | null) {
+  function done(r: SaveResult, message: string | null, confirmed: Confirmed = {}) {
     if (r.ok) {
       adopt(r.data);
       setSaved(message);
@@ -232,7 +255,9 @@ export function ReviewEditor({
     } else {
       adopt(r.saved);
       if (r.duplicates && r.saved) {
-        setDuplicate({ warnings: r.duplicates, invoiceNumber, contactId: r.saved.contactId });
+        setQuestion({ kind: 'duplicate', warnings: r.duplicates, about: aboutDuplicate(invoiceNumber, r.saved.contactId), confirmed });
+      } else if (r.vatCorrection) {
+        setQuestion({ kind: 'correction', quarter: r.vatCorrection, about: correctionKey, confirmed });
       } else {
         setError(r.error);
         setDetails(r.details);
@@ -246,10 +271,13 @@ export function ReviewEditor({
     start(async () => done(await saveDraft(doc.id, values()), 'Concept opgeslagen.'));
   }
 
-  function book(confirmDuplicate = false) {
+  function book(answered: Confirmed = {}) {
     if (pending || !canBook) return;
     reset();
-    start(async () => done(await saveAndBook(doc.id, values(), confirmDuplicate), null));
+    // What the screen already says is confirmed with the button.
+    const confirmed: Confirmed = announced ? { ...answered, correction: correctionKey } : answered;
+    const answers = { confirmDuplicate: duplicateKey !== null && confirmed.duplicate === duplicateKey, vatCorrection: confirmed.correction === correctionKey };
+    start(async () => done(await saveAndBook(doc.id, values(), answers), null, confirmed));
   }
 
   function remove() {
@@ -468,17 +496,20 @@ export function ReviewEditor({
           <FormError error={error} details={details} />
           <FormSuccess message={saved} />
 
-          {/* Another number or supplier makes the question void; booking then checks again. */}
-          {duplicate && duplicate.invoiceNumber === invoiceNumber && duplicate.contactId === contactId && !creating && (
+          {askedCorrection && (
+            <CorrectionQuestion quarter={askedCorrection.quarter} kind="booking" pending={pending} onConfirm={() => book({ ...askedCorrection.confirmed, correction: askedCorrection.about })} onCancel={() => setQuestion(null)} />
+          )}
+          {announced && <CorrectionNotice quarter={announced} />}
+          {question?.kind === 'duplicate' && question.about === duplicateKey && (
             <Alert data-testid="confirm-duplicate" role="alert">
               <AlertDescription className="flex flex-col gap-3">
                 <p className="font-semibold">Deze factuur lijkt al geboekt. Er is nu niets geboekt.</p>
-                {duplicate.warnings.map((w) => <WarningText key={w.purchaseDocumentId ?? w.bankTransactionId} warning={w} />)}
+                {question.warnings.map((w) => <WarningText key={w.purchaseDocumentId ?? w.bankTransactionId} warning={w} />)}
                 <p>Boek hem alleen als het echt iets anders is, of als hierboven staat dat je hem toch moet boeken; anders tellen de kosten{withVat ? ' en de btw' : ''} dubbel.</p>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <ButtonGroup>
-                    <Button type="button" variant="outline" onClick={() => book(true)} disabled={pending}>Toch boeken</Button>
-                    <Button type="button" variant="outline" onClick={() => setDuplicate(null)}>Annuleren</Button>
+                    <Button type="button" variant="outline" onClick={() => book({ ...question.confirmed, duplicate: question.about })} disabled={pending}>Toch boeken</Button>
+                    <Button type="button" variant="outline" onClick={() => setQuestion(null)}>Annuleren</Button>
                   </ButtonGroup>
                 </div>
               </AlertDescription>

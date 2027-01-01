@@ -15,7 +15,10 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
   nooit apart bijgehouden.
 - Geld is altijd integer centen. Btw afronden per factuur, niet per regel.
 - Definitieve stukken zijn onveranderlijk. Corrigeren gaat via een creditfactuur of
-  een tegenboeking. Afgesloten perioden accepteren geen boekingen.
+  een tegenboeking. Afgesloten perioden accepteren geen boekingen. Hoort de btw van een
+  boeking in een kwartaal waarvan de aangifte al is afgesloten, dan wordt ze na een bevestiging
+  een correctie op die aangifte: het kwartaal blijft dicht, en de btw gaat mee in de volgende
+  aangifte of in een suppletie (punt 11).
   Heropenen kan alleen met een script (B65-B68), niet in de app en niet via MCP.
   Een administratie verwijderen kan alleen in haar geheel (punt 16), nooit een deel ervan.
 - Multi-tenant datamodel. De tenant is de administratie. Tabellen: users,
@@ -101,13 +104,24 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     aan te passen zijn. De verdeling is samen altijd precies het resultaat. Bij een stichting of
     vereniging gaat het resultaat naar het vrije vermogen; bestemmingsreserves en -fondsen verandert
     de jaarafsluiting niet. Wie ze wil wijzigen, boekt dat zelf, meestal met een memoriaal.
+    Een fout in een afgesloten btw-aangifte verbeter je met een correctie: een inkoopstuk,
+    verkoopfactuur, bankboeking, memoriaalboeking of tegenboeking die zegt welk kwartaal ze
+    verbetert. Bij het afsluiten van het volgende kwartaal vraagt de app per verbeterd kwartaal
+    of de correcties meegaan, als ze samen hooguit EUR 1.000 btw zijn. Is het meer, of wil je
+    niet wachten, dan maakt de app de cijfers voor een suppletie over dat kwartaal: alle
+    rubrieken zoals ze hadden moeten zijn, wat eerder is aangegeven en het verschil. Die sluit
+    je af zoals een kwartaal. Rubriek 3b van een correctie blijft bij het kwartaal van de fout,
+    voor de brief aan de Belastingdienst en de correctie in de opgaaf ICP. Alleen voor kwartalen
+    waarvan de aangifte in Daelder is afgesloten, tot vijf jaar na het jaar van het kwartaal.
 12. MCP-server op /mcp (Streamable HTTP, stateless, OAuth 2.1 via Better Auth, scopes
     read en write). UI en MCP-tools roepen dezelfde functies in src/services aan;
     geen logica in de tools zelf. Lezen: transacties, documenten, facturen,
     btw-overzicht, rapporten, open posten, grootboekrekeningen. Schrijven:
     factuurconcept, contact, bon uploaden, bankbestand importeren, transactie boeken of als dubbel markeren,
-    boekingsregel, een stuk bij een memoriaalboeking of banktransactie doen of weer weghalen. Niet via MCP: factuur definitief maken, factuur mailen
-    (wat er is gemaild is wel te lezen), periode afsluiten of heropenen, beginnen met een auditfile of
+    boekingsregel, een stuk bij een memoriaalboeking of banktransactie doen of weer weghalen. Een boeking
+    die een correctie op een afgesloten btw-aangifte wordt, vraagt ook via MCP een uitdrukkelijke bevestiging
+    in de aanroep, en de AI vraagt die eerst aan de gebruiker. Niet via MCP: factuur definitief maken, factuur mailen
+    (wat er is gemaild is wel te lezen), periode of suppletie afsluiten of heropenen, beginnen met een auditfile of
     beginbalans, verwijderen, instellingen, mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een
     administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp),
     en bij stamgegevens (zoals contacten, producten, rekeningen en bedrijfsgegevens) met de oude en de nieuwe waarde;
