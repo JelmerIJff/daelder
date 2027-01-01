@@ -2500,6 +2500,12 @@ Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat e
   Afwijking: het jaaroverzicht bestaat alleen als pdf, dus daar staat de nieuwe tabel.
 - [x] **5. Deponeren zonder uitstel bij een bv.** Voor een bv waarvan alle aandeelhouders bestuurder zijn noemde de app alleen 8 november,
   de datum met het langste uitstel. De melding, Periodes en `get_period_status` noemen nu ook 8 juni, de datum zonder uitstel (B257).
+- [x] **6. Een memoriaalboeking met een EU-code of met btw verlegd.** Een memoriaalregel met een verkoopcode die het btw-id van de klant
+  vraagt, kwam zonder klant op de ICP-lijst, of met een leverancier uit dezelfde boeking als klant. Nu kies je op zo'n regel de klant. Bij
+  het definitief maken gelden de regels van een verkoopfactuur en het btw-id wordt op de journaalregel vastgelegd (B263, migratie 0049).
+  Via MCP is het `contact_id` op de regel.
+  Afwijking: terugnemen gaat met Tegenboeken, dat het btw-id overneemt. Voor oudere boekingen zoekt de ICP-lijst het btw-id alleen nog bij
+  de regel zelf en bij een debiteurenregel.
 
 ### Overstappen zonder auditfile (issue 36)
 

@@ -13,7 +13,7 @@ import { finalizeSalesInvoice } from '../../src/services/sales-invoices';
 import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { exportAuditfile } from '../helpers/auditfile-round-trip';
 import { accountId, asOwner, createTenant, ownerUrl, vatCodeId } from '../helpers/db';
-import { completeSeller, draft, germanCustomer } from '../helpers/sales';
+import { completeSeller, draft, euCustomerId, germanCustomer } from '../helpers/sales';
 
 // docs/voorstel-suppletie.md, points 5 and 6: how a correction on a closed VAT quarter counts in every report that shows
 // VAT per period (B256), and the lines for the ICP return (B253).
@@ -35,7 +35,7 @@ async function memo(t: Tenant, date: string, lines: Line[], correctsQuarter?: Qu
     date,
     description,
     correctsQuarter,
-    lines: await Promise.all(lines.map(async ([account, amountCents, code]) => ({ ledgerAccountId: await accountId(t.administrationId, account), amountCents, ...(code ? { vatCodeId: await vatCodeId(t.administrationId, code) } : {}) }))),
+    lines: await Promise.all(lines.map(async ([account, amountCents, code]) => ({ ledgerAccountId: await accountId(t.administrationId, account), amountCents, ...(code ? { vatCodeId: await vatCodeId(t.administrationId, code) } : {}), ...(code === 'VEUD' ? { contactId: await euCustomerId(t.ctx) } : {}) }))),
   });
   return postManualEntry(t.ctx, { id: d.id });
 }
@@ -181,10 +181,10 @@ describe('rubric 3b and the ICP return (B253)', () => {
   it('a minus keeps its sign, and a correction with its reversal gives no line', async () => {
     const t = await books('Rapport ICP min');
     const m = await memo(t, '2026-08-01', euService(-15000), Q1);
-    const corrections = async () => (await getIcpList(t.ctx, Q3)).corrections.map((c) => [c.quarter, c.servicesCents]);
-    expect(await corrections()).toEqual([[1, -15000]]);
-    // Without a VAT id of the customer the report asks for it.
-    expect((await report(t, Q3)).notices.map((n) => n.code)).toEqual(['icp_missing_vat_id']);
+    const corrections = async () => (await getIcpList(t.ctx, Q3)).corrections.map((c) => [c.quarter, c.vatId, c.servicesCents]);
+    expect(await corrections()).toEqual([[1, 'DE123456789', -15000]]);
+    // An entry without a customer, from before they were asked for, is in manual-entry-customer.test.ts.
+    expect((await report(t, Q3)).notices.map((n) => n.code)).toEqual([]);
     await reverseManualEntry(t.ctx, { id: m.id, date: '2026-08-02', vatCorrection: true });
     expect(await corrections()).toEqual([]);
     expect(await totals(t)).toEqual([160000, 0, 30000, 0]);

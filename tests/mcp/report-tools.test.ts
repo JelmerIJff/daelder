@@ -14,7 +14,7 @@ import btwOverzicht from '../fixtures/verwacht/btw-overzicht.json';
 import winstEnVerlies from '../fixtures/verwacht/winst-en-verlies.json';
 import { accountId, asOwner, createTenant, ownerUrl, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
-import { completeSeller, dutchCustomer, finalInvoice } from '../helpers/sales';
+import { completeSeller, dutchCustomer, euCustomerId, finalInvoice } from '../helpers/sales';
 import { signAccessToken } from '../helpers/tokens';
 import { parseCsv, readZip } from '../helpers/zip';
 
@@ -213,7 +213,7 @@ describe('report tools with the real MCP client', () => {
       const lines = [
         { ledgerAccountId: await accountId(T.administrationId, '0510'), amountCents: vatCents + euCents },
         { ledgerAccountId: await accountId(T.administrationId, '1500'), amountCents: -vatCents, vatCodeId: await vatCodeId(T.administrationId, 'V21') },
-        ...(euCents ? [{ ledgerAccountId: await accountId(T.administrationId, '8000'), amountCents: -euCents, vatCodeId: await vatCodeId(T.administrationId, 'VEUD') }] : []),
+        ...(euCents ? [{ ledgerAccountId: await accountId(T.administrationId, '8000'), amountCents: -euCents, vatCodeId: await vatCodeId(T.administrationId, 'VEUD'), contactId: await euCustomerId(T.ctx) }] : []),
       ];
       await postManualEntry(T.ctx, { id: (await createManualEntryDraft(T.ctx, { date, description: 'Correctie', lines, correctsQuarter: q1 })).id });
     };
@@ -225,7 +225,7 @@ describe('report tools with the real MCP client', () => {
 
     await correct('2025-05-10', 8400, 9000);
     const waits = { ...q1, count: 1, netVatCents: 8400, verdict: 'may_join', joinsQuarter: q2, correctableThrough: '2030-12-31', termPassed: false, termNotice: null, message: expect.stringContaining('Bij het afsluiten van Q2 2025 kies je') };
-    expect(await report(q2)).toMatchObject({ totalCents: 0, includedCorrections: [], openCorrections: [{ ...q1, netVatCents: 8400, onQuarter: waits }], icp: { totalCents: 0, corrections: [{ ...q1, servicesCents: 9000 }] } });
+    expect(await report(q2)).toMatchObject({ totalCents: 0, includedCorrections: [], openCorrections: [{ ...q1, netVatCents: 8400, onQuarter: waits }], icp: { totalCents: 0, corrections: [{ ...q1, vatId: 'DE123456789', servicesCents: 9000 }] } });
     expect(await call(client, 'get_dashboard', { date: '2025-06-15' })).toMatchObject({ vat: { totalCents: 0 }, vatCorrections: [waits] });
     expect(await call(client, 'get_period_status', { year: 2025 })).toMatchObject({ quarters: [{ openCorrections: waits, supplementCount: 0 }, { openCorrections: null }, {}, {}] });
 

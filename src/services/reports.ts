@@ -389,7 +389,9 @@ export const vatReportInput = periodInput
   .strict();
 
 /**
- * 3b lines with the customer: from the sales invoice snapshot, else from a contact on the entry. For a correction with
+ * 3b lines with the customer. Of a sales invoice that is its snapshot, and of a manual entry the contact of the line with
+ * the VAT id it was posted with. An entry without that VAT id has the contact of the line itself, or else of a debtors
+ * line, with the VAT id of today; a supplier or a person who paid in advance is never the customer. For a correction with
  * the quarter whose 3b it changes and the day it counts from, which decides on which list it is (B262).
  */
 async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<(IcpReturnLine & { imported: boolean })[]> {
@@ -397,7 +399,7 @@ async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promis
     select l.amount_cents, e.vat_date, vc.rubric_3b_period_start::text as corrects, cf.counts_from::text as counts_from, e.ledger_import_id is not null as imported,
            coalesce(s.contact_id, lc.id) as contact_id,
            coalesce(s.buyer_snapshot->>'companyName', lc.company_name) as name,
-           case when s.id is not null then s.buyer_snapshot->>'vatId' else lc.vat_id end as vat_id,
+           case when s.id is not null then s.buyer_snapshot->>'vatId' else coalesce(l.customer_vat_id, lc.vat_id) end as vat_id,
            coalesce(s.buyer_snapshot->>'countryCode', lc.country_code) as country_code
       from journal_lines l
       join journal_entries e on e.administration_id = l.administration_id and e.id = l.entry_id
@@ -406,9 +408,12 @@ async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promis
       left join sales_invoices s on s.administration_id = e.administration_id and s.id = e.sales_invoice_id
       left join lateral (
         select c.id, c.company_name, c.vat_id, c.country_code
-          from journal_lines l2 join contacts c on c.administration_id = l2.administration_id and c.id = l2.contact_id
+          from journal_lines l2
+          join contacts c on c.administration_id = l2.administration_id and c.id = l2.contact_id
+          join ledger_accounts a on a.administration_id = l2.administration_id and a.id = l2.ledger_account_id
          where l2.administration_id = l.administration_id and l2.entry_id = l.entry_id
-         order by (l2.contact_id = l.contact_id) desc nulls last, l2.line_no
+           and (a.system_role = 'debtors' or (l2.id = l.id and a.system_role is distinct from 'creditors' and a.system_role is distinct from 'advances_payable'))
+         order by (l2.id = l.id) desc, l2.line_no
          limit 1) lc on true
      where l.administration_id = ${administrationId} and l.vat_rubric = '3b' and l.vat_component = 'base'
        and coalesce(cf.counts_from, e.vat_date) between ${p.from} and ${p.to}`);
@@ -461,7 +466,7 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
       notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app (O7). Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
     }
     if (icp.missingVatIdCents !== 0 || icp.corrections.some((c) => !c.vatId)) {
-      notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan voor de ICP-opgave.' });
+      notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan bij het contact voor de ICP-opgave. Staat het bedrag in een memoriaalboeking zonder klant, boek die dan tegen en opnieuw met de klant.' });
     }
     if (icp.importedNotice) notices.push({ code: 'icp_imported', message: icp.importedNotice });
     const { due5aCents, input5bCents, totalCents } = report.imported;

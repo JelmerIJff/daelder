@@ -13,6 +13,7 @@ import { mapDbError } from '../../src/services/run';
 import { dueDateOf } from '../../src/services/vat-corrections';
 import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { accountId, asOwner, createTenant, ownerUrl, vatCodeId } from '../helpers/db';
+import { euCustomerId } from '../helpers/sales';
 import { declaredIn } from '../helpers/vat-corrections';
 
 // docs/voorstel-suppletie.md, points 4, 5 and 7: the supplement over a closed quarter through the services: what it
@@ -35,7 +36,7 @@ async function memo(t: Tenant, date: string, lines: Line[], correctsQuarter?: Qu
     date,
     description: 'Correctie',
     correctsQuarter,
-    lines: await Promise.all(lines.map(async ([account, amountCents, code]) => ({ ledgerAccountId: await accountId(t.administrationId, account), amountCents, ...(code ? { vatCodeId: await vatCodeId(t.administrationId, code) } : {}) }))),
+    lines: await Promise.all(lines.map(async ([account, amountCents, code]) => ({ ledgerAccountId: await accountId(t.administrationId, account), amountCents, ...(code ? { vatCodeId: await vatCodeId(t.administrationId, code) } : {}), ...(code === 'VEUD' ? { contactId: await euCustomerId(t.ctx) } : {}) }))),
   });
   return postManualEntry(t.ctx, { id: draft.id });
 }
