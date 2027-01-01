@@ -113,6 +113,7 @@ const COLUMN_NAMES: Record<string, string> = {
   vat_period: 'Btw-aangifte',
   vat_exempt_from: 'Geen btw-aangifte meer vanaf',
   kor_enabled: 'Kleineondernemersregeling',
+  kor_note_on_invoice: 'KOR-vermelding op facturen',
   logo_document_id: 'Logo',
   invoice_number_format: 'Nummerformaat',
   customer_number_prefix: 'Klantnummers: voorvoegsel',

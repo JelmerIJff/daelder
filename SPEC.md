@@ -37,11 +37,12 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 
 ## Functionaliteit v1
 0. Eerste keer inloggen: rechtsvorm (eenmanszaak, vof of maatschap, bv, ook als holding, of
-   stichting of vereniging), bij een vof of maatschap de vennoten met hun winstpercentage, de naam, of er btw-aangifte is en de start
-   van de boekhouding. Eén scherm. De andere bedrijfsgegevens vraagt de app op het eerste concept van een
+   stichting of vereniging), bij een vof of maatschap de vennoten met hun winstpercentage, de naam, of er btw-aangifte is (per kwartaal,
+   niet, of de KOR met de dag waarop ze ingaat) en de start van de boekhouding. Eén scherm. De andere bedrijfsgegevens vraagt de app op het eerste concept van een
    verkoopfactuur waarvoor ze nodig zijn. Eenmalig, niet via MCP.
 1. Instellingen: bedrijfsgegevens (naam, adres, KVK, btw-id, IBAN), logo,
-   factuurnummerformaat, btw-tijdvak (kwartaal of geen btw-aangifte), KOR aan/uit.
+   factuurnummerformaat, btw-tijdvak (kwartaal of geen btw-aangifte), de dag vanaf wanneer er geen btw-aangifte meer is,
+   bijvoorbeeld door de KOR, en of een factuur zonder btw de vrijstelling van de KOR vermeldt.
    Bij een vof of maatschap ook de vennoten (twee tot negen) en hun percentages; alleen de eigenaar.
 2. Grootboekschema: standaard schema per rechtsvorm (eenmanszaak, vof of maatschap, bv, en
    stichting of vereniging) als seed:

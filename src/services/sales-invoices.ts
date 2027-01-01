@@ -211,6 +211,16 @@ function sellerOf(adm: typeof administrations.$inferSelect, language: InvoiceLan
   };
 }
 
+/**
+ * What the snapshot says of an invoice without VAT for a return: nothing about VAT is printed (B110), except for the exemption of
+ * the small businesses scheme when that setting is on (B274). A credit note says so only when the invoice it credits was without
+ * VAT as well: the credit of a supply with VAT has no VAT here (B199), and that supply was not exempt.
+ */
+const printedWithoutVat = (adm: Pick<typeof administrations.$inferSelect, 'korNoteOnInvoice'>, inv: { kind: string }, credited: { vatSnapshot: unknown } | null | undefined): Pick<VatSnapshot, 'withoutVat' | 'korNote'> => {
+  const exempt = inv.kind !== 'credit_note' || (credited?.vatSnapshot as VatSnapshot | null | undefined)?.withoutVat === true;
+  return { withoutVat: true, ...(adm.korNoteOnInvoice && exempt ? { korNote: true } : {}) };
+};
+
 /** What an invoice shows of the customer; kept by a final invoice as well. */
 function buyerOf(adm: typeof administrations.$inferSelect, contact: typeof contacts.$inferSelect): BuyerSnapshot {
   return {
@@ -864,6 +874,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     let creditedBefore: CreditedVat[] = [];
     let originalOpenCents = 0;
     let creditedRef: VatSnapshot['credited'] = null;
+    let creditedInvoice: { vatSnapshot: unknown } | null = null;
     if (inv.kind === 'credit_note' && inv.creditedInvoiceId) {
       const [orig] = await tx.select().from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, inv.creditedInvoiceId))).for('update');
       if (!orig) throw notFound('Oorspronkelijke factuur');
@@ -884,6 +895,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       };
       originalOpenCents = (await openAmounts(tx, ctx.administrationId, [orig.id])).get(orig.id) ?? 0;
       if (orig.number) creditedRef = { number: orig.number, invoiceDate: orig.invoiceDate };
+      creditedInvoice = orig;
     }
 
     const seller = sellerOf(adm, inv.language);
@@ -951,7 +963,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     const vatSnapshot: VatSnapshot = {
       perCode: printedVat(totals.perCode, defs),
       credited: creditedRef,
-      ...(vatPeriod === 'none' ? { withoutVat: true as const } : {}),
+      ...(vatPeriod === 'none' ? printedWithoutVat(adm, inv, creditedInvoice) : {}),
       // The PDF is made after this, sometimes much later, and the unit of a product can change before that.
       units: await loadUnits(tx, ctx, inv, lineRows),
     };
@@ -1129,18 +1141,21 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
     buyer = buyerOf(adm, contact);
     const codes = vatCodeMap(lineRows.map((r) => toDef(r.code)));
     const totals = invoiceTotals(lines, codes, await loadCreditedBefore(tx, ctx.administrationId, inv.creditedInvoiceId));
+    const period = await vatPeriodOf(tx, ctx.administrationId, inv, lines, codes);
     // The stored totals of a draft are from its last save; another credit note may be final since.
     amounts = totals;
     let credited: VatSnapshot['credited'] = null;
+    let creditedInvoice: { vatSnapshot: unknown } | undefined;
     if (inv.creditedInvoiceId) {
-      const [orig] = await tx.select({ number: salesInvoices.number, invoiceDate: salesInvoices.invoiceDate }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, inv.creditedInvoiceId)));
+      const [orig] = await tx.select({ number: salesInvoices.number, invoiceDate: salesInvoices.invoiceDate, vatSnapshot: salesInvoices.vatSnapshot }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, inv.creditedInvoiceId)));
       if (orig?.number) credited = { number: orig.number, invoiceDate: orig.invoiceDate };
+      creditedInvoice = orig;
     }
     vat = {
       perCode: printedVat(totals.perCode, codes),
       credited,
       // With a VAT code it cannot become final (B270); until then it shows what its lines say.
-      ...(totals.vatCents === 0 && (await vatPeriodOf(tx, ctx.administrationId, inv, lines, codes)) === 'none' ? { withoutVat: true as const } : {}),
+      ...(totals.vatCents === 0 && period === 'none' ? printedWithoutVat(adm, inv, creditedInvoice) : {}),
     };
   }
   return {

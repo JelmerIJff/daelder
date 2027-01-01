@@ -16,6 +16,16 @@ import { read } from './run';
 const NONE = 'Deze administratie doet geen btw-aangifte.';
 export const VAT_PERIOD_FIXED = 'Er is al geboekt of een btw-kwartaal afgesloten, dus de keuze voor wel of geen btw-aangifte ligt vast.';
 
+/** A refusal of a change of the choice for VAT returns, or of the day they stop: a form knows by `about` which field it is. */
+export class VatSettingError extends ServiceError {
+  constructor(
+    public readonly about: 'vatPeriod' | 'vatExemptFrom',
+    message: string,
+  ) {
+    super('validation', message);
+  }
+}
+
 export async function loadVatSetting(tx: Tx, administrationId: string): Promise<VatSetting> {
   const [row] = await tx.select({ vatPeriod: administrations.vatPeriod, vatExemptFrom: administrations.vatExemptFrom }).from(administrations).where(eq(administrations.id, administrationId));
   if (!row) throw notFound('Administratie');
@@ -133,17 +143,17 @@ export async function vatDefaults(tx: Tx, administrationId: string): Promise<{ s
  */
 export async function changeVatPeriod(tx: Tx, administrationId: string, next: VatPeriod): Promise<void> {
   if (next === (await loadVatPeriod(tx, administrationId))) return;
-  if (await choiceIsFixed(tx, administrationId)) throw new ServiceError('validation', VAT_PERIOD_FIXED);
+  if (await choiceIsFixed(tx, administrationId)) throw new VatSettingError('vatPeriod', VAT_PERIOD_FIXED);
   if (next === 'quarter') {
     const [sale] = await tx.select({ id: salesInvoiceLines.id }).from(salesInvoiceLines).where(eq(salesInvoiceLines.administrationId, administrationId)).limit(1);
     const [purchase] = await tx.select({ id: purchaseDocumentLines.id }).from(purchaseDocumentLines).where(eq(purchaseDocumentLines.administrationId, administrationId)).limit(1);
-    if (sale || purchase) throw new ServiceError('validation', 'Er staan nog concepten zonder btw. Verwijder eerst de conceptfacturen en de conceptinkopen; daarna kun je kiezen voor btw-aangifte per kwartaal.');
+    if (sale || purchase) throw new VatSettingError('vatPeriod', 'Er staan nog concepten zonder btw. Verwijder eerst de conceptfacturen en de conceptinkopen; daarna kun je kiezen voor btw-aangifte per kwartaal.');
     // A product made without VAT returns has the code without VAT, which nobody chose (B113).
     const codes = await tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId));
     const withoutVat = await tx.select({ name: products.name }).from(products).where(and(eq(products.administrationId, administrationId), eq(products.vatCodeId, noVatCode(codes, 'sales').id), isNull(products.archivedAt))).orderBy(products.name);
     if (withoutVat.length > 0) {
       const names = withoutVat.slice(0, 5).map((p) => p.name).join(', ') + (withoutVat.length > 5 ? ` en nog ${withoutVat.length - 5}` : '');
-      throw new ServiceError('validation', `Deze producten hebben geen btw: ${names}. Archiveer ze eerst, kies dan btw-aangifte per kwartaal, en zet ze daarna terug met de juiste btw-code.`);
+      throw new VatSettingError('vatPeriod', `Deze producten hebben geen btw: ${names}. Archiveer ze eerst, kies dan btw-aangifte per kwartaal, en zet ze daarna terug met de juiste btw-code.`);
     }
     return;
   }
@@ -224,29 +234,29 @@ export async function checkVatExemptFrom(tx: Tx, administrationId: string, next:
           ),
         )
         .limit(1);
-      if (booked) throw new ServiceError('validation', `Er is al geboekt vanaf ${formatDateNl(old)}, dus deze datum ligt vast. Boek eerst tegen wat je vanaf die dag hebt geboekt.`);
+      if (booked) throw new VatSettingError('vatExemptFrom', `Er is al geboekt vanaf ${formatDateNl(old)}, dus deze datum ligt vast. Boek eerst tegen wat je vanaf die dag hebt geboekt.`);
     }
     if (day !== null) {
-      if (next.vatPeriod === 'none') throw new ServiceError('validation', `${NONE} Een datum waarop de aangifte stopt is dan niet nodig.`);
-      if (quarterOf(day).start !== day) throw new ServiceError('validation', 'Kies de eerste dag van een kwartaal: 1 januari, 1 april, 1 juli of 1 oktober.');
+      if (next.vatPeriod === 'none') throw new VatSettingError('vatExemptFrom', `${NONE} Een datum waarop de aangifte stopt is dan niet nodig.`);
+      if (quarterOf(day).start !== day) throw new VatSettingError('vatExemptFrom', 'Kies de eerste dag van een kwartaal: 1 januari, 1 april, 1 juli of 1 oktober.');
       const [closed] = await tx
         .select({ end: vatReturns.periodEnd })
         .from(vatReturns)
         .where(and(eq(vatReturns.administrationId, administrationId), eq(vatReturns.kind, 'return'), isNull(vatReturns.reopenedAt), gte(vatReturns.periodEnd, day)))
         .orderBy(desc(vatReturns.periodEnd))
         .limit(1);
-      if (closed) throw new ServiceError('validation', `De btw-aangifte tot en met ${formatDateNl(closed.end)} is al afgesloten. Kies een datum daarna.`);
+      if (closed) throw new VatSettingError('vatExemptFrom', `De btw-aangifte tot en met ${formatDateNl(closed.end)} is al afgesloten. Kies een datum daarna.`);
       const withVat = documentWithVatLeft(await loadVatFrom(tx, administrationId, day));
       if (withVat) {
-        throw new ServiceError(
-          'validation',
+        throw new VatSettingError(
+          'vatExemptFrom',
           `Er is al met btw geboekt vanaf ${formatDateNl(day)}, zoals boeking ${withVat.entryNo} van ${formatDateNl(withVat.date)}. Boek die boekingen tegen of crediteer die facturen, en boek ze opnieuw zonder btw. Daarna kun je deze datum kiezen.`,
         );
       }
     }
   }
   if (day !== null && next.bookkeepingStartDate !== null && day < next.bookkeepingStartDate) {
-    throw new ServiceError('validation', `Je boekhouding begint op ${formatDateNl(next.bookkeepingStartDate)}. De dag vanaf wanneer je geen btw-aangifte meer doet, ligt daar niet voor.`);
+    throw new VatSettingError('vatExemptFrom', `Je boekhouding begint op ${formatDateNl(next.bookkeepingStartDate)}. De dag vanaf wanneer je geen btw-aangifte meer doet, ligt daar niet voor.`);
   }
 }
 

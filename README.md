@@ -16,7 +16,7 @@ Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your i
 
 [Install](#install) · [What it does](#what-it-does) · [Your data](#your-data) · [Develop](#develop)
 
-> **Nederlands:** Daelder is een boekhoudapp voor Nederlandse bedrijven met btw-aangifte per kwartaal, nu voor de
+> **Nederlands:** Daelder is een boekhoudapp voor Nederlandse bedrijven met btw-aangifte per kwartaal, zonder btw-aangifte of met de KOR, nu voor de
 > eenmanszaak, de vof, de maatschap, de bv (ook als holding), de stichting en de vereniging. Je draait hem zelf, op je eigen
 > computer. De app en de boekhoudkundige documentatie zijn in het Nederlands; deze README en de regels voor bijdragen zijn in het Engels.
 > Beginnen: [docs/deploy.md](docs/deploy.md). Waarom iets zo geboekt wordt, met bron:
@@ -69,8 +69,9 @@ Daelder was called Frugalbird until version 0.1.0. Already installed it? [Your i
 
 The names and amounts in the pictures are invented.
 
-Not supported: filing the VAT return, bank connections (PSD2), the small businesses scheme (KOR), quotes, recurring
-invoices and payroll. [SPEC.md](SPEC.md) has the full scope and
+Not supported: filing the VAT return, VAT returns per month or per year, bank connections (PSD2), quotes, recurring
+invoices and payroll. With the small businesses scheme (KOR) you book without VAT; Daelder does not watch the turnover
+limit and does not make the separate return that scheme can still ask for. [SPEC.md](SPEC.md) has the full scope and
 [docs/rechtsvormen.md](docs/rechtsvormen.md) what you do yourself for each legal form (both Dutch).
 
 ## Status and disclaimer

@@ -29,6 +29,7 @@ export function ReadOnlySettings({ administration: a, hasLogo, nextNumber, recor
     ['Betaallink', a.paymentLink],
     ['QR-code op facturen', a.paymentQr ? 'Aan' : 'Uit'],
     ['Klantnummer op facturen', a.customerNumberOnInvoice ? 'Aan' : 'Uit'],
+    ...(a.vatPeriod === 'none' || a.vatExemptFrom !== null ? [['KOR-vermelding op facturen', a.korNoteOnInvoice ? 'Aan' : 'Uit'] satisfies [string, string]] : []),
     ['Volgend factuurnummer', nextNumber],
     ['Volgend klantnummer', recordNumbering.customer.nextNumber],
     ['Volgend productnummer', recordNumbering.product.nextNumber],

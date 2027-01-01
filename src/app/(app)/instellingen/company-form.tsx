@@ -86,7 +86,7 @@ export function CompanyForm({ administration: a, vatPeriodFixed }: { administrat
                 label="Geen btw-aangifte meer vanaf"
                 htmlFor="vatExemptFrom"
                 className="w-full"
-                hint="Vul dit in als je vanaf een kwartaal geen btw-aangifte meer doet, bijvoorbeeld door de kleineondernemersregeling (KOR). Kies de eerste dag van dat kwartaal. Vanaf die dag boek je zonder btw en sluit je geen kwartalen meer af. Zet zelf in de voettekst van je factuur dat de vrijstelling van toepassing is. Een aangifte die je bij de Belastingdienst los aanvraagt, bijvoorbeeld voor verlegde btw of een herziening, maakt Daelder niet. Na de eerste boeking vanaf die dag ligt deze datum vast."
+                hint={`Vul dit in als je vanaf een kwartaal geen btw-aangifte meer doet, bijvoorbeeld door de kleineondernemersregeling (KOR). Kies de eerste dag van dat kwartaal. Vanaf die dag boek je zonder btw en sluit je geen kwartalen meer af. Is de reden de KOR? Zet dan na het opslaan hieronder bij "Op de factuur" de vermelding van de KOR aan. Bij een andere vrijstelling zet je zelf in de voettekst van je factuur dat die van toepassing is. Een aangifte die je bij de Belastingdienst los aanvraagt, bijvoorbeeld voor verlegde btw of een herziening, maakt Daelder niet. Na de eerste boeking vanaf die dag ligt deze datum vast.`}
               >
                 <Input id="vatExemptFrom" type="date" value={v.vatExemptFrom} onChange={set('vatExemptFrom')} className="dark:[color-scheme:dark]" />
               </Field>

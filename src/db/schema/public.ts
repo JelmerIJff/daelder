@@ -74,6 +74,8 @@ export const administrations = pgTable(
     vatPeriod: text('vat_period').$type<VatPeriod>().notNull().default('quarter'),
     /** The first day without a VAT return any more (B270): the first day of a quarter. Null while returns are filed. */
     vatExemptFrom: date('vat_exempt_from'),
+    /** An invoice without VAT for a return says that the exemption of the small businesses scheme applies (B274). */
+    korNoteOnInvoice: boolean('kor_note_on_invoice').notNull().default(false),
     korEnabled: boolean('kor_enabled').notNull().default(false),
     bookkeepingStartDate: date('bookkeeping_start_date'),
     legalForm: text('legal_form').$type<LegalForm>().notNull().default('sole_proprietorship'),

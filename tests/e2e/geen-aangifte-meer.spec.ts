@@ -46,6 +46,8 @@ test('from the day on, a quarter has no return, no amount and no date to file by
   await saveSettings(page, 'eerste dag van een kwartaal');
   await page.getByLabel(DAY).fill(from);
   await saveSettings(page, 'Bedrijfsgegevens opgeslagen.');
+  // Another reason than the small businesses scheme is possible, so the sentence about it is off until the owner turns it on (B274).
+  await expect(page.getByLabel('Vermelding van de KOR, op een factuur zonder btw')).not.toBeChecked();
   await shot(page, 'geen-aangifte-instellingen');
   // Without returns at all there is no such day.
   await page.getByLabel('Btw-aangifte', { exact: true }).selectOption('none');

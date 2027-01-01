@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EXTRA_LANGUAGES, INVOICE_LANGUAGES, countryName, formatInvoiceAmount, formatInvoiceDate, formatInvoiceQuantity, formatInvoiceRate, invoiceLabels, languageChoices, monthAndYear, quarterAndYear, vatCodeLabel, vatNote } from './invoice-language';
+import { KOR_INVOICE_NOTE } from './kor';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { formatEuro } from './money';
 import { formatDateNl, formatQuantity } from './sales-invoice';
@@ -109,6 +110,17 @@ describe('labels', () => {
       return Object.keys(l).length;
     });
     expect(new Set(sizes).size).toBe(1);
+  });
+
+  it('say in every language that the exemption of the small businesses scheme applies (B274)', () => {
+    expect(INVOICE_LANGUAGES.map((l) => invoiceLabels(l).korExemption)).toEqual([
+      'Op deze factuur is de vrijstelling van de kleineondernemersregeling van toepassing (artikel 25 Wet OB).',
+      'The exemption of the Dutch small businesses scheme applies to this invoice (article 25 of the Dutch VAT Act).',
+      'Für diese Rechnung gilt die Befreiung der niederländischen Kleinunternehmerregelung (Artikel 25 des niederländischen Umsatzsteuergesetzes).',
+      'Cette facture bénéficie de la franchise du régime néerlandais des petites entreprises (article 25 de la loi néerlandaise sur la TVA).',
+    ]);
+    // The first setup and the settings quote the Dutch one.
+    expect(invoiceLabels('nl').korExemption).toBe(KOR_INVOICE_NOTE);
   });
 
   it('leave no Dutch behind in another language', () => {

@@ -351,7 +351,13 @@ async function blockersFor(tx: Tx, ctx: Ctx, file: XafFile): Promise<{ code: 'co
     .where(and(eq(journalEntries.administrationId, ctx.administrationId), or(lte(journalEntries.date, file.header.endDate), lte(journalEntries.vatDate, file.header.endDate))))
     .limit(1);
   if (hasVat(file) && (await loadVatPeriod(tx, ctx.administrationId)) === 'none') {
-    out.push({ code: 'validation', message: 'Deze auditfile heeft boekingen met btw, en deze administratie doet geen btw-aangifte. Zo\'n jaar kan Daelder hier niet overnemen.' });
+    out.push({
+      code: 'validation',
+      // The day without returns (B270) keeps the returns of the imported year.
+      message:
+        "Deze auditfile heeft boekingen met btw, en deze administratie doet geen btw-aangifte. Zo'n jaar kan Daelder hier niet overnemen. " +
+        'Deed je in dat jaar nog btw-aangifte en daarna niet meer, bijvoorbeeld door de KOR? Kies dan bij Instellingen voor btw-aangifte per kwartaal en vul in vanaf welke dag je geen aangifte meer doet. Dat kan zolang er niets is geboekt.',
+    });
   }
   if (entry) out.push({ code: 'validation', message: `Er staan al boekingen op of voor ${file.header.endDate}. Een auditfile kan alleen worden geïmporteerd vóór de eerste eigen boeking in of na dat jaar.` });
   // The imported period is read-only for good, so it may not hold days that still need bookings (B76).
