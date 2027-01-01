@@ -1,4 +1,5 @@
-import { formatDateNl } from './sales-invoice';
+import { type Cents } from './money';
+import { addDays, formatDateNl } from './sales-invoice';
 import { type VatDirection } from './vat';
 
 /**
@@ -31,8 +32,54 @@ const noReturnFrom = (from: string) => `Vanaf ${formatDateNl(from)} doe je geen 
 /** Why a booking with VAT is refused from that day on. */
 export const noVatAfterText = (from: string) => `${noReturnFrom(from)} Boek zonder btw: kies de btw-code zonder btw en neem het hele bedrag als kosten of omzet.`;
 
+/** Why a manual entry with a line on Te betalen or Te vorderen btw without a rubric is refused from that day on. */
+export const noVatAccountAfterText = (from: string) =>
+  `${noReturnFrom(from)} Op Te betalen btw en Te vorderen btw boek je dan alleen nog een overboeking naar Btw-afdracht of een correctie op een kwartaal van ervoor.`;
+
+/** A journal line of an entry with VAT. `document`: an entry and its reversal have the same, as do an invoice and its credit notes. */
+export interface VatLineOfDocument {
+  document: string;
+  amountCents: Cents;
+  vatRubric: string | null;
+  vatComponent: string | null;
+  systemRole: string | null;
+}
+
+/**
+ * The first line of a document whose VAT is not cancelled out, or null when nothing is left for a return: over all lines
+ * together every rubric and both VAT accounts come to nothing (B270). The database computes the same
+ * (`app.has_vat_left_from`, 0052).
+ */
+export function documentWithVatLeft<T extends VatLineOfDocument>(lines: readonly T[]): T | null {
+  const left = (of: readonly T[]) => {
+    const sums = new Map<string, Cents>();
+    const add = (key: string, cents: Cents) => sums.set(key, (sums.get(key) ?? 0) + cents);
+    for (const l of of) {
+      if (l.vatRubric !== null) add(`${l.vatRubric} ${l.vatComponent}`, l.amountCents);
+      if (l.systemRole === 'vat_payable' || l.systemRole === 'vat_receivable') add(l.systemRole, l.amountCents);
+    }
+    return [...sums.values()].some((cents) => cents !== 0);
+  };
+  if (!left(lines)) return null;
+  const documents = new Map<string, T[]>();
+  for (const l of lines) documents.set(l.document, [...(documents.get(l.document) ?? []), l]);
+  return [...documents.values()].find(left)?.[0] ?? null;
+}
+
 /** What a draft with a date from that day on says. */
 export const bookedWithoutVatText = (from: string) => `${noReturnFrom(from)} Met deze datum boek je zonder btw.`;
+
+/**
+ * Why an invoice for a supply of before that day cannot become final with a date from it on: it has VAT, as the exemption
+ * only covers supplies made while it applies (B199), and no return takes that VAT along.
+ */
+export const supplyBeforeDayText = (from: string) =>
+  `De leverdatum ligt voor ${formatDateNl(from)}, toen je nog btw-aangifte deed. Voor een levering van voor die dag geldt de vrijstelling niet, dus hier hoort btw op. ` +
+  `Met een factuurdatum vanaf ${formatDateNl(from)} kan Daelder die btw in geen aangifte zetten. Geef de factuur een datum tot en met ${formatDateNl(addDays(from, -1))} als je haar toen hebt uitgereikt, of vraag de Belastingdienst hoe je deze btw aangeeft.`;
+
+/** What a credit note without VAT on an invoice with VAT says (B199, B270). */
+export const creditWithoutVatText = (from: string) =>
+  `Deze creditfactuur heeft geen btw, omdat je vanaf ${formatDateNl(from)} geen btw-aangifte meer doet. De btw van de oorspronkelijke factuur vraag je zelf terug bij de Belastingdienst.`;
 
 /** What a quarter from that day on says. */
 export const noReturnText = noReturnFrom;
@@ -42,6 +89,13 @@ export const howCorrectionCounts = (returnFollows: boolean) =>
   returnFollows
     ? 'Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.'
     : 'Je doet geen btw-aangifte meer, dus die gaat met een suppletie.';
+
+/** Why books that would start on `start` cannot be taken over yet, or null: the day without returns does not lie before the start. `what`: what starts them. */
+export const dayBeforeStartText = ({ vatExemptFrom }: VatSetting, start: string, what: 'deze auditfile' | 'deze beginbalans'): string | null =>
+  vatExemptFrom !== null && vatExemptFrom < start
+    ? `Bij Instellingen staat dat je vanaf ${formatDateNl(vatExemptFrom)} geen btw-aangifte meer doet, maar met ${what} begint je boekhouding in Daelder pas op ${formatDateNl(start)}. ` +
+      'Maak die dag daar eerst leeg, of kies de eerste dag van een later kwartaal.'
+    : null;
 
 /** What both a VatCodeDef and a row of vat_codes have. */
 interface CodeLike {
@@ -72,7 +126,7 @@ export function codeWithoutVat<T extends CodeLike>(codes: Iterable<T>, direction
   return fitting.find((c) => c.code === STANDARD_CODE[direction]) ?? fitting[0] ?? null;
 }
 
-/** Dates that take no VAT entries any more, and why. An empty `from` is everything up to and including `to`. */
+/** Dates that take no VAT entries any more, and why. An empty `from` is everything up to and including `to`: a closed year, or what lies before the start of the books. */
 export interface ClosedVatRange {
   from: string;
   to: string;
@@ -80,6 +134,8 @@ export interface ClosedVatRange {
   reason: string;
   /** A quarter whose return is closed in the app: its VAT can be corrected (B250). */
   isReturn?: boolean;
+  /** A closed fiscal year, with everything before it. */
+  isYear?: boolean;
 }
 
 /** Why this date takes no VAT entries any more, or null when it still does. */

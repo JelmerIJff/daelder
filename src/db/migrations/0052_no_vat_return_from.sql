@@ -29,6 +29,26 @@ $$;
 GRANT EXECUTE ON FUNCTION app.has_vat_without_return(uuid, uuid) TO frugalbird_app;
 --> statement-breakpoint
 
+-- Whether the entries with VAT from a day on leave anything for a return. They do not when every rubric and both VAT
+-- accounts come to nothing over all of them together: a purchase with its reversal, or an invoice with its credit note.
+-- The app computes the same (documentWithVatLeft in src/core/vat-period.ts).
+CREATE FUNCTION app.has_vat_left_from(p_administration_id uuid, p_from date) RETURNS boolean LANGUAGE sql STABLE AS $$
+  WITH entries AS MATERIALIZED (
+    SELECT e.id FROM journal_entries e
+     WHERE e.administration_id = p_administration_id AND e.vat_date >= p_from AND app.has_vat_without_return(p_administration_id, e.id)
+  ), lines AS MATERIALIZED (
+    SELECT l.vat_rubric, l.vat_component, a.system_role, l.amount_cents
+      FROM entries e
+      JOIN journal_lines l ON l.administration_id = p_administration_id AND l.entry_id = e.id
+      JOIN ledger_accounts a ON a.administration_id = l.administration_id AND a.id = l.ledger_account_id
+  )
+  SELECT EXISTS (SELECT 1 FROM lines WHERE vat_rubric IS NOT NULL GROUP BY vat_rubric, vat_component HAVING sum(amount_cents) <> 0)
+      OR EXISTS (SELECT 1 FROM lines WHERE system_role IN ('vat_payable', 'vat_receivable') GROUP BY system_role HAVING sum(amount_cents) <> 0)
+$$;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION app.has_vat_left_from(uuid, date) TO frugalbird_app;
+--> statement-breakpoint
+
 -- At the end of the transaction, when the row that makes an entry a correction is there. On every line, because a line
 -- added later can make an entry with VAT of a transfer. The entry took the period guard when it was inserted, in this
 -- same transaction, so the day cannot change in between.
@@ -40,7 +60,10 @@ BEGIN
   IF v_from IS NOT NULL
      AND EXISTS (SELECT 1 FROM journal_entries e WHERE e.administration_id = NEW.administration_id AND e.id = NEW.entry_id AND e.vat_date >= v_from)
      AND app.has_vat_without_return(NEW.administration_id, NEW.entry_id) THEN
-    RAISE EXCEPTION 'No VAT return from % any more: entry % cannot have VAT', v_from, NEW.entry_id USING ERRCODE = 'check_violation';
+    IF EXISTS (SELECT 1 FROM journal_lines l WHERE l.administration_id = NEW.administration_id AND l.entry_id = NEW.entry_id AND l.vat_rubric IS NOT NULL) THEN
+      RAISE EXCEPTION 'No VAT return from % any more: entry % cannot have VAT', v_from, NEW.entry_id USING ERRCODE = 'check_violation';
+    END IF;
+    RAISE EXCEPTION 'No VAT return from % any more: entry % cannot have VAT, such as a line on a VAT account', to_char(v_from, 'YYYY-MM-DD'), NEW.entry_id USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;
 END $$;
@@ -51,6 +74,8 @@ CREATE CONSTRAINT TRIGGER journal_lines_without_return AFTER INSERT ON journal_l
 
 -- ===== Setting the day (0016, with vat_exempt_from added) =====
 -- The period guard makes a booking or a closing in another transaction wait, so neither can miss the other.
+-- A day that is set is fixed by what is booked from it. A reversal and what it reverses do not count, so that a wrong day
+-- can be put right.
 CREATE OR REPLACE FUNCTION app.check_administration_update() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.legal_form IS DISTINCT FROM OLD.legal_form
@@ -70,13 +95,16 @@ BEGIN
   IF NEW.vat_exempt_from IS DISTINCT FROM OLD.vat_exempt_from THEN
     PERFORM pg_advisory_xact_lock(app.period_guard_key(OLD.id));
     IF OLD.vat_exempt_from IS NOT NULL
-       AND EXISTS (SELECT 1 FROM journal_entries e WHERE e.administration_id = OLD.id AND e.date >= OLD.vat_exempt_from) THEN
+       AND EXISTS (SELECT 1 FROM journal_entries e
+                    WHERE e.administration_id = OLD.id AND (e.date >= OLD.vat_exempt_from OR e.vat_date >= OLD.vat_exempt_from)
+                      AND e.reverses_entry_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.administration_id = OLD.id AND r.reverses_entry_id = e.id)) THEN
       RAISE EXCEPTION 'The day without VAT returns of administration % is fixed: there are entries from %', OLD.id, OLD.vat_exempt_from USING ERRCODE = 'check_violation';
     END IF;
     IF EXISTS (SELECT 1 FROM vat_returns r WHERE r.administration_id = OLD.id AND r.kind = 'return' AND r.reopened_at IS NULL AND r.period_end >= NEW.vat_exempt_from) THEN
       RAISE EXCEPTION 'The day without VAT returns % must lie after the last closed VAT return', NEW.vat_exempt_from USING ERRCODE = 'check_violation';
     END IF;
-    IF EXISTS (SELECT 1 FROM journal_entries e WHERE e.administration_id = OLD.id AND e.vat_date >= NEW.vat_exempt_from AND app.has_vat_without_return(OLD.id, e.id)) THEN
+    IF app.has_vat_left_from(OLD.id, NEW.vat_exempt_from) THEN
       RAISE EXCEPTION 'The day without VAT returns % is refused: there are entries with VAT from it', NEW.vat_exempt_from USING ERRCODE = 'check_violation';
     END IF;
   END IF;

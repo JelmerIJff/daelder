@@ -4,6 +4,7 @@ import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { MoneyError, assertCents, formatEuro, sumCents } from '@/core/money';
 import { type OpeningAccount, OpeningBalanceError, type OpeningCheck, type OpeningItem, buildOpeningLines, checkOpening, openVatCents, openingAccountRefusal, positionInNumbering } from '@/core/opening-balance';
 import { addDays, formatDateNl } from '@/core/sales-invoice';
+import { dayBeforeStartText } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { administrations, bankAccounts, contacts, journalEntries, ledgerImports, purchaseDocuments, salesInvoices } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -372,6 +373,8 @@ async function checkAll(tx: Tx, ctx: Ctx, data: Data): Promise<Prepared> {
       problem('start', null, `Je boekhouding in Daelder begint op ${formatDateNl(adm.bookkeepingStartDate)}, en er is al een periode afgesloten. Met een beginbalans per ${formatDateNl(start)} zou ze eerder beginnen, terwijl de tijd daartussen al met je vorige pakket is verwerkt en aangegeven.`);
     }
   }
+  const tooEarly = dayBeforeStartText(adm, start, 'deze beginbalans');
+  if (tooEarly) problem('start', null, tooEarly);
   const { accounts, refusalOf } = await openingAccounts(tx, ctx, books, withVat);
   const accountById = new Map(accounts.map((a) => [a.id, a]));
 

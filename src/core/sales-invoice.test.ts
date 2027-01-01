@@ -17,6 +17,8 @@ import {
   invoiceVatTiming,
   lateDraftsAdvice,
   invoiceVatPeriod,
+  lineWithVatIncluded,
+  vatWithoutReturn,
   vatTimingText,
   latestInvoiceDate,
   lineTotalCents,
@@ -521,11 +523,53 @@ describe('an invoice that is issued too late (B232)', () => {
 describe('an invoice around the date without returns (B270)', () => {
   const setting = { vatPeriod: 'quarter', vatExemptFrom: '2026-10-01' } as const;
   it('goes by the day its VAT belongs on, not by the date of a correction', () => {
-    const on = (vatDate: string, corrects: { year: number; quarter: number } | null = null) => invoiceVatPeriod({ vatDate, corrects }, setting);
+    const invoice = { kind: 'invoice', deliveryDate: null } as const;
+    const on = (vatDate: string, corrects: { year: number; quarter: number } | null = null) => invoiceVatPeriod(invoice, { vatDate, corrects }, setting);
     expect(on('2026-09-30')).toBe('quarter');
     expect(on('2026-10-01')).toBe('none');
     expect(on('2026-10-20', { year: 2026, quarter: 3 })).toBe('quarter');
-    expect(invoiceVatPeriod({ vatDate: '2026-10-20', corrects: null }, { vatPeriod: 'quarter', vatExemptFrom: null })).toBe('quarter');
+    expect(invoiceVatPeriod(invoice, { vatDate: '2026-10-20', corrects: null }, { vatPeriod: 'quarter', vatExemptFrom: null })).toBe('quarter');
+  });
+
+  describe('an invoice for a supply of before that day (B199)', () => {
+    const Q3: ClosedVatRange = { from: '2026-07-01', to: '2026-09-30', reason: 'dicht', isReturn: true };
+    const on = (invoiceDate: string, deliveryDate: string | null, { vatCode = 'V21', kind = 'invoice', ranges = [], setting: s = setting }: { vatCode?: string; kind?: 'invoice' | 'credit_note'; ranges?: ClosedVatRange[]; setting?: Parameters<typeof invoiceVatPeriod>[2] } = {}) => {
+      const input = { kind, invoiceDate, deliveryDate, lines: [{ vatCode }], codes };
+      const timing = invoiceVatTiming(input, vatCalendar(ranges, s.vatExemptFrom));
+      return [invoiceVatPeriod(input, timing, s), vatWithoutReturn(input, timing, s) !== null];
+    };
+    it.each([
+      ['invoiced in time from that day', on('2026-10-05', '2026-09-20'), ['quarter', true]],
+      ['invoiced before that day', on('2026-09-30', '2026-09-20'), ['quarter', false]],
+      ['delivered on that day', on('2026-10-05', '2026-10-01'), ['none', false]],
+      ['without a delivery date', on('2026-10-05', null), ['none', false]],
+      ['without VAT for a return', on('2026-10-05', '2026-09-20', { vatCode: 'VGEEN' }), ['quarter', false]],
+      ['0% is in the return too', on('2026-10-05', '2026-09-20', { vatCode: 'V0' }), ['quarter', true]],
+      ['too late, with its VAT in the open third quarter', on('2026-10-20', '2026-08-20'), ['quarter', false]],
+      ['too late, as a correction on the closed third quarter', on('2026-10-20', '2026-08-20', { ranges: [Q3] }), ['quarter', false]],
+      ['too late, in a quarter that takes no VAT and no correction', on('2026-10-20', '2026-08-20', { ranges: [{ ...Q3, isReturn: false }] }), ['quarter', true]],
+      ['a service to the EU counts on its delivery date', on('2026-10-05', '2026-09-20', { vatCode: 'VEUD' }), ['quarter', false]],
+      ['a credit note goes by its own date', on('2026-10-05', '2026-09-20', { kind: 'credit_note' }), ['none', false]],
+      ['with returns and no such day', on('2026-10-05', '2026-09-20', { setting: { vatPeriod: 'quarter', vatExemptFrom: null } }), ['quarter', false]],
+      ['without returns at all', on('2026-10-05', '2026-09-20', { setting: { vatPeriod: 'none', vatExemptFrom: null } }), ['none', false]],
+    ])('%s', (_n, result, expected) => expect(result).toEqual(expected));
+
+    it('says what to do', () => {
+      const input = { kind: 'invoice', invoiceDate: '2026-10-05', deliveryDate: '2026-09-20', lines: [{ vatCode: 'V21' }], codes } as const;
+      expect(vatWithoutReturn(input, { vatDate: '2026-10-05', corrects: null }, setting)).toBe(
+        'De leverdatum ligt voor 01-10-2026, toen je nog btw-aangifte deed. Voor een levering van voor die dag geldt de vrijstelling niet, dus hier hoort btw op. Met een factuurdatum vanaf 01-10-2026 kan Daelder die btw in geen aangifte zetten. Geef de factuur een datum tot en met 30-09-2026 als je haar toen hebt uitgereikt, of vraag de Belastingdienst hoe je deze btw aangeeft.',
+      );
+    });
+  });
+
+  it.each([
+    ['an exact price per unit', 3000, 3630, { quantityMilli: 3000, unitPriceCents: 1210 }],
+    ['no exact price per unit', 3000, 3631, { quantityMilli: 1000, unitPriceCents: 3631 }],
+    ['a negative quantity', -2000, -2420, { quantityMilli: -2000, unitPriceCents: 1210 }],
+    ['part of a unit', 1500, 1815, { quantityMilli: 1500, unitPriceCents: 1210 }],
+  ])('a credit line with its VAT included keeps its amount: %s', (_n, quantityMilli, cents, line) => {
+    expect(lineWithVatIncluded(quantityMilli, cents)).toEqual(line);
+    expect(lineTotalCents(line.quantityMilli, line.unitPriceCents)).toBe(cents);
   });
 
   it('a correction then always takes a supplement, and the text says so', () => {

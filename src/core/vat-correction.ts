@@ -81,8 +81,7 @@ export function vatCalendar(ranges: readonly ClosedVatRange[], vatExemptFrom: st
   const lastOf = (of: readonly ClosedVatRange[]) => of.map((r) => r.to).sort().at(-1) ?? null;
   const returns = ranges.filter((r) => r.isReturn);
   const lastReturnEnd = lastOf(returns);
-  // A closed year takes everything before it along, so its range has no first day.
-  const yearsClosedThrough = lastOf(ranges.filter((r) => r.from === ''));
+  const yearsClosedThrough = lastOf(ranges.filter((r) => r.isYear));
   return {
     closedOn: (date) => vatClosedOn(ranges, date),
     correctionOn: (date, bookingDate) => (lastReturnEnd && returns.some((r) => r.from <= date && date <= r.to) ? correctionVatDate(bookingDate, correctionQuarter({ lastReturnEnd, vatExemptFrom, yearsClosedThrough })) : null),

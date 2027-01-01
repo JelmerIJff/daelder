@@ -1,11 +1,11 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines } from '@/core/manual-entry';
+import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines, isVatTransfer } from '@/core/manual-entry';
 import { type ClosedDates } from '@/core/reversal';
 import { IMPORTED_DATE } from '@/core/split-quarter';
 import { type VatCodeDef, needsCustomerVatId } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
-import { bookedWithoutVatText, vatPeriodOn } from '@/core/vat-period';
+import { belongsInVatReturn, bookedWithoutVatText, noVatAccountAfterText, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { bankAccounts, contacts, journalEntries, ledgerAccounts, manualEntries, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -412,6 +412,16 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
     const refs = await loadRefs(tx, ctx, ls);
     for (const s of refs.sales) if (s.status !== 'final') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een definitieve verkoopfactuur.');
     for (const p of refs.purchases) if (p.status !== 'booked') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een geboekt inkoopstuk, niet naar een concept of een tegengeboekt stuk.');
+    const corrects = correctsQuarterOf(row);
+    const roleOf = (accountId: string) => refs.accounts.find((a) => a.id === accountId)?.systemRole ?? null;
+    const isVatAccount = (accountId: string) => ['vat_payable', 'vat_receivable'].includes(roleOf(accountId) ?? '');
+    const setting = await loadVatSetting(tx, ctx.administrationId);
+    const withoutReturn = !corrects && setting.vatExemptFrom !== null && vatPeriodOn(setting, row.date) === 'none';
+    // Before the lines are built: that asks for a VAT code on such a line, which this date does not take (B270).
+    if (withoutReturn && !isVatTransfer(ls.map((l) => ({ systemRole: roleOf(l.ledgerAccountId), hasVat: !!l.vatCodeId })))) {
+      const hasRubric = (vatCodeId: string | null) => refs.codes.some((c) => c.id === vatCodeId && belongsInVatReturn(c));
+      if (ls.some((l) => isVatAccount(l.ledgerAccountId) && !hasRubric(l.vatCodeId))) throw new ServiceError('validation', noVatAccountAfterText(setting.vatExemptFrom!));
+    }
     let built: ReturnType<typeof buildManualEntryLines>;
     try {
       built = buildManualEntryLines(
@@ -437,12 +447,9 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
       throw e;
     }
     await checkAdvanceLines(tx, ctx, row.date, ls);
-    const corrects = correctsQuarterOf(row);
+    if (withoutReturn && built.some((l) => !!l.vatRubric)) throw noVatAfter(setting.vatExemptFrom!);
     // The same lines as the database refuses in a closed VAT quarter.
-    const onVatAccount = (accountId: string) => ['vat_payable', 'vat_receivable'].includes(refs.accounts.find((a) => a.id === accountId)?.systemRole ?? '');
-    const setting = await loadVatSetting(tx, ctx.administrationId);
-    if (!corrects && vatPeriodOn(setting, row.date) === 'none' && built.some((l) => !!l.vatRubric)) throw noVatAfter(setting.vatExemptFrom!);
-    if (!corrects && built.some((l) => !!l.vatRubric || onVatAccount(l.accountId))) await refuseUnnamedCorrection(tx, ctx, { bookingDate: row.date, lines: built });
+    if (!corrects && built.some((l) => !!l.vatRubric || isVatAccount(l.accountId))) await refuseUnnamedCorrection(tx, ctx, { bookingDate: row.date, lines: built });
     const placement = corrects ? await placeVatOnQuarter(tx, ctx, { quarter: corrects, bookingDate: row.date, lines: built }) : { vatDate: row.date, corrects: null };
     // Before the booking: what is on the account now, against what this takes from it.
     const resultWarning = await resultWarnings(tx, ctx, row);

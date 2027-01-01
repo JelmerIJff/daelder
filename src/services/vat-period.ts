@@ -1,10 +1,11 @@
-import { and, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, notExists, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { addDays, formatDateNl } from '@/core/sales-invoice';
 import { purchaseLinesWithVatIncluded, toEuroCents } from '@/core/purchase';
 import { type VatCodeDef, type VatDirection, vatCodeMap } from '@/core/vat';
 import { quarterOf } from '@/core/vat-closing';
-import { type ClosedVatRange, VAT_ACCOUNT_ROLES, type VatPeriod, type VatSetting, belongsInVatReturn, codeWithoutVat, noVatAfterText, vatPeriodOn } from '@/core/vat-period';
-import { administrations, journalEntries, ledgerImports, manualEntries, periodLocks, products, purchaseDocumentLines, purchaseDocuments, salesInvoiceLines, salesInvoices, vatCodes, vatReturns } from '@/db/schema/public';
+import { type ClosedVatRange, VAT_ACCOUNT_ROLES, type VatLineOfDocument, type VatPeriod, type VatSetting, belongsInVatReturn, codeWithoutVat, documentWithVatLeft, noVatAfterText, vatPeriodOn } from '@/core/vat-period';
+import { administrations, journalEntries, journalLines, ledgerAccounts, ledgerImports, manualEntries, periodLocks, products, purchaseDocumentLines, purchaseDocuments, salesInvoiceLines, salesInvoices, vatCodes, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { hasBookings } from './legal-form';
@@ -48,7 +49,7 @@ export async function loadClosedVatRanges(tx: Tx, administrationId: string): Pro
   const [adm] = await tx.select({ start: administrations.bookkeepingStartDate }).from(administrations).where(eq(administrations.id, administrationId));
   const beforeStart = 'die periode ligt voor de start van je boekhouding in Daelder';
   return [
-    ...locks.map((l) => ({ from: l.kind === 'full' ? '' : l.from, to: l.to, reason: 'de btw van die periode is al afgesloten', isReturn: l.vatReturnId !== null })),
+    ...locks.map((l) => ({ from: l.kind === 'full' ? '' : l.from, to: l.to, reason: 'de btw van die periode is al afgesloten', isReturn: l.vatReturnId !== null, isYear: l.kind === 'full' })),
     ...imports.map((i) => (i.format === 'opening_balance' ? { from: '', to: i.to, reason: beforeStart } : { from: i.from, to: i.to, reason: 'die periode is geïmporteerd uit een auditfile' })),
     ...(adm?.start ? [{ from: '', to: addDays(adm.start, -1), reason: beforeStart }] : []),
   ];
@@ -180,6 +181,27 @@ export async function changeVatPeriod(tx: Tx, administrationId: string, next: Va
   }
 }
 
+/** The lines of the entries with VAT from a day on that belong to no return of before it, in the order of booking. */
+async function loadVatFrom(tx: Tx, administrationId: string, day: string): Promise<(VatLineOfDocument & { entryNo: number; date: string })[]> {
+  const rows = await tx
+    .select({
+      entryNo: journalEntries.entryNo,
+      date: journalEntries.date,
+      document: sql<string>`coalesce(${salesInvoices.creditedInvoiceId}, ${salesInvoices.id}, ${journalEntries.reversesEntryId}, ${journalEntries.id})`,
+      amountCents: journalLines.amountCents,
+      vatRubric: journalLines.vatRubric,
+      vatComponent: journalLines.vatComponent,
+      systemRole: ledgerAccounts.systemRole,
+    })
+    .from(journalEntries)
+    .innerJoin(journalLines, and(eq(journalLines.administrationId, journalEntries.administrationId), eq(journalLines.entryId, journalEntries.id)))
+    .innerJoin(ledgerAccounts, and(eq(ledgerAccounts.administrationId, journalLines.administrationId), eq(ledgerAccounts.id, journalLines.ledgerAccountId)))
+    .leftJoin(salesInvoices, and(eq(salesInvoices.administrationId, journalEntries.administrationId), eq(salesInvoices.id, journalEntries.salesInvoiceId)))
+    .where(and(eq(journalEntries.administrationId, administrationId), gte(journalEntries.vatDate, day), sql`app.has_vat_without_return(${journalEntries.administrationId}, ${journalEntries.id})`))
+    .orderBy(journalEntries.entryNo, journalLines.lineNo);
+  return rows;
+}
+
 /**
  * Checks a change of the day without returns (B270) and of the start of the bookkeeping next to it. The caller holds the
  * period guard when the day changes, and updates the administration itself. The database checks the same (0052).
@@ -189,8 +211,20 @@ export async function checkVatExemptFrom(tx: Tx, administrationId: string, next:
   const day = next.vatExemptFrom;
   if (day !== old) {
     if (old !== null) {
-      const [booked] = await tx.select({ id: journalEntries.id }).from(journalEntries).where(and(eq(journalEntries.administrationId, administrationId), gte(journalEntries.date, old))).limit(1);
-      if (booked) throw new ServiceError('validation', `Er is al geboekt vanaf ${formatDateNl(old)}, dus deze datum ligt vast.`);
+      const reversal = alias(journalEntries, 'reversal');
+      const [booked] = await tx
+        .select({ id: journalEntries.id })
+        .from(journalEntries)
+        .where(
+          and(
+            eq(journalEntries.administrationId, administrationId),
+            or(gte(journalEntries.date, old), gte(journalEntries.vatDate, old)),
+            isNull(journalEntries.reversesEntryId),
+            notExists(tx.select({ id: reversal.id }).from(reversal).where(and(eq(reversal.administrationId, administrationId), eq(reversal.reversesEntryId, journalEntries.id)))),
+          ),
+        )
+        .limit(1);
+      if (booked) throw new ServiceError('validation', `Er is al geboekt vanaf ${formatDateNl(old)}, dus deze datum ligt vast. Boek eerst tegen wat je vanaf die dag hebt geboekt.`);
     }
     if (day !== null) {
       if (next.vatPeriod === 'none') throw new ServiceError('validation', `${NONE} Een datum waarop de aangifte stopt is dan niet nodig.`);
@@ -202,13 +236,13 @@ export async function checkVatExemptFrom(tx: Tx, administrationId: string, next:
         .orderBy(desc(vatReturns.periodEnd))
         .limit(1);
       if (closed) throw new ServiceError('validation', `De btw-aangifte tot en met ${formatDateNl(closed.end)} is al afgesloten. Kies een datum daarna.`);
-      const [withVat] = await tx
-        .select({ entryNo: journalEntries.entryNo, date: journalEntries.date })
-        .from(journalEntries)
-        .where(and(eq(journalEntries.administrationId, administrationId), gte(journalEntries.vatDate, day), sql`app.has_vat_without_return(${journalEntries.administrationId}, ${journalEntries.id})`))
-        .orderBy(journalEntries.entryNo)
-        .limit(1);
-      if (withVat) throw new ServiceError('validation', `Er is al met btw geboekt vanaf ${formatDateNl(day)}, zoals boeking ${withVat.entryNo} van ${formatDateNl(withVat.date)}. Kies de eerste dag van een later kwartaal.`);
+      const withVat = documentWithVatLeft(await loadVatFrom(tx, administrationId, day));
+      if (withVat) {
+        throw new ServiceError(
+          'validation',
+          `Er is al met btw geboekt vanaf ${formatDateNl(day)}, zoals boeking ${withVat.entryNo} van ${formatDateNl(withVat.date)}. Boek die boekingen tegen of crediteer die facturen, en boek ze opnieuw zonder btw. Daarna kun je deze datum kiezen.`,
+        );
+      }
     }
   }
   if (day !== null && next.bookkeepingStartDate !== null && day < next.bookkeepingStartDate) {

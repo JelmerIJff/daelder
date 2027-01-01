@@ -3,18 +3,24 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { type BuyerSnapshot, type SellerSnapshot, type VatSnapshot, renderInvoiceHtml } from '../../src/lib/pdf/invoice-html';
 import { renderYearOverviewHtml } from '../../src/lib/pdf/year-overview-html';
 import { getAdministration, updateAdministration } from '../../src/services/administration';
-import { bookBankTransaction, createBookingRule, getBankTransaction, importBankFile, listBankTransactions } from '../../src/services/bank';
+import { bookBankTransaction, createBookingRule, getBankTransaction, importBankFile, listBankTransactions, reverseBankBooking } from '../../src/services/bank';
 import { closeFiscalYear, closeVatQuarter, getVatQuarter } from '../../src/services/closing';
+import { confirmLedgerImport, previewLedgerImport, uploadLedgerFile } from '../../src/services/ledger-import';
 import { createManualEntryDraft, getManualEntry, postManualEntry, reverseManualEntry } from '../../src/services/manual-entries';
-import { bookPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
+import { confirmOpeningBalance, previewOpeningBalance } from '../../src/services/opening-balance';
+import { bookPurchaseDocument, reversePurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { getDashboard, getPeriodStatus, getVatReport, getYearOverview } from '../../src/services/reports';
-import { createCreditNoteDraft, createSalesInvoiceDraft, finalizeSalesInvoice, getSalesInvoice } from '../../src/services/sales-invoices';
+import { createCreditNoteDraft, createSalesInvoiceDraft, finalizeSalesInvoice, getSalesInvoice, updateSalesInvoiceDraft } from '../../src/services/sales-invoices';
+import { mapDbError } from '../../src/services/run';
 import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, inAppTransaction, vatCodeId } from '../helpers/db';
+import { suggestedMapping } from '../helpers/ledger-import';
+import { miniXaf } from '../helpers/mini-xaf';
+import { balancesOf } from '../helpers/opening-balance';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
 import { completeSeller, dutchCustomer } from '../helpers/sales';
-import { type RawLine, addEntry, purchase, sale } from '../helpers/vat-corrections';
+import { type RawLine, addEntry, attempt, purchase, sale } from '../helpers/vat-corrections';
 
 // B270: an administration with VAT returns that files none any more from the first day of a quarter.
 
@@ -25,6 +31,8 @@ const FROM = '2026-10-01';
 const Q3 = { year: 2026, quarter: 3 };
 const Q4 = { year: 2026, quarter: 4 };
 const NO_VAT = { code: 'validation', message: 'Vanaf 01-10-2026 doe je geen btw-aangifte meer. Boek zonder btw: kies de btw-code zonder btw en neem het hele bedrag als kosten of omzet.' };
+const FIXED = 'Er is al geboekt vanaf 01-10-2026, dus deze datum ligt vast. Boek eerst tegen wat je vanaf die dag hebt geboekt.';
+const withVatFrom = (entryNo: number, date: string) => `Er is al met btw geboekt vanaf 01-10-2026, zoals boeking ${entryNo} van ${date}. Boek die boekingen tegen of crediteer die facturen, en boek ze opnieuw zonder btw. Daarna kun je deze datum kiezen.`;
 const IBAN = 'NL13TEST0123456789';
 
 const app = (t: Tenant) => ({ userId: t.userId, administrationId: t.administrationId });
@@ -63,6 +71,10 @@ const entryLines = async (entryId: string | null) =>
     `select a.code, l.amount_cents::text as cents, l.vat_rubric as rubric from journal_lines l join ledger_accounts a on a.id = l.ledger_account_id where l.entry_id = $1 order by l.line_no`, [entryId],
   )).rows.map((l) => [l.code, Number(l.cents), l.rubric]);
 const vatDateOf = async (entryId: string | null) => (await asOwner<{ d: string }>('select vat_date::text as d from journal_entries where id = $1', [entryId])).rows[0]!.d;
+
+const entryNoOf = async (entryId: string | null) => (await asOwner<{ n: number }>('select entry_no::int as n from journal_entries where id = $1', [entryId])).rows[0]!.n;
+/** Setting the day with raw SQL as the app role, rolled back: the message it is refused with, or 'allowed'. */
+const tryDay = (t: Tenant, from: string | null) => attempt(app(t), (c) => c.query('update administrations set vat_exempt_from = $2 where id = $1', [t.administrationId, from]));
 
 describe('setting the day', () => {
   const set = (t: Tenant, vatExemptFrom: string | null) => updateAdministration(t.ctx, { vatExemptFrom });
@@ -121,9 +133,68 @@ describe('setting the day', () => {
     await set(t, null);
     await set(t, FROM);
     await memo(t, '2026-10-01', [['4200', 100], ['0510', -100]]);
-    for (const day of [null, '2027-01-01']) await refused(set(t, day), 'Er is al geboekt vanaf 01-10-2026, dus deze datum ligt vast.');
+    for (const day of [null, '2027-01-01']) await refused(set(t, day), FIXED);
     // The same day again is no change.
     expect((await updateAdministration(t.ctx, { vatExemptFrom: FROM, city: 'Gouda' })).city).toBe('Gouda');
+  });
+
+  it('can be set once what was booked with VAT from that day is undone', async () => {
+    const t = await books('Brief komt later', 3, null);
+    const d = await purchaseDraft(t, '2026-10-12', 'P-btw');
+    expect(d).toMatchObject({ vatCents: 2100 });
+    const withVat = await bookPurchaseDocument(t.ctx, { id: d.id });
+    const contact = await dutchCustomer(t.ctx);
+    const invoice = await finalizeSalesInvoice(t.ctx, { id: (await createSalesInvoiceDraft(t.ctx, { contactId: contact.id, invoiceDate: '2026-10-15', lines: [{ description: 'Advies', unitPriceCents: 50000, vatCodeId: await vat(t, 'V21') }] })).id });
+    expect(invoice.vatCents).toBe(10500);
+    const [purchaseNo, invoiceNo] = [await entryNoOf(withVat.journalEntryId), await entryNoOf(invoice.journalEntryId)];
+    await refused(set(t, FROM), withVatFrom(purchaseNo, '12-10-2026'));
+    expect(await tryDay(t, FROM)).toMatch(/there are entries with VAT from it/);
+
+    await reversePurchaseDocument(t.ctx, { id: d.id, date: '2026-10-20' });
+    // The invoice is left; the message names it, not the purchase.
+    await refused(set(t, FROM), withVatFrom(invoiceNo, '15-10-2026'));
+    expect(await tryDay(t, FROM)).toMatch(/there are entries with VAT from it/);
+
+    await finalizeSalesInvoice(t.ctx, { id: (await createCreditNoteDraft(t.ctx, { invoiceId: invoice.id, invoiceDate: '2026-10-21' })).id });
+    const again = await purchaseDraft(t, '2026-10-12', 'P-btw');
+    await updatePurchaseDocumentDraft(t.ctx, { id: again.id, lines: [{ ledgerAccountId: again.lines[0]!.ledgerAccountId, description: 'Hosting', vatCodeId: await vat(t, 'IGEEN'), amountCents: 12100 }] });
+    await bookPurchaseDocument(t.ctx, { id: again.id, confirmDuplicate: true });
+    expect(await tryDay(t, FROM)).toBe('allowed');
+    expect((await set(t, FROM)).vatExemptFrom).toBe(FROM);
+    expect((await getPeriodStatus(t.ctx, { year: 2026 })).quarters[3]!.state).toBe('no_return');
+    const report = await getVatReport(t.ctx, { year: 2026, quarter: 4 });
+    expect(report.totalCents).toBe(0);
+    expect(Object.values(report.rubrics).every((r) => r.baseCents === 0 && r.vatCents === 0)).toBe(true);
+  });
+
+  it('can be put right once what was booked from that day is reversed', async () => {
+    const t = await books('Verkeerd kwartaal', 2);
+    const imp = await importBankFile(t.ctx, { filename: 'okt.csv', bytes: ingCsv(IBAN, [{ date: '2026-10-03', amountCents: -5000, name: 'Winkel' }]) });
+    const [item] = (await listBankTransactions(t.ctx, { bankAccountId: imp.bankAccountId, status: 'all' })).items;
+    await bookBankTransaction(t.ctx, { id: item!.id, booking: { type: 'direct', ledgerAccountId: await account(t, '4200') } });
+    await refused(set(t, '2026-07-01'), FIXED);
+    expect(await tryDay(t, '2026-07-01')).toMatch(/is fixed: there are entries from 2026-10-01/);
+    await reverseBankBooking(t.ctx, { id: item!.id });
+    for (const day of [null, '2026-07-01']) expect(await tryDay(t, day)).toBe('allowed');
+    await set(t, null);
+    await set(t, FROM);
+
+    const contact = await dutchCustomer(t.ctx);
+    const invoice = await finalizeSalesInvoice(t.ctx, { id: (await createSalesInvoiceDraft(t.ctx, { contactId: contact.id, invoiceDate: '2026-10-15', lines: [{ description: 'Advies', unitPriceCents: 50000 }] })).id });
+    await refused(set(t, null), FIXED);
+    // A credit note is no reversal: both stay final.
+    await finalizeSalesInvoice(t.ctx, { id: (await createCreditNoteDraft(t.ctx, { invoiceId: invoice.id, invoiceDate: '2026-10-16' })).id });
+    await refused(set(t, null), FIXED);
+    expect(await tryDay(t, null)).toMatch(/is fixed: there are entries from 2026-10-01/);
+  });
+
+  it('is fixed by a VAT date from that day too', async () => {
+    const t = await books('Btw-datum telt', 3);
+    // Booked in September; as a correction on the third quarter its VAT counts in October.
+    const late = await memo(t, '2026-09-28', due(2100), Q3);
+    expect(await vatDateOf(late.journalEntryId)).toBe(FROM);
+    await refused(set(t, null), FIXED);
+    expect(await tryDay(t, null)).toMatch(/is fixed: there are entries from 2026-10-01/);
   });
 });
 
@@ -282,6 +353,19 @@ describe('an administration that stops after the third quarter', () => {
     expect(await memo(t, '2026-10-20', [['1500', -100], ['1550', 100]])).toMatchObject({ status: 'posted' });
   });
 
+  it('refuses a line on a VAT account without a rubric in a manual entry, in the service and in the database', async () => {
+    const ONLY_TRANSFER = { code: 'validation', message: 'Vanaf 01-10-2026 doe je geen btw-aangifte meer. Op Te betalen btw en Te vorderen btw boek je dan alleen nog een overboeking naar Btw-afdracht of een correctie op een kwartaal van ervoor.' };
+    await expect(memo(t, '2026-10-21', [['4200', 2100], ['1500', -2100]])).rejects.toMatchObject(ONLY_TRANSFER);
+    await expect(memo(t, '2026-10-21', [['1500', 2100], ['1550', -2000], ['4200', -100]])).rejects.toMatchObject(ONLY_TRANSFER);
+    await expect(memo(t, '2026-10-21', [['4200', 2100], ['1500', -2100, 'VGEEN']])).rejects.toMatchObject(ONLY_TRANSFER);
+    // Before the day the entry still asks for a VAT code.
+    await expect(memo(t, '2026-09-21', [['4200', 2100], ['1500', -2100]])).rejects.toMatchObject({ message: expect.stringContaining('heeft een btw-code nodig') });
+    const raw = await inAppTransaction(app(t), async (c) => {
+      await addEntry(c, t, { date: '2026-10-21', lines: [['4200', 2100], ['1500', -2100]] });
+    });
+    expect(mapDbError(raw)).toMatchObject(ONLY_TRANSFER);
+  });
+
   it('makes a late purchase of August a correction on the third quarter, that takes a supplement', async () => {
     const d = await purchaseDraft(t, '2026-08-14', 'P-aug');
     // Its VAT still is deductible.
@@ -324,6 +408,225 @@ describe('an administration that stops after the third quarter', () => {
     const r = await reverseManualEntry(t.ctx, { id: later, date: '2026-11-30', vatCorrection: true });
     expect(await vatDateOf(r.reversalEntryId)).toBe('2026-11-30');
     expect((await getVatQuarter(t.ctx, Q3)).openCorrections).toMatchObject({ verdict: 'supplement', netVatCents: -2100, supplementDueDate: null });
+  });
+});
+
+describe('an import after the day was set', () => {
+  const fresh = async (name: string, from: string) => {
+    const t = await createTenant(name);
+    await updateAdministration(t.ctx, { vatExemptFrom: from });
+    return t;
+  };
+  const textOf = (day: string, what: string, start: string) =>
+    `Bij Instellingen staat dat je vanaf ${day} geen btw-aangifte meer doet, maar met ${what} begint je boekhouding in Daelder pas op ${start}. Maak die dag daar eerst leeg, of kies de eerste dag van een later kwartaal.`;
+
+  it('says in the preview of an auditfile that the day comes first, and goes through with a later day', async () => {
+    const t = await fresh('Auditfile na de dag', '2025-10-01');
+    const bytes = miniXaf({ startDate: '2025-01-01', endDate: '2025-11-30', opening: [['1300', 2000], ['0500', -2000]], txs: [{ date: '2025-04-10', lines: [['1300', 10000, 'A'], ['8000', -10000]] }] });
+    const preview = await uploadLedgerFile(t.ctx, { filename: 'a.xaf', bytes });
+    const message = textOf('01-10-2025', 'deze auditfile', '01-12-2025');
+    expect(preview.blockers).toEqual([message]);
+    const input = { documentId: preview.documentId, ...suggestedMapping(preview) };
+    await expect(confirmLedgerImport(t.ctx, input)).rejects.toMatchObject({ code: 'validation', message });
+    await updateAdministration(t.ctx, { vatExemptFrom: '2026-01-01' });
+    expect((await previewLedgerImport(t.ctx, { documentId: preview.documentId })).blockers).toEqual([]);
+    expect(await confirmLedgerImport(t.ctx, input)).toMatchObject({ bookkeepingStartDate: '2025-12-01' });
+    expect((await getAdministration(t.ctx)).vatExemptFrom).toBe('2026-01-01');
+  });
+
+  it('says it in the preview of an opening balance, and takes the day itself as the start', async () => {
+    const t = await fresh('Beginbalans na de dag', '2025-10-01');
+    const input = { startYear: 2026, balances: await balancesOf(t.ctx, { '1190': 5000, '0500': -5000 }) };
+    const message = textOf('01-10-2025', 'deze beginbalans', '01-01-2026');
+    expect((await previewOpeningBalance(t.ctx, input)).problems).toContainEqual({ step: 'start', key: null, message });
+    await expect(confirmOpeningBalance(t.ctx, input)).rejects.toMatchObject({ code: 'conflict' });
+    await updateAdministration(t.ctx, { vatExemptFrom: '2026-01-01' });
+    expect(await confirmOpeningBalance(t.ctx, input)).toMatchObject({ startDate: '2026-01-01' });
+  });
+});
+
+describe('the VAT report', () => {
+  it('says that no return is filed any more over a period wholly from the day, and nothing over any other', async () => {
+    const t = await books('Overzicht na de dag', 2);
+    const notice = { code: 'no_vat_return', message: 'Vanaf 01-10-2026 doe je geen btw-aangifte meer.' };
+    for (const q of [Q4, { year: 2027 }, { from: '2026-10-01', to: '2026-10-31' }, { from: '2026-11-10', to: '2026-11-20' }]) expect((await getVatReport(t.ctx, q)).notices).toContainEqual(notice);
+    for (const q of [Q3, { year: 2026 }, { from: '2026-09-30', to: '2026-12-31' }]) expect((await getVatReport(t.ctx, q)).notices.map((n) => n.code)).not.toContain('no_vat_return');
+    await updateAdministration(t.ctx, { vatExemptFrom: null });
+    expect((await getVatReport(t.ctx, Q4)).notices.map((n) => n.code)).not.toContain('no_vat_return');
+  });
+});
+
+describe('the last day for a supplement of up to EUR 1,000', () => {
+  const dueDates = async (t: Tenant) => (await getVatQuarter(t.ctx, { year: 2026, quarter: 1 })).supplements.map((s) => s.dueDate);
+
+  it('stays when the supplement was closed while returns followed, and falls away only when none did', async () => {
+    const t = await books('Suppletie voor de dag', 2, null);
+    const Q1 = { year: 2026, quarter: 1 };
+    await memo(t, '2026-07-05', due(2100), Q1);
+    const closed = await closeVatSupplement(t.ctx, Q1);
+    expect(closed.dueDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // The return over the third quarter followed it, also after that one is closed.
+    await updateAdministration(t.ctx, { vatExemptFrom: FROM });
+    expect(await dueDates(t)).toEqual([closed.dueDate]);
+    await closeVatQuarter(t.ctx, { ...Q3, filedOn: '2026-10-20' });
+    expect(await dueDates(t)).toEqual([closed.dueDate]);
+    // With the day at the start of the third quarter none had followed.
+    const early = await books('Suppletie na de dag', 2, '2026-07-01');
+    await memo(early, '2026-07-05', due(2100), Q1);
+    expect((await closeVatSupplement(early.ctx, Q1)).dueDate).toBeNull();
+    expect(await dueDates(early)).toEqual([null]);
+  });
+});
+
+describe('a service from abroad around the day (B166)', () => {
+  const service = async (t: Tenant, deliveryDate: string, number: string) => {
+    const d = await purchaseDraft(t, '2026-10-05', number);
+    const line = { ledgerAccountId: d.lines[0]!.ledgerAccountId, description: 'Advies', vatCodeId: await vat(t, 'IEUD'), amountCents: 10000 };
+    return updatePurchaseDocumentDraft(t.ctx, { id: d.id, deliveryDate, lines: [line] });
+  };
+  const withoutVat = (d: { warnings: { code: string }[] }) => d.warnings.some((w) => w.code === 'no_vat_return');
+
+  it('has its VAT when it was delivered before the day, and is refused when it was not', async () => {
+    const t = await books('Dienst open kwartaal', 2);
+    const before = await service(t, '2026-09-20', 'EU-1');
+    expect(withoutVat(before)).toBe(false);
+    const booked = await bookPurchaseDocument(t.ctx, { id: before.id });
+    expect(await vatDateOf(booked.journalEntryId)).toBe('2026-09-20');
+    expect((await entryLines(booked.journalEntryId)).map((l) => l[2]).filter(Boolean).sort()).toEqual(['4b', '4b', '5b']);
+
+    const after = await service(t, '2026-10-05', 'EU-2');
+    expect(withoutVat(after)).toBe(true);
+    await expect(bookPurchaseDocument(t.ctx, { id: after.id })).rejects.toMatchObject(NO_VAT);
+  });
+
+  it('is a correction when the third quarter is closed', async () => {
+    const t = await books('Dienst dicht kwartaal', 3);
+    const d = await service(t, '2026-09-20', 'EU-3');
+    expect(d.correctsQuarter).toEqual(Q3);
+    await expect(bookPurchaseDocument(t.ctx, { id: d.id })).rejects.toMatchObject({ details: { vatCorrection: Q3 } });
+    const booked = await bookPurchaseDocument(t.ctx, { id: d.id, vatCorrection: true });
+    expect(booked.correctsQuarter).toEqual(Q3);
+    expect(await vatDateOf(booked.journalEntryId)).toBe('2026-10-05');
+  });
+});
+
+describe('a purchase draft whose date moves across the day', () => {
+  const CHECK = { code: 'lines_without_vat', message: 'De regels van deze bon hebben geen btw, maar met deze datum doe je nog btw-aangifte. Controleer de btw-codes.' };
+
+  it('is proposed again for the new date, both ways', async () => {
+    const t = await books('Datum schuift', 2);
+    const d = await purchaseDraft(t, '2026-10-12', 'P-1');
+    expect(d.lines).toMatchObject([{ vatCode: 'IGEEN', amountCents: 12100 }]);
+    const september = await updatePurchaseDocumentDraft(t.ctx, { id: d.id, invoiceDate: '2026-09-12' });
+    expect(september).toMatchObject({ vatCents: 2100, totalCents: 12100, lines: [{ vatCode: 'I21', amountCents: 10000, vatCents: 2100 }] });
+    expect(september.warnings).not.toContainEqual(CHECK);
+    const october = await updatePurchaseDocumentDraft(t.ctx, { id: d.id, invoiceDate: '2026-10-12' });
+    expect(october).toMatchObject({ vatCents: 0, totalCents: 12100, lines: [{ vatCode: 'IGEEN', amountCents: 12100 }] });
+    // A date on the same side changes no line.
+    await updatePurchaseDocumentDraft(t.ctx, { id: d.id, lines: [{ ledgerAccountId: d.lines[0]!.ledgerAccountId, description: 'Zelf', amountCents: 12000 }] });
+    expect((await updatePurchaseDocumentDraft(t.ctx, { id: d.id, invoiceDate: '2026-10-13' })).lines).toMatchObject([{ description: 'Zelf', amountCents: 12000 }]);
+  });
+
+  it('keeps lines that were changed, and says to check their VAT codes', async () => {
+    const t = await books('Regels blijven', 2);
+    const d = await purchaseDraft(t, '2026-10-12', 'P-2');
+    const line = { ledgerAccountId: d.lines[0]!.ledgerAccountId, description: 'Zelf', amountCents: 12100 };
+    expect((await updatePurchaseDocumentDraft(t.ctx, { id: d.id, lines: [line] })).warnings).not.toContainEqual(CHECK);
+    const moved = await updatePurchaseDocumentDraft(t.ctx, { id: d.id, invoiceDate: '2026-09-12' });
+    expect(moved.lines).toMatchObject([{ description: 'Zelf', vatCode: 'IGEEN', amountCents: 12100 }]);
+    expect(moved.warnings).toContainEqual(CHECK);
+    const fixed = await updatePurchaseDocumentDraft(t.ctx, { id: d.id, lines: [{ ...line, vatCodeId: await vat(t, 'I21'), amountCents: 10000 }] });
+    expect(fixed.warnings).not.toContainEqual(CHECK);
+  });
+
+  it('says nothing without the day, or when the document itself has no VAT', async () => {
+    const plain = await books('Geen dag', 2, null);
+    const d = await purchaseDraft(plain, '2026-09-12', 'P-3');
+    const line = { ledgerAccountId: d.lines[0]!.ledgerAccountId, description: 'Zelf', vatCodeId: await vat(plain, 'IGEEN'), amountCents: 12100 };
+    expect((await updatePurchaseDocumentDraft(plain.ctx, { id: d.id, lines: [line] })).warnings).not.toContainEqual(CHECK);
+    const t = await books('Bon zonder btw', 2);
+    extractorAnswers(answer({ invoice_number: 'P-4', invoice_date: '2026-09-12', due_date: null, delivery_date: null, total_amount: '50.00', vat_lines: [], vat_treatment: 'none' }));
+    const without = await uploadPurchaseDocument(t.ctx, { filename: 'P-4.pdf', bytes: pdfBytes() });
+    expect(without.lines).toMatchObject([{ vatCode: 'IGEEN' }]);
+    expect(without.warnings).not.toContainEqual(CHECK);
+  });
+});
+
+describe('a supply of before the day, invoiced from it', () => {
+  const REFUSED = expect.stringMatching(/^De leverdatum ligt voor 01-10-2026, .* of vraag de Belastingdienst hoe je deze btw aangeeft\.$/);
+  const invoice = async (t: Tenant, invoiceDate: string, deliveryDate: string | null, code?: string) => {
+    const contact = await dutchCustomer(t.ctx);
+    return createSalesInvoiceDraft(t.ctx, { contactId: contact.id, invoiceDate, deliveryDate, lines: [{ description: 'Training', unitPriceCents: 10000, ...(code ? { vatCodeId: await vat(t, code) } : {}) }] });
+  };
+
+  it('has VAT by default, and says why it cannot become final', async () => {
+    const t = await books('Levering ervoor', 2);
+    const d = await invoice(t, '2026-10-05', '2026-09-20');
+    expect(d).toMatchObject({ vatCents: 2100, totalCents: 12100, vatDate: null, lateInvoice: null, correctsQuarter: null, notices: [REFUSED], lines: [{ vatCode: 'V21' }] });
+    await expect(finalizeSalesInvoice(t.ctx, { id: d.id })).rejects.toMatchObject({ code: 'validation', message: REFUSED });
+    // The supply of October, and one without a delivery date, have no VAT as before.
+    for (const deliveryDate of ['2026-10-01', null]) expect(await invoice(t, '2026-10-05', deliveryDate)).toMatchObject({ vatCents: 0, lines: [{ vatCode: 'VGEEN' }] });
+
+    // With the date on which it was really issued it is in the third quarter.
+    await updateSalesInvoiceDraft(t.ctx, { id: d.id, invoiceDate: '2026-09-30' });
+    const final = await finalizeSalesInvoice(t.ctx, { id: d.id });
+    expect(final).toMatchObject({ vatCents: 2100, vatDate: '2026-09-30', notices: [] });
+    expect(await getVatQuarter(t.ctx, Q3)).toMatchObject({ payableCents: 2100 });
+  });
+
+  it('becomes final without VAT for a return, as in an administration with returns', async () => {
+    const t = await books('Levering vrijgesteld', 2);
+    const d = await invoice(t, '2026-10-05', '2026-09-20', 'VVRIJ');
+    expect(d).toMatchObject({ vatCents: 0, notices: [] });
+    expect(await finalizeSalesInvoice(t.ctx, { id: d.id })).toMatchObject({ status: 'final', vatCents: 0 });
+    const [row] = (await asOwner<{ vat: VatSnapshot }>('select vat_snapshot as vat from sales_invoices where id = $1', [d.id])).rows;
+    expect(row!.vat.withoutVat).toBeUndefined();
+  });
+});
+
+describe('a credit note from the day on an invoice with VAT of before it (B199)', () => {
+  const NOTICE = 'Deze creditfactuur heeft geen btw, omdat je vanaf 01-10-2026 geen btw-aangifte meer doet. De btw van de oorspronkelijke factuur vraag je zelf terug bij de Belastingdienst.';
+  const september = async (t: Tenant, lines: { description: string; quantityMilli?: number; unitPriceCents: number }[], code = 'V21') => {
+    const contact = await dutchCustomer(t.ctx);
+    const vatCode = await vat(t, code);
+    const d = await createSalesInvoiceDraft(t.ctx, { contactId: contact.id, invoiceDate: '2026-09-10', lines: lines.map((l) => ({ ...l, vatCodeId: vatCode })) });
+    return finalizeSalesInvoice(t.ctx, { id: d.id });
+  };
+
+  it('has no VAT and takes the whole amount off the revenue', async () => {
+    const t = await books('Credit erna', 2);
+    // 3 x 33,33 and 2 x 0,01 at 21%: 100,01 + 21,00. No price per unit gives the amount with VAT of both lines.
+    const orig = await september(t, [{ description: 'Uren', quantityMilli: 3000, unitPriceCents: 3333 }, { description: 'Korrel', quantityMilli: 2000, unitPriceCents: 1 }]);
+    expect(orig).toMatchObject({ subtotalCents: 10001, vatCents: 2100, totalCents: 12101 });
+    const d = await createCreditNoteDraft(t.ctx, { invoiceId: orig.id, invoiceDate: '2026-10-20' });
+    expect(d).toMatchObject({ vatCents: 0, totalCents: 12101, vatDate: null, notices: [NOTICE] });
+    expect(d.lines.map((l) => [l.vatCode, l.lineTotalCents])).toEqual([['VGEEN', 12099], ['VGEEN', 2]]);
+    const credit = await finalizeSalesInvoice(t.ctx, { id: d.id });
+    expect(credit).toMatchObject({ status: 'final', vatCents: 0, totalCents: 12101, notices: [NOTICE] });
+    expect(await entryLines(credit.journalEntryId)).toEqual(expect.arrayContaining([['1100', -12101, null], ['8000', 12101, null]]));
+    expect((await getSalesInvoice(t.ctx, orig.id)).openCents).toBe(0);
+    // The VAT stays in the return of the third quarter.
+    expect(await getVatQuarter(t.ctx, Q3)).toMatchObject({ payableCents: 2100 });
+  });
+
+  it('keeps the quantity when the price per unit with VAT is exact', async () => {
+    const t = await books('Credit aantal', 2);
+    const orig = await september(t, [{ description: 'Uren', quantityMilli: 3000, unitPriceCents: 1000 }]);
+    const d = await createCreditNoteDraft(t.ctx, { invoiceId: orig.id, invoiceDate: '2026-10-20' });
+    expect(d.lines).toMatchObject([{ quantityMilli: 3000, unitPriceCents: 1210, lineTotalCents: 3630 }]);
+    // Not more than the invoice.
+    await updateSalesInvoiceDraft(t.ctx, { id: d.id, lines: [{ description: 'Te veel', unitPriceCents: 3631 }] });
+    await expect(finalizeSalesInvoice(t.ctx, { id: d.id })).rejects.toMatchObject({ message: 'Er wordt meer gecrediteerd dan de oorspronkelijke factuur.' });
+  });
+
+  it('with a VAT code it is refused, and before the day it has the VAT of the invoice', async () => {
+    const t = await books('Credit met code', 2);
+    const orig = await september(t, [{ description: 'Uren', unitPriceCents: 10000 }]);
+    const before = await createCreditNoteDraft(t.ctx, { invoiceId: orig.id, invoiceDate: '2026-09-30' });
+    expect(before).toMatchObject({ vatCents: 2100, totalCents: 12100, notices: [], lines: [{ vatCode: 'V21' }] });
+    const moved = await updateSalesInvoiceDraft(t.ctx, { id: before.id, invoiceDate: '2026-10-20' });
+    expect(moved.notices).toEqual(['Vanaf 01-10-2026 doe je geen btw-aangifte meer. Met deze datum boek je zonder btw.']);
+    await expect(finalizeSalesInvoice(t.ctx, { id: before.id })).rejects.toMatchObject(NO_VAT);
   });
 });
 

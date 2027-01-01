@@ -126,10 +126,13 @@ test('a purchase after the day takes its VAT into the costs, and each form says 
   await expect(page.getByTestId('total-total')).toHaveText('EUR 121,00');
   await expect(page.getByTestId('total-vat')).toHaveText('EUR 0,00');
   await shot(page, 'geen-aangifte-inkoop');
-  // The notice follows the date as it is typed.
+  // The notice follows the date as it is typed, and so do the lines of the proposal.
   await page.getByLabel('Factuurdatum').fill('2025-12-31');
   await expect(notice(page)).toHaveCount(0);
+  await expect(page.getByTestId('total-vat')).toHaveText('EUR 21,00', { timeout: 20_000 });
+  await expect(page.getByTestId('total-total')).toHaveText('EUR 121,00');
   await page.getByLabel('Factuurdatum').fill('2026-03-02');
+  await expect(page.getByTestId('total-vat')).toHaveText('EUR 0,00', { timeout: 20_000 });
   await page.getByLabel('Kostenrekening regel 1').selectOption({ label: '4220 Hosting en domeinen' });
   await page.getByRole('button', { name: 'Boeken', exact: true }).click();
   const lines = page.getByTestId('journal-entry').getByTestId('journal-line');
@@ -141,6 +144,11 @@ test('a purchase after the day takes its VAT into the costs, and each form says 
   await draftInvoice(page, '2026-03-10');
   await expect(notice(page)).toHaveText(noticeText(from));
   await shot(page, 'geen-aangifte-verkoop');
+  // For a supply of before the day the draft says why it cannot become final.
+  await page.getByLabel('Leverdatum').fill('2025-12-20');
+  await expect(notice(page)).toContainText(`De leverdatum ligt voor ${nl(from)}`);
+  await page.getByLabel('Leverdatum').fill('');
+  await expect(notice(page)).toHaveText(noticeText(from));
   // On a phone nothing scrolls sideways.
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);

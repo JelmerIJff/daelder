@@ -300,9 +300,15 @@ describe('where VAT can still go (B250)', () => {
 
   it('after a year that was closed without returns, a correction goes in the next year (B270)', () => {
     const returns = ['01-01/2026-03-31', '04-01/2026-06-30', '07-01/2026-09-30'].map((r) => ({ from: `2026-${r.split('/')[0]}`, to: r.split('/')[1]!, reason: 'dicht', isReturn: true }));
-    const closedYear = [...returns, { from: '', to: '2026-12-31', reason: 'dicht', isReturn: false }];
+    const closedYear = [...returns, { from: '', to: '2026-12-31', reason: 'dicht', isReturn: false, isYear: true }];
     expect(vatCalendar(returns, '2026-10-01').correctionOn('2026-08-10', '2026-11-05')).toBe('2026-11-05');
     expect(vatCalendar(closedYear, '2026-10-01').correctionOn('2026-08-10', '2027-02-05')).toBe('2027-02-05');
     expect(vatCalendar(closedYear).correctionOn('2026-08-10', '2027-02-05')).toBe('2026-12-31');
+    // What lies before the start of the books is no closed year, wherever that start is: an opening balance before the returns, or a later day.
+    for (const to of ['2025-12-31', '2026-11-30']) {
+      const withStart = [{ from: '', to, reason: 'voor de start' }, ...returns];
+      expect(vatCalendar(withStart, '2026-10-01').correctionOn('2026-08-10', '2026-11-05')).toBe('2026-11-05');
+      expect(vatCalendar(withStart, '2026-10-01').correctionOn('2026-08-10', '2026-08-15')).toBe('2026-10-01');
+    }
   });
 });

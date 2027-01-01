@@ -4,7 +4,7 @@ import { type ParsedExtraction, emptyExtraction, proposePurchase, purchaseLinesW
 import { type FinalizationInput, validateFinalization } from './sales-invoice';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { vatCodeMap } from './vat';
-import { type ClosedVatRange, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, isStandardCodeWithoutVat, noVatAfterText, vatClosedOn, vatPeriodOn } from './vat-period';
+import { type ClosedVatRange, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, documentWithVatLeft, isStandardCodeWithoutVat, noVatAfterText, vatClosedOn, vatPeriodOn } from './vat-period';
 
 // PLAN.md fase 10 (B82, B83): an administration that files no VAT returns.
 
@@ -46,6 +46,27 @@ describe('vatPeriodOn (B270): no return any more from a date', () => {
   it('names the date in the refusal and in the notice of a form', () => {
     expect(noVatAfterText('2026-10-01')).toBe('Vanaf 01-10-2026 doe je geen btw-aangifte meer. Boek zonder btw: kies de btw-code zonder btw en neem het hele bedrag als kosten of omzet.');
     expect(bookedWithoutVatText('2026-10-01')).toBe('Vanaf 01-10-2026 doe je geen btw-aangifte meer. Met deze datum boek je zonder btw.');
+  });
+});
+
+describe('documentWithVatLeft (B270): what is booked with VAT from the day cancels out', () => {
+  const line = (document: string, amountCents: number, vatRubric: string | null, vatComponent: string | null, systemRole: string | null = null) => ({ document, amountCents, vatRubric, vatComponent, systemRole });
+  const sale = (document: string, base: number, vat: number) => [line(document, -base, '1a', 'base'), line(document, -vat, '1a', 'vat', 'vat_payable'), line(document, base + vat, null, null, 'debtors')];
+  const purchase = (document: string, vat: number) => [line(document, vat, '5b', 'vat', 'vat_receivable')];
+  it.each([
+    ['nothing booked', [], null],
+    ['a purchase', purchase('a', 2100), 'a'],
+    ['a purchase and its reversal', [...purchase('a', 2100), ...purchase('a', -2100)], null],
+    ['an invoice and its credit note', [...sale('a', 10000, 2100), ...sale('a', -10000, -2100)], null],
+    ['an invoice that is credited in part', [...sale('a', 10000, 2100), ...sale('a', -5000, -1050)], 'a'],
+    ['the document that is left, not the first', [...purchase('a', 2100), ...purchase('b', 900), ...purchase('a', -2100)], 'b'],
+    ['two documents that come to nothing together', [...sale('a', 10000, 2100), ...sale('b', -10000, -2100)], null],
+    ['a base without VAT', [line('a', -10000, '1e', 'base')], 'a'],
+    ['a base and VAT of the same rubric do not make up for each other', [line('a', -100, '1a', 'base'), line('a', 100, '1a', 'vat')], 'a'],
+    ['a VAT account without a rubric', [line('a', 100, null, null, 'vat_payable')], 'a'],
+    ['the two VAT accounts do not make up for each other', [line('a', 100, null, null, 'vat_payable'), line('a', -100, null, null, 'vat_receivable')], 'a'],
+  ])('%s', (_n, lines, left) => {
+    expect(documentWithVatLeft(lines)?.document ?? null).toBe(left);
   });
 });
 

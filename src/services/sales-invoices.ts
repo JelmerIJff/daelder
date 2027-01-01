@@ -16,19 +16,22 @@ import {
   invoiceVatTiming,
   lateDraftsAdvice,
   lineTotalCents,
+  lineWithVatIncluded,
   validateFinalization,
   validateNumberFormat,
   vatTimingText,
+  vatWithoutReturn,
 } from '@/core/sales-invoice';
 import { type InvoiceTextValues, draftNumber, fillInvoiceText, unknownPlaceholders } from '@/core/invoice-text';
 import { INVOICE_LANGUAGES, type InvoiceLanguage, invoiceLabels } from '@/core/invoice-language';
+import { purchaseLinesWithVatIncluded as linesWithVatIncluded } from '@/core/purchase';
 import { directReceiptMessage, directReceiptWindow, findDirectReceipt } from '@/core/purchase-duplicates';
 import { MAKE_PDFS_MS } from '@/core/missing-pdfs';
 import { printedPaymentLink } from '@/core/payment-link';
 import { type VatCodeDef, type VatTotal, saleHasRate, vatCodeMap } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
 import { vatCalendar } from '@/core/vat-correction';
-import { type VatPeriod, bookedWithoutVatText, vatPeriodOn } from '@/core/vat-period';
+import { type VatPeriod, belongsInVatReturn, bookedWithoutVatText, creditWithoutVatText, vatPeriodOn } from '@/core/vat-period';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
 import {
@@ -117,7 +120,7 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
     .nullable()
     .describe('Alleen bij een factuur die zo laat is dat de btw in een eerder kwartaal hoort dan dat van de factuurdatum; anders null. De uitleg staat in notices.'),
   correctsQuarter: quarterSchema.nullable().describe('Het btw-kwartaal waarvan de aangifte al is afgesloten en waarop de factuur een correctie is. Bij een concept: waarop ze een correctie wordt als ze nu definitief wordt gemaakt. Null als dat niet zo is.'),
-  notices: z.array(z.string()).describe('Wat de gebruiker moet weten: over een te late factuur of een correctie op een afgesloten aangifte, en bij een concept ook over een datum in of voor de geïmporteerde periode, waarmee het niet definitief kan worden, en over een btw-id uit een ander EU-land dan dat van de klant. De app toont dezelfde teksten voor het definitief maken. Leeg als er niets is.'),
+  notices: z.array(z.string()).describe('Wat de gebruiker moet weten: over een te late factuur of een correctie op een afgesloten aangifte, en bij een concept ook over een datum in of voor de geïmporteerde periode, waarmee het niet definitief kan worden, over een levering van voor de dag vanaf wanneer er geen btw-aangifte meer is, waarvan de btw in geen aangifte kan, over een creditfactuur zonder btw op een factuur met btw, en over een btw-id uit een ander EU-land dan dat van de klant. De app toont dezelfde teksten voor het definitief maken. Leeg als er niets is.'),
   creditedInvoiceNumber: z.string().nullable(),
   /** Draft credit note: the VAT that final credit notes for the same invoice already credited (B73). */
   creditedBefore: z.array(z.object({ vatCode: z.string(), rateBps: z.number().int(), baseCents: z.number().int(), vatCents: z.number().int() })),
@@ -278,16 +281,17 @@ async function loadContact(tx: Tx, administrationId: string, id: string) {
 
 type InvoiceDates = { kind: string; invoiceDate: string; deliveryDate: string | null };
 
-/** Whether an invoice with these dates and codes has VAT for a return: by the day its VAT belongs on (B270). */
+/** Whether an invoice with these dates and codes has VAT for a return (B270): see `invoiceVatPeriod`. */
 async function vatPeriodOf(tx: Tx, administrationId: string, inv: InvoiceDates, lines: readonly { vatCode: string }[], codes: ReadonlyMap<string, VatCodeDef>): Promise<VatPeriod> {
   const setting = await loadVatSetting(tx, administrationId);
   if (setting.vatPeriod === 'none' || setting.vatExemptFrom === null) return setting.vatPeriod;
   const calendar = vatCalendar(await loadClosedVatRanges(tx, administrationId), setting.vatExemptFrom);
+  const dated = { ...inv, kind: inv.kind as 'invoice' | 'credit_note' };
   try {
-    return invoiceVatPeriod(invoiceVatTiming({ ...inv, kind: inv.kind as 'invoice' | 'credit_note', lines, codes }, calendar), setting);
+    return invoiceVatPeriod(dated, invoiceVatTiming({ ...dated, lines, codes }, calendar), setting);
   } catch {
     // VAT codes that cannot be on one invoice: making it final refuses that.
-    return vatPeriodOn(setting, inv.invoiceDate);
+    return invoiceVatPeriod(dated, { vatDate: inv.invoiceDate, corrects: null }, setting);
   }
 }
 
@@ -443,7 +447,7 @@ function toSummary(r: SummaryRow, open: Map<string, number>): SalesInvoiceSummar
   });
 }
 
-type VatTimingRow = { kind: string; status: string; invoiceDate: string; deliveryDate: string | null; buyer: { countryCode: string; vatId: string | null } };
+type VatTimingRow = { kind: string; status: string; invoiceDate: string; deliveryDate: string | null; buyer: { countryCode: string; vatId: string | null }; /** Credit note: the VAT on the invoice it credits; 0 otherwise. */ creditedVatCents: number };
 
 /**
  * The VAT date of an invoice, why it is late (B232), and the closed quarter it corrects (B250). A draft gets what making it final would do now. A final
@@ -479,7 +483,14 @@ async function vatTimingView(
     return { ...none, notices: icpNotice ? [icpNotice] : [] };
   }
   // From the day without returns it has no VAT, so there is no VAT date either (B270).
-  if (invoiceVatPeriod(timing, setting) === 'none') return { ...none, notices: final ? [] : [bookedWithoutVatText(setting.vatExemptFrom!)] };
+  if (invoiceVatPeriod(input, timing, setting) === 'none') {
+    const from = setting.vatExemptFrom!;
+    // With a VAT code it cannot become final; until then it is an ordinary draft with a date that takes no VAT.
+    const creditsVat = inv.creditedVatCents > 0 && !lines.some((l) => belongsInVatReturn(codes.get(l.vatCode)!));
+    return { ...none, notices: creditsVat ? [creditWithoutVatText(from)] : final ? [] : [bookedWithoutVatText(from)] };
+  }
+  const refusal = final ? null : vatWithoutReturn(input, timing, setting);
+  if (refusal) return { ...none, notices: [refusal, icpNotice].filter((n) => n !== null) };
   const returnFollows = vatPeriodOn(setting, timing.vatDate) === 'quarter';
   return {
     vatDate: booked?.vatDate ?? timing.vatDate,
@@ -581,9 +592,11 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     .from(documents)
     .where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.salesInvoiceId, id), eq(documents.kind, 'sales_pdf')));
   let creditedInvoiceNumber: string | null = null;
+  let creditedVatCents = 0;
   if (row.creditedInvoiceId) {
-    const [orig] = await tx.select({ number: salesInvoices.number }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, row.creditedInvoiceId)));
+    const [orig] = await tx.select({ number: salesInvoices.number, vatCents: salesInvoices.vatCents }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, row.creditedInvoiceId)));
     creditedInvoiceNumber = orig?.number ?? null;
+    creditedVatCents = orig?.vatCents ?? 0;
   }
   const open = await openAmounts(tx, ctx.administrationId, [id]);
   const { notes, paymentLink, version, ...summary } = row;
@@ -592,7 +605,7 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     notes,
     paymentLink,
     version,
-    ...(await vatTimingView(tx, ctx, row, lines, entry ? { vatDate: entry.vatDate, corrects: await correctedQuarterOf(tx, ctx.administrationId, entry.id) } : null)),
+    ...(await vatTimingView(tx, ctx, { ...row, creditedVatCents }, lines, entry ? { vatDate: entry.vatDate, corrects: await correctedQuarterOf(tx, ctx.administrationId, entry.id) } : null)),
     creditedInvoiceNumber,
     creditedBefore: row.status === 'draft' ? await loadCreditedBefore(tx, ctx.administrationId, row.creditedInvoiceId) : [],
     journalEntryId: entry?.id ?? null,
@@ -741,6 +754,25 @@ export const createCreditNoteDraftInput = z
   })
   .strict();
 
+/**
+ * The lines of an invoice for a credit note. From the day without returns a credit note has no VAT and takes the whole
+ * amount off the revenue (B199, B270): the lines then get the code without VAT and amounts that include the VAT of the invoice.
+ */
+async function creditLines(tx: Tx, administrationId: string, note: InvoiceDates, origLines: (typeof salesInvoiceLines.$inferSelect)[]): Promise<z.output<typeof invoiceLineInput>[]> {
+  const lines = origLines.map((l) => ({ productId: l.productId, description: l.description, quantityMilli: l.quantityMilli, unitPriceCents: l.unitPriceCents, vatCodeId: l.vatCodeId, revenueAccountId: l.revenueAccountId }));
+  const rows = await loadVatCodes(tx, administrationId);
+  const codes = vatCodeMap(rows.map(toDef));
+  const used = lines.map((l) => rows.find((c) => c.id === l.vatCodeId)!);
+  if (!used.some(belongsInVatReturn) || (await vatPeriodOf(tx, administrationId, note, used.map((c) => ({ vatCode: c.code })), codes)) !== 'none') return lines;
+  const included = linesWithVatIncluded(origLines.map((l, i) => ({ amountCents: l.lineTotalCents, vatCode: used[i]!.code, vatCents: null })), codes);
+  const withoutVat = noVatCode(rows, 'sales').id;
+  return lines.map((l, i) => {
+    const amount = lineWithVatIncluded(l.quantityMilli, included[i]!);
+    // One time an amount is not one unit of the product.
+    return { ...l, ...amount, vatCodeId: withoutVat, productId: amount.quantityMilli === l.quantityMilli ? l.productId : null };
+  });
+}
+
 /** A draft credit note with the lines of a final invoice (B15). Edit the lines for a partial credit. */
 export async function createCreditNoteDraft(ctx: Ctx, input: z.input<typeof createCreditNoteDraftInput>): Promise<SalesInvoice> {
   const { idempotencyKey: key, ...data } = parseInput(createCreditNoteDraftInput, input);
@@ -750,13 +782,8 @@ export async function createCreditNoteDraft(ctx: Ctx, input: z.input<typeof crea
     if (orig.status !== 'final' || orig.kind !== 'invoice') throw new ServiceError('validation', 'Alleen een definitieve factuur kan worden gecrediteerd.');
     const origLines = await tx.select().from(salesInvoiceLines).where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.invoiceId, orig.id))).orderBy(asc(salesInvoiceLines.position));
     const contact = await loadContact(tx, ctx.administrationId, orig.contactId);
-    const lines = await resolveLines(
-      tx,
-      ctx.administrationId,
-      contact,
-      { kind: 'credit_note', invoiceDate: data.invoiceDate ?? today(), deliveryDate: orig.deliveryDate },
-      origLines.map((l) => ({ productId: l.productId, description: l.description, quantityMilli: l.quantityMilli, unitPriceCents: l.unitPriceCents, vatCodeId: l.vatCodeId, revenueAccountId: l.revenueAccountId })),
-    );
+    const note = { kind: 'credit_note', invoiceDate: data.invoiceDate ?? today(), deliveryDate: orig.deliveryDate };
+    const lines = await resolveLines(tx, ctx.administrationId, contact, note, await creditLines(tx, ctx.administrationId, note, origLines));
     const [row] = await tx
       .insert(salesInvoices)
       .values({
@@ -885,6 +912,8 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       calendar,
     );
     const { vatDate, late, corrects } = timing;
+    const withoutReturn = vatWithoutReturn({ kind: inv.kind as 'invoice' | 'credit_note', invoiceDate: inv.invoiceDate, deliveryDate: inv.deliveryDate, lines: coreLines, codes: defs }, timing, adm);
+    if (withoutReturn) throw new ServiceError('validation', withoutReturn);
     if (confirmedVatDate !== undefined && confirmedVatDate !== vatDate) {
       throw new ServiceError('conflict', 'Er is intussen een btw-kwartaal afgesloten of heropend, dus de btw van deze factuur komt in een ander kwartaal dan je hebt bevestigd. Er is niets definitief gemaakt. Laad de nieuwste versie en maak de factuur dan opnieuw definitief.');
     }

@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { sumCents } from '@/core/money';
 import { today } from '@/core/today';
 import { type Period } from '@/core/reports';
-import { type VatClosingLineInput, buildVatSupplement, quarterOf, quarterRange, roundEuro } from '@/core/vat-closing';
-import { correctionTerm, interestFreeThrough, rubric3bOfQuarter } from '@/core/vat-correction';
+import { type VatClosingLineInput, buildVatSupplement, quarterOf, quarterRange, roundEuro, shiftDate } from '@/core/vat-closing';
+import { correctionTerm, interestFreeThrough, joiningQuarter, rubric3bOfQuarter } from '@/core/vat-correction';
 import { insertJournalEntry } from '@/db/journal-store';
 import { journalEntries, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -24,6 +24,7 @@ import {
   quarterInput,
   quarterLabel,
   quarterSchema,
+  returnFollows,
   supplementDueDateOf,
   toClosingLine,
 } from './vat-corrections';
@@ -134,6 +135,22 @@ function withContext(
   };
 }
 
+/**
+ * Whether a return came after this supplement when it was closed (B270), as for open corrections: over the quarter after
+ * the last return of then, or the later one from which its corrections count. A day without returns set since changes that
+ * only when that quarter lies from it.
+ */
+async function returnFollowed(tx: Tx, row: VatReturnRow, corrections: CorrectionGroup): Promise<boolean> {
+  const { rows } = await tx.execute<{ last: string }>(sql`
+    select max(r.period_end)::text as last
+      from vat_returns s join vat_returns r on r.administration_id = s.administration_id and r.kind = 'return'
+     where s.administration_id = ${row.administrationId}::uuid and s.id = ${row.id}::uuid
+       and r.created_at <= s.created_at and (r.reopened_at is null or r.reopened_at > s.created_at)`);
+  const first = quarterOf(shiftDate(rows[0]?.last ?? row.periodEnd, 1));
+  const countsFrom = corrections.entries.map((e) => e.countsFrom).sort().at(-1)!;
+  return returnFollows(await loadVatSetting(tx, row.administrationId), joiningQuarter(first, countsFrom).start);
+}
+
 async function closedSupplement(tx: Tx, row: VatReturnRow, before: readonly VatReturnRow[]): Promise<VatSupplement> {
   const [entry] = await tx
     .select({ id: journalEntries.id })
@@ -143,7 +160,7 @@ async function closedSupplement(tx: Tx, row: VatReturnRow, before: readonly VatR
   if (!corrections) throw new Error('a supplement always has corrections');
   const { vatReturn, roundingCents } = storedReturn(row);
   return {
-    ...withContext(before, corrections, { vatReturn, priorPayableCents: row.priorPayableCents!, payableCents: row.payableCents, roundingCents }, row.filedOn ? 'nothing' : 'closed_supplement', supplementDueDateOf(corrections, (await loadVatSetting(tx, row.administrationId)).vatExemptFrom === null)),
+    ...withContext(before, corrections, { vatReturn, priorPayableCents: row.priorPayableCents!, payableCents: row.payableCents, roundingCents }, row.filedOn ? 'nothing' : 'closed_supplement', supplementDueDateOf(corrections, await returnFollowed(tx, row, corrections))),
     vatReturnId: row.id,
     supplementNo: row.supplementNo!,
     periodStart: row.periodStart,

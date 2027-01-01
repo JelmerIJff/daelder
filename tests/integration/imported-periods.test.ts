@@ -11,7 +11,7 @@ import { closeFiscalYear, closeVatQuarter, getVatQuarter, setOwnVatHandled } fro
 import { type Ctx, ServiceError } from '../../src/services/context';
 import { reverseJournalEntry } from '../../src/services/journal';
 import { confirmLedgerImport, uploadLedgerFile } from '../../src/services/ledger-import';
-import { createManualEntryDraft, getManualEntry, postManualEntry, updateManualEntryDraft } from '../../src/services/manual-entries';
+import { createManualEntryDraft, getManualEntry, postManualEntry, reverseManualEntry, updateManualEntryDraft } from '../../src/services/manual-entries';
 import { bookPurchaseDocument, getPurchaseDocument, registerPrivatePayment, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { reopenPeriod } from '../../src/services/reopen';
 import { getDashboard, getIcpList, getPeriodStatus, getVatReport, getWorkCounts, getYearOverview } from '../../src/services/reports';
@@ -58,6 +58,9 @@ function xaf(o: Parameters<typeof imported>[1] = {}): Uint8Array {
 }
 
 const sale = async (ctx: Ctx, invoiceDate: string, amountCents = 10000) => finalInvoice(ctx, (await dutchCustomer(ctx)).id, { invoiceDate, amountCents });
+
+/** Where a balance on the VAT accounts after a split quarter comes from, and what to do. */
+const BALANCE_CAUSES = 'Dat is btw van eerdere kwartalen, of btw van de geïmporteerde dagen die je al zelf naar Btw-afdracht hebt geboekt. Is het het laatste, boek je eigen overboeking dan tegen. Anders boek je het saldo met een memoriaalboeking zonder btw-codes naar Btw-afdracht.';
 
 /** Why a bank transaction from before the first day that takes entries cannot be booked (B271). */
 const FROM_BEFORE_START = (day: string) => `Deze transactie is van voor ${day}. Ze zit al in je vorige pakket of in je beginbalans.`;
@@ -133,7 +136,7 @@ describe('a quarter of which the first part was imported', () => {
     const T = await imported('Saldo van de import', { endDate: '2025-11-30', withRubric: ['2025-08-10', '2025-10-10', '2025-11-12'] });
     await sale(T.ctx, '2025-12-10');
     const closed = await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 });
-    const LEFT = 'Staat er daarna nog een saldo van eerdere kwartalen op Te betalen btw of Te vorderen btw, boek dat dan met een memoriaalboeking zonder btw-codes naar Btw-afdracht.';
+    const LEFT = `Er staat nog een saldo op Te betalen btw of Te vorderen btw. ${BALANCE_CAUSES}`;
     expect(closed.outsideReturn!.message).toBe(`De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte. ${LEFT}`);
     expect([await balance(T, '1500'), await balance(T, '1550')]).toEqual([-2100, -6300]);
     await memorial(T, '2026-01-20', [['1500', 2100], ['1550', -2100]]);
@@ -175,12 +178,25 @@ describe('the figures of the previous package in the return of a split quarter (
     expect(await accounts(T)).toEqual([0, 0, -6300]);
   });
 
+  it('says before and after closing that VAT of the imported days was transferred already, until that entry is reversed', async () => {
+    const T = await imported('Zelf al overgeboekt', { endDate: '2025-11-30', withRubric: ['2025-11-12'] });
+    expect((await getVatQuarter(T.ctx, Q4)).outsideReturn!.message).not.toContain('nog een saldo');
+    const own = await memorial(T, '2025-12-05', [['1500', 2100], ['1550', -2100]]);
+    expect((await getVatQuarter(T.ctx, Q4)).outsideReturn!.message).toContain(`Na het afsluiten staat er nog een saldo op Te betalen btw of Te vorderen btw. ${BALANCE_CAUSES}`);
+    const closed = await closeSplitQuarter(T.ctx, Q4);
+    expect(closed).toMatchObject({ payableCents: 2100, outsideReturn: { message: expect.stringContaining(`Er staat nog een saldo op Te betalen btw of Te vorderen btw. ${BALANCE_CAUSES}`) } });
+    expect(await accounts(T)).toEqual([2100, 0, -4200]);
+    await reverseManualEntry(T.ctx, { id: own.id, date: '2026-01-20' });
+    expect(await accounts(T)).toEqual([0, 0, -2100]);
+    expect((await getVatQuarter(T.ctx, Q4)).outsideReturn!.message).not.toContain('nog een saldo');
+  });
+
   it('takes other figures, and then the VAT accounts hold what the auditfile has more', async () => {
     const T = await split('Andere cijfers');
     const prior = await priorFigures(T.ctx, Q4, { '1a': { baseCents: 20000, vatCents: 4000 }, '5b': { baseCents: 0, vatCents: 1050 } });
     const closed = await closeVatQuarter(T.ctx, { ...Q4, prior });
     expect(closed).toMatchObject({ payableCents: 5000, prior: { source: 'entered', rubrics: prior, totalCents: 2950, warning: expect.stringContaining('EUR 40,00 verschuldigde btw en EUR 10,50 voorbelasting') }, vatReturn: { total: { exactCents: 5061 } } });
-    expect(closed.outsideReturn!.message).toContain('Staat er daarna nog een saldo');
+    expect(closed.outsideReturn!.message).toContain('Er staat nog een saldo op Te betalen btw');
     expect(await accounts(T)).toEqual([-200, -1050, -5000]);
 
     const r = await getVatReport(T.ctx, Q4);

@@ -6,7 +6,7 @@ import { addDays } from '@/core/sales-invoice';
 import { type AccountType, type SystemRole } from '@/core/seed-data';
 import { splitQuarterWarning } from '@/core/split-quarter';
 import { type VatCodeDef } from '@/core/vat';
-import { VAT_ACCOUNT_ROLES, belongsInVatReturn } from '@/core/vat-period';
+import { VAT_ACCOUNT_ROLES, belongsInVatReturn, dayBeforeStartText } from '@/core/vat-period';
 import {
   type ImportEntry,
   type ImportMapping,
@@ -44,7 +44,7 @@ import { isPrivateAccount } from './ledger-accounts';
 import { loadPartners } from './partners';
 import { todayInNetherlands } from './reports';
 import { mutate, parseInput, read, requirePermission } from './run';
-import { loadVatPeriod, noVatCode } from './vat-period';
+import { loadVatPeriod, loadVatSetting, noVatCode } from './vat-period';
 import { inUploadTurn, limitUploads } from './upload-limit';
 
 /**
@@ -363,6 +363,8 @@ async function blockersFor(tx: Tx, ctx: Ctx, file: XafFile): Promise<{ code: 'co
         `Kies een auditfile t/m een dag die al voorbij is, of importeer het vorige boekjaar en boek dit jaar in Daelder.`,
     });
   }
+  const tooEarly = dayBeforeStartText(await loadVatSetting(tx, ctx.administrationId), addDays(file.header.endDate, 1), 'deze auditfile');
+  if (tooEarly) out.push({ code: 'validation', message: tooEarly });
   // A period lock inside the imported year would refuse the import's own entries at confirm (B61).
   const locks = await tx.execute<{ start_date: string; end_date: string }>(sql`
     select start_date::text, end_date::text from period_locks

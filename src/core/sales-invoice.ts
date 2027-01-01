@@ -5,7 +5,7 @@ import { normalizeVatId, quarterOf, quarterPeriod } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
 import { EU_COUNTRIES, countryForVat, isVatId, otherMemberState } from './vat-id';
 import type { VatCalendar } from './vat-correction';
-import { type VatPeriod, type VatSetting, belongsInVatReturn, howCorrectionCounts, vatPeriodOn } from './vat-period';
+import { type VatPeriod, type VatSetting, belongsInVatReturn, howCorrectionCounts, supplyBeforeDayText, vatPeriodOn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
 
@@ -102,6 +102,15 @@ export function invoiceTotals(
   const subtotalCents = perCode.reduce((a, t) => a + t.baseCents, 0);
   const vatCents = perCode.reduce((a, t) => a + t.chargedVatCents, 0);
   return { lineTotals, perCode, subtotalCents, vatCents, totalCents: subtotalCents + vatCents };
+}
+
+/**
+ * A line of a credit note without VAT for an amount that includes the VAT of its invoice line (B199). The quantity stays
+ * when the price per unit comes out exactly; otherwise it is one time the amount.
+ */
+export function lineWithVatIncluded(quantityMilli: number, includedCents: Cents): { quantityMilli: number; unitPriceCents: Cents } {
+  const unitPriceCents = Number(divRoundHalfAwayFromZero(BigInt(includedCents) * 1000n, BigInt(quantityMilli)));
+  return lineTotalCents(quantityMilli, unitPriceCents) === includedCents ? { quantityMilli, unitPriceCents } : { quantityMilli: 1000, unitPriceCents: includedCents };
 }
 
 /** The amount with the sign of the document: a credit note is negative. */
@@ -405,11 +414,26 @@ export function invoiceVatTiming(input: VatDateInput, { closedOn, correctionOn }
 }
 
 /**
- * Whether the invoice has VAT for a return (B270): by the day its VAT belongs on. For a correction that is the quarter it
- * corrects, as its own VAT date can lie after the day without returns.
+ * Whether the invoice has VAT for a return (B270). An invoice for a supply of before the day without returns has it, also
+ * when it is dated later: the exemption only covers supplies made while it applies (B199). Any other invoice goes by the
+ * day its VAT belongs on; for a correction that is the quarter it corrects, as its own VAT date can lie after that day. A
+ * credit note goes by its own date.
  */
-export function invoiceVatPeriod({ vatDate, corrects }: Pick<InvoiceVatTiming, 'vatDate' | 'corrects'>, setting: VatSetting): VatPeriod {
-  return vatPeriodOn(setting, corrects ? quarterPeriod(corrects.year, corrects.quarter).from : vatDate);
+export function invoiceVatPeriod({ kind, deliveryDate }: Pick<VatDateInput, 'kind' | 'deliveryDate'>, { vatDate, corrects }: Pick<InvoiceVatTiming, 'vatDate' | 'corrects'>, setting: VatSetting): VatPeriod {
+  const belongsOn = corrects ? quarterPeriod(corrects.year, corrects.quarter).from : vatDate;
+  const before = kind === 'invoice' && deliveryDate !== null && deliveryDate < belongsOn ? deliveryDate : belongsOn;
+  return vatPeriodOn(setting, before);
+}
+
+/**
+ * Why the invoice cannot become final (B270): it has VAT because its supply is of before the day without returns, and its
+ * VAT date lies from that day on, where no return takes it along. Null when it can, also for a correction on an earlier quarter.
+ */
+export function vatWithoutReturn(input: VatDateInput, timing: Pick<InvoiceVatTiming, 'vatDate' | 'corrects'>, setting: VatSetting): string | null {
+  const { vatExemptFrom } = setting;
+  if (vatExemptFrom === null || timing.corrects || vatPeriodOn(setting, timing.vatDate) === 'quarter' || invoiceVatPeriod(input, timing, setting) === 'none') return null;
+  const defs = input.lines.flatMap((l) => input.codes.get(l.vatCode) ?? []);
+  return defs.some(belongsInVatReturn) ? supplyBeforeDayText(vatExemptFrom) : null;
 }
 
 function lateFor({ invoiceDate, deliveryDate }: VatDateInput, defs: readonly VatCodeDef[], closedOn: VatCalendar['closedOn']): LateInvoice | null {

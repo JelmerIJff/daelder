@@ -33,7 +33,7 @@ import {
 import { type AnnualAccountsDates, type CompanyNotice, annualAccountsDates, annualAccountsNotice, excessiveLoan, foundationAccountsDates, longDate, unappropriatedYears } from '@/core/company-notices';
 import { type ResultWords, appropriatesResult } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
-import { vatPeriodOn } from '@/core/vat-period';
+import { noReturnText, vatPeriodOn } from '@/core/vat-period';
 import { QUARTER_STATES, type QuarterBooks, type QuarterState, isPartlyImportedToYearEnd } from '@/core/quarter-state';
 import { type AccountType } from '@/core/seed-data';
 import { importedDaysText, priorLeftOutText, priorTotals } from '@/core/prior-figures';
@@ -474,6 +474,8 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     const report = vatReport(await loadLines(tx, ctx.administrationId, { vatPeriod: p, withRubric: true }), p, priors);
     const icp = await loadIcp(tx, ctx.administrationId, p, priors);
     const notices: { code: string; message: string }[] = [];
+    const { vatExemptFrom } = await loadVatSetting(tx, ctx.administrationId);
+    if (vatExemptFrom !== null && p.from >= vatExemptFrom) notices.push({ code: 'no_vat_return', message: noReturnText(vatExemptFrom) });
     if (includesYearEnd(p)) {
       notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app (O7). Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
     }

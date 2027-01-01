@@ -14,13 +14,13 @@ describe('outsideReturn', () => {
   it('is the imported part of a quarter, of which the figures count in its return (B268)', () => {
     const b = books({ imports: [xaf('2025-01-01', '2025-11-30')], start: '2025-01-01', vatStart: '2025-12-01' });
     const q4 = (o: Parameters<typeof outsideReturn>[2] = {}, closed = false) => outsideReturn(quarterRange(2025, 4), closed ? { ...b, locks: LOCK } : b, o);
-    const left = ' Staat er daarna nog een saldo van eerdere kwartalen op Te betalen btw of Te vorderen btw, boek dat dan met een memoriaalboeking zonder btw-codes naar Btw-afdracht.';
+    const causes = 'Dat is btw van eerdere kwartalen, of btw van de geïmporteerde dagen die je al zelf naar Btw-afdracht hebt geboekt. Is het het laatste, boek je eigen overboeking dan tegen. Anders boek je het saldo met een memoriaalboeking zonder btw-codes naar Btw-afdracht.';
     const open = 'De dagen tot en met 30-11-2025 komen uit de auditfile. Hun cijfers tellen mee in deze aangifte. Vergelijk ze bij het afsluiten met het btw-overzicht van je vorige pakket over die dagen.';
     const closed = 'De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte.';
     expect(q4()).toEqual({ reason: 'imported', through: '2025-11-30', message: open });
-    expect(q4({ balanceLeft: true })?.message).toBe(open + left);
+    expect(q4({ balanceLeft: true })?.message).toBe(`${open} Na het afsluiten staat er nog een saldo op Te betalen btw of Te vorderen btw. ${causes}`);
     expect(q4({ withPrior: true }, true)).toEqual({ reason: 'imported', through: '2025-11-30', message: closed });
-    expect(q4({ withPrior: true, balanceLeft: true }, true)?.message).toBe(closed + left);
+    expect(q4({ withPrior: true, balanceLeft: true }, true)?.message).toBe(`${closed} Er staat nog een saldo op Te betalen btw of Te vorderen btw. ${causes}`);
   });
 
   it('is not in the return of a quarter that was closed without those figures', () => {
