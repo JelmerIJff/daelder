@@ -2506,6 +2506,11 @@ Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat e
   Via MCP is het `contact_id` op de regel.
   Afwijking: terugnemen gaat met Tegenboeken, dat het btw-id overneemt. Voor oudere boekingen zoekt de ICP-lijst het btw-id alleen nog bij
   de regel zelf en bij een debiteurenregel.
+- [x] **7. De pdf van een definitieve factuur.** De pdf werd pas gemaakt als iemand hem opende of mailde. Een factuur die nooit was
+  geopend, ontbrak zonder melding in de export van documenten. Nu wordt de pdf kort na het definitief maken bewaard, maakt de export wat
+  nog ontbreekt en noemt hij elke verkoopfactuur waarvan de pdf niet in de zip zit (B264).
+  Afwijking: de export maakt per keer hooguit een halve minuut lang pdf's; wie er meer heeft, exporteert nog een keer. Het adres van de
+  pdf van een geïmporteerde factuur geeft een melding in plaats van een pdf.
 
 ### Overstappen zonder auditfile (issue 36)
 

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { MISSING_PDFS_FILE, type MissingPdf, missingPdfNotices, missingPdfText } from '@/core/missing-pdfs';
 import { APP_PRIVILEGES } from '@/db/app-privileges';
 import { documents, entryDocuments } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -16,6 +17,7 @@ import { type Ctx, ServiceError } from './context';
 import { documentWithUrlSchema, storeDocument } from './documents';
 import { getYearOverview, todayInNetherlands } from './reports';
 import { mutate, parseInput, read, requirePermission } from './run';
+import { loadInvoicesWithoutPdf, makeMissingInvoicePdfs } from './sales-invoices';
 
 /**
  * Export (SPEC.md 9): every table of schema public as CSV, all documents as a zip, the year
@@ -40,7 +42,7 @@ export const requestExportInput = z
 export const exportResultSchema = documentWithUrlSchema.extend({
   exportKind: z.enum(EXPORT_KINDS),
   fileCount: z.number().int().describe('Aantal bestanden in de zip (1 bij een pdf of auditfile).'),
-  notices: z.array(z.string()).optional().describe('Alleen bij auditfile_xaf: wat je over dit bestand moet weten, bijvoorbeeld dat het jaar nog niet is afgesloten.'),
+  notices: z.array(z.string()).optional().describe('Wat je over dit bestand moet weten. Bij auditfile_xaf bijvoorbeeld dat het jaar nog niet is afgesloten; bij documents_zip van welke verkoopfacturen de pdf er niet in zit. Ontbreekt als er niets is.'),
 });
 export type ExportResult = z.infer<typeof exportResultSchema>;
 
@@ -105,9 +107,12 @@ interface LinkRow extends Record<string, unknown> {
 /**
  * All documents of the administration except earlier exports, each under its kind, plus a manifest. An export that was
  * attached to a booking is evidence too. The manifest says which bookings a document was attached to (B238).
+ * First the PDFs of final invoices that are not there yet are made; the notices and a text file name the invoices
+ * whose PDF is not in the zip.
  */
-async function documentsZip(ctx: Ctx): Promise<ZipEntry[]> {
-  const { rows, links } = await read(ctx, async (tx) => {
+async function documentsZip(ctx: Ctx): Promise<{ files: ZipEntry[]; notices: string[] }> {
+  const failed = await makeMissingInvoicePdfs(ctx);
+  const { rows, links, withoutPdf } = await read(ctx, async (tx) => {
     const attached = tx.select({ id: entryDocuments.documentId }).from(entryDocuments).where(eq(entryDocuments.administrationId, ctx.administrationId));
     const rows: DocRow[] = await tx
       .select({
@@ -133,7 +138,7 @@ async function documentsZip(ctx: Ctx): Promise<ZipEntry[]> {
         from entry_documents d
        where d.administration_id = ${ctx.administrationId}
        order by d.id`);
-    return { rows, links: links.rows };
+    return { rows, links: links.rows, withoutPdf: await loadInvoicesWithoutPdf(tx, ctx) };
   });
   const storage = getStorage();
   const files: ZipEntry[] = [];
@@ -151,7 +156,10 @@ async function documentsZip(ctx: Ctx): Promise<ZipEntry[]> {
     name: 'documenten.csv',
     data: Buffer.from(toCsv(['id', 'kind', 'original_filename', 'mime_type', 'size_bytes', 'sha256', 'sales_invoice_id', 'derived_from_document_id', 'created_at', 'bestand', 'manual_entry_ids', 'bank_transaction_ids', 'entry_nos'], manifest), 'utf8'),
   });
-  return files;
+  const missing = withoutPdf.map(({ id, isImported, ...inv }): MissingPdf => ({ ...inv, reason: isImported ? 'imported' : failed.has(id) ? 'failed' : 'left' }));
+  const text = missingPdfText(missing);
+  if (text !== null) files.unshift({ name: MISSING_PDFS_FILE, data: Buffer.from(text, 'utf8') });
+  return { files, notices: missingPdfNotices(missing) };
 }
 
 /** Jaaroverzicht as PDF: profit and loss, balance sheet per 31-12 and the VAT return per quarter. */
@@ -171,8 +179,8 @@ export async function requestExport(ctx: Ctx, input: z.input<typeof requestExpor
   if (wait) throw new ServiceError('rate_limited', `Je hebt veel exports achter elkaar gemaakt. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw.`);
   const today = todayInNetherlands();
   // Work that does not need the transaction is done before it: files from storage, the PDF.
-  let prepared: { files?: ZipEntry[]; pdf?: Uint8Array } = {};
-  if (q.kind === 'documents_zip') prepared = { files: await documentsZip(ctx) };
+  let prepared: { files?: ZipEntry[]; notices?: string[]; pdf?: Uint8Array } = {};
+  if (q.kind === 'documents_zip') prepared = await documentsZip(ctx);
   if (q.kind === 'year_overview_pdf') prepared = { pdf: await renderYearOverviewPdf(ctx, q.year!) };
   const stored = await mutate(ctx, { action: 'export.request', entityType: 'document', input: q, idempotencyKey: key }, async (tx) => {
     let file: { filename: string; mimeType: string; bytes: Uint8Array; count: number; notices?: string[] };
@@ -181,7 +189,7 @@ export async function requestExport(ctx: Ctx, input: z.input<typeof requestExpor
       file = { filename: `daelder-tabellen-${today}.zip`, mimeType: ZIP, bytes: createZip(files), count: files.length };
     } else if (q.kind === 'documents_zip') {
       const files = prepared.files!;
-      file = { filename: `daelder-documenten-${today}.zip`, mimeType: ZIP, bytes: createZip(files), count: files.length };
+      file = { filename: `daelder-documenten-${today}.zip`, mimeType: ZIP, bytes: createZip(files), count: files.length, ...(prepared.notices!.length > 0 ? { notices: prepared.notices } : {}) };
     } else if (q.kind === 'auditfile_xaf') {
       const { xml, notices } = await buildAdministrationAuditfile(tx, ctx, q.year!);
       file = { filename: auditfileName(q.year!), mimeType: 'application/xml', bytes: Buffer.from(xml, 'utf8'), count: 1, notices };

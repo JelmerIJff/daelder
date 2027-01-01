@@ -236,7 +236,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     {
       title: 'Export aanvragen',
       description:
-        `Maakt een export en geeft een download-URL die vijf minuten geldig is. tables_csv: elke tabel van de administratie als CSV in een zip (tabellen.csv legt het formaat uit). documents_zip: alle documenten (bonnen, facturen, bankbestanden) in een zip. year_overview_pdf: jaaroverzicht (${words.result.inline}, balans, btw per kwartaal, suppleties en correcties die nog niet zijn aangegeven) voor year. Er is ook een bestand met de hele boekhouding van een boekjaar voor een accountant, de Belastingdienst of een ander pakket: zie kind. Wijzigt geen boekhoudgegevens, maar bewaart de export als document; daarom de scope write.`,
+        `Maakt een export en geeft een download-URL die vijf minuten geldig is. tables_csv: elke tabel van de administratie als CSV in een zip (tabellen.csv legt het formaat uit). documents_zip: alle documenten (bonnen, facturen, bankbestanden) in een zip; van definitieve verkoopfacturen zonder pdf wordt die eerst gemaakt, hooguit een halve minuut lang. Geef elke tekst in notices door aan de gebruiker: die zegt bijvoorbeeld welke pdf's niet in de zip zitten. year_overview_pdf: jaaroverzicht (${words.result.inline}, balans, btw per kwartaal, suppleties en correcties die nog niet zijn aangegeven) voor year. Er is ook een bestand met de hele boekhouding van een boekjaar voor een accountant, de Belastingdienst of een ander pakket: zie kind. Wijzigt geen boekhoudgegevens, maar bewaart de export als document; daarom de scope write.`,
       inputSchema: z
         .object({
           kind: z
