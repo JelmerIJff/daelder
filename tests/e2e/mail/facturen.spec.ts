@@ -52,6 +52,8 @@ test('an invoice is mailed after a look at it, and what was sent stays with the 
 
   // The company has no IBAN, so that field is still open.
   await page.goto(`/verkoop/${id}/mailen`);
+  // What is typed in the text before the page is ready goes back to the standard text, and then the button stays off.
+  await page.waitForLoadState('networkidle');
   const form = page.getByTestId('mail-form');
   await expect(form.getByTestId('mail-from')).toContainText(administration);
   await expect(form.getByTestId('mail-reply-to')).toHaveText('info@mijnbedrijf.example');
@@ -100,6 +102,7 @@ test('who may only look sees what was mailed, without a way to mail', async ({ p
   await page.getByRole('button', { name: 'Bedrijfsgegevens opslaan' }).click();
   await expect(page.getByTestId('form-success').first()).toBeVisible();
   await page.goto(`/verkoop/${id}/mailen`);
+  await page.waitForLoadState('networkidle');
   const customer = address('klant');
   await page.getByLabel('Aan', { exact: true }).fill(customer);
   await page.getByLabel('Tekst').fill('Bij deze.');
