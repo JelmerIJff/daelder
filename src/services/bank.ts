@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { BankBookingError, type BankBookingSpec, type DifferenceHandling, allocatePayment, bankBookingWarnings, buildBankBookingEntry } from '@/core/bank-booking';
+import { BankBookingError, type BankBookingSpec, type DifferenceHandling, allocatePayment, bankBookingWarnings, buildBankBookingEntry, directCodeRefusal } from '@/core/bank-booking';
 import { parseBankFiles } from '@/core/bank-file';
 import { type OpenItem, matcher, suggestMatches } from '@/core/bank-matching';
 import {
@@ -13,13 +13,16 @@ import {
   dedupeKeyMaterial,
   normalizeIban,
   pairWithStored,
+  partDayWarnings,
+  sameFile,
+  sharedDays,
   statementWarnings,
   storedCheckWindow,
   storedPeriodWarning,
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
 import { UPDATE_REMINDERS } from '@/core/bank-round';
-import { type BookingRuleDef, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
+import { type BookingRuleDef, type RuleDirection, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
 import { type LegalFormProfile, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
 import { formatEuro } from '@/core/money';
@@ -108,6 +111,7 @@ const ruleProposalSchema = z.object({
   ledgerAccountId: z.uuid().nullable(),
   vatCodeId: z.uuid().nullable(),
   partnerId: z.uuid().optional().describe('Alleen bij een privéregel van een vof of maatschap: de vennoot.'),
+  refusal: z.string().optional().describe('Alleen als het voorstel niet geboekt kan worden: waarom niet, en wat de gebruiker moet doen.'),
 });
 
 export const bankTransactionSummarySchema = z.object({
@@ -276,16 +280,21 @@ async function withDedupeKeys(tx: Tx, ctx: Ctx, bankAccountId: string, accountIb
   if (transactions.length === 0) return [];
   const dates = transactions.map((t) => t.bookingDate).sort();
   const stored = await tx
-    .select({ bookingDate: bankTransactions.bookingDate, amountCents: bankTransactions.amountCents, counterpartyIban: bankTransactions.counterpartyIban })
+    .select({ bookingDate: bankTransactions.bookingDate, amountCents: bankTransactions.amountCents, counterpartyIban: bankTransactions.counterpartyIban, importId: bankTransactions.importId })
     .from(bankTransactions)
     .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, bankAccountId), gte(bankTransactions.bookingDate, dates[0]!), lte(bankTransactions.bookingDate, dates.at(-1)!)))
     .orderBy(asc(bankTransactions.id));
   const storedAccounts = new Map<string, (string | null)[]>();
+  // Per key, in the same order: the import that stored it.
+  const storedImports = new Map<string, string[]>();
   for (const r of stored) {
     const k = dedupeKeyMaterial(accountIban, r);
     const list = storedAccounts.get(k);
     if (list) list.push(r.counterpartyIban);
     else storedAccounts.set(k, [r.counterpartyIban]);
+    const imports = storedImports.get(k);
+    if (imports) imports.push(r.importId);
+    else storedImports.set(k, [r.importId]);
   }
   const keys = transactions.map((t) => dedupeKeyMaterial(accountIban, t));
   const counts = new Map([...storedAccounts].map(([k, list]) => [k, list.length]));
@@ -295,13 +304,13 @@ async function withDedupeKeys(tx: Tx, ctx: Ctx, bankAccountId: string, accountIb
     if (list) list.push(i);
     else wanted.set(k, [i]);
   });
-  // Per transaction of the file that is stored: the stored counter account.
-  const pairs = new Map<number, string | null>();
+  // Per transaction of the file that is stored: the stored counter account, and the import that stored it.
+  const pairs = new Map<number, { account: string | null; importId: string }>();
   for (const [k, indexes] of wanted) {
     const accounts = storedAccounts.get(k);
     if (!accounts) continue;
     pairWithStored(accounts, indexes.map((i) => transactions[i]!.counterpartyIban)).forEach((at, n) => {
-      if (at >= 0) pairs.set(indexes[n]!, accounts[at]!);
+      if (at >= 0) pairs.set(indexes[n]!, { account: accounts[at]!, importId: storedImports.get(k)![at]! });
     });
   }
   const next = new Map<string, number>();
@@ -310,8 +319,9 @@ async function withDedupeKeys(tx: Tx, ctx: Ctx, bankAccountId: string, accountIb
     const isStored = pairs.has(i);
     const seq = isStored ? 0 : (next.get(k) ?? counts.get(k) ?? 0);
     if (!isStored) next.set(k, seq + 1);
-    const other = pairs.get(i);
-    return { t, key: dedupeHash(k), seq, isStored, otherAccount: other && t.counterpartyIban && other !== t.counterpartyIban ? other : null };
+    const pair = pairs.get(i);
+    const other = pair?.account;
+    return { t, key: dedupeHash(k), seq, isStored, storedByImportId: pair?.importId ?? null, otherAccount: other && t.counterpartyIban && other !== t.counterpartyIban ? other : null };
   });
 }
 
@@ -327,15 +337,24 @@ function ruleView(r: typeof bookingRules.$inferSelect, vatPeriod: VatPeriod): Bo
 async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder> {
   const rows = await tx.select().from(bookingRules).where(and(eq(bookingRules.administrationId, administrationId), eq(bookingRules.isActive, true)));
   const vatPeriod = await loadVatPeriod(tx, administrationId);
-  return ruleFinder(rows.map((r) => ruleView(r, vatPeriod)));
+  const codes = new Map((await tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId))).map((c) => [c.id, toDef(c)]));
+  return ruleFinder(
+    rows.map((row) => {
+      const rule = ruleView(row, vatPeriod);
+      return { ...rule, vatCode: (rule.vatCodeId && codes.get(rule.vatCodeId)) || null };
+    }),
+  );
 }
 
-type RuleFinder = (t: TxRow) => BookingRuleDef | null;
+type RuleFinder = (t: TxRow) => (BookingRuleDef & { vatCode: VatCodeDef | null }) | null;
 
+/** `refusal`: a rule from before its VAT code was refused still matches, and says why it cannot be booked (B245). */
 function proposalFor(t: TxRow, ruleOf: RuleFinder) {
   if (t.journalEntryId || t.duplicateOfId) return null;
   const r = ruleOf(t);
-  return r ? { ruleId: r.id, ruleName: r.name, action: r.action, ledgerAccountId: r.ledgerAccountId, vatCodeId: r.vatCodeId, ...(r.partnerId ? { partnerId: r.partnerId } : {}) } : null;
+  if (!r) return null;
+  const refusal = r.vatCode && directCodeRefusal(r.vatCode, directionOf(t.amountCents));
+  return { ruleId: r.id, ruleName: r.name, action: r.action, ledgerAccountId: r.ledgerAccountId, vatCodeId: r.vatCodeId, ...(r.partnerId ? { partnerId: r.partnerId } : {}), ...(refusal ? { refusal } : {}) };
 }
 
 /** Text of transactions imported before there was a limit (bank-file.ts). */
@@ -829,8 +848,23 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       if (w) warnings.push(w);
     }
 
-    // Everything now stored in the (whole) days of the file must add up to what the file says.
-    const window = warnings.length === 0 ? storedCheckWindow(s) : null;
+    const others = await tx
+      .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents })
+      .from(bankImports)
+      .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id)));
+    // Which import stored a transaction on the first or the last day of this file.
+    const storedOn = await tx
+      .selectDistinct({ importId: bankTransactions.importId, bookingDate: bankTransactions.bookingDate })
+      .from(bankTransactions)
+      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.bookingDate, [s.periodStart, s.periodEnd])));
+    const shared = sharedDays(
+      { ...s, days: rows.map((r) => r.t.bookingDate) },
+      others.map((o) => ({ ...o, days: storedOn.filter((r) => r.importId === o.id).map((r) => r.bookingDate) })),
+    );
+    // Everything now stored in the (whole) days of the file must add up to what the file says. A file with a part of
+    // one day says nothing about the total of that day (B246).
+    const partOfDay = s.periodStart === s.periodEnd && shared.length > 0;
+    const window = warnings.length === 0 && !partOfDay ? storedCheckWindow(s) : null;
     if (window) {
       const [{ total }] = (await tx
         .select({ total: sql<string>`coalesce(sum(${bankTransactions.amountCents}), 0)::text` })
@@ -847,6 +881,9 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       const w = storedPeriodWarning({ window, storedSumCents: Number(total) });
       if (w) warnings.push(w);
     }
+    // What an earlier import of this same file stored is no other payment.
+    const again = new Set(others.filter((o) => sameFile(o, s)).map((o) => o.id));
+    warnings.push(...partDayWarnings(shared, rows.filter((r) => r.isStored && !(r.storedByImportId && again.has(r.storedByImportId))).map((r) => r.t)));
 
     const document = await storeDocument(tx, ctx, {
       kind: 'bank_file',
@@ -1048,6 +1085,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       if (!code) throw notFound('Btw-code');
       if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
       checkCodeFits(books.vatPeriod, code);
+      checkDirectCode(code, directionOf(t.amountCents));
       checkAccountVatCode(account, code);
       vatCode = code.code;
     }
@@ -1116,6 +1154,14 @@ function checkAccountVatCode(account: AccountRow, code: typeof vatCodes.$inferSe
   if (code.direction === 'purchase' && account.type !== 'expense' && account.type !== 'asset') {
     throw new ServiceError('validation', `Btw-code ${code.code} is een inkoopcode en hoort bij een kosten- of activarekening.`);
   }
+}
+
+const directionOf = (amountCents: number) => (amountCents < 0 ? 'out' : 'in');
+
+/** A sale that is reported per customer needs an invoice, and money back to that customer a credit invoice (B245). */
+function checkDirectCode(code: Parameters<typeof toDef>[0], direction: RuleDirection) {
+  const reason = directCodeRefusal(toDef(code), direction);
+  if (reason) throw new ServiceError('validation', reason);
 }
 
 function checkDirectAccount(account: AccountRow, books: Books) {
@@ -1249,7 +1295,7 @@ const MAX_COUNTED = 2000;
 
 /**
  * How many unprocessed transactions have a proposal: a booking rule, or an open invoice or purchase document that
- * fits. Per bank account; null when there are too many to look at.
+ * fits. A rule that cannot be booked is no proposal. Per bank account; null when there are too many to look at.
  */
 export async function countProposals(ctx: Ctx): Promise<Map<string, number> | null> {
   const loaded = await read(ctx, async (tx) => {
@@ -1267,7 +1313,8 @@ export async function countProposals(ctx: Ctx): Promise<Map<string, number> | nu
   const breathe = breather();
   const match = matcher(loaded.items, loaded.ibans);
   for (const t of loaded.rows) {
-    if (proposalFor(t, loaded.ruleOf) || match(t, 1).length > 0) counts.set(t.bankAccountId, (counts.get(t.bankAccountId) ?? 0) + 1);
+    const rule = proposalFor(t, loaded.ruleOf);
+    if ((rule && !rule.refusal) || match(t, 1).length > 0) counts.set(t.bankAccountId, (counts.get(t.bankAccountId) ?? 0) + 1);
     await breathe();
   }
   return counts;
@@ -1390,8 +1437,11 @@ export type ConfirmProposalsResult = z.infer<typeof confirmProposalsResultSchema
 
 // ===== Booking rules =====
 
-/** `given`: the VAT code in the input; without VAT returns the stored one is not looked at. */
-async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { ledgerAccountId: string | null; vatCodeId: string | null; partnerId?: string | null }, given: string | null | undefined) {
+/**
+ * `given`: the VAT code in the input; without VAT returns the stored one is not looked at. `keeps`: the VAT code that a
+ * rule already had and that is switched off with it, so that an old rule can always be switched off (B245).
+ */
+async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { direction: RuleDirection; ledgerAccountId: string | null; vatCodeId: string | null; partnerId?: string | null }, given: string | null | undefined, keeps: string | null = null) {
   if (r.partnerId) await requirePartner(tx, ctx.administrationId, true, r.partnerId);
   const books = await loadBooks(tx, ctx.administrationId);
   const account = r.ledgerAccountId ? books.accountById.get(r.ledgerAccountId) : undefined;
@@ -1405,6 +1455,7 @@ async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { ledgerAccountId: string | nu
     if (!code) throw notFound('Btw-code');
     checkCodeFits(books.vatPeriod, code);
     if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
+    if (code.id !== keeps) checkDirectCode(code, r.direction);
     if (account) checkAccountVatCode(account, code);
   }
 }
@@ -1489,7 +1540,7 @@ export async function updateBookingRule(ctx: Ctx, input: z.input<typeof updateBo
     if (changes.action === 'private' && changes.ledgerAccountId === undefined) Object.assign(next, { ledgerAccountId: null, vatCodeId: null });
     if (changes.action === 'book' && changes.partnerId === undefined) next.partnerId = null;
     assertValidRule(next, await loadProfile(tx, ctx.administrationId));
-    await checkRuleRefs(tx, ctx, next, changes.vatCodeId);
+    await checkRuleRefs(tx, ctx, next, changes.vatCodeId, next.isActive ? null : current.vatCodeId);
     const vatPeriod = await loadVatPeriod(tx, ctx.administrationId);
     if (vatPeriod === 'none' && next.ledgerAccountId !== null) next.vatCodeId = current.vatCodeId;
     const [row] = await tx

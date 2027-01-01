@@ -223,6 +223,42 @@ describe('compareWithLedger', () => {
   });
 });
 
+// Two files that each hold a part of the same day (B246). A payment that is equal to one of the other file is taken for
+// the same one when it is read, and is then missing from what is stored. The closing balance of the first file still fits.
+describe('files that each hold a part of a day', () => {
+  const DAY = '2026-11-02';
+  const part = (opening: number, closing: number) => file(DAY, DAY, opening, closing);
+  const stored = (...cents: number[]) => [{ date: DAY, cents: cents.reduce((a, c) => a + c, 0) }];
+  const morning = part(1000, 950);
+  const evening = part(950, 900);
+
+  it('a payment that is missing does not show on the day itself, and does with a file of a later day', () => {
+    const later = file('2026-11-03', '2026-11-30', 900, 900);
+    for (const parts of [[morning, evening], [evening, morning]]) {
+      expect(checkBalance(parts, stored(-50))).toEqual({ status: 'ok', date: DAY, balanceCents: 950 });
+      expect(checkBalance([...parts, later], stored(-50))).toEqual({ status: 'mismatch', from: DAY, to: DAY, differenceCents: -50 });
+      expect(checkBalance([...parts, later], stored(-50, -50))).toEqual({ status: 'ok', date: '2026-11-30', balanceCents: 900 });
+    }
+  });
+
+  it('two different amounts, or everything stored, connect', () => {
+    expect(checkBalance([morning, part(950, 880)], stored(-50, -70))).toEqual({ status: 'ok', date: DAY, balanceCents: 880 });
+    expect(checkBalance([morning, evening], stored(-50, -50))).toEqual({ status: 'ok', date: DAY, balanceCents: 900 });
+  });
+
+  it('a balance that comes back to an earlier value of the day: complete files connect', () => {
+    // 1,000 -> 1,030 -> 980 -> 1,030: the whole day, and the statement of only the second transaction.
+    const files = [part(100_000, 103_000), part(103_000, 98_000)];
+    const days = stored(3000, -5000, 5000);
+    for (const list of [files, [...files].reverse()]) {
+      expect(checkBalance(list, days)).toEqual({ status: 'ok', date: DAY, balanceCents: 103_000 });
+      expect(bankBalanceOn(list, days, DAY)).toBe(103_000);
+      const ledger = [{ date: '2026-01-01', cents: 100_000 }, ...days];
+      expect(compareWithLedger({ imports: list, days: [{ ...days[0]!, unbookedCents: 0 }], ledger, date: DAY, startedOn: '2026-01-01' })).toMatchObject({ bankCents: 103_000, differenceCents: 0 });
+    }
+  });
+});
+
 describe('ledgerAdvice', () => {
   it('points at the opening balance as long as that can be filled in', () => {
     const advice = ledgerAdvice({ since: 'start', firstDay: '2026-01-01', startedOn: null });

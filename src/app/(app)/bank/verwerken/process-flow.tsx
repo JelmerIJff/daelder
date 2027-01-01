@@ -314,6 +314,8 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const chosenSuggestion = chosen !== null ? suggestions[chosen] : undefined;
   const needsDifference = !!detail && !!chosenSuggestion && Math.abs(chosenSuggestion.totalCents) !== Math.abs(detail.amountCents);
   const proposal = detail?.ruleProposal ?? null;
+  // A rule with a VAT code that needs an invoice still says what fits, but cannot be booked (B245).
+  const canBookProposal = proposal !== null && !proposal.refusal;
 
   /** An open amount as seen from this transaction: positive when it goes the same way. */
   const signed = (cents: number) => (detail && detail.amountCents < 0 ? -cents : cents);
@@ -396,14 +398,14 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   }, [marking, duplicateOf]);
 
   function bookProposal() {
-    if (!proposal) return;
+    if (!proposal || !canBookProposal) return;
     if (proposal.action === 'private') void book({ type: 'private', partnerId: proposal.partnerId }, `Regel ${proposal.ruleName}`);
     else if (proposal.ledgerAccountId) void book({ type: 'direct', ledgerAccountId: proposal.ledgerAccountId, vatCodeId: proposal.vatCodeId }, `Regel ${proposal.ruleName}`);
   }
 
   function openDirect() {
     setDirectAccount(proposal?.action === 'book' && proposal.ledgerAccountId ? proposal.ledgerAccountId : '');
-    setDirectVat(proposal?.action === 'book' ? (proposal.vatCodeId ?? '') : '');
+    setDirectVat(proposal?.action === 'book' && canBookProposal ? (proposal.vatCodeId ?? '') : '');
     patch({ directOpen: true, choosing: false, marking: false });
   }
 
@@ -477,7 +479,8 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
       if (key === 'Enter' && !onButton) {
         handled();
         if (chosenSuggestion) bookChosen();
-        else if (suggestions.length === 0 && proposal) bookProposal();
+        else if (suggestions.length === 0 && canBookProposal) bookProposal();
+        else if (suggestions.length === 0 && proposal?.refusal) toast.info(proposal.refusal);
         else if (suggestions.length > 0) toast.info('Kies eerst een suggestie met de toetsen 1 tot en met 5.');
         else toast.info(`Er is geen voorstel. Boek met ${canBookPrivate ? 'p, ' : ''}${canRepay ? 's, ' : ''}t${withVat ? ', b' : ''} of d.`);
         return;
@@ -703,8 +706,13 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                   <span>
                     Regel &quot;{proposal.ruleName}&quot;:{' '}
                     {proposal.action === 'private' ? `${words.privateInline}${proposal.partnerId ? ` van ${partnerName(proposal.partnerId) ?? 'een vennoot'}` : ''}` : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
-                    {suggestions.length === 0 && canBook && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
+                    {suggestions.length === 0 && canBook && canBookProposal && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
                   </span>
+                  {proposal.refusal && (
+                    <p className="w-full" data-testid="proposal-refusal">
+                      <span className="font-semibold text-warning">Dit voorstel kan niet worden geboekt.</span> {proposal.refusal}
+                    </p>
+                  )}
                 </section>
               )}
 
@@ -724,6 +732,11 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     {/* Above the fields: the open option list covers what is below them. */}
                     <Button type="button" variant="outline" className="md:hidden" onClick={() => setDirectOpen(false)}>Annuleren</Button>
                   </div>
+                  {withVat && detail.amountCents > 0 && (
+                    <p className="text-xs text-muted-foreground @2xl/main:col-span-2" data-testid="direct-invoice-codes">
+                      Is de btw naar de klant verlegd, zoals bij een dienst aan een bedrijf in een ander EU-land? Maak dan een verkoopfactuur en koppel de ontvangst daaraan.
+                    </p>
+                  )}
                   <Combobox
                     id="direct-account"
                     label="Grootboekrekening"
@@ -775,18 +788,18 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
 
               {canBook && (
                 <div className="flex flex-col items-start gap-6 max-md:mt-auto max-md:items-stretch max-md:gap-4">
-                  {(suggestions.length > 0 || proposal) && (
+                  {(suggestions.length > 0 || canBookProposal) && (
                     <Button
                       type="button"
                       className="px-5.5 max-md:h-14 max-md:text-base"
-                      disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && proposal))}
+                      disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && canBookProposal))}
                       onClick={() => (chosenSuggestion ? bookChosen() : bookProposal())}
                     >
                       {!chosenSuggestion && suggestions.length > 0 ? 'Kies eerst waar dit bij hoort' : bookLabel(chosenSuggestion)} <Key className={cn((chosenSuggestion || suggestions.length === 0) && 'bg-primary-foreground/15 text-primary-foreground dark:bg-primary-foreground/15')}>Enter</Key>
                     </Button>
                   )}
                   <div className="flex flex-col gap-2">
-                    <p id="book-as" className="text-sm text-muted-foreground">{suggestions.length > 0 || proposal ? 'Of boek als' : 'Boek als'}</p>
+                    <p id="book-as" className="text-sm text-muted-foreground">{suggestions.length > 0 || canBookProposal ? 'Of boek als' : 'Boek als'}</p>
                     <ButtonGroup role="group" aria-labelledby="book-as" className="max-md:flex">
                       {canBookPrivate && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={partners.length > 0 ? choosing : undefined} onClick={bookPrivate}>{words.private} <Key>P</Key></Button>}
                       {canRepay && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={choosing} onClick={() => patch({ choosing: true, directOpen: false, marking: false })}>Terugbetaling voorschot <Key>S</Key></Button>}

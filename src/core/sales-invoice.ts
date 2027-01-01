@@ -3,7 +3,7 @@ import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 import { type DocumentKind, buildSalesEntry } from './postings';
 import { normalizeVatId, quarterOf, quarterPeriod } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
-import { EU_COUNTRIES, isVatId, otherMemberState } from './vat-id';
+import { EU_COUNTRIES, countryForVat, isVatId, otherMemberState } from './vat-id';
 import { type VatPeriod, belongsInVatReturn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
@@ -277,7 +277,10 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   return errors;
 }
 
-const inOtherMemberState = (buyer: Pick<PartyForInvoice, 'countryCode'>) => buyer.countryCode !== 'NL' && EU_COUNTRIES.has(buyer.countryCode ?? '');
+const inOtherMemberState = (buyer: Pick<PartyForInvoice, 'countryCode'>) => {
+  const country = countryForVat(buyer.countryCode);
+  return country !== 'NL' && EU_COUNTRIES.has(country ?? '');
+};
 
 /**
  * The VAT id decides where reverse charge is reported (B234): with a Dutch id in 1e, with one of another member state in
@@ -310,7 +313,7 @@ export function icpVatIdNotice(input: Pick<VatDateInput, 'kind' | 'codes' | 'lin
   const { kind, vatPeriod, buyer } = input;
   if (kind !== 'invoice' || vatPeriod === 'none' || !inOtherMemberState(buyer) || !input.lines.some((l) => input.codes.get(l.vatCode)?.baseRubric === '3b')) return null;
   const country = otherMemberState(buyer.vatId);
-  if (!country || country === buyer.countryCode) return null;
+  if (!country || country === countryForVat(buyer.countryCode)) return null;
   const id = normalizeVatId(buyer.vatId)!;
   const customerCountry = new Intl.DisplayNames(['nl'], { type: 'region' }).of(buyer.countryCode!);
   return `Het btw-id van de klant begint met ${id.slice(0, 2)}, maar de klant zit in ${customerCountry}. In de ICP-opgave komt het btw-id ${id}. Controleer of dat klopt.`;
@@ -376,7 +379,7 @@ export function invoiceVatTiming(input: VatDateInput, closedOn: (date: string) =
   return { vatDate: closedReason === null ? latest : invoiceDate, late: { deliveryDate, latestInvoiceDate: latest, invoiceDate, belongsIn, closedReason } };
 }
 
-const quarterName = ({ year, quarter }: { year: number; quarter: number }) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
+export const quarterName = ({ year, quarter }: { year: number; quarter: number }) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
 
 /** What the user has to know about a late invoice: what making it final will do, or what it did. */
 export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): string {
@@ -389,7 +392,7 @@ export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): s
 }
 
 /** What is allowed when VAT is not in the return where it belongs. `quarter`: how the text names that quarter. */
-const correctionLimit = (quarter: string) =>
+export const correctionLimit = (quarter: string) =>
   `Dat mag als de correctie over ${quarter} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.`;
 
 // ===== Drafts to make final before a quarter is closed (B240) =====

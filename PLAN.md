@@ -71,6 +71,11 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   (31-12-2026). Afwijkingen: btw-codes zijn via MCP alleen te lezen (SPEC.md punt 12), het afsluiten noemt ook concepten voor diensten binnen
   de EU met een leverdatum in het kwartaal, en een paar dat twee keer is geboekt krijgt een aanwijzing maar is pas na tegenboeken te markeren.
   B239-B241. Zie "Fase 28" in paragraaf 9.
+- [x] Fase 29: acht verbeteringen aan btw, bank en afsluiten (31-12-2026): de btw-datum van een tegenboeking, btw die de leverancier per
+  regel afrondt, Monaco, een directe bankboeking met een btw-code die het btw-id vraagt, twee bankbestanden van dezelfde dag, Kruisposten en
+  Vraagposten bij het afsluiten, een auditfile zonder beginbalans en de melding voor een bv over het resultaat. Afwijkingen: de saldocontrole
+  van de bank is niet strenger geworden, het inlezen waarschuwt; ook binnenlands verlegde btw (VVERL) is niet meer direct te boeken.
+  Migratie 0041, B242-B249. Zie "Fase 29" in paragraaf 9, met wat de app daarna nog niet kan.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2304,6 +2309,92 @@ Drie punten uit "Wat de app hierna nog niet kan" van fase 27. Per punt staat wat
   kwartaal boekt.
 - **De tekst over de correctie tot EUR 1.000.** De grens gaat over het bedrag aan btw en over de eerstvolgende aangifte. De tekst zegt dat niet,
   en bij een concept van twee kwartalen later komt de btw niet in de eerstvolgende aangifte.
+
+### Fase 29: acht verbeteringen aan btw, bank en afsluiten
+
+Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, wat er is gebouwd en wat er afwijkt.
+
+- [x] **1. Een inkoop of memoriaalboeking tegenboeken.** De tegenboeking kreeg haar eigen datum ook als btw-datum, en het scherm stelde vandaag voor. Werd het stuk
+  daarna opnieuw geboekt met de oude factuurdatum, dan stond de voorbelasting twee keer in het oude kwartaal en negatief in het nieuwe.
+  Gebouwd: de tegenboeking houdt de btw-datum van de boeking zolang die periode btw kan krijgen, en anders haar eigen datum met uitleg vooraf. Een
+  geboekt stuk en een definitieve memoriaalboeking zeggen in `reversal` welke datum wordt voorgesteld, voor het scherm en voor MCP (B242).
+  Afwijking: de melding op het vervangende concept kijkt nu naar het kwartaal waarin de btw is teruggehaald, en bij `reverse_purchase_document`
+  mag de datum weg. Een memoriaalboeking tegenboeken blijft alleen in de app (B41).
+- [x] **2. Btw die de leverancier per regel afrondt.** De app vouwt de regels van een stuk samen per tarief en staat dan 1 cent verschil toe
+  (B8a). Een gewone factuur met meer regels waarop de leverancier per regel afrondt, werd daardoor geweigerd.
+  Gebouwd: per regel een aantal regels van het stuk, met per regel van het stuk ruim een halve cent ruimte (0,605 cent bij 21%, zodat ook
+  btw uit een prijs inclusief btw past; minstens 1 cent), en een melding die het verschil noemt (B243). Migratie 0041.
+  Afwijking: het veld verschijnt alleen als een aantal het verschil kan verklaren; het maximum is 500, dus ongeveer EUR 3 ruimte per regel.
+- [x] **3. Monaco.** Een klant in Monaco met een Frans btw-id werd voor rubriek 3b geweigerd, en een dienst van een leverancier in Monaco kwam
+  in 4a in plaats van 4b. Voor de btw geldt Monaco als Frankrijk.
+  Gebouwd: een regel in de kern die het land voor de btw bepaalt, gebruikt bij verkoop, de ICP-melding, het inkoopvoorstel en de melding over een
+  losse aangifte (B244). Het adres blijft Monaco. Geen afwijking.
+- [x] **4. Een directe bankboeking met een btw-code die een btw-id vraagt.** Zo'n boeking kwam zonder btw-id en zonder naam in rubriek 3b en
+  in de opgaaf ICP, in het kwartaal van de betaling.
+  Gebouwd: zo'n code wordt geweigerd in een directe boeking en in een boekingsregel, met wat je wel doet: een verkoopfactuur maken, of
+  een creditfactuur als er geld teruggaat, en de transactie daaraan koppelen. De waarschuwing bij een dienst uit het buitenland zegt nu in welk kwartaal de btw telt (B245).
+  Afwijking: dit geldt ook voor binnenlands verlegde btw (VVERL), want ook die code vraagt het btw-id. Een regel van eerder blijft passen, en
+  zegt waarom het voorstel niet te boeken is.
+- [x] **5. Het banksaldo bij twee bestanden van dezelfde dag.** Bevatten twee bestanden elk een deel van een dag, dan kon een betaling
+  wegvallen terwijl het bankrondje zei dat het saldo aansloot. Dat zag het pas met een bestand van een latere dag.
+  Gebouwd: het inlezen waarschuwt meteen als bestanden een dag delen en er van die dag transacties als dubbel zijn overgeslagen, ook op Bank
+  bijwerken. Bij een verschil zegt het bankrondje wat het herstelt: een bestand met hele dagen, of de zip van de bank (B246, B222 verbeterd).
+  Afwijking: de saldocontrole zelf is niet strenger, want aan saldi is niet te zien of een eindsaldo van halverwege de dag is. Een strengere
+  regel meldt ook een verschil bij volledige bestanden als het saldo terugkomt op een eerdere waarde. Een onterechte waarschuwing bij een
+  bestand van één dag dat die dag met een ander bestand deelt, met verschillende betalingen, is ook weg.
+- [x] **6. Kruisposten en vraagposten bij het afsluiten.** Een saldo dat op een van die rekeningen bleef staan, werd nergens gemeld.
+  Gebouwd: het saldo op de laatste dag van elk kwartaal en van het jaar, op de pagina Periodes, in de bevestiging en in `get_period_status`,
+  met wat je nakijkt. Het houdt het afsluiten niet tegen (B247).
+  Afwijking: de link gaat naar de grootboekkaart van het hele jaar, want die heeft geen keuze per kwartaal.
+- [x] **7. Een auditfile zonder beginbalans.** Het bestand werd zonder waarschuwing ingelezen, en alle saldi begonnen dan op nul.
+  Gebouwd: een eigen melding boven aan het voorbeeld en een vinkje bij de knop. Zonder vinkje weigert de service de import, en na de import
+  staat de waarschuwing er weer (B248). Inlezen kan niet via MCP, dus daar verandert niets.
+  Een beginbalans die het pakket als boeking op de eerste dag opneemt, in een dagboek van soort O of in periode 0, telt gewoon als beginbalans.
+  Afwijking: na de import is de tekst anders, want een ander bestand kiezen kan dan niet meer. Een beginbalans met alleen bedragen op omzet en
+  kosten telt ook als geen beginbalans.
+- [x] **8. De melding voor een bv over het resultaat.** De melding noemde altijd het vorige jaar, ook als een ouder jaar nog niet was bestemd.
+  Gebouwd: de melding noemt het oudste jaar dat openstaat en de latere jaren erbij, en zegt welke termijnen voorbij zijn. De app telt wat er
+  op Onverdeeld resultaat blijft staan en gaat ervan uit dat het oudste resultaat het eerst is bestemd. Is er nooit iets op de rekening
+  geboekt, dan staan alle jaren open. Past het bedrag bij geen jaar, dan noemt ze geen jaar en geen termijnen (B249). Ze staat op het
+  dashboard en in `get_dashboard`; de velden zijn gelijk gebleven.
+  Afwijking: een winst en een even groot verlies die elkaar opheffen geven geen melding, zoals op de balans, en ook niet als er meer is
+  bestemd of uitgekeerd dan er was. De termijnen op de pagina Periodes horen bij het gekozen jaar en klopten al.
+
+**Wat de app hierna nog niet kan.**
+
+- **Oude tegenboekingen van inkoop en memoriaal.** Een tegenboeking van voor B242 houdt haar btw-datum. Is het stuk of de memoriaalboeking daarna
+  met de oude datum opnieuw geboekt, dan staat de btw nog dubbel in het oude kwartaal; de app wijst zulke paren niet aan.
+- **Regels op het stuk tellen.** Het uitlezen geeft totalen per tarief. Het aantal regels moet je zelf tellen en invullen, ook bij een
+  e-factuur waarin de regels staan. De app kan het aantal niet controleren: met een groot aantal past ook een verschil dat geen afronding is.
+- **De correctie tot EUR 1.000 bij tegenboeken.** De app telt niet hoeveel er over een kwartaal al is gecorrigeerd, en stelt vandaag voor, ook
+  als dat niet in het kwartaal van de eerstvolgende aangifte valt.
+- **Directe boekingen in rubriek 3b van eerder.** Een directe bankboeking met VEUD van voor B245 blijft staan. Het btw-overzicht meldt het
+  ontbrekende btw-id, maar je moet de boeking zelf ongedaan maken en er een factuur voor maken.
+- **Een factuur van buiten Daelder met rubriek 3b of verlegde btw.** De ontvangst is niet meer direct met die btw-code te boeken (B245),
+  en een memoriaalboeking met zo'n code kan geen klant noemen: ze staat dan zonder btw-id in de opgaaf ICP, en het btw-overzicht meldt dat.
+  Zulke omzet komt alleen goed in de aangifte en de opgaaf ICP met een verkoopfactuur in Daelder.
+- **Een dag in losse bestanden.** Valt een betaling weg doordat twee bestanden elk een deel van een dag bevatten, dan zegt het bankrondje op die
+  dag zelf nog dat de bestanden aansluiten; het verschil komt met een bestand van een latere dag. Komt het saldo op die dag terug op een
+  eerdere waarde, dan kan het inlezen waarschuwen terwijl er niets ontbreekt (B246). Bij bestanden zonder saldi, of als een deel tussen twee
+  delen ontbreekt, waarschuwt het inlezen niet. Een bestand van meer dagen dat zijn eerste of laatste dag met een ander bestand deelt, krijgt
+  nog de melding dat de opgeslagen transacties niet optellen, ook als er niets mis is.
+- **Welke overboeking open staat.** De app noemt het saldo van Kruisposten en Vraagposten, maar niet welke boekingen bij elkaar horen. Twee
+  fouten die elkaar opheffen geven geen melding.
+- **Een beginbalans die niet volledig is.** De app ziet of een auditfile een beginbalans heeft, niet of er een rekening in ontbreekt.
+- **Een beginbalans als gewone boeking.** Boekt het vorige pakket de beginbalans in een gewoon dagboek, dan ziet de app dat niet: de melding
+  en het vinkje komen toch, en het vinkje noemt dat geval.
+- **Een beginbalans na de import toevoegen.** Is een auditfile zonder beginbalans ingelezen, dan is het saldo van een bankrekening niet meer
+  te verbeteren, en de andere saldi alleen met een memoriaalboeking. Eerdere imports zonder beginbalans wijst de app niet aan.
+- **Het jaar van een resultaat van voor de start.** Bij een bv kun je niet vastleggen van welk jaar een resultaat uit een beginbalans of
+  auditfile is. Zolang dat bedrag er staat, noemt de melding meestal geen jaar, ook niet als er latere jaren openstaan.
+- **Een later jaar eerder bestemmen.** Bestem je met een memoriaalboeking alleen het resultaat van een later jaar, dan leest de app dat als een
+  deel van het oudste jaar.
+- **Een verlies tussen jaren met winst.** Is er iets bestemd en staat er een verlies tussen de jaren, dan leest de app wat er op Onverdeeld
+  resultaat blijft staan als het resultaat van de laatste jaren. Een ouder jaar waarvan een rest in een later resultaat is opgegaan, noemt de
+  melding dan niet, en soms noemt ze geen jaar.
+- **Vastgesteld en gedeponeerd.** De app weet alleen of het resultaat is bestemd. De melding over een oud jaar verdwijnt pas met die boeking.
+- **De melding voor een stichting of vereniging.** Die noemt het oudste jaar dat openstaat, maar zegt nog "uiterlijk 30 juni" als die datum
+  al voorbij is.
 
 ### Overstappen zonder auditfile (issue 36)
 

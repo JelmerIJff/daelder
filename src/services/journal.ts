@@ -9,6 +9,7 @@ import { journalEntries, journalLines, ledgerAccounts, vatCodes } from '@/db/sch
 import { type Tx } from '@/db/types';
 import { checkAdvanceLines } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
+import { reversalOf } from './reversals';
 import { mutate, parseInput, read } from './run';
 import { userNames } from './user-names';
 
@@ -121,7 +122,8 @@ type EntryRow = typeof journalEntries.$inferSelect;
 
 /**
  * Books the reversal of `original` inside the caller's transaction: same lines with opposite sign,
- * dated in an open period (the database refuses a closed one). Refuses source types that have their
+ * dated in an open period (the database refuses a closed one). VAT for a return goes out of the quarter it
+ * is in, or when that takes no VAT any more, out of the quarter of `date` (B242). Refuses source types that have their
  * own correction path, closing entries, imported history and an entry that is already reversed.
  */
 export async function bookReversal(tx: Tx, ctx: Ctx, original: EntryRow, date: string, description?: string): Promise<{ id: string; entryNo: number }> {
@@ -141,9 +143,10 @@ export async function bookReversal(tx: Tx, ctx: Ctx, original: EntryRow, date: s
   if (already) throw new ServiceError('conflict', `Deze boeking is al tegengeboekt (boeking ${already.entryNo}).`);
   const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, original.id))).orderBy(asc(journalLines.lineNo));
   await checkAdvanceLines(tx, ctx, date, lines.map((l) => ({ ...l, amountCents: -l.amountCents })), { reversal: true });
+  const { vatDate } = await reversalOf(tx, ctx, original, 'boeking');
   return insertJournalEntry(tx, ctx.administrationId, {
     date,
-    vatDate: date,
+    vatDate: vatDate ?? date,
     description: description ?? `Tegenboeking van boeking ${original.entryNo}`,
     sourceType: original.sourceType as JournalSourceType,
     reversesEntryId: original.id,

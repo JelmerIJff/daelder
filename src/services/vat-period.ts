@@ -143,7 +143,7 @@ export async function changeVatPeriod(tx: Tx, administrationId: string, next: Va
     // Euro amounts of a foreign document follow from the rate, as when the draft is saved (B24).
     const euro = d.fxRateE6 && foreign.every((x) => x !== null) ? foreign.map((x) => toEuroCents(x!, d.fxRateE6!)) : included((l) => l.amountCents, (l) => l.vatCents);
     for (const [i, l] of rows.entries()) {
-      await tx.update(purchaseDocumentLines).set({ vatCodeId: purchaseCode, vatCents: null, amountCents: euro[i]!, foreignAmountCents: foreign[i]! }).where(and(eq(purchaseDocumentLines.administrationId, administrationId), eq(purchaseDocumentLines.id, l.id)));
+      await tx.update(purchaseDocumentLines).set({ vatCodeId: purchaseCode, vatCents: null, documentLineCount: 1, amountCents: euro[i]!, foreignAmountCents: foreign[i]! }).where(and(eq(purchaseDocumentLines.administrationId, administrationId), eq(purchaseDocumentLines.id, l.id)));
     }
     const sum = (xs: (number | null)[]) => (xs.some((x) => x === null) ? null : xs.reduce<number>((a, x) => a + x!, 0));
     const total = sum(euro);

@@ -6,6 +6,18 @@ export const EU_COUNTRIES: ReadonlySet<string> = new Set([
   'AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK',
 ]);
 
+/**
+ * Territories with a country code of their own that count as a member state for VAT (B244): Monaco is treated as
+ * France (Wet OB 1968 art. 2a lid 1 onder c, Directive 2006/112/EC art. 7). The Isle of Man counts as the United
+ * Kingdom, outside the EU, so it needs no line here.
+ */
+const COUNTS_AS: Readonly<Record<string, string>> = { MC: 'FR' };
+
+/** The country a contact counts as for VAT. The address keeps its own country. */
+export function countryForVat(countryCode: string | null | undefined): string | null {
+  return countryCode ? (COUNTS_AS[countryCode] ?? countryCode) : null;
+}
+
 /** VAT numbers of Greece and Northern Ireland start with letters that are not their ISO country code (B136). */
 export const VAT_PREFIX_COUNTRY: Record<string, string> = { EL: 'GR', XI: 'GB' };
 

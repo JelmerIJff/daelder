@@ -94,6 +94,9 @@ describe('the warning that a separate return may be needed (B83)', () => {
     expect(warn([null], 'reverse_charge')).toContain('Vul het land van de leverancier in');
     expect(warn([null], 'reverse_charge')).not.toContain('komt uit een ander EU-land');
     expect(warn(['NL', 'BE'])).toContain('EUR 10.000');
+    // Monaco counts as France (B244).
+    expect(warn(['MC'], 'none', 'goods')).toBe(warn(['FR'], 'none', 'goods'));
+    expect(warn(['MC'], 'none', 'services')).toContain('uit een ander EU-land');
   });
 
   it('warns about VAT reverse-charged within the Netherlands and services from outside the EU', () => {

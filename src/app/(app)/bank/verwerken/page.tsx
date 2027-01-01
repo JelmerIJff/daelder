@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { directCodeRefusal } from '@/core/bank-booking';
 import { hasPrivateBooking } from '@/core/legal-form-profiles';
 import { allLedgerAccounts, allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx } from '@/lib/session';
@@ -55,7 +56,7 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
       partners={partners.items.map((p) => ({ id: p.id, position: p.position, name: p.name }))}
       people={people}
       ledgerAccounts={direct.map((a) => ({ id: a.id, code: a.code, name: a.name, defaultVatCodeId: a.defaultVatCodeId }))}
-      vatCodes={vatCodes.filter((v) => !v.archived).map((v) => ({ id: v.id, code: v.code, name: v.name, direction: v.direction }))}
+      vatCodes={vatCodes.filter((v) => !v.archived && !directCodeRefusal(v, 'any')).map((v) => ({ id: v.id, code: v.code, name: v.name, direction: v.direction }))}
     />
   );
 }

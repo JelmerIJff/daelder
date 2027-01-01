@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines } from '@/core/manual-entry';
+import { type ClosedDates } from '@/core/reversal';
 import { type VatCodeDef } from '@/core/vat';
 import { quarterOf } from '@/core/vat-closing';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -11,6 +12,7 @@ import { type Ctx, ServiceError, notFound } from './context';
 import { entryDocumentSchema, loadEntryDocuments } from './entry-documents';
 import { bookReversal } from './journal';
 import { loadProfile } from './legal-form';
+import { loadClosedDates, reversalOf, reversalSchema } from './reversals';
 import { mutate, parseInput, read } from './run';
 import { appropriationWarning } from './unappropriated-result';
 import { checkAccountFits, checkCodeIdsFit, loadVatPeriod } from './vat-period';
@@ -98,6 +100,7 @@ export const manualEntrySchema = z.object({
   /** Set once the posted entry is reversed (reverseManualEntry): the reversal and its date. */
   reversalEntryId: z.uuid().nullable(),
   reversedOn: z.string().nullable(),
+  reversal: reversalSchema.nullable().describe('Wat tegenboeken in de app nu zou doen; via MCP kan dat niet. Null bij een concept en als er al is tegengeboekt.'),
   postedAt: z.string().nullable(),
   createdVia: z.string(),
   createdAt: z.string(),
@@ -128,10 +131,10 @@ function normalizeLines(input: readonly z.output<typeof manualEntryLineInput>[])
   }));
 }
 
-export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { code: string; message: string }[] = []): Promise<ManualEntry> {
+export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { code: string; message: string }[] = [], closed?: ClosedDates): Promise<ManualEntry> {
   const ls = z.array(lineWithPersonSchema).parse(row.lines);
   const [entry] = await tx
-    .select({ id: journalEntries.id, entryNo: journalEntries.entryNo })
+    .select({ id: journalEntries.id, entryNo: journalEntries.entryNo, date: journalEntries.date, vatDate: journalEntries.vatDate })
     .from(journalEntries)
     .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.manualEntryId, row.id), sql`${journalEntries.reversesEntryId} is null`));
   const [reversal] = entry
@@ -154,6 +157,7 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     entryNo: entry?.entryNo ?? null,
     reversalEntryId: reversal?.id ?? null,
     reversedOn: reversal?.date ?? null,
+    reversal: entry && !reversal ? await reversalOf(tx, ctx, entry, 'boeking', closed) : null,
     postedAt: row.postedAt?.toISOString() ?? null,
     createdVia: row.createdVia,
     createdAt: row.createdAt.toISOString(),
@@ -281,8 +285,9 @@ export async function listManualEntries(ctx: Ctx, input: z.input<typeof listManu
       .orderBy(desc(manualEntries.id))
       .limit(q.limit + 1);
     const page = rows.slice(0, q.limit);
+    const closed = await loadClosedDates(tx, ctx);
     const items: ManualEntry[] = [];
-    for (const r of page) items.push(await manualEntryView(tx, ctx, r));
+    for (const r of page) items.push(await manualEntryView(tx, ctx, r, [], closed));
     return { items, nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null };
   });
 }
@@ -409,7 +414,8 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
  * B21, B41, B78: the VAT of a memoriaal goes into the return of its own quarter. When it corrects an
  * earlier period and the memoriaal entries of the quarter change the VAT by more than EUR 1.000, that
  * takes a suppletion, and the same VAT may not be in the next return as well. The warning says how to
- * take it out, so it only shows while the quarter is open. A reversal in the same quarter has no effect.
+ * take it out, so it only shows while the quarter is open. A reversal with its
+ * VAT in the same quarter, which is where it goes while that is open (B242), has no effect.
  */
 async function suppletionWarnings(tx: Tx, ctx: Ctx, row: Row): Promise<{ code: string; message: string }[]> {
   if (row.status !== 'posted') return [];
@@ -457,7 +463,8 @@ export const reverseManualEntryInput = z.object({ id: uuid, date: z.iso.date(), 
 
 /**
  * Reverses a posted memoriaal: a journal entry with the opposite lines on `date`, which must lie in an
- * open period (the database refuses a closed one). The memoriaal stays posted and shows its reversal.
+ * open period (the database refuses a closed one). Its VAT goes out of the quarter of the memoriaal while
+ * that takes VAT (B242). The memoriaal stays posted and shows its reversal.
  * Not via MCP, like posting.
  */
 export async function reverseManualEntry(ctx: Ctx, input: z.input<typeof reverseManualEntryInput>): Promise<ManualEntry> {

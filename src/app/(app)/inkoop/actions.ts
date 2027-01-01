@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { formatEuro, parseEuro } from '@/core/money';
+import { MAX_DOCUMENT_LINE_COUNT } from '@/core/postings';
 import { type ActionResult, type ErrorDetail, runAction } from '@/lib/action';
 import { parseFxRateE6 } from '@/lib/fx-rate';
 import { requireActionCtx } from '@/lib/session';
@@ -31,6 +32,8 @@ export interface PurchaseLineValues {
   amount: string;
   /** VAT as stated on the document in euro; empty computes it. */
   vat: string;
+  /** For how many lines of the supplier's document this line stands (B243). */
+  documentLineCount: string;
 }
 
 export interface PurchaseDraftValues {
@@ -110,11 +113,15 @@ function toUpdate(id: string, v: PurchaseDraftValues, withVat: boolean) {
         throw new ServiceError('validation', `Regel ${n}: geen geldig btw-bedrag, bijvoorbeeld 21,00.`);
       }
     }
+    const documentLineCount = /^\d+$/.test(l.documentLineCount.trim()) ? Number(l.documentLineCount) : 0;
+    if (withVat && (documentLineCount < 1 || documentLineCount > MAX_DOCUMENT_LINE_COUNT)) {
+      throw new ServiceError('validation', `Regel ${n}: vul in hoeveel regels van het stuk erbij horen, van 1 tot en met ${MAX_DOCUMENT_LINE_COUNT}.`);
+    }
     return {
       description: l.description,
       ledgerAccountId: l.ledgerAccountId,
       // Without VAT returns the service sets the code without VAT.
-      ...(withVat ? { vatCodeId: l.vatCodeId, vatCents } : {}),
+      ...(withVat ? { vatCodeId: l.vatCodeId, vatCents, documentLineCount } : {}),
       ...(foreign ? { foreignAmountCents: amount } : { amountCents: amount }),
     };
   });
@@ -154,7 +161,7 @@ export async function chooseSupplier(id: string, contactId: string): Promise<Act
   const result = await runAction(async () => {
     const before = await getPurchaseDocument(ctx, id);
     const after = await updatePurchaseDocumentDraft(ctx, { id, contactId: contactId || null });
-    const key = (d: typeof before) => JSON.stringify(d.lines.map((l) => [l.ledgerAccountId, l.vatCodeId, l.amountCents, l.vatCents, l.foreignAmountCents]));
+    const key = (d: typeof before) => JSON.stringify(d.lines.map((l) => [l.ledgerAccountId, l.vatCodeId, l.amountCents, l.vatCents, l.foreignAmountCents, l.documentLineCount]));
     if (key(before) === key(after)) return { lines: null };
     const plain = (cents: number | null) => (cents === null ? '' : formatEuro(cents).replace('EUR ', ''));
     return {
@@ -164,6 +171,7 @@ export async function chooseSupplier(id: string, contactId: string): Promise<Act
         vatCodeId: l.vatCodeId,
         amount: plain(after.currency === 'EUR' ? l.amountCents : (l.foreignAmountCents ?? l.amountCents)),
         vat: plain(l.vatCents),
+        documentLineCount: String(l.documentLineCount),
       })),
     };
   });

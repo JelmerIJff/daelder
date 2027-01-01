@@ -6,6 +6,7 @@ import { bookTestAdministration } from '../../src/db/seed';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { closeVatQuarter } from '../../src/services/closing';
 import { readDocument } from '../../src/services/documents';
+import { createManualEntryDraft, postManualEntry } from '../../src/services/manual-entries';
 import { reopenPeriod } from '../../src/services/reopen';
 import balans from '../fixtures/verwacht/balans.json';
 import btwOverzicht from '../fixtures/verwacht/btw-overzicht.json';
@@ -184,6 +185,23 @@ describe('report tools with the real MCP client', () => {
       reopenings: [{ kind: 'quarter', quarter: 1, reopenedBy: 'MCP heropend BV', reason: 'Te vroeg afgesloten' }],
     });
     await reopened.close();
+    await client.close();
+  });
+
+  it('get_period_status gives what stays on Kruisposten and Vraagposten, per quarter and for the year (B247)', async () => {
+    const T = await createTenant('MCP tussenrekeningen');
+    const client = await connect(T);
+    // The client checks the answer against the output schema that listTools gave it.
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === 'get_period_status')!.description).toContain('Kruisposten en Vraagposten');
+    const status = () => call<{ quarters: { clearingBalances: unknown[] }[]; clearingBalances: unknown[] }>(client, 'get_period_status', { year: 2025 });
+    expect(await status()).toMatchObject({ quarters: Array(4).fill({ clearingBalances: [] }), clearingBalances: [] });
+    const lines = [{ ledgerAccountId: await accountId(T.administrationId, '1990'), amountCents: 1250 }, { ledgerAccountId: await accountId(T.administrationId, '4200'), amountCents: -1250 }];
+    await postManualEntry(T.ctx, { id: (await createManualEntryDraft(T.ctx, { date: '2025-11-03', description: 'Onbekend', lines })).id });
+    const item = { ledgerAccountId: lines[0]!.ledgerAccountId, code: '1990', name: 'Vraagposten', role: 'suspense', date: '2025-12-31', balanceCents: 1250, message: expect.stringContaining('Zoek uit waar') };
+    const after = await status();
+    expect(after.quarters.map((q) => q.clearingBalances)).toEqual([[], [], [], [item]]);
+    expect(after.clearingBalances).toEqual([item]);
     await client.close();
   });
 

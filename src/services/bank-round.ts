@@ -41,7 +41,7 @@ export const bankRoundAccountSchema = z.object({
       z.object({ status: z.literal('mismatch'), from: date, to: date, differenceCents: z.number().int() }),
       z.object({ status: z.literal('unknown') }),
     ])
-    .describe('Of alles aansluit op de saldi van de bank. Bij mismatch is from t/m to de periode die opnieuw gedownload moet worden.'),
+    .describe('Of alles aansluit op de saldi van de bank. Bij mismatch is from t/m to de periode die opnieuw gedownload moet worden, in één bestand met hele dagen of als zip van de bank.'),
   ledger: z
     .discriminatedUnion('status', [
       z.object({ status: z.literal('ok'), date, ledgerCents: z.number().int(), unbookedCents: z.number().int() }),

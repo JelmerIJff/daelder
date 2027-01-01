@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { Field, FieldSheet, FormError } from '@/components/form-bits';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button, ButtonGroup } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -19,14 +20,16 @@ interface Props {
   /** In a stichting or vereniging: who can have paid in advance, the date of the document and whether it has VAT. Null elsewhere. */
   advance: { people: { id: string; name: string }[]; date: string; hasVat: boolean } | null;
   canUndoPayment: boolean;
-  canReverse: boolean;
-  defaultDate: string;
+  /** What reversing the document would do now (B242): the proposed date, and what to know first. Null when it cannot be reversed here. */
+  reversal: { date: string; notice: string | null } | null;
+  today: string;
 }
 
-export function BookedActions({ id, canPay, privatePaidLabel, partners, advance, canUndoPayment, canReverse, defaultDate }: Props) {
+export function BookedActions({ id, canPay, privatePaidLabel, partners, advance, canUndoPayment, reversal, today }: Props) {
+  const canReverse = reversal !== null;
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [date, setDate] = useState(defaultDate);
+  const [date, setDate] = useState(today);
   /** Which reversal is being asked for: of the document, or of its private payment. */
   const [reversing, setReversing] = useState<'document' | 'payment' | null>(null);
   const [pending, start] = useTransition();
@@ -42,6 +45,7 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
 
   function open(what: 'document' | 'payment') {
     setError(null);
+    setDate(what === 'document' && reversal ? reversal.date : today);
     setReversing(what);
   }
 
@@ -154,8 +158,13 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
         </form>
       )}
       {reversing && (
-        <div className="flex max-w-xs flex-col gap-3" data-testid={reversing === 'document' ? 'reverse-form' : 'reverse-private-form'}>
-          <FieldSheet>
+        <div className="flex max-w-xl flex-col gap-3" data-testid={reversing === 'document' ? 'reverse-form' : 'reverse-private-form'}>
+          {reversing === 'document' && reversal?.notice && (
+            <Alert data-testid="reverse-notice">
+              <AlertDescription>{reversal.notice}</AlertDescription>
+            </Alert>
+          )}
+          <FieldSheet className="max-w-xs">
             <Field label="Datum tegenboeking" htmlFor="reverseDate" className="w-full">
               <Input id="reverseDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>

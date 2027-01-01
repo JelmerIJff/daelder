@@ -252,6 +252,80 @@ test('direct booking books the highlighted VAT code, and nothing when no code ma
   expect(await journalLine(page, 'Te vorderen btw')).toEqual({ debit: 'EUR 9,00', credit: '' });
 });
 
+test('a VAT code that asks the VAT id of the customer is not offered for a receipt or in a rule (B245)', async ({ page }) => {
+  await signUp(page);
+  const csv = ingCsv('NL61TEST0009999995', [
+    { date: `${YEAR}-03-05`, amountCents: 100_000, name: 'Kunde GmbH', iban: 'NL02TEST0000000088', description: 'Rechnung' },
+    { date: `${YEAR}-03-06`, amountCents: -10_000, name: 'Cloud Ltd', iban: 'NL02TEST0000000099', description: 'Hosting' },
+  ]);
+  await importFile(page, 'ing.csv', 'text/csv', csv);
+  await page.getByRole('button', { name: /Transacties verwerken/ }).click();
+  const vat = page.getByRole('combobox', { name: 'Btw-code' });
+  const option = (code: string) => page.getByRole('option', { name: new RegExp(`^${code} - `) });
+
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR 1.000,00');
+  await page.keyboard.press('d');
+  await expect(page.getByTestId('direct-invoice-codes')).toContainText('Maak dan een verkoopfactuur en koppel de ontvangst daaraan.');
+  await vat.focus();
+  await expect(option('V21')).toBeVisible();
+  for (const code of ['VEUD', 'VVERL']) await expect(option(code)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
+  // Money going out keeps the codes for a service from abroad, without the text about an invoice.
+  await page.getByTestId('tx-row').filter({ hasText: 'Cloud Ltd' }).click();
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR -100,00');
+  await page.getByRole('button', { name: /Direct boeken/ }).click();
+  await expect(page.getByTestId('direct-form')).toBeVisible();
+  await expect(page.getByTestId('direct-invoice-codes')).toHaveCount(0);
+  await vat.focus();
+  await expect(option('IEUD')).toBeVisible();
+
+  await page.goto('/bank/regels');
+  const codes = page.getByRole('combobox', { name: 'Btw-code' }).locator('option');
+  await expect(codes.filter({ hasText: 'V21 - ' })).toHaveCount(1);
+  await expect(codes.filter({ hasText: /VEUD|VVERL/ })).toHaveCount(0);
+});
+
+test('a rule from before with such a VAT code says what to do, is not booked, and keeps its code on the form until it is changed (B245)', async ({ page }) => {
+  const administration = await signUp(page);
+  await page.goto('/bank/regels');
+  await page.getByLabel('Naam', { exact: true }).fill('Duitse klant');
+  await page.getByLabel('Waarde', { exact: true }).fill('Kunde');
+  await page.getByRole('combobox', { name: 'Grootboekrekening' }).selectOption({ label: '8000 - Omzet' });
+  await page.getByRole('button', { name: 'Regel toevoegen' }).click();
+  const row = page.getByTestId('rule-row').filter({ hasText: 'Duitse klant' });
+  await expect(row).toHaveCount(1);
+  const changed = await ownerQuery<{ id: string }>(
+    `update booking_rules r set vat_code_id = c.id from vat_codes c, administrations a
+      where a.name = $1 and r.administration_id = a.id and c.administration_id = a.id and c.code = 'VEUD' returning r.id`,
+    [administration],
+  );
+  expect(changed).toHaveLength(1);
+
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999994', [{ date: `${YEAR}-03-05`, amountCents: 100_000, name: 'Kunde GmbH', iban: 'NL02TEST0000000088', description: 'Rechnung' }]));
+  await page.getByRole('button', { name: /Transacties verwerken/ }).click();
+  await expect(page.getByTestId('proposal-refusal')).toContainText('Dit voorstel kan niet worden geboekt. Btw-code VEUD vraagt het btw-id van de klant');
+  await expect(page.getByTestId('rule-proposal')).not.toContainText('Enter boekt dit voorstel');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-sonner-toast]')).toContainText('Maak een verkoopfactuur');
+  await expect(page.getByTestId('tx-row')).toHaveCount(1);
+  // The direct form does not take the code over.
+  await page.keyboard.press('d');
+  await expect(page.getByRole('combobox', { name: 'Btw-code' })).not.toHaveValue(/VEUD/);
+
+  await page.goto('/bank/regels');
+  await row.getByRole('button', { name: 'Wijzigen' }).click();
+  const code = page.getByRole('combobox', { name: 'Btw-code' });
+  await expect(code.locator('option:checked')).toHaveText('VEUD - Verkoop diensten EU, btw verlegd');
+  await expect(page.getByText('Maak een verkoopfactuur voor deze klant')).toBeVisible();
+  await page.getByRole('button', { name: 'Regel opslaan' }).click();
+  await expect(page.getByTestId('form-error')).toContainText('btw-id van de klant');
+  await code.selectOption({ label: 'V21 - Verkoop 21%' });
+  await page.getByRole('button', { name: 'Regel opslaan' }).click();
+  await expect(row).toContainText('(V21)');
+});
+
 test('a rule proposes, "Bevestig alle voorstellen" books with the VAT warning, and an account can be archived', async ({ page }) => {
   await signUp(page);
   await page.goto('/bank/regels');

@@ -217,6 +217,13 @@ describe('finalization checks', () => {
     ['EU services with an id of Northern Ireland, which is for goods only', 'VEUD', 'IE', 'XI123456789', ['buyer_vat_id']],
     ['EU services with a malformed id', 'VEUD', 'DE', 'DEHALLO', ['buyer_vat_id']],
     ['EU services without a VAT id: said once', 'VEUD', 'DE', null, ['buyer_vat_id']],
+    // Monaco counts as France and its businesses have a French VAT id (B244).
+    ['EU services, customer in Monaco with a French id', 'VEUD', 'MC', 'FR12345678901', []],
+    ['EU services, customer in Monaco without a VAT id', 'VEUD', 'MC', null, ['buyer_vat_id']],
+    ['EU services, customer in Monaco with a Dutch id', 'VEUD', 'MC', NL_ID, ['buyer_vat_id']],
+    ['EU services, customer in Monaco with an id from outside the EU', 'VEUD', 'MC', 'CH123456789', ['buyer_vat_id']],
+    ['EU services, MC is not how an id from Monaco starts', 'VEUD', 'MC', 'MC12345678901', ['buyer_vat_id']],
+    ['EU services, the Isle of Man is outside the EU', 'VEUD', 'IM', 'FR12345678901', ['buyer_country']],
     // An id that only starts with NL, and a dash where the id should be.
     ['reverse charge inside the Netherlands, an id that starts with NL but is none', 'VVERL', 'NL', 'NL123', ['buyer_vat_id']],
     ['reverse charge inside the Netherlands, a dash for a VAT id', 'VVERL', 'NL', '-', ['buyer_vat_id']],
@@ -231,6 +238,7 @@ describe('finalization checks', () => {
     const first = (id: string) => `Btw verlegd binnen Nederland kan alleen als het btw-id van de klant met NL begint. Bij deze klant staat ${id}.`;
     expect(message('DE', 'DE123456789')).toBe(`${first('DE123456789')} Gebruik voor een dienst aan een ondernemer in een ander EU-land de btw-code voor diensten binnen de EU (rubriek 3b).`);
     expect(message('US', 'US123456789')).toBe(first('US123456789'));
+    expect(message('MC', 'FR12345678901')).toContain('(rubriek 3b)');
     expect(message('NL', 'DE123456789')).toBe(first('DE123456789'));
   });
 
@@ -303,6 +311,9 @@ describe('finalization checks', () => {
     expect(notice('DE', 'EL123456789')).toContain('begint met EL, maar');
     expect(notice('DE', 'DE123456789')).toBeNull();
     expect(notice('GR', 'EL123456789')).toBeNull();
+    // Monaco counts as France (B244); an id of another member state is still named, with the country of the address.
+    expect(notice('MC', 'FR12345678901')).toBeNull();
+    expect(notice('MC', 'DE123456789')).toBe('Het btw-id van de klant begint met DE, maar de klant zit in Monaco. In de ICP-opgave komt het btw-id DE123456789. Controleer of dat klopt.');
     // Refused, so there is nothing to confirm.
     for (const [country, id] of [['DE', NL_ID], ['DE', null], ['US', 'FR12345678901'], ['NL', 'FR12345678901']] as const) expect(notice(country, id), `${country} ${id}`).toBeNull();
     expect(notice('DE', 'FR12345678901', { lines: [line(100, 'V21')] })).toBeNull();

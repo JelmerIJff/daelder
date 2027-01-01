@@ -84,7 +84,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
                 const a = accountById.get(l.ledgerAccountId);
                 return (
                   <TableRow key={l.id} data-testid="purchase-line">
-                    <TableCell className="whitespace-normal">{l.description}</TableCell>
+                    <TableCell className="whitespace-normal">{l.description}{withVat && l.documentLineCount > 1 && <span className="block text-xs text-muted-foreground">Staat voor {l.documentLineCount} regels van het stuk.</span>}</TableCell>
                     <TableCell className="whitespace-normal max-md:hidden">{a ? `${a.code} ${a.name}` : ''}</TableCell>
                     {withVat && <TableCell className="max-md:hidden">{l.vatCode}</TableCell>}
                     {foreign && <TableCell className="text-right tabular-nums">{l.foreignAmountCents === null ? '' : formatEuro(l.foreignAmountCents).replace('EUR', doc.currency)}</TableCell>}
@@ -105,7 +105,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
 
           <WarningList warnings={doc.warnings} />
 
-          <BookedActions id={doc.id} canPay={mayPay && (profile.advancesAccount !== null || hasPrivateBooking(profile)) && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} partners={partners.items.map((p) => ({ id: p.id, name: p.name }))} advance={people ? { people: people.map((p) => ({ id: p.id, name: p.name })), date: doc.invoiceDate ?? today(), hasVat: withVat && !!doc.vatCents } : null} canUndoPayment={mayUndoPayment && doc.privatePaymentEntryIds.length > 0} canReverse={mayReverse && doc.status === 'booked' && !isImportedPurchase(doc)} defaultDate={today()} />
+          <BookedActions id={doc.id} canPay={mayPay && (profile.advancesAccount !== null || hasPrivateBooking(profile)) && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} partners={partners.items.map((p) => ({ id: p.id, name: p.name }))} advance={people ? { people: people.map((p) => ({ id: p.id, name: p.name })), date: doc.invoiceDate ?? today(), hasVat: withVat && !!doc.vatCents } : null} canUndoPayment={mayUndoPayment && doc.privatePaymentEntryIds.length > 0} reversal={mayReverse && doc.reversal ? { date: doc.reversal.date, notice: doc.reversal.notice } : null} today={today()} />
           <div><Link className="inline-flex min-h-10 items-center underline underline-offset-4" href="/inkoop">Terug naar inkoop</Link></div>
         </div>
       </div>

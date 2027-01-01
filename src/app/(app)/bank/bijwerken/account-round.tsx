@@ -112,10 +112,12 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
                     .{' '}
                   </>
                 )}
-                Kijk daar eerst naar. Klopt het dan nog niet, download de periode opnieuw.
+                Kijk daar eerst naar. Klopt het dan nog niet, download de periode opnieuw: in één bestand met hele dagen, of als zip van de bank.
               </>
             ) : (
-              <span className="font-semibold text-warning">Er mist iets {gap(balance.from, balance.to)}. Download die periode opnieuw.</span>
+              <>
+                <span className="font-semibold text-warning">Er mist iets {gap(balance.from, balance.to)}. Download die periode opnieuw.</span> In één bestand met hele dagen, of als zip van de bank.
+              </>
             )}{' '}
             <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">(verschil {formatEuro(Math.abs(balance.differenceCents))})</span>
           </AlertDescription>

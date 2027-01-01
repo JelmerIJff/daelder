@@ -409,7 +409,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
         <div className="flex flex-col gap-2" data-testid="reverse-section">
           {!reversing && (
             <div>
-              <Button type="button" variant="outline" onClick={() => setReversing(true)}>
+              <Button type="button" variant="outline" onClick={() => { setReverseDate(entry.reversal?.date ?? today()); setReversing(true); }}>
                 Tegenboeken
               </Button>
             </div>
@@ -417,6 +417,11 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
           {reversing && (
             <div role="alertdialog" aria-label="Tegenboeken" className="flex flex-col gap-3" data-testid="reverse-box">
               <p className="text-sm">Kies de datum van de tegenboeking. Die moet in een open periode liggen. De oorspronkelijke boeking blijft staan.</p>
+              {entry.reversal?.notice && (
+                <Alert data-testid="reverse-notice" className="max-w-xl">
+                  <AlertDescription>{entry.reversal.notice}</AlertDescription>
+                </Alert>
+              )}
               <FieldSheet className="max-w-xs">
                 <Field label="Datum tegenboeking" htmlFor="reverse-date" className="w-full">
                   <Input id="reverse-date" type="date" value={reverseDate} onChange={(e) => setReverseDate(e.target.value)} />

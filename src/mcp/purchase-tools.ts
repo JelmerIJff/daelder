@@ -1,6 +1,7 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { type LegalFormProfile } from '@/core/legal-form-profiles';
+import { MAX_DOCUMENT_LINE_COUNT } from '@/core/postings';
 import { type Ctx, ServiceError } from '@/services/context';
 import { removeEntryDocument } from '@/services/entry-documents';
 import {
@@ -46,6 +47,13 @@ const lineInput = z
     amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in eurocent (zonder btw-aangifte: inclusief btw). Verplicht bij valuta EUR.'),
     foreign_amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in centen van de valuta van het stuk, alleen bij vreemde valuta (zonder btw-aangifte: inclusief btw).'),
     vat_cents: z.number().int().nullable().optional().describe('Btw zoals op het stuk in eurocent; weglaten om te berekenen. Alleen bij berekende btw.'),
+    document_line_count: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_DOCUMENT_LINE_COUNT)
+      .optional()
+      .describe('Voor hoeveel regels van het stuk deze regel staat, standaard 1. Alleen nodig als de leverancier de btw per regel afrondt en de waarschuwing totals_mismatch daarom verschijnt: het btw-bedrag mag per regel van het stuk ruim een halve cent afwijken van de berekende btw (0,605 cent bij 21%, minstens 1 cent). Tel de regels op het stuk; gebruik dit niet om een verkeerd gelezen btw-bedrag te laten passen.'),
   })
   .strict();
 
@@ -204,6 +212,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
             amountCents: l.amount_cents,
             foreignAmountCents: l.foreign_amount_cents,
             vatCents: l.vat_cents,
+            documentLineCount: l.document_line_count,
           })),
           idempotencyKey: a.idempotency_key,
         });
@@ -275,8 +284,9 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     'reverse_purchase_document',
     {
       title: 'Inkoopstuk tegenboeken',
-      description: 'Boekt een geboekt inkoopstuk tegen op de opgegeven datum (in een open periode) en geeft het nieuwe concept terug dat het vervangt. Een (deels) betaald stuk wordt geweigerd.',
-      inputSchema: z.object({ id: uuid, date: z.iso.date(), idempotency_key: idempotencyKey }).strict(),
+      description:
+        'Boekt een geboekt inkoopstuk tegen en geeft het nieuwe concept terug dat het vervangt. De btw gaat uit het kwartaal waarin ze staat: de tegenboeking krijgt de btw-datum van het stuk, ook als ze zelf een latere datum heeft. Kan dat kwartaal geen btw meer krijgen, bijvoorbeeld omdat het is afgesloten, dan komt de correctie in het kwartaal van de tegenboeking. Dat mag tot EUR 1.000 aan btw; daarboven is een suppletie bij de Belastingdienst nodig. get_purchase_document zegt vooraf in reversal wat er gebeurt: leg een notice daar eerst voor aan de gebruiker. Een (deels) betaald stuk wordt geweigerd.',
+      inputSchema: z.object({ id: uuid, date: z.iso.date().optional().describe('Datum van de tegenboeking, in een open periode en niet voor de datum van de boeking. Weglaten: reversal.date uit get_purchase_document.'), idempotency_key: idempotencyKey }).strict(),
       outputSchema: purchaseDocumentSchema,
       annotations: write,
     },

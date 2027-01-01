@@ -86,6 +86,28 @@ describe('the bank round with the real MCP client', () => {
     await client.close();
   });
 
+  it('a payment that is missing because two files share a day: the import says that it may be, the round with a later file (B246)', async () => {
+    const T = await createTenant('MCP dagdeel');
+    await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });
+    const client = await connect(T);
+    await client.listTools();
+    const day = '2026-11-02';
+    const read = async (openingCents: number, amounts: number[], from = day) => {
+      const bytes = camtBytes({ account: A, from, openingCents, txs: amounts.map((amountCents) => ({ date: day, amountCents })) });
+      const res = await client.callTool({ name: 'import_bank_file', arguments: { filename: 'deel.xml', content_base64: b64(bytes), idempotency_key: `${from}-${openingCents}-${amounts.length}` } });
+      return res.structuredContent;
+    };
+    const round = async () => (await client.callTool({ name: 'get_bank_round', arguments: {} })).structuredContent;
+    await read(1000, [-50]);
+    expect(await read(950, [-50])).toMatchObject({ insertedCount: 0, warnings: [{ code: 'part_day_duplicate', message: expect.stringMatching(/02-11-2026.*kan ook een andere betaling zijn/) }] });
+    expect(await round()).toMatchObject({ items: [{ balance: { status: 'ok', balanceCents: 950 } }] });
+    await read(900, [], '2026-11-03');
+    expect(await round()).toMatchObject({ items: [{ balance: { status: 'mismatch', from: day, to: day, differenceCents: -50 } }] });
+    expect(await read(1000, [-50, -50])).toMatchObject({ insertedCount: 1, warnings: [] });
+    expect(await round()).toMatchObject({ items: [{ balance: { status: 'ok', balanceCents: 900 } }] });
+    await client.close();
+  });
+
   it('a payment that is stored twice: the hint, marking it as a duplicate and back (B231)', async () => {
     const T = await createTenant('MCP dubbel');
     const payment = { date: '2025-02-03', amountCents: -2500, name: 'Cloudhost Noord' };
