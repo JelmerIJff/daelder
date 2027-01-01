@@ -6,6 +6,8 @@ import {
   correctionTerm,
   correctionVatDate,
   correctionVerdict,
+  icpCorrections,
+  icpReturn,
   interestFreeThrough,
   isCorrectable,
   rubric3bOfQuarter,
@@ -100,6 +102,63 @@ describe('rubric3bOfQuarter (B253: the amount for the letter)', () => {
     expect(rubric3bOfQuarter(500000, [])).toBe(500000);
     expect(rubric3bOfQuarter(500000, [...euService(120050), ...euService(-20000), ...sale(2100, 10000)])).toBe(600050);
     expect(rubric3bOfQuarter(0, euService(-40000))).toBe(-40000);
+  });
+});
+
+describe('icpCorrections (B253: rubric 2a of the ICP return)', () => {
+  const customer = (vatId: string | null, name: string, contactId: string, countryCode = 'DE') => ({ vatId, name, contactId, countryCode });
+  const l3b = (reported: number, periodStart: string, c: ReturnType<typeof customer> | null) => ({ amountCents: -reported, vatRubric: '3b', vatComponent: 'base', customer: c, periodStart }) as const;
+  const de = customer('DE 123.456.789', 'Kunde GmbH', 'c1');
+  const be = customer('BE0123456789', 'Klant BVBA', 'c2', 'BE');
+
+  it('per corrected quarter and VAT id, with the sign, oldest quarter first', () => {
+    const rows = icpCorrections([
+      l3b(30000, '2026-04-01', de),
+      l3b(-20000, '2026-01-01', de),
+      l3b(50000, '2026-01-01', be),
+      l3b(-5000, '2026-01-01', customer('DE123456789', 'Kunde GmbH', 'c1')),
+    ]);
+    expect(rows).toEqual([
+      { year: 2026, quarter: 1, periodStart: '2026-01-01', vatId: 'BE0123456789', countryCode: 'BE', name: 'Klant BVBA', contactId: 'c2', servicesCents: 50000 },
+      { year: 2026, quarter: 1, periodStart: '2026-01-01', vatId: 'DE123456789', countryCode: 'DE', name: 'Kunde GmbH', contactId: 'c1', servicesCents: -25000 },
+      { year: 2026, quarter: 2, periodStart: '2026-04-01', vatId: 'DE123456789', countryCode: 'DE', name: 'Kunde GmbH', contactId: 'c1', servicesCents: 30000 },
+    ]);
+  });
+
+  it('a wrong VAT id gives a minus for the one and a plus for the other', () => {
+    expect(icpCorrections([l3b(-10000, '2026-01-01', de), l3b(10000, '2026-01-01', be)]).map((r) => [r.vatId, r.servicesCents])).toEqual([
+      ['BE0123456789', 10000],
+      ['DE123456789', -10000],
+    ]);
+  });
+
+  it('a correction with its reversal gives no line', () => {
+    expect(icpCorrections([l3b(10000, '2026-01-01', de), l3b(-10000, '2026-01-01', de)])).toEqual([]);
+  });
+
+  it('the same customer in two quarters is not netted', () => {
+    expect(icpCorrections([l3b(10000, '2026-01-01', de), l3b(-10000, '2026-04-01', de)]).map((r) => r.servicesCents)).toEqual([10000, -10000]);
+  });
+
+  it('a customer without a VAT id stays visible, and other rubrics are left out', () => {
+    const rows = icpCorrections([l3b(10000, '2026-01-01', null), { amountCents: -2100, vatRubric: '1a', vatComponent: 'vat', customer: de, periodStart: '2026-01-01' }]);
+    expect(rows).toEqual([{ year: 2026, quarter: 1, periodStart: '2026-01-01', vatId: null, countryCode: null, name: null, contactId: null, servicesCents: 10000 }]);
+  });
+});
+
+describe('icpReturn (B253: the list of a period with the lines for rubric 2a)', () => {
+  const customer = { vatId: 'DE123456789', name: 'Kunde GmbH', contactId: 'c1', countryCode: 'DE' };
+  const l3b = (reported: number, vatDate: string, corrects: string | null) => ({ amountCents: -reported, vatDate, vatRubric: '3b', vatComponent: 'base', customer, corrects }) as const;
+  const lines = [l3b(40000, '2026-07-10', null), l3b(-15000, '2026-08-01', '2026-01-01'), l3b(5000, '2026-09-30', '2026-04-01'), l3b(7000, '2026-10-01', '2026-01-01')];
+  const list = (from: string, to: string) => {
+    const r = icpReturn(lines, { from, to });
+    return [r.items.map((i) => i.servicesCents), r.totalCents, r.corrections.map((c) => [c.quarter, c.vatId, c.servicesCents])];
+  };
+
+  it('has the corrections of the period apart, not in the total', () => {
+    expect(list('2026-07-01', '2026-09-30')).toEqual([[40000], 40000, [[1, 'DE123456789', -15000], [2, 'DE123456789', 5000]]]);
+    expect(list('2026-10-01', '2026-12-31')).toEqual([[], 0, [[1, 'DE123456789', 7000]]]);
+    expect(list('2026-01-01', '2026-03-31')).toEqual([[], 0, []]);
   });
 });
 

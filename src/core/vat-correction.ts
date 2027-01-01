@@ -1,4 +1,5 @@
 import { type Cents, sumCents } from './money';
+import { type IcpLine, type IcpList, type IcpRow, type Period, icpList } from './reports';
 import { formatDateNl } from './sales-invoice';
 import { RUBRICS } from './vat';
 import { quarterOf, shiftDate } from './vat-closing';
@@ -122,4 +123,46 @@ export function correctionVerdict(lines: readonly RubricLine[]): CorrectionBalan
  */
 export function rubric3bOfQuarter(filed3bCents: Cents, corrections3b: readonly RubricLine[]): Cents {
   return sumCents([filed3bCents, sumByRubric(corrections3b).rubrics['3b'].baseCents]);
+}
+
+export interface IcpCorrectionLine extends Omit<IcpLine, 'vatDate'> {
+  /** The first day of the quarter whose 3b changes. */
+  periodStart: string;
+}
+
+export interface IcpCorrectionRow extends IcpRow {
+  year: number;
+  quarter: number;
+  periodStart: string;
+}
+
+/**
+ * The lines for rubric 2a of the ICP return (B253): per corrected quarter and VAT id the amount to add (plus) or
+ * take off (minus), grouped like the ICP list itself. What adds up to zero is left out: there is nothing to correct.
+ */
+export function icpCorrections(lines: readonly IcpCorrectionLine[]): IcpCorrectionRow[] {
+  const starts = [...new Set(lines.map((l) => l.periodStart))].sort();
+  return starts.flatMap((periodStart) => {
+    const { year, quarter, start, end } = quarterOf(periodStart);
+    const ofQuarter = lines.filter((l) => l.periodStart === periodStart).map((l) => ({ ...l, vatDate: periodStart }));
+    return icpList(ofQuarter, { from: start, to: end })
+      .items.filter((i) => i.servicesCents !== 0)
+      .map((i) => ({ year, quarter, periodStart, ...i }));
+  });
+}
+
+export interface IcpReturn extends IcpList {
+  /** For rubric 2a: the corrections with a VAT date in the period. Not in `items` and the totals. */
+  corrections: IcpCorrectionRow[];
+}
+
+/**
+ * The ICP list of a period (B253). `corrects` is the first day of the quarter whose 3b a line changes, or null for an
+ * ordinary entry. A line of a correction is not in the list itself, but apart for rubric 2a, whether or not the
+ * correction is declared: the ICP return follows the day it was booked, not the VAT return.
+ */
+export function icpReturn(lines: readonly (IcpLine & { corrects: string | null })[], period: Period): IcpReturn {
+  const inList = lines.filter((l) => l.corrects === null);
+  const corrections = lines.flatMap((l) => (l.corrects !== null && l.vatDate >= period.from && l.vatDate <= period.to ? [{ ...l, periodStart: l.corrects }] : []));
+  return { ...icpList(inList, period), corrections: icpCorrections(corrections) };
 }

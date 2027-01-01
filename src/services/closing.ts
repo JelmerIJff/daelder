@@ -30,7 +30,7 @@ import {
 } from './vat-corrections';
 import { loadVatPeriod, requireVatReturns } from './vat-period';
 import { type VatReturnRow, assertFilingDate, findRegularReturn, loadVatAccounts, lockPeriods, storedReturn, systemAccount, vatReturnCounts, vatReturnPartsSchema, vatReturnRubricsSchema } from './vat-return';
-import { loadSupplementState, openSupplementSchema, vatSupplementSchema } from './vat-supplement';
+import { loadSupplementState, openSupplementSchema, rubric3bSchema, vatSupplementSchema } from './vat-supplement';
 
 /**
  * Closing a VAT quarter and a fiscal year (PLAN.md 5.6, SPEC 11; B9, B30, B32). Not available via
@@ -94,6 +94,7 @@ export const vatQuarterSchema = z.object({
   openCorrections: openCorrectionGroupSchema.nullable().describe('Alleen bij een afgesloten kwartaal: de correcties op dit kwartaal die nog in geen aangifte of suppletie staan.'),
   supplement: openSupplementSchema.nullable().describe('Alleen bij een afgesloten kwartaal met openCorrections waarvan iets in een aangifte komt (verdict supplement of may_join): de cijfers voor het suppletieformulier als de suppletie nu wordt gemaakt, met al die correcties. Nog niet vastgelegd.'),
   supplements: z.array(vatSupplementSchema).describe('De suppleties over dit kwartaal die zijn afgesloten, oudste eerst.'),
+  rubric3b: rubric3bSchema.nullable().describe('Alleen als een correctie rubriek 3b van dit kwartaal verandert: 3b zoals aangegeven en zoals het moet zijn, voor de brief aan het Central Liaison Office. Een 3b-bedrag komt nooit in een latere aangifte.'),
 });
 export type VatQuarter = z.infer<typeof vatQuarterSchema>;
 
@@ -343,6 +344,7 @@ export async function getVatQuarter(ctx: Ctx, input: z.input<typeof vatQuarterIn
       openCorrections: null,
       supplement: null,
       supplements: [],
+      rubric3b: null,
     };
   });
 }

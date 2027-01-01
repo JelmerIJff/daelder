@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { Money } from '@/components/money';
 import { vatQuarterLabel } from '@/components/vat-correction';
 import { CorrectionEntries, TermNotice, bookings, netVatText } from '@/components/vat-correction-list';
+import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
 import type { VatQuarter } from '@/services/closing';
@@ -48,6 +49,35 @@ function OpenCorrections({ d, mayMake }: { d: VatQuarter; mayMake: boolean }) {
       <TermNotice text={open.termNotice} />
       <OpenStatus open={open} supplement={d.supplement} />
       {mayMake && d.supplement && <MakeSupplement year={d.year} quarter={d.quarter} supplement={d.supplement} today={today()} />}
+    </section>
+  );
+}
+
+/** 3b as filed and as it should be, for the letter (B253). */
+function Rubric3b({ d }: { d: VatQuarter }) {
+  if (!d.rubric3b) return null;
+  const { filed, correct } = d.rubric3b;
+  const same = filed.roundedCents === correct.roundedCents;
+  const amount = (a: typeof filed) => (
+    <>
+      <Money cents={a.roundedCents} />
+      {a.exactCents !== a.roundedCents && <span className="block text-xs text-muted-foreground">exact {formatEuro(a.exactCents)}</span>}
+    </>
+  );
+  return (
+    <section className="mt-3 flex flex-col gap-2 text-sm" aria-labelledby={`rubric-3b-heading-${d.quarter}`} data-testid={`rubric-3b-${d.quarter}`}>
+      <h3 id={`rubric-3b-heading-${d.quarter}`} className="font-semibold">Rubriek 3b, voor de brief</h3>
+      <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+        <dt>Zoals aangegeven</dt>
+        <dd className="text-right" data-testid="rubric-3b-filed">{amount(filed)}</dd>
+        <dt>Zoals het moet zijn</dt>
+        <dd className="text-right" data-testid="rubric-3b-correct">{amount(correct)}</dd>
+      </dl>
+      <p>
+        {same
+          ? 'De correcties op rubriek 3b heffen elkaar op. Een brief is alleen nodig als je er al een hebt gestuurd met een ander bedrag.'
+          : 'Stuur een brief met deze bedragen aan het Central Liaison Office van de Belastingdienst. Daelder maakt die brief niet en houdt niet bij of je hem hebt verstuurd. Dit verschil komt nooit in een latere aangifte.'}
+      </p>
     </section>
   );
 }
@@ -99,6 +129,7 @@ export function ClosedQuarter({ d, mayMakeSupplement, maySetFiledOn }: { d: VatQ
         </div>
       )}
       <OpenCorrections d={d} mayMake={mayMakeSupplement} />
+      <Rubric3b d={d} />
       {d.supplements.map((s) => <ClosedSupplement key={s.vatReturnId} d={d} s={s} maySetFiledOn={maySetFiledOn} />)}
     </>
   );

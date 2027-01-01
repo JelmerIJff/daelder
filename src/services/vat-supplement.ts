@@ -2,7 +2,7 @@ import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { sumCents } from '@/core/money';
 import { today } from '@/core/today';
-import { type VatClosingLineInput, buildVatSupplement, quarterRange } from '@/core/vat-closing';
+import { type VatClosingLineInput, buildVatSupplement, quarterRange, roundEuro } from '@/core/vat-closing';
 import { correctionTerm, interestFreeThrough, rubric3bOfQuarter } from '@/core/vat-correction';
 import { insertJournalEntry } from '@/db/journal-store';
 import { journalEntries, vatReturns } from '@/db/schema/public';
@@ -77,9 +77,16 @@ export const vatSupplementSchema = supplementFiguresSchema.extend({
 });
 export type VatSupplement = z.infer<typeof vatSupplementSchema>;
 
+const rubric3bAmount = z.object({ exactCents: z.number().int(), roundedCents: z.number().int() });
+export const rubric3bSchema = z.object({
+  filed: rubric3bAmount.describe('3b van de aangifte, zonder suppleties.'),
+  correct: rubric3bAmount.describe('3b zoals het moet zijn: de aangifte plus elke 3b-correctie op dit kwartaal, ook die elders al als verwerkt telt. Gelijk aan 3b op een suppletie die nu wordt gemaakt.'),
+});
+
 export interface SupplementState {
   supplement: OpenSupplement | null;
   supplements: VatSupplement[];
+  rubric3b: z.infer<typeof rubric3bSchema> | null;
 }
 
 // ===== Reading =====
@@ -158,9 +165,12 @@ export async function loadSupplementState(tx: Tx, ctx: Ctx, ret: VatReturnRow, o
   const lines3b = await load3bLines(tx, ret);
   const supplements: VatSupplement[] = [];
   for (const [i, row] of rows.entries()) supplements.push(await closedSupplement(tx, row, forms.slice(0, i + 1)));
+  const amount3b = (exactCents: number) => ({ exactCents, roundedCents: roundEuro(exactCents, 'down') });
+  const filed3b = storedReturn(ret).vatReturn.rubrics['3b'].exact.baseCents;
   return {
     supplement: open && open.group.verdict !== 'nothing_to_declare' ? { ...(await compute(tx, ctx, forms, lines3b, open)).figures, blockedBy: blockedBy(forms) } : null,
     supplements,
+    rubric3b: lines3b.length > 0 ? { filed: amount3b(filed3b), correct: amount3b(rubric3bOfQuarter(filed3b, lines3b)) } : null,
   };
 }
 

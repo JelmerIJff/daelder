@@ -3,7 +3,6 @@ import { z } from 'zod';
 import {
   type BalanceSheet,
   type IcpLine,
-  type IcpList,
   LEDGER_VIEWS,
   type Period,
   type PeriodStatus,
@@ -17,7 +16,6 @@ import {
   balanceSheet,
   daysOverdue,
   drillDown,
-  icpList,
   ledgerStatement,
   openItems,
   periodStatus,
@@ -36,6 +34,7 @@ import { type ResultWords, appropriatesResult } from '@/core/legal-form-profiles
 import { formatEuro } from '@/core/money';
 import { type AccountType } from '@/core/seed-data';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
+import { type IcpReturn, icpReturn } from '@/core/vat-correction';
 import { today } from '@/core/today';
 import {
   administrations,
@@ -62,6 +61,7 @@ import { type PartnerCapitalView, loadPartnerCapital } from './partners';
 import { parseInput, read } from './run';
 import { type LateDraftSalesInvoices, lateDraftSalesInvoicesSchema, loadLateDrafts } from './sales-invoices';
 import { userNames } from './user-names';
+import { quarterSchema } from './vat-corrections';
 import { getVatPeriod, loadVatPeriod, requireVatReturns } from './vat-period';
 
 export { RUBRIC_LABELS, UNSUPPORTED_RUBRICS };
@@ -252,24 +252,25 @@ export async function getBalanceSheet(ctx: Ctx, input: z.input<typeof balanceShe
 
 // ===== VAT report =====
 
-
 const rubricEnum = z.enum(RUBRICS);
 const componentEnum = z.enum(['base', 'vat']);
 const amounts = z.object({ baseCents: z.number().int(), vatCents: z.number().int() });
 
+const icpRowSchema = z.object({
+  vatId: z.string().nullable(),
+  countryCode: z.string().nullable(),
+  name: z.string().nullable(),
+  contactId: z.uuid().nullable(),
+  servicesCents: z.number().int(),
+});
 export const icpListSchema = z.object({
   period: periodSchema,
-  items: z.array(
-    z.object({
-      vatId: z.string().nullable(),
-      countryCode: z.string().nullable(),
-      name: z.string().nullable(),
-      contactId: z.uuid().nullable(),
-      servicesCents: z.number().int(),
-    }),
-  ),
+  items: z.array(icpRowSchema),
   totalCents: z.number().int().describe('Gelijk aan rubriek 3b (omzet).'),
   missingVatIdCents: z.number().int().describe('3b zonder btw-id van de klant.'),
+  corrections: z
+    .array(icpRowSchema.extend({ ...quarterSchema.shape, periodStart: z.string() }))
+    .describe('Voor rubriek 2a van de opgaaf ICP: per verbeterd kwartaal (year en quarter) en btw-id het bedrag met een plus of een min. Van correcties met een btw-datum in deze periode. Niet in items en totalCents, en niet in rubriek 3b van de btw-aangifte.'),
 });
 
 export const vatDrillLineSchema = z.object({
@@ -335,16 +336,17 @@ export const vatReportInput = periodInput
   })
   .strict();
 
-/** 3b lines with the customer: from the sales invoice snapshot, else from a contact on the entry. */
-async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<IcpLine[]> {
-  const rows = await tx.execute<{ amount_cents: number; vat_date: string; contact_id: string | null; name: string | null; vat_id: string | null; country_code: string | null }>(sql`
-    select l.amount_cents, e.vat_date,
+/** 3b lines with the customer: from the sales invoice snapshot, else from a contact on the entry. For a correction with the quarter whose 3b it changes. */
+async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<(IcpLine & { corrects: string | null })[]> {
+  const rows = await tx.execute<{ amount_cents: number; vat_date: string; contact_id: string | null; name: string | null; vat_id: string | null; country_code: string | null; corrects: string | null }>(sql`
+    select l.amount_cents, e.vat_date, vc.rubric_3b_period_start::text as corrects,
            coalesce(s.contact_id, lc.id) as contact_id,
            coalesce(s.buyer_snapshot->>'companyName', lc.company_name) as name,
            case when s.id is not null then s.buyer_snapshot->>'vatId' else lc.vat_id end as vat_id,
            coalesce(s.buyer_snapshot->>'countryCode', lc.country_code) as country_code
       from journal_lines l
       join journal_entries e on e.administration_id = l.administration_id and e.id = l.entry_id
+      left join vat_corrections vc on vc.administration_id = e.administration_id and vc.entry_id = e.id
       left join sales_invoices s on s.administration_id = e.administration_id and s.id = e.sales_invoice_id
       left join lateral (
         select c.id, c.company_name, c.vat_id, c.country_code
@@ -359,6 +361,7 @@ async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promis
     vatDate: r.vat_date,
     vatRubric: '3b',
     vatComponent: 'base',
+    corrects: r.corrects,
     customer: r.contact_id || r.vat_id || r.name ? { contactId: r.contact_id, name: r.name, vatId: r.vat_id, countryCode: r.country_code } : null,
   }));
 }
@@ -379,12 +382,12 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     await requireVatReturns(tx, ctx.administrationId);
     const books = await loadBooks(tx, ctx.administrationId);
     const report = vatReport(await loadLines(tx, ctx.administrationId, { vatDateFrom: p.from, vatDateTo: p.to, withRubric: true }), p);
-    const icp: IcpList = icpList(await loadIcpLines(tx, ctx.administrationId, p), p);
+    const icp: IcpReturn = icpReturn(await loadIcpLines(tx, ctx.administrationId, p), p);
     const notices: { code: string; message: string }[] = [];
     if (includesYearEnd(p)) {
       notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app (O7). Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
     }
-    if (icp.missingVatIdCents !== 0) {
+    if (icp.missingVatIdCents !== 0 || icp.corrections.some((c) => !c.vatId)) {
       notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan voor de ICP-opgave.' });
     }
     let dd: VatReportView['drillDown'] = null;
@@ -441,12 +444,12 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
   });
 }
 
-/** ICP list on its own (rubric 3b per customer VAT id). */
-export async function getIcpList(ctx: Ctx, input: PeriodInput): Promise<IcpList> {
+/** ICP list on its own (rubric 3b per customer VAT id), with the corrections for its rubric 2a (B253). */
+export async function getIcpList(ctx: Ctx, input: PeriodInput): Promise<IcpReturn> {
   const p = period(parseInput(periodInput, input));
   return read(ctx, async (tx) => {
     await requireVatReturns(tx, ctx.administrationId);
-    return icpList(await loadIcpLines(tx, ctx.administrationId, p), p);
+    return icpReturn(await loadIcpLines(tx, ctx.administrationId, p), p);
   });
 }
 

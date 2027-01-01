@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { vatQuarterLabel } from '@/components/vat-correction';
 import { RUBRICS, type Rubric } from '@/core/vat';
 import { numberParam } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
@@ -297,6 +298,38 @@ export default async function BtwPage({ searchParams }: { searchParams: Promise<
             </TableFooter>
           )}
         </Table>
+        {report.icp.corrections.length > 0 && (
+          <div className="mt-4 flex flex-col gap-3" data-testid="icp-corrections">
+            <h3 className="font-semibold">Correcties op eerdere opgaven (rubriek 2a van de opgaaf ICP)</h3>
+            <p className="text-sm text-muted-foreground">Vul deze regels apart in, met een plus of een min. Ze zitten niet in het totaal hierboven en niet in rubriek 3b van deze aangifte.</p>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Tijdvak</TableHead>
+                  <TableHead className={narrow}>Btw-id</TableHead>
+                  <TableHead className="@max-xl/main:hidden">Klant</TableHead>
+                  <TableHead className="text-right">Bedrag</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {report.icp.corrections.map((c, n) => (
+                  <TableRow key={`${c.periodStart}-${c.contactId ?? 'x'}-${n}`} data-testid="icp-correction">
+                    <TableCell className={`pl-0 ${tight}`}>{vatQuarterLabel(c)}</TableCell>
+                    <TableCell className={`${wrap} ${tight}`}>
+                      {c.vatId ?? <span className="text-destructive">ontbreekt</span>}
+                      {c.name && <span className="block text-muted-foreground @xl/main:hidden">{c.name}</span>}
+                    </TableCell>
+                    <TableCell className={`${wrap} @max-xl/main:hidden`}>{c.name ?? '-'}</TableCell>
+                    <TableCell className={`text-right ${tight}`}>
+                      {c.servicesCents > 0 && '+'}
+                      <Money cents={c.servicesCents} bare />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
       </section>
     </div>
   );

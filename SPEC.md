@@ -104,6 +104,15 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     aan te passen zijn. De verdeling is samen altijd precies het resultaat. Bij een stichting of
     vereniging gaat het resultaat naar het vrije vermogen; bestemmingsreserves en -fondsen verandert
     de jaarafsluiting niet. Wie ze wil wijzigen, boekt dat zelf, meestal met een memoriaal.
+    Een fout in een afgesloten btw-aangifte verbeter je met een correctie: een inkoopstuk,
+    verkoopfactuur, bankboeking, memoriaalboeking of tegenboeking die zegt welk kwartaal ze
+    verbetert. Bij het afsluiten van het volgende kwartaal vraagt de app per verbeterd kwartaal
+    of de correcties meegaan, als ze samen hooguit EUR 1.000 btw zijn. Is het meer, of wil je
+    niet wachten, dan maakt de app de cijfers voor een suppletie over dat kwartaal: alle
+    rubrieken zoals ze hadden moeten zijn, wat eerder is aangegeven en het verschil. Die sluit
+    je af zoals een kwartaal. Rubriek 3b van een correctie blijft bij het kwartaal van de fout,
+    voor de brief aan de Belastingdienst en de correctie in de opgaaf ICP. Alleen voor kwartalen
+    waarvan de aangifte in Daelder is afgesloten, tot vijf jaar na het jaar van het kwartaal.
 12. MCP-server op /mcp (Streamable HTTP, stateless, OAuth 2.1 via Better Auth, scopes
     read en write). UI en MCP-tools roepen dezelfde functies in src/services aan;
     geen logica in de tools zelf. Lezen: transacties, documenten, facturen,

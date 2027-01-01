@@ -138,7 +138,7 @@ describe('manual entry tools with the real MCP client', () => {
     await postManualEntry(C.ctx, { id: d.id });
     const client = await connect(C);
     const figures = { priorPayableCents: 0, payableCents: 105000, vatReturn: { rubrics: { '1a': { rounded: { baseCents: 500000, vatCents: 105000 } } } }, interestFreeThrough: '2027-03-31', correctableThrough: '2031-12-31', termPassed: false, termNotice: null };
-    expect(await call(client, 'get_vat_quarter', q1)).toMatchObject({ supplement: { ...figures, blockedBy: { kind: 'return', supplementNo: null, vatReturnId: ret.vatReturnId } }, supplements: [] });
+    expect(await call(client, 'get_vat_quarter', q1)).toMatchObject({ supplement: { ...figures, blockedBy: { kind: 'return', supplementNo: null, vatReturnId: ret.vatReturnId } }, supplements: [], rubric3b: null });
     await setVatReturnFiledOn(C.ctx, { vatReturnId: ret.vatReturnId!, filedOn: '2026-04-20' });
     expect(await call(client, 'get_vat_quarter', q1)).toMatchObject({ supplement: { blockedBy: null } });
     expect((await client.listTools()).tools.find((t) => t.name === 'get_vat_quarter')!.description).toContain('termPassed true');

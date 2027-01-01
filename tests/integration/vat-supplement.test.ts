@@ -25,6 +25,7 @@ const [Q1, Q2, Q3] = [Q(1), Q(2), Q(3)];
 
 const due = (vat: number, base = Math.round(vat / 0.21)): Line[] => [['0510', base + vat], ['8000', -base, 'V21'], ['1500', -vat, 'V21']];
 const input = (vat: number): Line[] => [['1400', vat, 'I21'], ['4200', -vat]];
+const euService = (base: number): Line[] => [['0510', base], ['8000', -base, 'VEUD']];
 
 async function memo(t: Tenant, date: string, lines: Line[], correctsQuarter?: Quarter) {
   const draft = await createManualEntryDraft(t.ctx, {
@@ -79,7 +80,7 @@ describe('a forgotten invoice of EUR 5,000 (the example of the design)', () => {
   it('shows every rubric as it should have been, the earlier return and the difference', async () => {
     const t = await example('Suppletie voorbeeld');
     const first = await quarter(t, Q1);
-    expect(first).toMatchObject({ payableCents: 160000, supplements: [], openCorrections: { verdict: 'supplement' } });
+    expect(first).toMatchObject({ payableCents: 160000, supplements: [], rubric3b: null, openCorrections: { verdict: 'supplement' } });
     const s = first.supplement!;
     const { rubrics, due5a, input5b, total } = s.vatReturn;
     expect(rubrics['1a']).toEqual({ exact: { baseCents: 1500000, vatCents: 315000 }, rounded: { baseCents: 1500000, vatCents: 315000 } });
@@ -87,7 +88,7 @@ describe('a forgotten invoice of EUR 5,000 (the example of the design)', () => {
     expect(s).toMatchObject({ priorPayableCents: 160000, payableCents: 105000, roundingCents: 0, dueDate: supplementDueDate(today()), interestFreeThrough: '2027-03-31', rubric3bChanges: false, filedBefore: null, blockedBy: null });
     expect(first.openCorrections!.supplementDueDate).toBe(s.dueDate);
     // Only the quarter it is about shows it.
-    for (const q of [Q2, Q3]) expect(await quarter(t, q)).toMatchObject({ supplement: null, supplements: [] });
+    for (const q of [Q2, Q3]) expect(await quarter(t, q)).toMatchObject({ supplement: null, supplements: [], rubric3b: null });
   });
 
   it('closing stores it, books the difference today and links the correction', async () => {
@@ -269,6 +270,37 @@ describe('refusals', () => {
   });
 });
 
+describe('rubric 3b (B253)', () => {
+  it('only 3b open: no supplement but the letter, and processed at the next closing', async () => {
+    const t = await books('Suppletie alleen 3b', euService(400050));
+    await memo(t, '2026-08-01', euService(-100000), Q1);
+    const amounts = (exactCents: number, roundedCents: number) => ({ exactCents, roundedCents });
+    const rubric3b = { filed: amounts(400050, 400000), correct: amounts(300050, 300000) };
+    expect(await quarter(t, Q1)).toMatchObject({ supplement: null, rubric3b });
+    expect((await refusal(supplement(t)))!.message).toMatch(/veranderen alleen rubriek 3b.*alleen een brief aan het Central Liaison Office.*tellen als verwerkt/);
+    await closeVatQuarter(t.ctx, Q3);
+    expect(await quarter(t, Q1)).toMatchObject({ openCorrections: null, rubric3b });
+  });
+
+  it('3b of the supplement is that of the letter, also with a 3b correction that was processed at a closing', async () => {
+    const t = await books('Suppletie met 3b', [...EXAMPLE, ...euService(400000)]);
+    await memo(t, '2026-08-01', euService(10000), Q1);
+    await closeVatQuarter(t.ctx, Q3);
+    await memo(t, '2026-10-05', [...due(105000), ...euService(2000)], Q1);
+    const first = await quarter(t, Q1);
+    expect(first.rubric3b).toMatchObject({ filed: { exactCents: 400000 }, correct: { exactCents: 412000 } });
+    expect(first.supplement).toMatchObject({ payableCents: 105000, rubric3bChanges: true });
+    const s = await supplement(t);
+    expect(s.rubric3bChanges).toBe(true);
+    expect(s.vatReturn.rubrics['3b']!.exact.baseCents).toBe(412000);
+    expect((await quarter(t, Q1)).rubric3b).toEqual(first.rubric3b);
+    // A next one over VAT only: 3b is what the last supplement said, so no letter is needed again.
+    await memo(t, '2026-10-06', due(110000), Q1);
+    const { supplement: next } = await quarter(t, Q1);
+    expect([next!.vatReturn.rubrics['3b']!.exact.baseCents, next!.rubric3bChanges]).toEqual([412000, false]);
+  });
+});
+
 describe('the filing date', () => {
   it('is set once, after the quarter, and the return keeps its own', async () => {
     const t = await example('Suppletie datum');
@@ -297,7 +329,7 @@ describe('the filing date', () => {
 it('another administration sees none of it, and cannot set its filing date', async () => {
   const [a, b] = [await example('Suppletie A'), await books('Suppletie B')];
   const s = await supplement(a);
-  expect(await quarter(b, Q1)).toMatchObject({ openCorrections: null, supplement: null, supplements: [] });
+  expect(await quarter(b, Q1)).toMatchObject({ openCorrections: null, supplement: null, supplements: [], rubric3b: null });
   expect(await refusal(supplement(b))).toMatchObject({ code: 'validation' });
   expect(await refusal(setVatReturnFiledOn(b.ctx, { vatReturnId: s.vatReturnId, filedOn: '2026-10-20' }))).toMatchObject({ code: 'not_found' });
   expect((await quarter(a, Q1)).supplements).toEqual([s]);
