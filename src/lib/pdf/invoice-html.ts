@@ -78,6 +78,11 @@ export interface VatSnapshot {
   credited: { number: string; invoiceDate: string } | null;
   /** The seller files no VAT returns: nothing about VAT is printed (B110). Absent on every other invoice. */
   withoutVat?: true;
+  /**
+   * The invoice says that the exemption of the small businesses scheme applies (B274). Only together with `withoutVat`;
+   * absent on every other invoice, and on invoices made final before this was stored.
+   */
+  korNote?: true;
   /** The unit of each line, in line order. Absent on invoices made final before this was stored. */
   units?: (string | null)[];
 }
@@ -129,6 +134,11 @@ export function renderInvoiceHtml(v: InvoiceView): string {
   const pct = (bps: number) => formatInvoiceRate(v.language, bps);
   const title = v.kind === 'credit_note' ? t.creditNote : t.invoice;
   const notes = [...new Set(v.vat.perCode.flatMap((c) => vatNote(v.language, c.note) ?? []))];
+  const noteLines = [
+    ...notes.map((n) => `<strong>${esc(n)}</strong>`),
+    ...(notes.some(isReverseCharged) ? [`${esc(t.buyerVatId)}${t.colon}${esc(v.buyer.vatId)}`, `${esc(t.sellerVatId)}${t.colon}${esc(v.seller.vatId)}`] : []),
+    ...(!withVat && v.vat.korNote ? [esc(t.korExemption)] : []),
+  ];
   const rate = (l: InvoiceView['lines'][number]) => {
     const code = v.vat.perCode.find((c) => c.code === l.vatCode);
     if (code?.hasRate === false) return '-';
@@ -216,7 +226,7 @@ ${v.vat.credited ? `<p>${esc(t.credits(v.vat.credited.number, date(v.vat.credite
   ${vatRows}` : ''}
   <tr class="total"><td>${esc(v.kind === 'credit_note' ? t.totalCredited : t.total)}</td><td class="num">${money(v.totalCents)}</td></tr>
 </table>
-${notes.length ? `<div class="note">${notes.map((n) => `<strong>${esc(n)}</strong>`).join('<br>')}${notes.some(isReverseCharged) ? `<br>${esc(t.buyerVatId)}${t.colon}${esc(b.vatId)}<br>${esc(t.sellerVatId)}${t.colon}${esc(s.vatId)}` : ''}</div>` : ''}
+${noteLines.length ? `<div class="note">${noteLines.join('<br>')}</div>` : ''}
 ${v.notes ? `<p>${esc(v.notes).replace(/\n/g, '<br>')}</p>` : ''}
 ${qr}
 <footer>

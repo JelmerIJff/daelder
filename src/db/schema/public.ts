@@ -72,6 +72,10 @@ export const administrations = pgTable(
     /** The fixed link to pay online, with fields that are filled in per invoice (B223). */
     paymentLink: text('payment_link'),
     vatPeriod: text('vat_period').$type<VatPeriod>().notNull().default('quarter'),
+    /** The first day without a VAT return any more (B270): the first day of a quarter. Null while returns are filed. */
+    vatExemptFrom: date('vat_exempt_from'),
+    /** An invoice without VAT for a return says that the exemption of the small businesses scheme applies (B274). */
+    korNoteOnInvoice: boolean('kor_note_on_invoice').notNull().default(false),
     korEnabled: boolean('kor_enabled').notNull().default(false),
     bookkeepingStartDate: date('bookkeeping_start_date'),
     legalForm: text('legal_form').$type<LegalForm>().notNull().default('sole_proprietorship'),
@@ -82,6 +86,7 @@ export const administrations = pgTable(
   (t) => [
     check('administrations_number_start_check', sql`(${t.customerNumberStart} is null or ${t.customerNumberStart} ~ '^[0-9]{1,9}$') and (${t.productNumberStart} is null or ${t.productNumberStart} ~ '^[0-9]{1,9}$')`),
     check('administrations_vat_period_check', sql`${t.vatPeriod} in ('quarter', 'none')`),
+    check('administrations_vat_exempt_from_check', sql`${t.vatExemptFrom} is null or (${t.vatPeriod} = 'quarter' and extract(day from ${t.vatExemptFrom}) = 1 and extract(month from ${t.vatExemptFrom}) in (1, 4, 7, 10))`),
     // B22: KOR is not supported in v1.
     check('administrations_kor_check', sql`${t.korEnabled} = false`),
     // Another legal form needs its own ledger schema and year closing first (B70). The same list as SUPPORTED_LEGAL_FORMS.
@@ -1142,6 +1147,32 @@ export const entryDocuments = pgTable(
     foreignKey({ name: 'entry_documents_bank_transaction_fk', columns: [t.administrationId, t.bankTransactionId], foreignColumns: [bankTransactions.administrationId, bankTransactions.id] }),
     check('entry_documents_target_check', sql`num_nonnulls(${t.manualEntryId}, ${t.bankTransactionId}) = 1`),
     check('entry_documents_attached_via_check', sql`${t.attachedVia} in ('ui', 'mcp', 'system')`),
+  ],
+);
+
+/** What the user said about the VAT of own entries in an imported quarter (B266): the latest row of a quarter counts. */
+export const ownVatSettlements = pgTable(
+  'own_vat_settlements',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    periodStart: date('period_start').notNull(),
+    periodEnd: date('period_end').notNull(),
+    handled: boolean('handled').notNull(),
+    /** The own entries with VAT at that moment, and their balance. */
+    entryCount: integer('entry_count').notNull(),
+    netVatCents: money('net_vat_cents').notNull(),
+    note: text('note'),
+    createdByUserId: text('created_by_user_id'),
+    createdVia: text('created_via').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('own_vat_settlements_administration_id_id_key').on(t.administrationId, t.id),
+    index('own_vat_settlements_period_idx').on(t.administrationId, t.periodStart, t.createdAt),
+    check('own_vat_settlements_entry_count_check', sql`${t.entryCount} >= 0 and (${t.entryCount} > 0 or not ${t.handled})`),
+    check('own_vat_settlements_note_check', sql`length(${t.note}) between 1 and 500`),
+    check('own_vat_settlements_created_via_check', sql`${t.createdVia} in ('ui', 'mcp', 'system')`),
   ],
 );
 

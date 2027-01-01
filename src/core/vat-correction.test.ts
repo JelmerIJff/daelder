@@ -3,6 +3,7 @@ import { reverseLines } from './journal';
 import { quarterRange } from './vat-closing';
 import {
   correctableThrough,
+  correctionQuarter,
   correctionTerm,
   correctionVatDate,
   correctionVerdict,
@@ -87,6 +88,15 @@ describe('correctionVerdict (B251: EUR 1,000 per corrected quarter, net)', () =>
     { name: 'no lines', lines: [], net: 0, verdict: 'nothing_to_declare' },
   ] as { name: string; lines: RubricLine[]; net: number; verdict: string }[])('$name: $verdict', ({ lines, net, verdict }) => {
     expect(correctionVerdict(lines)).toEqual({ netVatCents: net, verdict });
+  });
+
+  it('takes a supplement for any amount when no return follows (B270)', () => {
+    const verdict = (lines: RubricLine[]) => correctionVerdict(lines, { returnFollows: false }).verdict;
+    expect(verdict(purchase(8400))).toBe('supplement');
+    expect(verdict(sale(100001, 476195))).toBe('supplement');
+    expect(verdict(reverseCharge(1000000, 210000))).toBe('supplement');
+    expect(verdict(euService(500000))).toBe('nothing_to_declare');
+    expect(verdict([...purchase(8400), ...purchase(-8400)])).toBe('nothing_to_declare');
   });
 
   it('a reversal made from the journal lines cancels the correction', () => {
@@ -179,6 +189,19 @@ describe('icpReturn (B253: the list of a period with the lines for rubric 2a)', 
   });
 });
 
+describe('correctionQuarter (B250, B270): where a correction gets its VAT date', () => {
+  it.each([
+    ['the quarter after the last return', '2026-06-30', null, null, '2026-07-01'],
+    ['also when its year is closed, as long as returns follow', '2026-06-30', null, '2026-12-31', '2026-07-01'],
+    ['the first quarter without a return any more', '2026-09-30', '2026-10-01', null, '2026-10-01'],
+    ['also after an earlier year was closed', '2026-09-30', '2026-10-01', '2025-12-31', '2026-10-01'],
+    ['the first after a closed year that holds that quarter', '2026-09-30', '2026-10-01', '2026-12-31', '2027-01-01'],
+    ['a quarter that still takes a return', '2026-06-30', '2026-10-01', null, '2026-07-01'],
+  ] as const)('%s', (_n, lastReturnEnd, vatExemptFrom, yearsClosedThrough, start) => {
+    expect(correctionQuarter({ lastReturnEnd, vatExemptFrom, yearsClosedThrough }).start).toBe(start);
+  });
+});
+
 describe('joiningQuarter (B251)', () => {
   it.each([
     ['in the first quarter without a return', '2026-04-01', '2026-05-10', 2],
@@ -244,6 +267,13 @@ describe('openCorrectionsText (B256)', () => {
     expect(late).toBe(`${openCorrectionsText(group)} ${TERM_PASSED}${REVERSE}`);
   });
 
+  it('no return follows any more: a supplement for a small amount too, without the eight weeks (B270)', () => {
+    const small = { ...group, verdict: 'supplement' as const, joinsQuarter: null, supplementDueDate: null };
+    expect(openCorrectionsText(small)).toBe('Op Q1 2026 staat 1 correctie open, per saldo EUR 84,00 terug. Je doet geen btw-aangifte meer, dus deze correctie gaat met een suppletie, ook als het om EUR 1.000 of minder gaat.');
+    expect(openCorrectionsText({ ...small, count: 2 })).toMatch(/dus deze correcties gaan met een suppletie, ook als het om EUR 1\.000 of minder gaat\.$/);
+    expect(openCorrectionsText({ ...small, netVatCents: 0, verdict: 'nothing_to_declare' })).toBe('Op Q1 2026 staat 1 correctie open, maar er verandert geen bedrag in een aangifte. Je hoeft er niets voor aan te geven.');
+  });
+
   it('nothing to declare: processed at the next closing', () => {
     expect(openCorrectionsText({ ...group, netVatCents: 0, verdict: 'nothing_to_declare', supplementDueDate: null })).toBe('Op Q1 2026 staat 1 correctie open, maar er verandert geen bedrag in een aangifte. Ze telt als verwerkt zodra je Q3 2026 afsluit.');
   });
@@ -266,5 +296,19 @@ describe('where VAT can still go (B250)', () => {
     expect([calendar.closedOn('2026-07-01'), calendar.correctionOn('2026-07-01', '2026-07-01')]).toEqual([null, null]);
     expect([calendar.closedOn('2025-11-01'), calendar.correctionOn('2025-11-01', '2026-07-01')]).toEqual(['voor de start', null]);
     expect(vatCalendar([]).correctionOn('2026-02-01', '2026-02-01')).toBeNull();
+  });
+
+  it('after a year that was closed without returns, a correction goes in the next year (B270)', () => {
+    const returns = ['01-01/2026-03-31', '04-01/2026-06-30', '07-01/2026-09-30'].map((r) => ({ from: `2026-${r.split('/')[0]}`, to: r.split('/')[1]!, reason: 'dicht', isReturn: true }));
+    const closedYear = [...returns, { from: '', to: '2026-12-31', reason: 'dicht', isReturn: false, isYear: true }];
+    expect(vatCalendar(returns, '2026-10-01').correctionOn('2026-08-10', '2026-11-05')).toBe('2026-11-05');
+    expect(vatCalendar(closedYear, '2026-10-01').correctionOn('2026-08-10', '2027-02-05')).toBe('2027-02-05');
+    expect(vatCalendar(closedYear).correctionOn('2026-08-10', '2027-02-05')).toBe('2026-12-31');
+    // What lies before the start of the books is no closed year, wherever that start is: an opening balance before the returns, or a later day.
+    for (const to of ['2025-12-31', '2026-11-30']) {
+      const withStart = [{ from: '', to, reason: 'voor de start' }, ...returns];
+      expect(vatCalendar(withStart, '2026-10-01').correctionOn('2026-08-10', '2026-11-05')).toBe('2026-11-05');
+      expect(vatCalendar(withStart, '2026-10-01').correctionOn('2026-08-10', '2026-08-15')).toBe('2026-10-01');
+    }
   });
 });

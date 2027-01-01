@@ -351,6 +351,34 @@
       "when": 1798542000000,
       "tag": "0049_line_keeps_customer_vat_id",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798545600000,
+      "tag": "0050_own_vat_and_imported_year",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1798549200000,
+      "tag": "0051_prior_figures_in_split_quarter",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1798552800000,
+      "tag": "0052_no_vat_return_from",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798556400000,
+      "tag": "0053_kor_note_on_invoice",
+      "breakpoints": true
     }
   ]
 }

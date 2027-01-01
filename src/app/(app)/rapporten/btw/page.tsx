@@ -92,22 +92,26 @@ export default async function BtwPage({ searchParams }: { searchParams: Promise<
   }
 
   const periodName = quarter ? `kwartaal ${quarter} ${year}` : String(year);
-  const wrap = 'whitespace-normal hyphens-auto';
+  const otherFigures = report.prior.some((p) => p.message);
+  const wrap = 'whitespace-normal wrap-anywhere hyphens-auto';
   const narrow = '@max-xl/main:px-1.5';
   const periods = (q: { year: number; quarter: number }) => `/rapporten/periodes${qs({ jaar: q.year })}#kwartaal-${q.quarter}`;
   const link = 'underline underline-offset-4 hover:decoration-2';
 
-  /** What corrections on earlier quarters (B256) and an auditfile add to the rubric above it. */
+  /** What corrections on earlier quarters (B256) and an auditfile add to the rubric above it, and what the return has instead of the latter (B268). */
   const partRows = (r: Rubric) => (
     <>
       {partRow(r, 'corrections', 'Waarvan correcties op eerdere kwartalen')}
       {partRow(r, 'imported', 'Waarvan uit de auditfile')}
+      {otherFigures && partRow(r, 'prior', 'In de aangifte uit je vorige pakket')}
     </>
   );
 
-  function partRow(r: Rubric, part: 'corrections' | 'imported', label: string) {
+  function partRow(r: Rubric, part: 'corrections' | 'imported' | 'prior', label: string) {
     const { baseCents, vatCents } = report.parts[r][part];
-    if (baseCents === 0 && vatCents === 0) return null;
+    const empty = (a: { baseCents: number; vatCents: number }) => a.baseCents === 0 && a.vatCents === 0;
+    // Zero in the return where the auditfile has an amount is said too.
+    if (empty({ baseCents, vatCents }) && (part !== 'prior' || empty(report.parts[r].imported))) return null;
     return (
       <TableRow data-testid={`rubric-${part}-${r}`} className="text-muted-foreground">
         <TableCell className={narrow} />
@@ -216,6 +220,8 @@ export default async function BtwPage({ searchParams }: { searchParams: Promise<
           Van dit totaal komt {netVatText(report.imported.totalCents)} uit de auditfile. {report.imported.message}
         </p>
       )}
+
+      {report.prior.map((p) => p.message && <p key={p.through} className="mt-3 max-w-3xl text-sm text-warning" data-testid="vat-prior">{p.message}</p>)}
 
       {dd && (
         <section id="drilldown" className="mt-10 flex flex-col gap-3" aria-labelledby="drill-heading" data-testid="vat-drilldown">

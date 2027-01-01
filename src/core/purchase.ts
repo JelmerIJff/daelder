@@ -188,8 +188,8 @@ export function emptyExtraction(): ParsedExtraction {
 export type PurchaseLineDraft = PurchaseLine;
 
 export interface PurchaseWarning {
-  code: 'simplified_invoice_over_limit' | 'totals_mismatch'
-  | 'replaces_filed_document' | 'separate_vat_return' | 'prepayment_settled' | 'foreign_vat' | 'foreign_currency' | 'unknown_rate' | 'vat_not_found' | 'import_of_goods' | 'duplicate_invoice_number' | 'duplicate_date_amount' | 'payment_booked_directly';
+  code: 'simplified_invoice_over_limit' | 'totals_mismatch' | 'no_vat_return' | 'lines_without_vat'
+  | 'imported_date' | 'replaces_filed_document' | 'separate_vat_return' | 'prepayment_settled' | 'foreign_vat' | 'foreign_currency' | 'unknown_rate' | 'vat_not_found' | 'import_of_goods' | 'duplicate_invoice_number' | 'duplicate_date_amount' | 'payment_booked_directly';
   message: string;
   /** The other document a duplicate warning is about. */
   purchaseDocumentId?: string;
@@ -446,6 +446,23 @@ export function purchaseVatDate(input: { invoiceDate: string; deliveryDate: stri
   }
   return bases.has('delivery_date') ? delivery : input.invoiceDate;
 }
+
+/**
+ * The day that decides whether a document still has VAT for a return (B270): its VAT date by the codes on it, or its
+ * invoice date while that cannot be computed. Null without an invoice date.
+ */
+export function purchaseVatDay({ invoiceDate, ...input }: Omit<Parameters<typeof purchaseVatDate>[0], 'invoiceDate'> & { invoiceDate: string | null }): string | null {
+  if (!invoiceDate) return null;
+  try {
+    return purchaseVatDate({ invoiceDate, ...input });
+  } catch {
+    // Codes that cannot be on one document: booking refuses that.
+    return invoiceDate;
+  }
+}
+
+/** What a draft says when none of its lines has VAT while returns are still filed on its date (B270). */
+export const LINES_WITHOUT_VAT = 'De regels van deze bon hebben geen btw, maar met deze datum doe je nog btw-aangifte. Controleer de btw-codes.';
 
 // ===== Remembered category per supplier =====
 

@@ -7,8 +7,8 @@ import { type journalEntries, journalLines, ledgerAccounts } from '@/db/schema/p
 import { type Tx } from '@/db/types';
 import type { Ctx } from './context';
 import { closedPeriods } from './direct-payments';
-import { firstQuarterWithoutReturn, quarterRef, quarterSchema, reopenedQuarterText, reversalTarget, reversalTermPassed, reversalTermPassedText } from './vat-corrections';
-import { loadClosedVatRanges } from './vat-period';
+import { firstQuarterWithoutReturn, quarterRef, quarterSchema, reopenedQuarterText, reversalTarget, returnFollows, reversalTermPassed, reversalTermPassedText } from './vat-corrections';
+import { loadClosedVatRanges, loadVatSetting } from './vat-period';
 
 /** What reversing a booking would do now (B242, B254): the same for the screen, an MCP client and the reversal itself. */
 
@@ -45,7 +45,7 @@ export async function reversalOf(tx: Tx, ctx: Ctx, entry: Pick<EntryRow, 'id' | 
   // A quarter that ended too long ago takes no correction, so the reversal is none: it is refused.
   const expired = target !== null && reversalTermPassed(target);
   const first = target?.hasReturn && !expired ? await firstQuarterWithoutReturn(tx, ctx.administrationId) : null;
-  const corrects = target && first ? { quarter: quarterRef(target.quarter), open: target.open, firstQuarterWithoutReturn: first } : null;
+  const corrects = target && first ? { quarter: quarterRef(target.quarter), open: target.open, firstQuarterWithoutReturn: first, returnFollows: returnFollows(await loadVatSetting(tx, ctx.administrationId), first.start) } : null;
   const reversal = entryReversal({ date: entry.date, vatDate: entry.vatDate, vat, corrects }, closed ?? (await loadClosedDates(tx, ctx)), today(), what);
   if (expired) return { ...reversal, vatDate: null, notice: reversalTermPassedText(target.quarter) };
   return target && !target.hasReturn ? { ...reversal, notice: reopenedQuarterText(target.quarter) } : reversal;

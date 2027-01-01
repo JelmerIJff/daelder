@@ -7,7 +7,8 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button, ButtonGroup } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
-import { CORRECTION_LIMIT_TEXT, CorrectionQuestion } from '@/components/vat-correction';
+import { CorrectionQuestion } from '@/components/vat-correction';
+import { CorrectionLimit } from '@/components/vat-returns-done';
 import type { QuarterRef } from '@/services/vat-corrections';
 import { type AdvanceValues, privatePayment, reverseDocument, undoPrivatePayment } from '../actions';
 
@@ -174,7 +175,7 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
             <Alert data-testid="reverse-notice">
               <AlertDescription>
                 <p>{reversal.notice}</p>
-                {reversal.correctsQuarter && <p>{CORRECTION_LIMIT_TEXT}</p>}
+                {reversal.correctsQuarter && <p><CorrectionLimit /></p>}
               </AlertDescription>
             </Alert>
           )}

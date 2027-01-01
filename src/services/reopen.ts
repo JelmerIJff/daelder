@@ -100,8 +100,10 @@ async function findYear(tx: Tx, administrationId: string, year: number): Promise
   const start = `${year}-01-01`;
   const end = `${year}-12-31`;
   const label = `Boekjaar ${year}`;
+  // Closing is undone on 31 December. An auditfile that ends before it leaves that day open (B269).
   const imported = await tx.execute(sql`
-    select 1 from ledger_imports where administration_id = ${administrationId}::uuid and period_start <= ${end}::date and period_end >= ${start}::date`);
+    select 1 from ledger_imports where administration_id = ${administrationId}::uuid and period_start <= ${end}::date and period_end >= ${start}::date
+       and (format = 'opening_balance' or period_end >= ${end}::date)`);
   if (imported.rows.length > 0) throw invalid(`${label} is geïmporteerd uit een ander pakket en kan niet worden heropend. Corrigeer in een open periode.`);
   const [closing] = await tx
     .select()

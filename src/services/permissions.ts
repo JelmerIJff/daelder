@@ -28,6 +28,7 @@ export const PERMISSIONS = {
   'sales_invoice.delete_draft': 'preparer',
   'sales_invoice.create_credit_note_draft': 'preparer',
   'manual_entry.create_draft': 'preparer',
+  'manual_entry.copy_to_draft': 'preparer',
   'manual_entry.update_draft': 'preparer',
   'manual_entry.delete_draft': 'preparer',
   'result_appropriation.create_draft': 'preparer',
@@ -66,6 +67,7 @@ export const PERMISSIONS = {
   'journal_entry.reverse': 'bookkeeper',
   // Closing, and starting with an auditfile or an opening balance
   'vat_quarter.close': 'bookkeeper',
+  'own_vat.set_handled': 'bookkeeper',
   'vat_supplement.close': 'bookkeeper',
   'vat_return.set_filed_on': 'bookkeeper',
   'fiscal_year.close': 'bookkeeper',

@@ -6,7 +6,7 @@ import { addDays } from '@/core/sales-invoice';
 import { type AccountType, type SystemRole } from '@/core/seed-data';
 import { splitQuarterWarning } from '@/core/split-quarter';
 import { type VatCodeDef } from '@/core/vat';
-import { VAT_ACCOUNT_ROLES, belongsInVatReturn } from '@/core/vat-period';
+import { VAT_ACCOUNT_ROLES, belongsInVatReturn, dayBeforeStartText } from '@/core/vat-period';
 import {
   type ImportEntry,
   type ImportMapping,
@@ -44,7 +44,7 @@ import { isPrivateAccount } from './ledger-accounts';
 import { loadPartners } from './partners';
 import { todayInNetherlands } from './reports';
 import { mutate, parseInput, read, requirePermission } from './run';
-import { loadVatPeriod, noVatCode } from './vat-period';
+import { loadVatPeriod, loadVatSetting, noVatCode } from './vat-period';
 import { inUploadTurn, limitUploads } from './upload-limit';
 
 /**
@@ -351,7 +351,13 @@ async function blockersFor(tx: Tx, ctx: Ctx, file: XafFile): Promise<{ code: 'co
     .where(and(eq(journalEntries.administrationId, ctx.administrationId), or(lte(journalEntries.date, file.header.endDate), lte(journalEntries.vatDate, file.header.endDate))))
     .limit(1);
   if (hasVat(file) && (await loadVatPeriod(tx, ctx.administrationId)) === 'none') {
-    out.push({ code: 'validation', message: 'Deze auditfile heeft boekingen met btw, en deze administratie doet geen btw-aangifte. Zo\'n jaar kan Daelder hier niet overnemen.' });
+    out.push({
+      code: 'validation',
+      // The day without returns (B270) keeps the returns of the imported year.
+      message:
+        "Deze auditfile heeft boekingen met btw, en deze administratie doet geen btw-aangifte. Zo'n jaar kan Daelder hier niet overnemen. " +
+        'Deed je in dat jaar nog btw-aangifte en daarna niet meer, bijvoorbeeld door de KOR? Kies dan bij Instellingen voor btw-aangifte per kwartaal en vul in vanaf welke dag je geen aangifte meer doet. Dat kan zolang er niets is geboekt.',
+    });
   }
   if (entry) out.push({ code: 'validation', message: `Er staan al boekingen op of voor ${file.header.endDate}. Een auditfile kan alleen worden geïmporteerd vóór de eerste eigen boeking in of na dat jaar.` });
   // The imported period is read-only for good, so it may not hold days that still need bookings (B76).
@@ -363,6 +369,8 @@ async function blockersFor(tx: Tx, ctx: Ctx, file: XafFile): Promise<{ code: 'co
         `Kies een auditfile t/m een dag die al voorbij is, of importeer het vorige boekjaar en boek dit jaar in Daelder.`,
     });
   }
+  const tooEarly = dayBeforeStartText(await loadVatSetting(tx, ctx.administrationId), addDays(file.header.endDate, 1), 'deze auditfile');
+  if (tooEarly) out.push({ code: 'validation', message: tooEarly });
   // A period lock inside the imported year would refuse the import's own entries at confirm (B61).
   const locks = await tx.execute<{ start_date: string; end_date: string }>(sql`
     select start_date::text, end_date::text from period_locks

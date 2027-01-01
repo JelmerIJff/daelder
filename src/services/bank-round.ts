@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { bankOfIban, guideFor, longDate } from '@/core/bank-guides';
 import { type BalanceCheck, type ImportedDays, type RoundImport, UPDATE_REMINDERS, type UpdateReminder, checkBalance, reminderDue, updatedThrough } from '@/core/bank-round';
 import { quarterPeriod, vatReturnDueDate } from '@/core/reports';
+import { vatPeriodOn } from '@/core/vat-period';
 import { addDays } from '@/core/sales-invoice';
 import { today as todayInNl } from '@/core/today';
 import { bankAccounts, bankImports, ledgerAccounts } from '@/db/schema/public';
@@ -12,7 +13,7 @@ import { countProposals, lockedThroughDate } from './bank';
 import { loadPossibleDuplicates } from './bank-duplicates';
 import { type Ctx, ServiceError, notFound } from './context';
 import { mutate, parseInput, read } from './run';
-import { loadVatPeriod } from './vat-period';
+import { loadVatSetting } from './vat-period';
 
 /**
  * Bringing the bank up to date by hand (PLAN.md fase 23): per account until which day it is, how to download the rest
@@ -103,7 +104,7 @@ async function loadRound(tx: Tx, ctx: Ctx): Promise<{ accounts: AccountRow[]; im
   const importsOf = (id: string) => byAccount.get(id) ?? [];
 
   const lockedThrough = await lockedThroughDate(tx, ctx);
-  const withVat = (await loadVatPeriod(tx, ctx.administrationId)) !== 'none';
+  const setting = await loadVatSetting(tx, ctx.administrationId);
   const locks = await tx.execute<{ end_date: string }>(sql`
     select end_date::text from period_locks where administration_id = ${ctx.administrationId} and kind = 'vat' and released_at is null`);
   const vatClosed = new Set(locks.rows.map((l) => l.end_date));
@@ -114,7 +115,7 @@ async function loadRound(tx: Tx, ctx: Ctx): Promise<{ accounts: AccountRow[]; im
     if (!due || (lockedThrough && lockedThrough >= due.through)) return null;
     const q = due.quarter;
     const end = q && quarterPeriod(q.year, q.quarter).to;
-    const waits = withVat && q && !vatClosed.has(end!) && !(lockedThrough && lockedThrough >= end!);
+    const waits = q && vatPeriodOn(setting, quarterPeriod(q.year, q.quarter).from) === 'quarter' && !vatClosed.has(end!) && !(lockedThrough && lockedThrough >= end!);
     return { through: due.through, vatReturn: waits ? { ...q, dueDate: vatReturnDueDate(q.year, q.quarter) } : null };
   };
   return { accounts: rows.map((r) => r.a), importsOf, dueOf };
@@ -135,7 +136,7 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
     books: await loadBankBooks(tx, ctx),
     hints: await loadPossibleDuplicates(tx, ctx),
   }));
-  const duplicatesOf = groupBy([...hints].map(([id, { other, bookedTwice }]) => ({ id, bookedTwice, bankAccountId: other.bankAccountId })), (h) => h.bankAccountId);
+  const duplicatesOf = groupBy([...hints].map(([id, { other, bookedTwice }]) => ({ id, bookedTwice, bankAccountId: other.bankAccountId, date: other.bookingDate })), (h) => h.bankAccountId);
   const proposals = await countProposals(ctx);
   const yesterday = addDays(todayInNl(), -1);
   return {
@@ -145,7 +146,8 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
       const fileThrough = updatedThrough(files, null);
       const balance: BalanceCheck = checkBalance(files, books.daysOf(a.id));
       const duplicates = duplicatesOf.get(a.id) ?? [];
-      const unprocessed = duplicates.filter((d) => !d.bookedTwice);
+      // Both are of the same day. One from before the start is not to be processed (B271).
+      const unprocessed = duplicates.filter((d) => !d.bookedTwice && (books.startedOn === null || d.date >= books.startedOn));
       const bookedTwice = duplicates.filter((d) => d.bookedTwice);
       return {
         id: a.id,

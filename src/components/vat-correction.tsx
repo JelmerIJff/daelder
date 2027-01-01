@@ -1,13 +1,11 @@
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button, ButtonGroup } from '@/components/ui/button';
+import { CorrectionFollows, CorrectionLimit } from '@/components/vat-returns-done';
 import type { QuarterRef } from '@/services/vat-corrections';
 
 /** What the screens say about a booking that corrects a VAT quarter whose return is closed (B250, B254). */
 
 export const vatQuarterLabel = ({ year, quarter }: QuarterRef): string => `Q${quarter} ${year}`;
-
-/** Where the VAT of a correction goes, and what decides how it is declared (B251). */
-export const CORRECTION_LIMIT_TEXT = 'De btw telt in het eerste kwartaal dat nog niet is afgesloten. Tot en met EUR 1.000 btw in totaal mag een correctie mee in de volgende aangifte; daarboven is een suppletie nodig.';
 
 const KINDS = {
   booking: { subject: 'Deze boeking', nothing: 'Er is nu niets geboekt.', confirm: 'Boeken als correctie' },
@@ -23,7 +21,7 @@ export function CorrectionQuestionBody({ quarter, kind, pending, onConfirm, onCa
     <>
       <p id={titleId} className="font-semibold">De btw-aangifte over {vatQuarterLabel(quarter)} is al afgesloten. {nothing}</p>
       <p>
-        {subject} wordt een correctie op die aangifte. De btw telt in het eerste kwartaal dat nog niet is afgesloten. Of de correctie mee kan in de volgende aangifte of dat er een suppletie nodig is, zie je bij het afsluiten van dat kwartaal: tot en met EUR 1.000 btw in totaal mag ze mee.
+        {subject} wordt een correctie op die aangifte. <CorrectionFollows />
       </p>
       <div className="flex flex-wrap items-center gap-2.5">
         <ButtonGroup>
@@ -51,7 +49,7 @@ export function CorrectionNotice({ quarter }: { quarter: QuarterRef }) {
   return (
     <Alert data-testid="vat-correction-notice" role="note">
       <AlertDescription>
-        De btw-aangifte over {vatQuarterLabel(quarter)} is al afgesloten. Als je dit boekt, wordt het een correctie op die aangifte. {CORRECTION_LIMIT_TEXT}
+        De btw-aangifte over {vatQuarterLabel(quarter)} is al afgesloten. Als je dit boekt, wordt het een correctie op die aangifte. <CorrectionLimit />
       </AlertDescription>
     </Alert>
   );

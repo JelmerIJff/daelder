@@ -5,6 +5,7 @@ import { Field, FieldSheet, FormError, FormSuccess } from '@/components/form-bit
 import { Button } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
+import { KOR_INVOICE_NOTE } from '@/core/kor';
 import { fillPaymentLink, hasPaymentAmount, normalizePaymentLink, paymentLinkErrors } from '@/core/payment-link';
 import type { Administration } from '@/services/administration';
 import { saveInvoiceSettings } from './actions';
@@ -17,10 +18,13 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
   const [paymentLink, setPaymentLink] = useState(a.paymentLink ?? '');
   const [paymentQr, setPaymentQr] = useState(a.paymentQr);
   const [customerNumberOnInvoice, setCustomerNumberOnInvoice] = useState(a.customerNumberOnInvoice);
+  const [korNoteOnInvoice, setKorNoteOnInvoice] = useState(a.korNoteOnInvoice);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [pending, start] = useTransition();
 
+  // Only an administration that has invoices without VAT, now or from a day on, has this setting.
+  const withKorNote = a.vatPeriod === 'none' || a.vatExemptFrom !== null;
   const link = normalizePaymentLink(paymentLink);
   const linkError = link ? paymentLinkErrors(link)[0] : undefined;
 
@@ -29,7 +33,7 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
     setError(null);
     setSaved(null);
     start(async () => {
-      const r = await saveInvoiceSettings({ bic, bankName, paymentLink, paymentQr, customerNumberOnInvoice });
+      const r = await saveInvoiceSettings({ bic, bankName, paymentLink, paymentQr, customerNumberOnInvoice, ...(withKorNote ? { korNoteOnInvoice } : {}) });
       if (r.ok) setSaved('Factuurinstellingen opgeslagen.');
       else setError(r.error);
     });
@@ -77,6 +81,17 @@ export function InvoiceForm({ administration: a }: { administration: Administrat
           <Choice id="customerNumberOnInvoice" type="checkbox" className="size-4 shrink-0 accent-primary" checked={customerNumberOnInvoice} onChange={(e) => setCustomerNumberOnInvoice(e.target.checked)} />
           Klantnummer, als de klant er een heeft
         </label>
+        {withKorNote && (
+          <div className="flex flex-col gap-1">
+            <label htmlFor="korNoteOnInvoice" className="flex items-center gap-2">
+              <Choice id="korNoteOnInvoice" type="checkbox" className="size-4 shrink-0 accent-primary" checked={korNoteOnInvoice} onChange={(e) => setKorNoteOnInvoice(e.target.checked)} aria-describedby="korNoteOnInvoice-hint" />
+              Vermelding van de KOR, op een factuur zonder btw
+            </label>
+            <p id="korNoteOnInvoice-hint" className="text-sm text-muted-foreground wrap-anywhere">
+              {`Op de factuur staat dan: "${KOR_INVOICE_NOTE}" In de taal van de factuur. Op een factuur met btw staat de zin niet.`}
+            </p>
+          </div>
+        )}
         <div className="flex flex-col gap-3">
           <FormError error={error} />
           <FormSuccess message={saved} />

@@ -11,7 +11,7 @@ const LINES: Record<string, Action[]> = {
   'Contacten, producten, concepten, bonnen en bankbestanden uploaden': [
     'contact.create', 'contact.update', 'product.create', 'product.update',
     'sales_invoice.create_draft', 'sales_invoice.update_draft', 'sales_invoice.delete_draft', 'sales_invoice.create_credit_note_draft',
-    'manual_entry.create_draft', 'manual_entry.update_draft', 'manual_entry.delete_draft', 'result_appropriation.create_draft',
+    'manual_entry.create_draft', 'manual_entry.copy_to_draft', 'manual_entry.update_draft', 'manual_entry.delete_draft', 'result_appropriation.create_draft',
     'purchase_document.request_upload', 'purchase_document.upload', 'purchase_document.extract', 'purchase_document.update', 'purchase_document.delete',
     'bank_file.import', 'bank_account.confirm_through',
   ],
@@ -22,7 +22,7 @@ const LINES: Record<string, Action[]> = {
     'entry_document.attach', 'entry_document.remove',
   ],
   'Facturen en memoriaal definitief maken, facturen mailen': ['sales_invoice.finalize', 'sales_invoice.mail', 'manual_entry.post', 'manual_entry.reverse', 'journal_entry.post', 'journal_entry.reverse'],
-  'Kwartaal en jaar afsluiten, auditfile importeren, beginbalans boeken': ['vat_quarter.close', 'vat_supplement.close', 'vat_return.set_filed_on', 'fiscal_year.close', 'ledger_file.upload', 'ledger_import.confirm', 'opening_balance.confirm'],
+  'Kwartaal en jaar afsluiten, auditfile importeren, beginbalans boeken': ['vat_quarter.close', 'own_vat.set_handled', 'vat_supplement.close', 'vat_return.set_filed_on', 'fiscal_year.close', 'ledger_file.upload', 'ledger_import.confirm', 'opening_balance.confirm'],
   'Grootboekschema en btw-codes': ['ledger_account.create', 'ledger_account.update', 'ledger_account.delete', 'vat_code.create', 'vat_code.update', 'bank_account.create', 'bank_account.update'],
   'Bedrijfsgegevens, IBAN, logo, factuurnummering, mailteksten, onboarding': ['administration.mail_texts', 'administration.update', 'administration.upload_logo', 'administration.remove_logo', 'administration.invoice_numbering', 'administration.record_numbering', 'administration.number_existing', 'administration.onboard', 'partner.update'],
   'Mensen uitnodigen, rol wijzigen, toegang intrekken': ['member.invite', 'member.revoke_invitation', 'member.change_role', 'member.remove'],

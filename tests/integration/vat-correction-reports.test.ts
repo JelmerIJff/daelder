@@ -92,7 +92,7 @@ describe('a small correction that goes along', () => {
     const closed = await report(t, Q3);
     expect(closed).toMatchObject({ openCorrections: [], includedCorrections: [{ ...Q1, netVatCents: -8400, entries: [{ manualEntryId: m.id }] }] });
     expect(closed.parts).toMatchObject((await getVatQuarter(t.ctx, Q3)).parts!);
-    expect([closed.parts['1a']!.quarter.vatCents, closed.parts['5b']]).toEqual([30000, { quarter: { baseCents: 0, vatCents: 0 }, corrections: { baseCents: 0, vatCents: 8400 }, imported: { baseCents: 0, vatCents: 0 } }]);
+    expect([closed.parts['1a']!.quarter.vatCents, closed.parts['5b']]).toEqual([30000, { quarter: { baseCents: 0, vatCents: 0 }, corrections: { baseCents: 0, vatCents: 8400 }, imported: { baseCents: 0, vatCents: 0 }, prior: { baseCents: 0, vatCents: 0 } }]);
     // A month and the year count it once.
     const month = async (n: string, last: string) => (await report(t, { from: `2026-${n}-01`, to: `2026-${n}-${last}` })).input5bCents;
     expect([await month('02', '28'), await month('07', '31'), await month('08', '31'), await month('09', '30')]).toEqual([50000, 0, 8400, 0]);
@@ -458,7 +458,7 @@ it('a correction that lowers the VAT due goes along as a minus in its rubric', a
   expect(await totals(t)).toEqual([160000, 0, 21600, 0]);
   const r = await report(t, Q3);
   expect(r).toMatchObject({ due5aCents: 21600, input5bCents: 0, includedCorrections: [{ ...Q1, netVatCents: -8400 }] });
-  expect(r.parts['1a']).toEqual({ quarter: { baseCents: 142857, vatCents: 30000 }, corrections: { baseCents: -40000, vatCents: -8400 }, imported: { baseCents: 0, vatCents: 0 } });
+  expect(r.parts['1a']).toEqual({ quarter: { baseCents: 142857, vatCents: 30000 }, corrections: { baseCents: -40000, vatCents: -8400 }, imported: { baseCents: 0, vatCents: 0 }, prior: { baseCents: 0, vatCents: 0 } });
 });
 
 describe('a correction on the last quarter of a year with a VAT date in the next one', () => {

@@ -37,11 +37,12 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 
 ## Functionaliteit v1
 0. Eerste keer inloggen: rechtsvorm (eenmanszaak, vof of maatschap, bv, ook als holding, of
-   stichting of vereniging), bij een vof of maatschap de vennoten met hun winstpercentage, de naam, of er btw-aangifte is en de start
-   van de boekhouding. Eén scherm. De andere bedrijfsgegevens vraagt de app op het eerste concept van een
+   stichting of vereniging), bij een vof of maatschap de vennoten met hun winstpercentage, de naam, of er btw-aangifte is (per kwartaal,
+   niet, of de KOR met de dag waarop ze ingaat) en de start van de boekhouding. Eén scherm. De andere bedrijfsgegevens vraagt de app op het eerste concept van een
    verkoopfactuur waarvoor ze nodig zijn. Eenmalig, niet via MCP.
 1. Instellingen: bedrijfsgegevens (naam, adres, KVK, btw-id, IBAN), logo,
-   factuurnummerformaat, btw-tijdvak (kwartaal of geen btw-aangifte), KOR aan/uit.
+   factuurnummerformaat, btw-tijdvak (kwartaal of geen btw-aangifte), de dag vanaf wanneer er geen btw-aangifte meer is,
+   bijvoorbeeld door de KOR, en of een factuur zonder btw de vrijstelling van de KOR vermeldt.
    Bij een vof of maatschap ook de vennoten (twee tot negen) en hun percentages; alleen de eigenaar.
 2. Grootboekschema: standaard schema per rechtsvorm (eenmanszaak, vof of maatschap, bv, en
    stichting of vereniging) als seed:
@@ -121,7 +122,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     boekingsregel, een stuk bij een memoriaalboeking of banktransactie doen of weer weghalen. Een boeking
     die een correctie op een afgesloten btw-aangifte wordt, vraagt ook via MCP een uitdrukkelijke bevestiging
     in de aanroep, en de AI vraagt die eerst aan de gebruiker. Niet via MCP: factuur definitief maken, factuur mailen
-    (wat er is gemaild is wel te lezen), periode of suppletie afsluiten of heropenen, beginnen met een auditfile of
+    (wat er is gemaild is wel te lezen), periode of suppletie afsluiten of heropenen, eigen btw in een geïmporteerd
+    kwartaal als afgehandeld markeren, beginnen met een auditfile of
     beginbalans, verwijderen, instellingen, mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een
     administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp),
     en bij stamgegevens (zoals contacten, producten, rekeningen en bedrijfsgegevens) met de oude en de nieuwe waarde;

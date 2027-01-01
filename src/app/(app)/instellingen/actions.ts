@@ -34,6 +34,8 @@ export interface CompanyValues {
   bookkeepingStartDate: string;
   /** Only sent when the user changed it. */
   vatPeriod?: VatPeriod;
+  /** The day without VAT returns (B270), or empty. Only sent when the user changed it. */
+  vatExemptFrom?: string;
 }
 
 export async function saveCompany(values: CompanyValues): Promise<ActionResult> {
@@ -59,6 +61,7 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
       invoiceFooter: blank(values.invoiceFooter),
       bookkeepingStartDate: blank(values.bookkeepingStartDate),
       ...(values.vatPeriod ? { vatPeriod: values.vatPeriod } : {}),
+      ...(values.vatExemptFrom !== undefined ? { vatExemptFrom: blank(values.vatExemptFrom) } : {}),
     });
     return undefined;
   });
@@ -66,13 +69,13 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
   return result;
 }
 
-/** What is printed on an invoice next to the company details. */
-export async function saveInvoiceSettings(values: { bic: string; bankName: string; paymentLink: string; paymentQr: boolean; customerNumberOnInvoice: boolean }): Promise<ActionResult> {
+/** What is printed on an invoice next to the company details. `korNoteOnInvoice` stays as it is when the form does not have it. */
+export async function saveInvoiceSettings(values: { bic: string; bankName: string; paymentLink: string; paymentQr: boolean; customerNumberOnInvoice: boolean; korNoteOnInvoice?: boolean }): Promise<ActionResult> {
   const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     const parsed = parseBic(values.bic);
     if (!parsed.ok) throw new ServiceError('validation', parsed.error);
-    await updateAdministration(ctx, { bic: parsed.bic, bankName: blank(values.bankName), paymentLink: blank(values.paymentLink), paymentQr: values.paymentQr, customerNumberOnInvoice: values.customerNumberOnInvoice });
+    await updateAdministration(ctx, { bic: parsed.bic, bankName: blank(values.bankName), paymentLink: blank(values.paymentLink), paymentQr: values.paymentQr, customerNumberOnInvoice: values.customerNumberOnInvoice, ...(values.korNoteOnInvoice === undefined ? {} : { korNoteOnInvoice: values.korNoteOnInvoice }) });
     return undefined;
   });
   if (result.ok) revalidatePath('/', 'layout');

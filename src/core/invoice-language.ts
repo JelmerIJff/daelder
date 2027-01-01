@@ -1,3 +1,4 @@
+import { KOR_INVOICE_NOTE } from './kor';
 import { type Cents, formatEuro } from './money';
 import { formatDateNl, formatQuantity } from './sales-invoice';
 import { isReverseCharged } from './vat';
@@ -183,6 +184,8 @@ const nl = {
   totalCredited: 'Totaal te crediteren',
   buyerVatId: 'Btw-id afnemer',
   sellerVatId: 'Btw-id leverancier',
+  /** Only on an invoice without VAT, with the setting for it on (B274). */
+  korExemption: KOR_INVOICE_NOTE,
   bank: 'Bank',
   qr: 'Betalen door te scannen met een bankapp, als de bank dit ondersteunt.',
   /** `at` is the site the payment link goes to. */
@@ -226,6 +229,7 @@ const en: InvoiceLabels = {
   totalCredited: 'Total credited',
   buyerVatId: 'VAT ID customer',
   sellerVatId: 'VAT ID supplier',
+  korExemption: 'The exemption of the Dutch small businesses scheme applies to this invoice (article 25 of the Dutch VAT Act).',
   bank: 'Bank',
   qr: 'Scan with a banking app to pay, if the bank supports this.',
   payOnline: (at) => `Pay online at ${at}`,
@@ -266,6 +270,7 @@ const de: InvoiceLabels = {
   totalCredited: 'Gutgeschriebener Betrag',
   buyerVatId: 'USt-IdNr. des Kunden',
   sellerVatId: 'USt-IdNr. des Lieferanten',
+  korExemption: 'Für diese Rechnung gilt die Befreiung der niederländischen Kleinunternehmerregelung (Artikel 25 des niederländischen Umsatzsteuergesetzes).',
   bank: 'Bank',
   qr: 'Zum Bezahlen mit einer Banking-App scannen, sofern Ihre Bank das unterstützt.',
   payOnline: (at) => `Online bezahlen über ${at}`,
@@ -305,6 +310,7 @@ const fr: InvoiceLabels = {
   totalCredited: 'Total de l’avoir',
   buyerVatId: 'N° de TVA du client',
   sellerVatId: 'N° de TVA du fournisseur',
+  korExemption: 'Cette facture bénéficie de la franchise du régime néerlandais des petites entreprises (article 25 de la loi néerlandaise sur la TVA).',
   bank: 'Banque',
   qr: 'Scannez ce code avec une application bancaire pour payer, si votre banque le permet.',
   payOnline: (at) => `Payer en ligne sur ${at}`,

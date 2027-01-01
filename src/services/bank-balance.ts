@@ -6,6 +6,7 @@ import { bankAccounts, bankImports, ledgerAccounts } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { bookkeepingStart } from './closing';
 import { type Ctx } from './context';
+import { loadBookableFrom, toProcess } from './imported-periods';
 
 /**
  * The balance of the bank against that of its ledger account (B230), for the bank round and for closing a period.
@@ -38,11 +39,14 @@ export type PeriodBankBalance = z.infer<typeof periodBankBalanceSchema>;
 export interface BankDay {
   date: string;
   cents: number;
+  /** What is still to be processed; not what is from before the start (B271). */
   unbookedCents: number;
   unbookedCount: number;
 }
 
 export interface BankBooks {
+  /** The first day after the opening balance or the auditfile; null without one. */
+  startedOn: string | null;
   /** The stored transactions of a bank account per day, without the duplicates (B231). */
   daysOf: (bankAccountId: string) => BankDay[];
   /** Null for a day before the bookkeeping starts: there is nothing to compare with yet. */
@@ -64,8 +68,8 @@ function groupById<T extends { id: string }>(rows: readonly T[]): Map<string, T[
 export async function loadBankBooks(tx: Tx, ctx: Ctx): Promise<BankBooks> {
   const stored = await tx.execute<{ id: string; date: string; cents: string; unbooked: string; open: number }>(sql`
     select bank_account_id as id, booking_date::text as date, sum(amount_cents)::text as cents,
-           coalesce(sum(amount_cents) filter (where journal_entry_id is null), 0)::text as unbooked,
-           (count(*) filter (where journal_entry_id is null))::int as open
+           coalesce(sum(amount_cents) filter (where ${toProcess(ctx.administrationId)}), 0)::text as unbooked,
+           (count(*) filter (where ${toProcess(ctx.administrationId)}))::int as open
       from bank_transactions where administration_id = ${ctx.administrationId} and duplicate_of_id is null
      group by bank_account_id, booking_date`);
   const booked = await tx.execute<{ id: string; date: string; cents: string }>(sql`
@@ -75,14 +79,13 @@ export async function loadBankBooks(tx: Tx, ctx: Ctx): Promise<BankBooks> {
       join journal_entries e on e.administration_id = l.administration_id and e.id = l.entry_id
      where b.administration_id = ${ctx.administrationId}
      group by b.id, e.date`);
-  const start = await tx.execute<{ d: string | null }>(sql`
-    select (max(period_end) + 1)::text as d from ledger_imports where administration_id = ${ctx.administrationId}`);
-  const startedOn = start.rows[0]?.d ?? null;
+  const startedOn = await loadBookableFrom(tx, ctx.administrationId);
   const booksFrom = await bookkeepingStart(tx, ctx);
   const days = groupById(stored.rows.map((r) => ({ id: r.id, date: r.date, cents: Number(r.cents), unbookedCents: Number(r.unbooked), unbookedCount: r.open })));
   const ledger = groupById(booked.rows.map((r) => ({ id: r.id, date: r.date, cents: Number(r.cents) })));
   const daysOf = (id: string) => days.get(id) ?? [];
   return {
+    startedOn,
     daysOf,
     compare: (id, imports, date) => (booksFrom !== null && date < booksFrom ? null : compareWithLedger({ imports, days: daysOf(id), ledger: ledger.get(id) ?? [], date, startedOn })),
     causeOf: ({ since, firstDay }) => (since && firstDay ? { since, firstDay, advice: ledgerAdvice({ since, firstDay, startedOn }) } : null),

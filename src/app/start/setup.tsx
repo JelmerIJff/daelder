@@ -8,6 +8,8 @@ import { PartnerFields, type PartnerRow } from '@/components/partner-fields';
 import { Button } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
+import { KOR_INVOICE_NOTE, korDayChoices } from '@/core/kor';
 import { LEGAL_FORMS } from '@/core/legal-forms';
 import { MIN_PARTNERS, validatePartners } from '@/core/partners';
 import type { ErrorDetail } from '@/lib/action';
@@ -24,13 +26,17 @@ const RADIO_ROW = 'group clear-left flex cursor-pointer gap-3 border-b px-2 py-2
 
 const dutchDate = (iso: string) => new Intl.DateTimeFormat('nl-NL', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(`${iso}T00:00:00Z`));
 
+/** The id of the text below the answers, for the answers that have one. */
+const VAT_HINTS: Record<string, string | undefined> = { none: 'without-vat-hint', kor: 'kor-hint' };
+
 interface Refusal {
   message: string;
   field?: SetupField;
   details?: ErrorDetail[];
 }
 
-export function Setup({ initial }: { initial: SetupValues }) {
+/** `today`: the date in the Netherlands. */
+export function Setup({ initial, today }: { initial: SetupValues; today: string }) {
   const router = useRouter();
   const [v, setV] = useState(initial);
   const [partners, setPartners] = useState<PartnerRow[]>(() => initial.partners.map((p, i) => ({ ...p, key: `row-${i}` })));
@@ -40,6 +46,9 @@ export function Setup({ initial }: { initial: SetupValues }) {
   // False in the server HTML: a submit before React runs would put the name in the address of the page.
   const ready = useSyncExternalStore(noSubscription, () => true, () => false);
   const blocked = vatRefusal(v.vatPeriod);
+  const korDays = korDayChoices(v.bookkeepingStartDate || null, today);
+  // A chosen day that another start date leaves out counts as the start of the books.
+  const korFrom = korDays.includes(v.korFrom) ? v.korFrom : '';
 
   function editDate() {
     flushSync(() => setEditingDate(true));
@@ -52,7 +61,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
       setRefused(refusal);
       if (field === 'bookkeepingStartDate') setEditingDate(true);
     });
-    if (field === 'name' || field === 'bookkeepingStartDate') document.getElementById(field)?.focus();
+    if (field === 'name' || field === 'korFrom' || field === 'bookkeepingStartDate') document.getElementById(field)?.focus();
     else if (field) document.querySelector<HTMLInputElement>(`input[name="${field}"]:checked`)?.focus();
   }
 
@@ -66,7 +75,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
     setRefused(null);
     setPending(true);
     try {
-      const r = await completeSetup({ ...v, partners: partners.map(({ name, percentage }) => ({ name, percentage })) });
+      const r = await completeSetup({ ...v, korFrom, partners: partners.map(({ name, percentage }) => ({ name, percentage })) });
       if (!r.ok) {
         refuse({ field: r.field, message: r.error, details: r.details });
         setPending(false);
@@ -156,7 +165,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
                 value={choice.value}
                 checked={v.vatPeriod === choice.value}
                 onChange={() => setV((p) => ({ ...p, vatPeriod: choice.value }))}
-                aria-describedby={v.vatPeriod !== choice.value ? undefined : choice.refusal ? 'vat-refused' : choice.value === 'none' ? 'without-vat-hint' : undefined}
+                aria-describedby={v.vatPeriod !== choice.value ? undefined : choice.refusal ? 'vat-refused' : VAT_HINTS[choice.value]}
                 className="size-4 shrink-0 has-checked:accent-mark-foreground"
               />
               {choice.label}
@@ -172,6 +181,33 @@ export function Setup({ initial }: { initial: SetupValues }) {
               <p id="without-vat-hint" className="mt-3 px-2 text-sm">
                 Btw op je inkopen hoort dan bij de kosten en je facturen hebben geen btw. Deze keuze ligt vast na de eerste boeking. Verwacht je binnenkort btw te moeten rekenen, kies dan nu al Ja: je kunt daar ook zonder btw boeken. Daelder beoordeelt niet of je btw-plichtig bent.
               </p>
+            )}
+            {v.vatPeriod === 'kor' && (
+              <>
+                <Field label="De KOR geldt vanaf" htmlFor="korFrom" className="mt-3 w-full max-w-72 text-sm">
+                  <NativeSelect
+                    id="korFrom"
+                    name="korFrom"
+                    value={korFrom}
+                    onChange={(e) => setV((p) => ({ ...p, korFrom: e.target.value }))}
+                    aria-invalid={refused?.field === 'korFrom' || undefined}
+                    aria-describedby="kor-hint"
+                  >
+                    <option value="">de start van mijn boekhouding</option>
+                    {korDays.map((day) => <option key={day} value={day}>{dutchDate(day)}</option>)}
+                  </NativeSelect>
+                </Field>
+                <div id="kor-hint" className="mt-3 flex flex-col gap-2 px-2 text-sm wrap-anywhere">
+                  <p>
+                    {korFrom === ''
+                      ? `Je boekt zonder btw: btw op je inkopen hoort bij de kosten en je facturen hebben geen btw. Op je facturen zet Daelder: "${KOR_INVOICE_NOTE}" Uitzetten kan bij Instellingen. Deze keuze ligt vast na de eerste boeking.`
+                      : `Tot ${dutchDate(korFrom)} doe je btw-aangifte per kwartaal. Vanaf die dag boek je zonder btw en sluit je geen kwartalen meer af. Op je facturen zonder btw zet Daelder: "${KOR_INVOICE_NOTE}" Uitzetten kan bij Instellingen. De datum pas je aan bij Instellingen, tot je vanaf die dag hebt geboekt.`}
+                  </p>
+                  <p>
+                    Daelder houdt de omzetgrens van EUR 20.000 niet bij en maakt geen aangifte die je los aanvraagt, bijvoorbeeld voor btw die naar jou is verlegd. Stopt de KOR, dan begin je in Daelder een nieuwe administratie.
+                  </p>
+                </div>
+              </>
             )}
           </div>
         </fieldset>
@@ -209,7 +245,7 @@ export function Setup({ initial }: { initial: SetupValues }) {
             <Button type="submit" value="import" variant="outline" className="h-auto min-h-10.5 py-2 text-left whitespace-normal" disabled={disabled}>
               Opslaan en oude boekhouding importeren
             </Button>
-            <p className="text-sm text-muted-foreground">Voor wie overstapt van een ander pakket, met of zonder auditfile (XAF).</p>
+            <p className="text-sm text-muted-foreground">Voor wie overstapt van een ander pakket: met een auditfile (XAF), ook midden in een jaar, of zonder auditfile per 1 januari.</p>
           </div>
         </div>
       </form>

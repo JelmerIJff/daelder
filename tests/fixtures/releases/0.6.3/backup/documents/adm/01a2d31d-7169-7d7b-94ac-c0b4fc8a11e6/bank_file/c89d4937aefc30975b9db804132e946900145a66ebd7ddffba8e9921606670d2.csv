@@ -1,0 +1,3 @@
+"Date";"Name / Description";"Account";"Counterparty";"Code";"Debit/credit";"Amount (EUR)";"Transaction type";"Notifications";"Resulting balance";"Tag"
+"20251209";"Gereedschapshandel";"NL13TEST0123456789";"";"GT";"Debit";"24,20";"Transfer";"Name: Gereedschapshandel Description: Snoeischaar IBAN:  Value date: 09/12/2025";"957,65";""
+"20251008";"Kwekerij";"NL13TEST0123456789";"";"GT";"Debit";"18,15";"Transfer";"Name: Kwekerij Description: Plantgoed IBAN:  Value date: 08/10/2025";"981,85";""

@@ -5,6 +5,7 @@ import { CorrectionEntries, TermNotice, bookings, netVatText } from '@/component
 import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
+import { supplementOnlyText } from '@/core/vat-correction';
 import type { VatQuarter } from '@/services/closing';
 import { SetFiledOnButton } from './close-buttons';
 import { MakeSupplement } from './make-supplement';
@@ -16,7 +17,15 @@ type Supplement = VatQuarter['supplements'][number];
 /** What happens to the corrections that are open on a quarter (B251, B252). */
 function OpenStatus({ open, supplement }: { open: NonNullable<VatQuarter['openCorrections']>; supplement: VatQuarter['supplement'] }) {
   const joins = open.joinsQuarter ? vatQuarterLabel(open.joinsQuarter) : 'het volgende kwartaal';
-  if (open.verdict === 'nothing_to_declare') return <p>Er verandert geen bedrag in een aangifte. Ze tellen als verwerkt zodra je {joins} afsluit.</p>;
+  if (open.verdict === 'nothing_to_declare') return <p>Er verandert geen bedrag in een aangifte. {open.joinsQuarter ? `Ze tellen als verwerkt zodra je ${joins} afsluit.` : 'Je hoeft er niets voor aan te geven.'}</p>;
+  // No return follows (B270). The eight weeks are for more than EUR 1,000.
+  if (open.verdict === 'supplement' && open.supplementDueDate === null) {
+    return (
+      <p>
+        <span className="font-semibold text-warning">Suppletie nodig.</span> {supplementOnlyText(open.entries.length)}
+      </p>
+    );
+  }
   if (open.verdict === 'supplement') {
     return (
       <p>
@@ -88,7 +97,7 @@ function ClosedSupplement({ d, s, maySetFiledOn }: { d: VatQuarter; s: Supplemen
     <section className="mt-3 flex flex-col gap-2 text-sm" aria-labelledby={`supplement-heading-${id}`} data-testid={`supplement-${id}`}>
       <h3 id={`supplement-heading-${id}`} className="font-semibold">Suppletie {s.supplementNo}</h3>
       <p className="text-muted-foreground">
-        Afgesloten op {formatDateNl(s.closedAt.slice(0, 10))}; {s.filedOn ? `ingediend op ${formatDateNl(s.filedOn)}` : `nog niet ingediend, uiterlijk ${formatDateNl(s.dueDate)}`}.
+        Afgesloten op {formatDateNl(s.closedAt.slice(0, 10))}; {s.filedOn ? `ingediend op ${formatDateNl(s.filedOn)}` : `nog niet ingediend${s.dueDate ? `, uiterlijk ${formatDateNl(s.dueDate)}` : ''}`}.
       </p>
       <dl className="grid grid-cols-[1fr_auto] gap-x-4">
         <dt className="font-medium">{differenceLabel(s.payableCents)}</dt>
@@ -124,10 +133,11 @@ export function ClosedQuarter({ d, mayMakeSupplement, maySetFiledOn }: { d: VatQ
               Verwerkt bij deze aangifte: correcties op {vatQuarterLabel(g)} ({bookings(g.entries.length)}), per saldo {netVatText(g.netVatCents)}.
             </p>
           ))}
-          {/* A correction on 3b alone adds nothing to this return. */}
-          {d.includedCorrections.some((g) => g.rubrics.some((r) => r.rubric !== '3b')) && <ReturnParts quarter={d.quarter} figures={d} />}
         </div>
       )}
+      {d.prior?.warning && <p className="text-sm text-muted-foreground" data-testid={`prior-warning-${d.quarter}`}>{d.prior.warning}</p>}
+      {/* A correction on 3b alone adds nothing to this return. */}
+      {(d.prior !== null || d.includedCorrections.some((g) => g.rubrics.some((r) => r.rubric !== '3b'))) && <ReturnParts quarter={d.quarter} figures={d} />}
       <OpenCorrections d={d} mayMake={mayMakeSupplement} />
       <Rubric3b d={d} />
       {d.supplements.map((s) => <ClosedSupplement key={s.vatReturnId} d={d} s={s} maySetFiledOn={maySetFiledOn} />)}

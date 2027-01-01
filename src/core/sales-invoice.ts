@@ -5,7 +5,7 @@ import { normalizeVatId, quarterOf, quarterPeriod } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
 import { EU_COUNTRIES, countryForVat, isVatId, otherMemberState } from './vat-id';
 import type { VatCalendar } from './vat-correction';
-import { type VatPeriod, belongsInVatReturn } from './vat-period';
+import { type VatPeriod, type VatSetting, belongsInVatReturn, howCorrectionCounts, supplyBeforeDayText, vatPeriodOn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
 
@@ -102,6 +102,15 @@ export function invoiceTotals(
   const subtotalCents = perCode.reduce((a, t) => a + t.baseCents, 0);
   const vatCents = perCode.reduce((a, t) => a + t.chargedVatCents, 0);
   return { lineTotals, perCode, subtotalCents, vatCents, totalCents: subtotalCents + vatCents };
+}
+
+/**
+ * A line of a credit note without VAT for an amount that includes the VAT of its invoice line (B199). The quantity stays
+ * when the price per unit comes out exactly; otherwise it is one time the amount.
+ */
+export function lineWithVatIncluded(quantityMilli: number, includedCents: Cents): { quantityMilli: number; unitPriceCents: Cents } {
+  const unitPriceCents = Number(divRoundHalfAwayFromZero(BigInt(includedCents) * 1000n, BigInt(quantityMilli)));
+  return lineTotalCents(quantityMilli, unitPriceCents) === includedCents ? { quantityMilli, unitPriceCents } : { quantityMilli: 1000, unitPriceCents: includedCents };
 }
 
 /** The amount with the sign of the document: a credit note is negative. */
@@ -404,6 +413,29 @@ export function invoiceVatTiming(input: VatDateInput, { closedOn, correctionOn }
   return { vatDate: ordinary, late, corrects: null };
 }
 
+/**
+ * Whether the invoice has VAT for a return (B270). An invoice for a supply of before the day without returns has it, also
+ * when it is dated later: the exemption only covers supplies made while it applies (B199). Any other invoice goes by the
+ * day its VAT belongs on; for a correction that is the quarter it corrects, as its own VAT date can lie after that day. A
+ * credit note goes by its own date.
+ */
+export function invoiceVatPeriod({ kind, deliveryDate }: Pick<VatDateInput, 'kind' | 'deliveryDate'>, { vatDate, corrects }: Pick<InvoiceVatTiming, 'vatDate' | 'corrects'>, setting: VatSetting): VatPeriod {
+  const belongsOn = corrects ? quarterPeriod(corrects.year, corrects.quarter).from : vatDate;
+  const before = kind === 'invoice' && deliveryDate !== null && deliveryDate < belongsOn ? deliveryDate : belongsOn;
+  return vatPeriodOn(setting, before);
+}
+
+/**
+ * Why the invoice cannot become final (B270): it has VAT because its supply is of before the day without returns, and its
+ * VAT date lies from that day on, where no return takes it along. Null when it can, also for a correction on an earlier quarter.
+ */
+export function vatWithoutReturn(input: VatDateInput, timing: Pick<InvoiceVatTiming, 'vatDate' | 'corrects'>, setting: VatSetting): string | null {
+  const { vatExemptFrom } = setting;
+  if (vatExemptFrom === null || timing.corrects || vatPeriodOn(setting, timing.vatDate) === 'quarter' || invoiceVatPeriod(input, timing, setting) === 'none') return null;
+  const defs = input.lines.flatMap((l) => input.codes.get(l.vatCode) ?? []);
+  return defs.some(belongsInVatReturn) ? supplyBeforeDayText(vatExemptFrom) : null;
+}
+
 function lateFor({ invoiceDate, deliveryDate }: VatDateInput, defs: readonly VatCodeDef[], closedOn: VatCalendar['closedOn']): LateInvoice | null {
   if (!deliveryDate || defs.some((d) => d.periodBasis === 'delivery_date')) return null;
   const latest = latestInvoiceDate(deliveryDate);
@@ -417,11 +449,11 @@ export const quarterName = ({ year, quarter }: { year: number; quarter: number }
 
 /**
  * What the user has to know about where the VAT of an invoice goes: what making it final will do, or what it did. Null
- * when it simply goes with the invoice.
+ * when it simply goes with the invoice. `returnFollows`: false when no return comes any more that a correction can go in (B270).
  */
-export function vatTimingText({ late, corrects }: Pick<InvoiceVatTiming, 'late' | 'corrects'>, status: 'draft' | 'final'): string | null {
+export function vatTimingText({ late, corrects }: Pick<InvoiceVatTiming, 'late' | 'corrects'>, status: 'draft' | 'final', { returnFollows = true } = {}): string | null {
   const start = late && `Deze factuur is te laat: bij een levering op ${formatDateNl(late.deliveryDate)} moest hij uiterlijk op ${formatDateNl(late.latestInvoiceDate)} zijn verstuurd.`;
-  const joins = 'Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.';
+  const joins = howCorrectionCounts(returnFollows);
   if (corrects && late && quarterName(corrects) !== quarterName(late.belongsIn)) {
     const belongs = quarterName(late.belongsIn);
     const counts = quarterName(corrects);
@@ -487,12 +519,12 @@ export function draftsWithVatInQuarter<T extends DraftVatInput>(
 }
 
 /** What to do about these drafts, and what happens otherwise (B250). Null when there are none. */
-export function lateDraftsAdvice(drafts: readonly unknown[]): string | null {
+export function lateDraftsAdvice(drafts: readonly unknown[], { returnFollows = true } = {}): string | null {
   if (drafts.length === 0) return null;
   const one = drafts.length === 1;
   return (
     `Maak ${one ? 'dit concept' : 'deze concepten'} definitief voordat je dit kwartaal afsluit. ` +
-    `Daarna kan het ook nog, maar dan ${one ? 'wordt de factuur een correctie' : 'worden de facturen correcties'} op dit kwartaal. Is dat samen meer dan EUR 1.000 aan btw, dan is een suppletie nodig.`
+    `Daarna kan het ook nog, maar dan ${one ? 'wordt de factuur een correctie' : 'worden de facturen correcties'} op dit kwartaal. ${returnFollows ? 'Is dat samen meer dan EUR 1.000 aan btw, dan is een suppletie nodig.' : howCorrectionCounts(false)}`
   );
 }
 

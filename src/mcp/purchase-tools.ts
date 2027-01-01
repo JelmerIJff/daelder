@@ -161,7 +161,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     {
       title: 'Inkoopconcept wijzigen',
       description:
-        'Wijzigt een concept: leverancier (contact_id, of new_supplier om hem aan te maken), gegevens van het stuk, valuta en koers, en regels (lines vervangt alle regels). Een nieuw gekozen leverancier brengt zijn onthouden kostenrekening en btw-code mee.',
+        'Wijzigt een concept: leverancier (contact_id, of new_supplier om hem aan te maken), gegevens van het stuk, valuta en koers, en regels (lines vervangt alle regels). Een nieuw gekozen leverancier brengt zijn onthouden kostenrekening en btw-code mee. Gaat invoice_date over vatExemptFrom (get_administration) heen, dan worden de regels opnieuw voorgesteld, met of zonder btw, zolang ze niet zijn aangepast. Geef anders de waarschuwing lines_without_vat door aan de gebruiker.',
       inputSchema: z
         .object({
           id: uuid,

@@ -34,6 +34,7 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   // Whether it went out is with the invoice.
   'sales_invoice.mail': 'Factuur laten mailen',
   'manual_entry.create_draft': 'Memoriaalconcept gemaakt',
+  'manual_entry.copy_to_draft': 'Memoriaalboeking naar nieuw concept gekopieerd',
   'manual_entry.update_draft': 'Memoriaalconcept gewijzigd',
   'manual_entry.delete_draft': 'Memoriaalconcept verwijderd',
   'manual_entry.post': 'Memoriaal definitief gemaakt',
@@ -64,6 +65,7 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'journal_entry.reverse': 'Journaalpost tegengeboekt',
   'vat_quarter.close': 'Btw-kwartaal afgesloten',
   'vat_quarter.reopen': 'Btw-kwartaal heropend',
+  'own_vat.set_handled': 'Eigen btw in een geïmporteerd kwartaal: afgehandeld of niet',
   'vat_supplement.close': 'Btw-suppletie afgesloten',
   'vat_supplement.reopen': 'Btw-suppletie heropend',
   'vat_return.set_filed_on': 'Datum van de aangifte vastgelegd',

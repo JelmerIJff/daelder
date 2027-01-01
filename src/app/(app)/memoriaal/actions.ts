@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { type ActionResult, runAction } from '@/lib/action';
 import { requireActionCtx } from '@/lib/session';
 import type { QuarterRef } from '@/services/vat-corrections';
-import { type ManualEntryLineInput, createManualEntryDraft, deleteManualEntryDraft, postManualEntry, reverseManualEntry, updateManualEntryDraft } from '@/services/manual-entries';
+import { type ManualEntryLineInput, copyManualEntryToDraft, createManualEntryDraft, deleteManualEntryDraft, postManualEntry, reverseManualEntry, updateManualEntryDraft } from '@/services/manual-entries';
 
 export interface EntryValues {
   date: string;
@@ -21,6 +21,14 @@ export async function saveEntryDraft(draft: { id: string; version: string } | nu
     const e = draft ? await updateManualEntryDraft(ctx, { id: draft.id, expectedVersion: draft.version, ...values }) : await createManualEntryDraft(ctx, values);
     return { id: e.id, version: e.version };
   });
+  if (r.ok) revalidatePath('/memoriaal');
+  return r;
+}
+
+/** A new draft with the date, description and lines of a final entry (B272); returns its id. */
+export async function copyEntryToDraft(id: string): Promise<ActionResult<{ id: string }>> {
+  const ctx = await requireActionCtx();
+  const r = await runAction(async () => ({ id: (await copyManualEntryToDraft(ctx, { id })).id }));
   if (r.ok) revalidatePath('/memoriaal');
   return r;
 }

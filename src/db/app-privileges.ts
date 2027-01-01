@@ -65,7 +65,9 @@ export const APP_PRIVILEGES: Record<string, Privilege[]> = {
   record_changes: READ_ONLY,
   // Phase 27: a link is made or taken away, never changed; a trigger keeps it once something was booked with it
   entry_documents: ['DELETE', 'INSERT', 'SELECT'],
+  // Phase 32: what the user said about own VAT in an imported quarter; the latest row counts
+  own_vat_settlements: APPEND_ONLY,
 };
 
 /** Tables that may never get UPDATE or DELETE for the app role, whatever the spec above says. */
-export const APPEND_ONLY_TABLES = ['journal_entries', 'journal_lines', 'audit_log', 'period_locks', 'documents', 'fiscal_year_closings', 'ledger_imports', 'profit_distributions'] as const;
+export const APPEND_ONLY_TABLES = ['journal_entries', 'journal_lines', 'audit_log', 'period_locks', 'documents', 'fiscal_year_closings', 'ledger_imports', 'profit_distributions', 'own_vat_settlements'] as const;

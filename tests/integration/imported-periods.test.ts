@@ -1,23 +1,29 @@
 import '../helpers/storage';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type PriorRubrics } from '../../src/core/prior-figures';
+import { perRubric, returnOfParts } from '../../src/core/vat-closing';
 import { ownerDb } from '../../src/db/admin';
 import { renderYearOverviewHtml } from '../../src/lib/pdf/year-overview-html';
 import { updateAdministration } from '../../src/services/administration';
-import { bookBankTransaction, importBankFile, listBankTransactions } from '../../src/services/bank';
-import { closeFiscalYear, closeVatQuarter, getVatQuarter } from '../../src/services/closing';
+import { bookBankTransaction, confirmRuleProposals, createBookingRule, getBankTransaction, importBankFile, listBankAccounts, listBankTransactions, markBankTransactionDuplicate } from '../../src/services/bank';
+import { getBankRound } from '../../src/services/bank-round';
+import { closeFiscalYear, closeVatQuarter, getVatQuarter, setOwnVatHandled } from '../../src/services/closing';
 import { type Ctx, ServiceError } from '../../src/services/context';
 import { reverseJournalEntry } from '../../src/services/journal';
 import { confirmLedgerImport, uploadLedgerFile } from '../../src/services/ledger-import';
-import { createManualEntryDraft, postManualEntry } from '../../src/services/manual-entries';
+import { createManualEntryDraft, getManualEntry, postManualEntry, reverseManualEntry, updateManualEntryDraft } from '../../src/services/manual-entries';
 import { bookPurchaseDocument, getPurchaseDocument, registerPrivatePayment, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { reopenPeriod } from '../../src/services/reopen';
-import { getDashboard, getIcpList, getPeriodStatus, getVatReport, getYearOverview } from '../../src/services/reports';
+import { getDashboard, getIcpList, getPeriodStatus, getVatReport, getWorkCounts, getYearOverview } from '../../src/services/reports';
+import { createCreditNoteDraft, createSalesInvoiceDraft, finalizeSalesInvoice, getSalesInvoice, updateSalesInvoiceDraft } from '../../src/services/sales-invoices';
 import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { ingCsv } from '../helpers/bank';
-import { accountId, asOwner, createTenant, ownerUrl, vatCodeId } from '../helpers/db';
+import { accountId, asOwner, createTenant, inAppTransaction, ownerUrl, vatCodeId } from '../helpers/db';
 import { insertEarly } from '../helpers/early-entry';
 import { importAuditfile, suggestedMapping } from '../helpers/ledger-import';
 import { miniXaf } from '../helpers/mini-xaf';
+import { startWith, typedInvoice } from '../helpers/opening-balance';
+import { closeSplitQuarter, priorFigures, storeReturn } from '../helpers/prior-figures';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
 import { completeSeller, dutchCustomer, finalInvoice } from '../helpers/sales';
 
@@ -52,6 +58,12 @@ function xaf(o: Parameters<typeof imported>[1] = {}): Uint8Array {
 }
 
 const sale = async (ctx: Ctx, invoiceDate: string, amountCents = 10000) => finalInvoice(ctx, (await dutchCustomer(ctx)).id, { invoiceDate, amountCents });
+
+/** Where a balance on the VAT accounts after a split quarter comes from, and what to do. */
+const BALANCE_CAUSES = 'Dat is btw van eerdere kwartalen, of btw van de geïmporteerde dagen die je al zelf naar Btw-afdracht hebt geboekt. Is het het laatste, boek je eigen overboeking dan tegen. Anders boek je het saldo met een memoriaalboeking zonder btw-codes naar Btw-afdracht.';
+
+/** Why a bank transaction from before the first day that takes entries cannot be booked (B271). */
+const FROM_BEFORE_START = (day: string) => `Deze transactie is van voor ${day}. Ze zit al in je vorige pakket of in je beginbalans.`;
 
 /** The balance of an account over all entries up to and including `date`. */
 async function balance(T: Tenant, code: string, date = '9999-12-31'): Promise<number> {
@@ -100,35 +112,36 @@ const setClock = (day: string) => vi.useFakeTimers({ toFake: ['Date'], now: new 
 afterEach(() => void vi.useRealTimers());
 
 describe('a quarter of which the first part was imported', () => {
-  it('has a return over the days after the import, and then the year and the next quarter close', async () => {
+  it('has a return over the whole quarter, and then the year and the next quarter close', async () => {
     const T = await imported('Deel van Q4', { endDate: '2025-11-30', withoutRubric: ['2025-10-10'], withRubric: ['2025-11-12'] });
     await sale(T.ctx, '2025-12-10', 10050);
     expect(await balance(T, '1500')).toBe(-4200 - 2100 - 2111);
 
     const open = await getVatQuarter(T.ctx, { year: 2025, quarter: 4 });
-    expect(open).toMatchObject({ canClose: true, closed: false, vatReturn: { rubrics: { '1a': { exact: { baseCents: 10050, vatCents: 2111 } } }, total: { exactCents: 2111, roundedCents: 2100 } } });
+    expect(open).toMatchObject({ canClose: true, closed: false, vatReturn: { rubrics: { '1a': { exact: { baseCents: 20050, vatCents: 4211 } } }, total: { exactCents: 4211, roundedCents: 4200 } } });
     await expect(closeFiscalYear(T.ctx, { year: 2025 })).rejects.toThrow('Sluit eerst de btw-kwartalen af: Q4 2025.');
     await expect(closeVatQuarter(T.ctx, { year: 2026, quarter: 1 })).rejects.toThrow('sluit eerst Q4 2025 af');
 
-    const closed = await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 });
-    expect(closed).toMatchObject({ closed: true, payableCents: 2100, roundingCents: -11, vatReturn: { total: { exactCents: 2111 } } });
-    expect(await linesOf(closed.journalEntryId!)).toEqual({ '1500': 2111, '1550': -2100, '4930': -11 });
-    // What the previous package booked on the VAT accounts stays there.
-    expect(await balance(T, '1500')).toBe(-4200 - 2100);
+    const closed = await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 });
+    expect(closed).toMatchObject({ closed: true, payableCents: 4200, roundingCents: -11, vatReturn: { total: { exactCents: 4211 } } });
+    expect(await linesOf(closed.journalEntryId!)).toEqual({ '1500': 4211, '1550': -4200, '4930': -11 });
+    // What the auditfile has there without a rubric is not in the figures, and stays.
+    expect(await balance(T, '1500')).toBe(-4200);
 
     expect(await closeFiscalYear(T.ctx, { year: 2025 })).toMatchObject({ year: 2025, resultCents: 20000 + 10000 + 10050 + 11 });
     expect(await closeVatQuarter(T.ctx, { year: 2026, quarter: 1 })).toMatchObject({ closed: true, payableCents: 0 });
   });
 
-  it('leaves the imported VAT on the VAT accounts, for a manual entry without VAT codes to Btw-afdracht', async () => {
-    const T = await imported('Saldo van de import', { endDate: '2025-11-30', withRubric: ['2025-10-10', '2025-11-12'] });
+  it('leaves the imported VAT of earlier quarters on the VAT accounts, for a manual entry without VAT codes to Btw-afdracht', async () => {
+    const T = await imported('Saldo van de import', { endDate: '2025-11-30', withRubric: ['2025-08-10', '2025-10-10', '2025-11-12'] });
     await sale(T.ctx, '2025-12-10');
-    const closed = await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 });
-    expect(closed.outsideReturn!.message).toContain('Boek dat saldo met een memoriaalboeking zonder btw-codes naar Btw-afdracht');
-    expect([await balance(T, '1500'), await balance(T, '1550')]).toEqual([-4200, -2100]);
-    await memorial(T, '2026-01-20', [['1500', 4200], ['1550', -4200]]);
-    // What the two packages declare together is what will be paid.
-    expect([await balance(T, '1500'), await balance(T, '1550')]).toEqual([0, -6300]);
+    const closed = await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 });
+    const LEFT = `Er staat nog een saldo op Te betalen btw of Te vorderen btw. ${BALANCE_CAUSES}`;
+    expect(closed.outsideReturn!.message).toBe(`De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte. ${LEFT}`);
+    expect([await balance(T, '1500'), await balance(T, '1550')]).toEqual([-2100, -6300]);
+    await memorial(T, '2026-01-20', [['1500', 2100], ['1550', -2100]]);
+    expect([await balance(T, '1500'), await balance(T, '1550')]).toEqual([0, -8400]);
+    expect((await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).outsideReturn!.message).not.toContain(LEFT);
     await sale(T.ctx, '2026-02-10');
     const q1 = { year: 2026, quarter: 1 };
     expect((await getVatQuarter(T.ctx, q1)).blockers).toMatchObject({ vatAccountsMismatch: false });
@@ -139,8 +152,97 @@ describe('a quarter of which the first part was imported', () => {
     const T = await imported('Concept in de import', { endDate: '2025-11-30' });
     await purchaseDraft(T.ctx, '2025-11-12');
     expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ canClose: true, blockers: { draftPurchaseDocuments: 0 } });
-    expect(await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ closed: true });
+    expect(await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ closed: true });
     expect(await closeFiscalYear(T.ctx, { year: 2025 })).toMatchObject({ year: 2025 });
+  });
+});
+
+describe('the figures of the previous package in the return of a split quarter (B268)', () => {
+  const Q4 = { year: 2025, quarter: 4 };
+  const accounts = async (T: Tenant) => [await balance(T, '1500'), await balance(T, '1400'), await balance(T, '1550')];
+  const split = async (name: string) => {
+    const T = await imported(name, { endDate: '2025-11-30', withRubric: ['2025-10-10', '2025-11-12'] });
+    await sale(T.ctx, '2025-12-10', 10050);
+    return T;
+  };
+
+  it('proposes what the auditfile has, and closing with it leaves the VAT accounts at 0', async () => {
+    const T = await split('Voorstel overnemen');
+    const open = await getVatQuarter(T.ctx, Q4);
+    expect(open.prior).toMatchObject({ through: '2025-11-30', proposal: true, source: 'auditfile', rubrics: { '1a': { baseCents: 20000, vatCents: 4200 }, '5b': { vatCents: 0 } }, due5aCents: 4200, input5bCents: 0, totalCents: 4200, onVatAccounts: { dueCents: 4200, deductibleCents: 0 }, warning: null });
+    const closed = await closeSplitQuarter(T.ctx, Q4);
+    // EUR 63.11 in all: rounded once, after adding.
+    expect(closed).toMatchObject({ payableCents: 6300, roundingCents: -11, prior: { proposal: false, source: 'auditfile', totalCents: 4200, warning: null }, parts: { '1a': { quarter: { baseCents: 10050, vatCents: 2111 } } } });
+    expect(closed.vatReturn).toEqual(open.vatReturn);
+    expect(await linesOf(closed.journalEntryId!)).toEqual({ '1500': 6311, '1550': -6300, '4930': -11 });
+    expect(await accounts(T)).toEqual([0, 0, -6300]);
+  });
+
+  it('says before and after closing that VAT of the imported days was transferred already, until that entry is reversed', async () => {
+    const T = await imported('Zelf al overgeboekt', { endDate: '2025-11-30', withRubric: ['2025-11-12'] });
+    expect((await getVatQuarter(T.ctx, Q4)).outsideReturn!.message).not.toContain('nog een saldo');
+    const own = await memorial(T, '2025-12-05', [['1500', 2100], ['1550', -2100]]);
+    expect((await getVatQuarter(T.ctx, Q4)).outsideReturn!.message).toContain(`Na het afsluiten staat er nog een saldo op Te betalen btw of Te vorderen btw. ${BALANCE_CAUSES}`);
+    const closed = await closeSplitQuarter(T.ctx, Q4);
+    expect(closed).toMatchObject({ payableCents: 2100, outsideReturn: { message: expect.stringContaining(`Er staat nog een saldo op Te betalen btw of Te vorderen btw. ${BALANCE_CAUSES}`) } });
+    expect(await accounts(T)).toEqual([2100, 0, -4200]);
+    await reverseManualEntry(T.ctx, { id: own.id, date: '2026-01-20' });
+    expect(await accounts(T)).toEqual([0, 0, -2100]);
+    expect((await getVatQuarter(T.ctx, Q4)).outsideReturn!.message).not.toContain('nog een saldo');
+  });
+
+  it('takes other figures, and then the VAT accounts hold what the auditfile has more', async () => {
+    const T = await split('Andere cijfers');
+    const prior = await priorFigures(T.ctx, Q4, { '1a': { baseCents: 20000, vatCents: 4000 }, '5b': { baseCents: 0, vatCents: 1050 } });
+    // The figures can still change, so nothing is said about a balance yet.
+    expect((await getVatQuarter(T.ctx, Q4)).outsideReturn).not.toHaveProperty('balanceLeft');
+    const closed = await closeVatQuarter(T.ctx, { ...Q4, prior });
+    expect(closed).toMatchObject({ payableCents: 5000, prior: { source: 'entered', rubrics: prior, totalCents: 2950, warning: expect.stringContaining('EUR 40,00 verschuldigde btw en EUR 10,50 voorbelasting') }, vatReturn: { total: { exactCents: 5061 } } });
+    expect(closed.outsideReturn).toMatchObject({
+      balanceLeft: true,
+      message: expect.stringContaining('Er staat nog een saldo op Te betalen btw of Te vorderen btw: de btw in de cijfers van je vorige pakket is anders dan wat de auditfile in die dagen op de btw-rekeningen zette. Zoek in je vorige pakket uit waar dat verschil vandaan komt'),
+    });
+    expect(await accounts(T)).toEqual([-200, -1050, -5000]);
+
+    const r = await getVatReport(T.ctx, Q4);
+    expect(r).toMatchObject({ totalCents: 6311, declared: { due5aCents: 6111, input5bCents: 1050, totalCents: 5061 }, imported: { totalCents: 4200 }, prior: [{ proposal: false, totalCents: 2950, message: expect.stringContaining('andere cijfers dan in de auditfile: EUR 29,50 te betalen in plaats van EUR 42,00 te betalen') }] });
+    expect((await getDashboard(T.ctx, { date: '2025-12-20' })).vat).toMatchObject({ totalCents: 5061, importedTotalCents: 0 });
+    const overview = await getYearOverview(T.ctx, { year: 2025 });
+    expect(overview.vatQuarters.map((q) => q.priorMessage)).toEqual([null, null, null, r.prior[0]!.message]);
+    expect(renderYearOverviewHtml({ ...overview, generatedOn: '2026-01-02' })).toContain('andere cijfers dan in de auditfile');
+    // A period with a part of those days cannot divide the figures.
+    const november = await getVatReport(T.ctx, { from: '2025-11-01', to: '2025-12-31' });
+    expect(november).toMatchObject({ declared: { totalCents: 2111 }, prior: [] });
+    expect(november.notices).toContainEqual({ code: 'prior_left_out', message: expect.stringContaining('Kies het hele kwartaal') });
+  });
+
+  it('refuses to close without the figures, with invalid ones, and with figures for a quarter without imported days', async () => {
+    const T = await split('Cijfers verplicht');
+    await expect(closeVatQuarter(T.ctx, Q4)).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining('Vul bij het afsluiten de cijfers van je vorige pakket over die dagen in') });
+    const prior = await priorFigures(T.ctx, Q4);
+    const { '1a': _, ...incomplete } = prior;
+    for (const wrong of [incomplete as PriorRubrics, { ...prior, '5b': { baseCents: 100, vatCents: 0 } }, { ...prior, '3b': { baseCents: 0, vatCents: 100 } }, { ...prior, '1a': { baseCents: 0.5, vatCents: 0 } }]) {
+      await expect(closeVatQuarter(T.ctx, { ...Q4, prior: wrong })).rejects.toMatchObject({ code: 'validation', message: 'Ongeldige invoer.' });
+    }
+    expect(await getVatQuarter(T.ctx, Q4)).toMatchObject({ state: 'open' });
+    await closeVatQuarter(T.ctx, { ...Q4, prior });
+    expect((await getVatQuarter(T.ctx, { year: 2026, quarter: 1 })).prior).toBeNull();
+    await expect(closeVatQuarter(T.ctx, { year: 2026, quarter: 1, prior })).rejects.toThrow('Van Q1 2026 komen geen dagen uit een auditfile');
+  });
+
+  it('a quarter that was closed before these figures counted keeps its return and its text', async () => {
+    const T = await split('Van voor de regel');
+    const { parts } = await getVatQuarter(T.ctx, Q4);
+    const vatReturn = returnOfParts(parts!, perRubric(() => ({ baseCents: 0, vatCents: 0 })));
+    expect(await inAppTransaction(T, async (c) => void (await storeReturn(c, T, { ...Q4, rubrics: { ...vatReturn, roundingCents: -11, parts }, payableCents: 2100, lines: [['1500', 2111], ['1550', -2100], ['4930', -11]] })))).toBeUndefined();
+    const closed = await getVatQuarter(T.ctx, Q4);
+    expect(closed).toMatchObject({ state: 'closed', payableCents: 2100, prior: null, outsideReturn: { message: expect.stringMatching(/^De cijfers tot en met 30-11-2025 zitten niet in deze aangifte.*Boek dat saldo met een memoriaalboeking/) } });
+    expect(await getVatReport(T.ctx, Q4)).toMatchObject({ declared: { totalCents: 2111 }, prior: [], imported: { totalCents: 4200, message: expect.stringContaining('zit niet in een aangifte die je in Daelder maakt') } });
+    expect((await getDashboard(T.ctx, { date: '2025-12-20' })).vat).toMatchObject({ totalCents: 2111, importedTotalCents: 4200 });
+    // Opened again, it takes the figures.
+    await reopen(T, { kind: 'quarter', ...Q4 });
+    expect(await closeSplitQuarter(T.ctx, Q4)).toMatchObject({ payableCents: 6300 });
+    expect(await accounts(T)).toEqual([0, 0, -6300]);
   });
 });
 
@@ -168,7 +270,7 @@ describe('VAT of its own in a quarter that the previous package filed', () => {
     await own(T, '2025-01-11', [['1100', 12100], ['8000', -10000], ['1500', -2100]]);
     expect((await getVatQuarter(T.ctx, q1)).ownVatNotDeclared).toMatchObject({ count: 2, netVatCents: -18900 });
 
-    await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 });
+    await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 });
     expect(await closeFiscalYear(T.ctx, { year: 2025 })).toMatchObject({ year: 2025 });
     expect((await at())[1]).toHaveLength(1);
     expect(id).toBeTruthy();
@@ -182,17 +284,117 @@ describe('VAT of its own in a quarter that the previous package filed', () => {
   });
 });
 
+describe('own VAT in an imported quarter that was dealt with (B266)', () => {
+  const Q1 = { year: 2025, quarter: 1 };
+  const START = '2025-01-01';
+  const INSERT = `insert into own_vat_settlements (administration_id, period_start, period_end, handled, entry_count, net_vat_cents, created_via) values ($1, $2, $3, true, 1, 100, 'ui')`;
+  const own = (T: Tenant, date: string) => insertEarly(T, { date, lines: [['4900', 100000], ['1400', 21000, 'input'], ['0520', -121000]] });
+  const ownVat = async (T: Tenant) => (await getVatQuarter(T.ctx, Q1)).ownVatNotDeclared;
+  const yearWarnings = async (T: Tenant) => (await getPeriodStatus(T.ctx, { year: 2025 })).warnings;
+  const withOwnVat = async (name: string) => {
+    const T = await imported(name, { startDate: '2025-02-15', endDate: '2025-11-30' });
+    await own(T, '2025-01-10');
+    return T;
+  };
+
+  it('is no warning any more, until the entries change or the user takes it back', async () => {
+    const T = await withOwnVat('Eigen btw afgehandeld');
+    const open = (await ownVat(T))!;
+    expect(open.handled).toBeNull();
+    expect(await yearWarnings(T)).toEqual([`Kwartaal 1: ${open.message}`]);
+
+    const handled = { at: expect.stringMatching(/^\d{4}-\d\d-\d\d$/), by: expect.any(String), note: 'Verbeterd in de aangifte van Q4' };
+    const r = await setOwnVatHandled(T.ctx, { periodStart: START, handled: true, note: '  Verbeterd in de aangifte van Q4 ' });
+    expect(r.ownVatNotDeclared).toMatchObject({ count: 1, netVatCents: -21000, handled });
+    expect(await ownVat(T)).toEqual(r.ownVatNotDeclared);
+    expect(r.ownVatNotDeclared!.message).toMatch(/^In dit kwartaal staat 1 boeking .* Afgehandeld op \d\d-\d\d-\d{4} door .+\. Notitie: Verbeterd in de aangifte van Q4$/);
+    expect(await yearWarnings(T)).toEqual([]);
+
+    // Another entry, and then the same number with another balance: what was recorded is about something else.
+    const second = await own(T, '2025-01-11');
+    expect(await ownVat(T)).toMatchObject({ count: 2, netVatCents: -42000, handled: null });
+    expect(await yearWarnings(T)).toHaveLength(1);
+    await setOwnVatHandled(T.ctx, { periodStart: START, handled: true });
+    expect(await ownVat(T)).toMatchObject({ count: 2, handled: { note: null } });
+    await reverseJournalEntry(T.ctx, { entryId: second, date: '2025-01-11' });
+    expect(await ownVat(T)).toMatchObject({ count: 1, netVatCents: -21000, handled: null });
+
+    await setOwnVatHandled(T.ctx, { periodStart: START, handled: true });
+    expect(await yearWarnings(T)).toEqual([]);
+    expect((await setOwnVatHandled(T.ctx, { periodStart: START, handled: false })).ownVatNotDeclared).toMatchObject({ handled: null, message: open.message });
+    expect(await yearWarnings(T)).toEqual([`Kwartaal 1: ${open.message}`]);
+  });
+
+  it('is refused for another quarter, for another day and without own VAT', async () => {
+    const T = await withOwnVat('Eigen btw geweigerd');
+    const set = (periodStart: string, handled = true) => setOwnVatHandled(T.ctx, { periodStart, handled });
+    await expect(set('2025-10-01')).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining('Q4 2025 komt niet uit de auditfile.') });
+    await expect(set('2025-01-02')).rejects.toMatchObject({ code: 'validation' });
+    await expect(set('2025-04-01')).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining('In Q2 2025 staan geen boekingen van jezelf met btw.') });
+    await expect(setOwnVatHandled(T.ctx, { periodStart: START, handled: true, note: 'x'.repeat(501) })).rejects.toMatchObject({ code: 'validation' });
+    expect((await asOwner('select 1 from own_vat_settlements where administration_id = $1', [T.administrationId])).rowCount).toBe(0);
+  });
+
+  it('the database takes an imported quarter only, and changes or deletes no row', async () => {
+    const T = await withOwnVat('Eigen btw in de database');
+    const insert = (from: string, to: string) => asOwner(INSERT, [T.administrationId, from, to]);
+    await expect(insert('2025-10-01', '2025-12-31')).rejects.toThrow(/auditfile closed/);
+    await expect(insert('2025-01-01', '2025-02-28')).rejects.toThrow(/per calendar quarter/);
+    await expect(insert('2025-02-01', '2025-04-30')).rejects.toThrow(/per calendar quarter/);
+    await insert('2025-01-01', '2025-03-31');
+    await expect(asOwner('update own_vat_settlements set handled = false where administration_id = $1', [T.administrationId])).rejects.toThrow(/immutable/);
+    await expect(asOwner('delete from own_vat_settlements where administration_id = $1', [T.administrationId])).rejects.toThrow(/immutable/);
+    const start = await createTenant('Eigen btw bij een beginbalans');
+    await startWith(start.ctx, 2026, { '1000': 100, '0500': -100 });
+    await expect(asOwner(INSERT, [start.administrationId, '2025-10-01', '2025-12-31'])).rejects.toThrow(/auditfile closed/);
+  });
+
+  it('keeps two administrations apart', async () => {
+    const [A, B] = [await withOwnVat('Eigen btw A'), await withOwnVat('Eigen btw B')];
+    await setOwnVatHandled(A.ctx, { periodStart: START, handled: true });
+    expect([(await ownVat(A))!.handled !== null, (await ownVat(B))!.handled]).toEqual([true, null]);
+    const as = { userId: B.userId, administrationId: B.administrationId };
+    expect(await inAppTransaction(as, async (c) => expect((await c.query('select 1 from own_vat_settlements')).rowCount).toBe(0))).toBeUndefined();
+    expect((await inAppTransaction(as, async (c) => void (await c.query(INSERT, [A.administrationId, '2025-01-01', '2025-03-31']))))?.message).toMatch(/outside the active administration/);
+  });
+});
+
 describe('a year of which a part was imported', () => {
-  const WARNING = 'Een deel van dit boekjaar komt uit de auditfile. Na het afsluiten kan dit boekjaar niet meer worden heropend.';
+  const WARNING = 'Het laatste deel van dit boekjaar komt uit de auditfile. Na het afsluiten kan dit boekjaar niet meer worden heropend.';
+  const NOT_REOPENED = 'Boekjaar 2025 is geïmporteerd uit een ander pakket en kan niet worden heropend. Corrigeer in een open periode.';
   const warnings = async (T: Tenant, year = 2025) => (await getPeriodStatus(T.ctx, { year })).warnings;
 
-  it('says before it is closed that it cannot be reopened, and then it cannot', async () => {
-    const T = await imported('Deel van het jaar', { endDate: '2025-11-30' });
+  it('can be reopened when 31 December is not imported; the imported days and the closed quarter stay closed (B269)', async () => {
+    const T = await imported('Eerste deel van het jaar', { endDate: '2025-11-30', withRubric: ['2025-03-10'] });
+    await memorial(T, '2025-12-10', [['4900', 700], ['0500', -700]]);
+    expect(await warnings(T)).toEqual([]);
+    await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 });
+    const closed = await closeFiscalYear(T.ctx, { year: 2025 });
+    await expect(memorial(T, '2025-12-11', [['4900', 100], ['0500', -100]])).rejects.toThrow();
+
+    expect(await reopen(T, { kind: 'year', year: 2025 })).toMatchObject({ confirmed: true });
+    const status = await getPeriodStatus(T.ctx, { year: 2025 });
+    expect([status.yearClosed, status.quarters[3]!.vatLocked, status.quarters.map((q) => q.state)]).toEqual([null, true, ['imported', 'imported', 'imported', 'closed']]);
+    await memorial(T, '2025-12-11', [['4900', 100], ['0500', -100]]);
+    await expect(memorial(T, '2025-11-30', [['4900', 100], ['0500', -100]])).rejects.toThrow('Geïmporteerde historie is alleen-lezen');
+    await expect(sale(T.ctx, '2025-11-30')).rejects.toThrow('Geïmporteerde historie is alleen-lezen');
+    const again = await closeFiscalYear(T.ctx, { year: 2025 });
+    expect(again.resultCents).toBe(closed.resultCents - 100);
+  });
+
+  it('cannot be reopened when 31 December is imported, and says so before it is closed', async () => {
+    const T = await imported('Laatste deel van het jaar', { startDate: '2025-02-15', endDate: '2025-12-31' });
     expect([await warnings(T), await warnings(T, 2026)]).toEqual([[WARNING], []]);
-    await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 });
     await closeFiscalYear(T.ctx, { year: 2025 });
     expect(await warnings(T)).toEqual([]);
-    await expect(reopen(T, { kind: 'year', year: 2025 })).rejects.toThrow('Boekjaar 2025 is geïmporteerd uit een ander pakket en kan niet worden heropend. Corrigeer in een open periode.');
+    await expect(reopen(T, { kind: 'year', year: 2025 })).rejects.toThrow(NOT_REOPENED);
+    await expect(asOwner(`update fiscal_year_closings set reopened_at = now(), reopened_by_user_id = $2, reopen_reason = 'x' where administration_id = $1`, [T.administrationId, T.userId])).rejects.toThrow(/imported ledger history/);
+  });
+
+  it('nor can the year before an opening balance', async () => {
+    const T = await createTenant('Jaar voor de beginbalans');
+    await startWith(T.ctx, 2026, { '1000': 100, '0500': -100 });
+    await expect(reopen(T, { kind: 'year', year: 2025 })).rejects.toThrow(NOT_REOPENED);
   });
 
   it('a year that was imported as a whole, or has no import, does not say so', async () => {
@@ -210,16 +412,19 @@ describe('imported VAT in the reports', () => {
   };
   const Q4 = { year: 2025, quarter: 4 };
 
-  it('the VAT report of a partly imported quarter keeps the imported part apart; the rest is the return', async () => {
+  it('the VAT report of a partly imported quarter keeps the imported part apart; declared is the return', async () => {
     const T = await split('Rapport Q4');
     for (const moment of ['open', 'closed']) {
-      const closing = moment === 'open' ? await getVatQuarter(T.ctx, Q4) : await closeVatQuarter(T.ctx, Q4);
+      const closing = moment === 'open' ? await getVatQuarter(T.ctx, Q4) : await closeSplitQuarter(T.ctx, Q4);
       const r = await getVatReport(T.ctx, Q4);
-      expect(r, moment).toMatchObject({ rubrics: { '1a': { baseCents: 30050, vatCents: 6311 } }, totalCents: 6311, parts: { '1a': { imported: { baseCents: 20000, vatCents: 4200 } } }, imported: { due5aCents: 4200, input5bCents: 0, totalCents: 4200, message: expect.stringContaining('zit niet in een aangifte die je in Daelder maakt') } });
+      expect(r, moment).toMatchObject({ rubrics: { '1a': { baseCents: 30050, vatCents: 6311 } }, totalCents: 6311, parts: { '1a': { imported: { baseCents: 20000, vatCents: 4200 } } }, imported: { due5aCents: 4200, input5bCents: 0, totalCents: 4200, message: 'De dagen van 01-10-2025 tot en met 30-11-2025 tellen mee in de aangifte over kwartaal 4 van 2025.' }, prior: [{ ...Q4, through: '2025-11-30', proposal: moment === 'open', totalCents: 4200, message: null }] });
+      const { due5a, input5b, total } = closing.vatReturn!;
+      expect(r.declared).toEqual({ due5aCents: due5a.exactCents, input5bCents: input5b.exactCents, totalCents: total.exactCents });
+      expect(total.exactCents).toBe(6311);
       for (const [rubric, stored] of Object.entries(closing.vatReturn!.rubrics)) {
-        const { quarter, corrections, imported: file } = r.parts[rubric as keyof typeof r.parts];
+        const { quarter, corrections, imported: file, prior } = r.parts[rubric as keyof typeof r.parts];
         for (const c of ['baseCents', 'vatCents'] as const) {
-          expect([moment, rubric, c, quarter[c] + corrections[c]]).toEqual([moment, rubric, c, stored.exact[c]]);
+          expect([moment, rubric, c, quarter[c] + corrections[c] + prior[c]]).toEqual([moment, rubric, c, stored.exact[c]]);
           expect(quarter[c] + corrections[c] + file[c]).toBe(r.rubrics[rubric as keyof typeof r.rubrics][c]);
         }
       }
@@ -228,16 +433,16 @@ describe('imported VAT in the reports', () => {
 
   it('the year is the sum of its quarters, per part', async () => {
     const T = await split('Rapport jaar');
-    const sums = async (q: { quarter?: number }) => Object.values((await getVatReport(T.ctx, { year: 2025, ...q })).parts).flatMap((p) => [p.quarter, p.corrections, p.imported].flatMap((a) => [a.baseCents, a.vatCents]));
+    const sums = async (q: { quarter?: number }) => Object.values((await getVatReport(T.ctx, { year: 2025, ...q })).parts).flatMap((p) => [p.quarter, p.corrections, p.imported, p.prior].flatMap((a) => [a.baseCents, a.vatCents]));
     const quarters = await Promise.all([1, 2, 3, 4].map((quarter) => sums({ quarter })));
     expect(await sums({})).toEqual(quarters[0]!.map((_, i) => quarters.reduce((a, q) => a + q[i]!, 0)));
-    expect((await getVatReport(T.ctx, { year: 2025 })).parts['1a']).toEqual({ quarter: { baseCents: 10050, vatCents: 2111 }, corrections: { baseCents: 0, vatCents: 0 }, imported: { baseCents: 30000, vatCents: 6300 } });
+    expect((await getVatReport(T.ctx, { year: 2025 })).parts['1a']).toEqual({ quarter: { baseCents: 10050, vatCents: 2111 }, corrections: { baseCents: 0, vatCents: 0 }, imported: { baseCents: 30000, vatCents: 6300 }, prior: { baseCents: 20000, vatCents: 4200 } });
   });
 
-  it('the dashboard gives what Daelder declares and the year overview all of it, each with the imported part apart', async () => {
+  it('the dashboard gives what Daelder declares, with the imported days of that quarter, and the year overview has the imported part apart', async () => {
     const T = await split('Dashboard en jaaroverzicht');
     const d = await getDashboard(T.ctx, { date: '2025-12-20' });
-    expect(d.vat).toMatchObject({ ...Q4, state: 'open', due5aCents: 2111, totalCents: 2111, importedTotalCents: 4200, outsideReturn: { through: '2025-11-30' } });
+    expect(d.vat).toMatchObject({ ...Q4, state: 'open', due5aCents: 6311, totalCents: 6311, importedTotalCents: 0, outsideReturn: { through: '2025-11-30' } });
     // A quarter that was imported as a whole has the figures of the file, and is not open.
     expect(d.previousQuarterVat).toMatchObject({ quarter: 3, state: 'imported', totalCents: 0, importedTotalCents: 0, outsideReturn: null });
     expect((await getDashboard(T.ctx, { date: '2025-04-20' })).previousQuarterVat).toMatchObject({ quarter: 1, state: 'imported', totalCents: 2100, importedTotalCents: 0, outsideReturn: null });
@@ -247,7 +452,10 @@ describe('imported VAT in the reports', () => {
     const html = renderYearOverviewHtml({ ...o, generatedOn: '2026-01-02' });
     expect(html).toMatch(/>geïmporteerd<.*>geïmporteerd<.*>geïmporteerd<.*>open</);
     expect(html).toMatch(/Waarvan uit de auditfile<.*EUR 21,00.*EUR 0,00.*EUR 0,00.*EUR 42,00.*EUR 63,00</);
-    expect(html).toContain('Kwartaal 4: De cijfers tot en met 30-11-2025 zitten niet in deze aangifte');
+    expect(html).toContain('Kwartaal 4: De dagen tot en met 30-11-2025 komen uit de auditfile. Hun cijfers tellen mee in deze aangifte.');
+
+    const closed = await closeSplitQuarter(T.ctx, Q4);
+    expect((await getDashboard(T.ctx, { date: '2025-12-20' })).vat).toMatchObject({ state: 'closed', totalCents: closed.vatReturn!.total.exactCents, importedTotalCents: 0 });
   });
 
   /** The cells of a row of the year overview: the four quarters and the year. */
@@ -277,7 +485,7 @@ describe('imported VAT in the reports', () => {
 
   it('the ICP list holds the lines of the auditfile and says so, in the report and on its own', async () => {
     const T = await imported('ICP uit de auditfile', { endDate: '2025-11-30', eu: ['2025-10-10'] });
-    const message = 'Op de ICP-lijst staan ook de regels uit de auditfile. Een btw-aangifte die je in Daelder maakt, bevat die niet.';
+    const message = 'Op de ICP-lijst staan ook de regels uit de auditfile. De dagen van 01-10-2025 tot en met 30-11-2025 tellen mee in de aangifte over kwartaal 4 van 2025.';
     for (const [period, expected] of [[Q4, message], [{ year: 2025, quarter: 3 }, null], [{ year: 2026, quarter: 1 }, null]] as const) {
       const r = await getVatReport(T.ctx, period);
       expect(r.icp.importedNotice).toBe(expected);
@@ -310,24 +518,24 @@ describe('a correction on a partly imported quarter', () => {
     return postManualEntry(T.ctx, { id: d.id });
   };
 
-  it('goes into a supplement with only the days after the import, and says so', async () => {
+  it('goes into a supplement over the whole quarter, with the figures of the previous package', async () => {
     const T = await imported('Suppletie na import', { endDate: '2025-11-30', withRubric: ['2025-10-10', '2025-11-12'] });
     await sale(T.ctx, '2025-12-10', 10000);
-    await closeVatQuarter(T.ctx, { ...Q4, filedOn: '2026-01-20' });
+    await closeSplitQuarter(T.ctx, { ...Q4, filedOn: '2026-01-20' });
     await memo(T, '2025-12-15', 105000);
     const before = await getVatQuarter(T.ctx, Q4);
-    const figures = { priorPayableCents: 2100, payableCents: 105000, vatReturn: { rubrics: { '1a': { exact: { baseCents: 510000, vatCents: 107100 } } }, total: { exactCents: 107100 } } };
-    const message = expect.stringMatching(/tot en met 30-11-2025 zitten niet in deze aangifte.*ook bij een suppletie/);
+    const figures = { priorPayableCents: 6300, payableCents: 105000, vatReturn: { rubrics: { '1a': { exact: { baseCents: 530000, vatCents: 111300 } } }, total: { exactCents: 111300 } } };
+    const message = 'De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte.';
     expect(before).toMatchObject({ outsideReturn: { through: '2025-11-30', message }, openCorrections: { netVatCents: 105000, verdict: 'supplement' }, supplement: figures });
     expect(await closeVatSupplement(T.ctx, Q4)).toMatchObject(figures);
     expect(await getVatQuarter(T.ctx, Q4)).toMatchObject({ outsideReturn: { message }, openCorrections: null, supplements: [figures] });
     // The report over the quarter is still the return, with the imported part apart.
-    expect(await getVatReport(T.ctx, Q4)).toMatchObject({ parts: { '1a': { quarter: { vatCents: 2100 }, corrections: { vatCents: 0 }, imported: { vatCents: 4200 } } }, supplements: [{ ...Q4, payableCents: 105000 }] });
+    expect(await getVatReport(T.ctx, Q4)).toMatchObject({ parts: { '1a': { quarter: { vatCents: 2100 }, corrections: { vatCents: 0 }, imported: { vatCents: 4200 }, prior: { vatCents: 4200 } } }, declared: { totalCents: 6300 }, supplements: [{ ...Q4, payableCents: 105000 }] });
   });
 
   it('a small one goes along in the next return, which the import does not touch', async () => {
     const T = await imported('Correctie na import', { endDate: '2025-11-30', withRubric: ['2025-10-10'] });
-    await closeVatQuarter(T.ctx, Q4);
+    await closeSplitQuarter(T.ctx, Q4);
     await memo(T, '2025-12-15', 8400);
     expect(await closeVatQuarter(T.ctx, { year: 2026, quarter: 1, corrections: [{ ...Q4, include: true }] })).toMatchObject({ payableCents: 8400, outsideReturn: null });
     await expect(memo(T, '2025-11-15', 8400)).rejects.toBeInstanceOf(ServiceError);
@@ -347,9 +555,9 @@ describe('a quarter that ends with the import', () => {
 describe('what is said about a quarter that Daelder has in part', () => {
   it('names the last imported day, before and after closing', async () => {
     const T = await imported('Melding import', { endDate: '2025-11-30' });
-    const expected = { reason: 'imported', through: '2025-11-30', message: expect.stringContaining('De cijfers tot en met 30-11-2025 zitten niet in deze aangifte') };
-    expect((await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).outsideReturn).toEqual(expected);
-    expect((await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 })).outsideReturn).toEqual(expected);
+    const expected = (message: string) => ({ reason: 'imported', through: '2025-11-30', message });
+    expect((await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).outsideReturn).toEqual(expected('De dagen tot en met 30-11-2025 komen uit de auditfile. Hun cijfers tellen mee in deze aangifte. Vergelijk ze bij het afsluiten met het btw-overzicht van je vorige pakket over die dagen.'));
+    expect((await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 })).outsideReturn).toEqual(expected('De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte.'));
   });
 
   it('names the day before the start, or before an earlier entry with VAT', async () => {
@@ -377,15 +585,15 @@ describe('what is said about a quarter that Daelder has in part', () => {
   it('names the last day without VAT when the start is set after the end of the auditfile', async () => {
     const T = await imported('Gat na de import', { endDate: '2025-10-31' });
     await updateAdministration(T.ctx, { bookkeepingStartDate: '2025-12-15' });
-    expect((await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).outsideReturn).toMatchObject({ reason: 'imported', through: '2025-12-14', message: expect.stringContaining('De cijfers tot en met 14-12-2025 zitten niet in deze aangifte') });
+    expect((await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).outsideReturn).toMatchObject({ reason: 'imported', through: '2025-12-14', message: expect.stringMatching(/^De dagen tot en met 31-10-2025 komen uit de auditfile\. Hun cijfers tellen mee in deze aangifte\..*De dagen daarna tot en met 14-12-2025 zitten er niet in/) });
   });
 
   it('names the last imported day of an auditfile that lies strictly inside one quarter', async () => {
     const T = await imported('Binnen een kwartaal', { startDate: '2025-10-10', endDate: '2025-11-20', withRubric: ['2025-10-20'] });
     await sale(T.ctx, '2025-12-10');
-    expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ state: 'open', payableCents: 2100, outsideReturn: { reason: 'imported', through: '2025-11-20' } });
+    expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ state: 'open', payableCents: 4200, outsideReturn: { reason: 'imported', through: '2025-11-20' } });
     expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 3 })).toMatchObject({ state: 'before_start', outsideReturn: null });
-    expect(await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ payableCents: 2100, outsideReturn: { through: '2025-11-20' } });
+    expect(await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ payableCents: 4200, outsideReturn: { through: '2025-11-20' } });
   });
 
   it('is in the preview and the result of the import, only for a file that stops inside a quarter and with VAT returns', async () => {
@@ -395,9 +603,9 @@ describe('what is said about a quarter that Daelder has in part', () => {
       const preview = await uploadLedgerFile(T.ctx, { filename: 'a.xaf', bytes: miniXaf({ endDate, opening: OPENING, txs: [] }) });
       expect(preview.blockers).toEqual([]);
       const result = await confirmLedgerImport(T.ctx, { documentId: preview.documentId, ...suggestedMapping(preview) });
-      return [preview.warnings, result.warnings].map((w) => w.filter((x) => x.includes('twee pakketten')));
+      return [preview.warnings, result.warnings].map((w) => w.filter((x) => x.includes('De auditfile loopt tot en met')));
     };
-    const warning = expect.stringContaining('De aangifte over kwartaal 4 van 2025 stel je daarom samen uit twee pakketten: tot en met 30-11-2025 uit je vorige pakket, vanaf 01-12-2025 uit Daelder.');
+    const warning = expect.stringContaining('Kwartaal 4 van 2025 sluit je af in Daelder, met de cijfers van de dagen tot en met 30-11-2025 erbij.');
     expect(await warnings('Halverwege', '2025-11-30')).toEqual([[warning], [warning]]);
     expect(await warnings('Heel kwartaal', '2025-09-30')).toEqual([[], []]);
     expect(await warnings('Zonder btw', '2025-11-30', 'none')).toEqual([[], []]);
@@ -406,7 +614,7 @@ describe('what is said about a quarter that Daelder has in part', () => {
 
 describe('the screen and closing go by the same rule', () => {
   /** What closing the quarter does now: null when it closes. */
-  const refusal = (ctx: Ctx, year: number, quarter: number) => closeVatQuarter(ctx, { year, quarter }).then(() => null, (e: unknown) => (e as ServiceError).message);
+  const refusal = async (ctx: Ctx, year: number, quarter: number, prior?: PriorRubrics) => closeVatQuarter(ctx, { year, quarter, prior }).then(() => null, (e: unknown) => (e as ServiceError).message);
 
   it('canClose is false wherever closing refuses', async () => {
     const T = await imported('Zelfde regel', { startDate: '2025-02-15', endDate: '2025-11-30' });
@@ -414,7 +622,7 @@ describe('the screen and closing go by the same rule', () => {
     const seen = [];
     for (const [year, quarter] of [[2024, 4], [2025, 1], [2025, 3], [2025, 4], [2026, 1]] as const) {
       const q = await getVatQuarter(T.ctx, { year, quarter });
-      const why = await refusal(T.ctx, year, quarter);
+      const why = await refusal(T.ctx, year, quarter, q.prior?.rubrics);
       expect([year, quarter, q.canClose]).toEqual([year, quarter, why === null]);
       seen.push([q.state, why]);
     }
@@ -427,7 +635,7 @@ describe('the screen and closing go by the same rule', () => {
     ]);
     setClock('2026-01-02');
     expect((await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).canClose).toBe(true);
-    expect(await refusal(T.ctx, 2025, 4)).toBeNull();
+    expect(await refusal(T.ctx, 2025, 4, await priorFigures(T.ctx, { year: 2025, quarter: 4 }))).toBeNull();
   });
 
   it('the year waits for the quarters that closing it asks for', async () => {
@@ -458,19 +666,20 @@ describe('a partly imported quarter with work left', () => {
     expect((await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).blockers).toMatchObject({ unprocessedBankTransactions: 1 });
     const { items } = await listBankTransactions(T.ctx, { status: 'all', limit: 100 });
     const book = async (date: string) => bookBankTransaction(T.ctx, { id: items.find((t) => t.bookingDate === date)!.id, booking: { type: 'direct', ledgerAccountId: await accountId(T.administrationId, '4900') } });
-    await expect(book('2025-11-20')).rejects.toThrow('Geïmporteerde historie is alleen-lezen');
+    await expect(book('2025-11-20')).rejects.toThrow(FROM_BEFORE_START('01-12-2025'));
     await book('2025-12-20');
-    await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 });
+    await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 });
     expect(await closeFiscalYear(T.ctx, { year: 2025 })).toMatchObject({ year: 2025 });
   });
 
   it('can be reopened and closed again', async () => {
     const T = await imported('Heropenen', { endDate: '2025-11-30', withRubric: ['2025-10-10'] });
     await sale(T.ctx, '2025-12-10');
-    await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 });
+    await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 });
     await reopen(T, { kind: 'quarter', year: 2025, quarter: 4 });
-    expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ state: 'open', canClose: true, payableCents: 2100 });
-    expect(await closeVatQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ payableCents: 2100 });
+    expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ state: 'open', canClose: true, payableCents: 4200, prior: { proposal: true } });
+    expect(await closeSplitQuarter(T.ctx, { year: 2025, quarter: 4 })).toMatchObject({ payableCents: 4200, prior: { proposal: false } });
+    expect([await balance(T, '1500'), await balance(T, '1550')]).toEqual([0, -4200]);
   });
 });
 
@@ -514,11 +723,12 @@ describe('booking around an imported period', () => {
     for (const [what, book] of Object.entries(await bookings(T, before))) {
       const e = await book().then(() => 'booked', (x: unknown) => x);
       expect(e, what).toBeInstanceOf(ServiceError);
-      expect([what, (e as ServiceError).code, (e as ServiceError).message, (e as ServiceError).details]).toEqual([what, 'validation', REFUSED, [{ code: 'before_imported_period', message: REFUSED }]]);
+      const expected = what === 'bank transaction' ? [FROM_BEFORE_START(`${after.slice(8, 10)}-${after.slice(5, 7)}-${after.slice(0, 4)}`), undefined] : [REFUSED, [{ code: 'before_imported_period', message: REFUSED }]];
+      expect([what, (e as ServiceError).code, (e as ServiceError).message, (e as ServiceError).details]).toEqual([what, 'validation', ...expected]);
     }
     for (const [what, book] of Object.entries(await bookings(T, after))) expect(await book().then(() => 'booked', (x: unknown) => x), what).toBe('booked');
     // The start of the bookkeeping did not move back, so no year before it has to be closed.
-    for (const quarter of [1, 2, 3, 4]) if (quarter === 4 && endDate < '2025-12-31') await closeVatQuarter(T.ctx, { year: 2025, quarter });
+    for (const quarter of [1, 2, 3, 4]) if (quarter === 4 && endDate < '2025-12-31') await closeSplitQuarter(T.ctx, { year: 2025, quarter });
     expect(await closeFiscalYear(T.ctx, { year: 2025 })).toMatchObject({ year: 2025 });
   });
 });
@@ -532,7 +742,7 @@ describe('booking inside an imported period after its quarter was closed here', 
     await importBankFile(T.ctx, { filename: 'bank.csv', bytes: ingCsv('NL69TEST0000000097', [{ date: '2025-11-20', amountCents: -1210, name: 'In de import' }]) });
     await importAuditfile(T.ctx, xaf({ endDate: '2025-11-30' }), 'boeken.xaf');
     await completeSeller(T.ctx);
-    await closeVatQuarter(T.ctx, Q4);
+    await closeSplitQuarter(T.ctx, Q4);
     const unnamed = await vatMemoDraft(T, '2025-11-12');
     const inImport = await purchaseDraft(T.ctx, '2025-11-12');
     expect((await getPurchaseDocument(T.ctx, inImport)).correctsQuarter).toBeNull();
@@ -548,7 +758,7 @@ describe('booking inside an imported period after its quarter was closed here', 
     };
     for (const [what, attempt] of Object.entries(attempts)) {
       const e = await attempt().then(() => null, (x: unknown) => x as ServiceError);
-      expect([what, e?.code, e?.message]).toEqual([what, 'validation', READ_ONLY]);
+      expect([what, e?.code, e?.message]).toEqual([what, 'validation', what === 'bank transaction' ? FROM_BEFORE_START('01-12-2025') : READ_ONLY]);
       expect(e?.details, what).not.toMatchObject({ vatCorrection: expect.anything() });
     }
     // After the import the quarter takes corrections as any other.
@@ -560,12 +770,66 @@ describe('booking inside an imported period after its quarter was closed here', 
   it('is refused the same way before an import that starts inside that quarter', async () => {
     const T = await imported('Boeken voor de import', { startDate: '2025-10-10', endDate: '2025-11-20' });
     const early = await insertEarly(T, { date: '2025-10-05', lines: [['4900', 10000], ['1400', 2100, 'input'], ['0520', -12100]] });
-    await closeVatQuarter(T.ctx, Q4);
+    await closeSplitQuarter(T.ctx, Q4);
     await expect(reverseJournalEntry(T.ctx, { entryId: early, date: '2025-10-15' })).rejects.toMatchObject({ code: 'validation', message: READ_ONLY });
     // On its own date the entry can still be reversed, as a correction.
     await expect(reverseJournalEntry(T.ctx, { entryId: early, date: '2025-10-05' })).rejects.toMatchObject({ details: { vatCorrection: Q4 } });
     expect(await reverseJournalEntry(T.ctx, { entryId: early, date: '2025-10-05', vatCorrection: true })).toMatchObject({ entryNo: expect.any(Number) });
     await expect(bookPurchaseDocument(T.ctx, { id: await purchaseDraft(T.ctx, '2025-10-05') })).rejects.toMatchObject({ message: expect.stringMatching(/^Deze datum ligt voor de geïmporteerde periode\./), details: [{ code: 'before_imported_period' }] });
+  });
+});
+
+describe('a draft with a date around an imported period (B267)', () => {
+  const Q4 = { year: 2025, quarter: 4 };
+  const INSIDE = (what: string) => `Deze datum ligt in de periode die uit je vorige pakket komt, tot en met 30-11-2025. Met deze datum kan ${what} niet definitief worden. Kies een datum vanaf 01-12-2025.`;
+  const BEFORE = 'Deze datum ligt voor de geïmporteerde periode. Wat daarvoor is gebeurd, zit al in de beginbalans van de auditfile.';
+  const READ_ONLY = 'Geïmporteerde historie is alleen-lezen; corrigeer met een memoriaalboeking in een open periode.';
+
+  it('says that it cannot become final, instead of announcing a correction on the closed quarter', async () => {
+    const T = await imported('Concepten rond de import', { startDate: '2025-02-15', endDate: '2025-11-30' });
+    await closeSplitQuarter(T.ctx, Q4);
+    const contactId = (await dutchCustomer(T.ctx)).id;
+    const V21 = await vatCodeId(T.administrationId, 'V21');
+    const revenue = await accountId(T.administrationId, '8000');
+    const drafts = async (date: string) => {
+      const sales = await createSalesInvoiceDraft(T.ctx, { contactId, invoiceDate: date, lines: [{ description: 'Werk', quantityMilli: 1000, unitPriceCents: 10000, vatCodeId: V21, revenueAccountId: revenue }] });
+      const purchase = await getPurchaseDocument(T.ctx, await purchaseDraft(T.ctx, date));
+      const manual = await getManualEntry(T.ctx, await vatMemoDraft(T, date));
+      const warning = (w: { code: string; message: string }[]) => w.filter((x) => x.code === 'imported_date').map((x) => x.message);
+      return { corrects: [sales.correctsQuarter, purchase.correctsQuarter], notices: [sales.notices, warning(purchase.warnings), warning(manual.warnings)] };
+    };
+    expect(await drafts('2025-11-30')).toEqual({ corrects: [null, null], notices: [[INSIDE('de factuur')], [INSIDE('de bon')], [INSIDE('de boeking')]] });
+    expect(await drafts('2025-02-14')).toEqual({ corrects: [null, null], notices: [[BEFORE], [BEFORE], [BEFORE]] });
+    const after = await drafts('2025-12-01');
+    expect(after).toMatchObject({ corrects: [Q4, Q4], notices: [[expect.stringContaining('boekt daarom een correctie op die aangifte')], [], []] });
+  });
+
+  it('a sales invoice is refused before it takes a number, also a credit note and one without VAT', async () => {
+    const T = await imported('Definitief in de import', { endDate: '2025-11-30' });
+    const first = await sale(T.ctx, '2025-12-10');
+    const credit = await createCreditNoteDraft(T.ctx, { invoiceId: first.id });
+    await updateSalesInvoiceDraft(T.ctx, { id: credit.id, invoiceDate: '2025-11-20' });
+    expect((await getSalesInvoice(T.ctx, credit.id)).notices).toEqual([INSIDE('de factuur')]);
+    await expect(finalizeSalesInvoice(T.ctx, { id: credit.id })).rejects.toMatchObject({ code: 'validation', message: READ_ONLY });
+    await expect(sale(T.ctx, '2025-11-20')).rejects.toMatchObject({ code: 'validation', message: READ_ONLY });
+
+    const none = await createTenant('Zonder btw in de import');
+    await updateAdministration(none.ctx, { vatPeriod: 'none' });
+    await importAuditfile(none.ctx, miniXaf({ endDate: '2025-11-30', opening: OPENING, txs: [] }), 'zonder.xaf');
+    await completeSeller(none.ctx);
+    const draft = await createSalesInvoiceDraft(none.ctx, { contactId: (await dutchCustomer(none.ctx)).id, invoiceDate: '2025-11-20', lines: [{ description: 'Werk', quantityMilli: 1000, unitPriceCents: 10000, revenueAccountId: await accountId(none.administrationId, '8000') }] });
+    expect(draft.notices).toEqual([INSIDE('de factuur')]);
+    await expect(finalizeSalesInvoice(none.ctx, { id: draft.id })).rejects.toMatchObject({ code: 'validation', message: READ_ONLY });
+  });
+
+  it('a manual entry that names the closed quarter is refused the same way', async () => {
+    const T = await imported('Memoriaal met kwartaal', { startDate: '2025-02-15', endDate: '2025-11-30' });
+    await closeSplitQuarter(T.ctx, Q4);
+    for (const [date, refused] of [['2025-11-20', READ_ONLY], ['2025-02-14', BEFORE]] as const) {
+      const id = await vatMemoDraft(T, date);
+      await updateManualEntryDraft(T.ctx, { id, correctsQuarter: Q4 });
+      await expect(postManualEntry(T.ctx, { id })).rejects.toMatchObject({ code: 'validation', message: refused });
+    }
   });
 });
 
@@ -575,4 +839,64 @@ it('no supplement over a quarter that was imported or lies before the import', a
     expect(await getVatQuarter(T.ctx, { year, quarter })).toMatchObject({ supplement: null, supplements: [], openCorrections: null });
     await expect(closeVatSupplement(T.ctx, { year, quarter })).rejects.toThrow(`Van Q${quarter} ${year} is in Daelder geen btw-aangifte afgesloten, dus er is geen suppletie over te maken.`);
   }
+});
+
+describe('a bank transaction from before the start (B271)', () => {
+  const ACCOUNT = 'NL69TEST0000000096';
+  const day = (date: string, iban?: string) => ({ date, amountCents: -1000, name: 'Hosting', iban });
+
+  /** Two transactions that a rule fits, and one day that two files give with and without the counter account. */
+  async function withBank(name: string): Promise<Tenant> {
+    const T = await createTenant(name);
+    await importBankFile(T.ctx, { filename: 'a.csv', bytes: ingCsv(ACCOUNT, [day('2025-11-20'), day('2025-11-21'), day('2025-12-20')]) });
+    await importBankFile(T.ctx, { filename: 'b.csv', bytes: ingCsv(ACCOUNT, [{ ...day('2025-11-21', 'NL91TEST0000000099'), name: 'Hosting BV' }], 99000) });
+    await createBookingRule(T.ctx, { name: 'Hosting', matchField: 'counterparty_name', matchValue: 'hosting', action: 'book', ledgerAccountId: await accountId(T.administrationId, '4900') });
+    return T;
+  }
+
+  const counts = async ({ ctx }: Tenant) => {
+    const [account] = (await listBankAccounts(ctx)).items;
+    const [round] = (await getBankRound(ctx)).items;
+    return {
+      account: [account!.unprocessedCount, account!.transactionCount],
+      dashboard: (await getDashboard(ctx)).bank.unprocessedCount,
+      menu: (await getWorkCounts(ctx)).unprocessedCount,
+      round: [round!.unprocessedCount, round!.proposalCount, round!.possibleDuplicateCount, round!.firstPossibleDuplicateId !== null],
+      quarter: (await getVatQuarter(ctx, { year: 2025, quarter: 4 })).blockers?.unprocessedBankTransactions,
+      unbooked: (await getPeriodStatus(ctx, { year: 2025 })).quarters[3]!.bankBalances.map((b) => b.unbookedCents),
+      listed: (await listBankTransactions(ctx, { status: 'unprocessed' })).items.length,
+    };
+  };
+
+  it('is in no count, no balance check and no proposal, and only in its own list', async () => {
+    const T = await withBank('Bank van voor de start');
+    expect(await counts(T)).toEqual({ account: [4, 4], dashboard: 4, menu: 4, round: [4, 4, 1, true], quarter: 4, unbooked: [-4000], listed: 4 });
+    await importAuditfile(T.ctx, xaf({ endDate: '2025-11-30' }), 'start.xaf');
+    expect(await counts(T)).toEqual({ account: [1, 4], dashboard: 1, menu: 1, round: [1, 1, 0, false], quarter: 1, unbooked: [-1000], listed: 1 });
+
+    const list = async (status: 'before_start' | 'processed' | 'all') => (await listBankTransactions(T.ctx, { status })).items.map((t) => [t.bookingDate, t.status, t.ruleProposal?.ruleName ?? null]);
+    const early = [['2025-11-21', 'before_start', null], ['2025-11-21', 'before_start', null], ['2025-11-20', 'before_start', null]];
+    expect(await list('before_start')).toEqual(early);
+    expect(await list('processed')).toEqual([]);
+    expect(await list('all')).toEqual([['2025-12-20', 'unprocessed', 'Hosting'], ...early]);
+
+    const { items } = await listBankTransactions(T.ctx, { status: 'before_start' });
+    expect((await confirmRuleProposals(T.ctx, { ids: items.map((t) => t.id) }))).toEqual({ booked: [], failed: [] });
+    expect((await confirmRuleProposals(T.ctx)).booked).toHaveLength(1);
+    expect(await counts(T)).toMatchObject({ account: [0, 4], dashboard: 0, round: [0, 0, 0, false], unbooked: [0] });
+  });
+
+  it('gets no suggestions and is not booked, and can still be marked as a duplicate', async () => {
+    const T = await withBank('Niet te boeken');
+    const open = typedInvoice('F-20', 1000, { contactName: 'Hosting', invoiceDate: '2025-11-20', dueDate: '2025-12-20' });
+    await startWith(T.ctx, 2026, { '1000': 96000, '1600': -1000, '0500': -95000 }, { purchases: [open] });
+    await importBankFile(T.ctx, { filename: 'c.csv', bytes: ingCsv(ACCOUNT, [day('2026-01-10')], 96000) });
+    const view = async (status: 'unprocessed' | 'before_start') => getBankTransaction(T.ctx, (await listBankTransactions(T.ctx, { status })).items.at(-1)!.id);
+    expect(await view('unprocessed')).toMatchObject({ status: 'unprocessed', suggestions: [{ items: [{ number: 'F-20' }] }], ruleProposal: { ruleName: 'Hosting' } });
+    const early = await view('before_start');
+    expect(early).toMatchObject({ bookingDate: '2025-11-20', status: 'before_start', suggestions: [], ruleProposal: null });
+    await expect(bookBankTransaction(T.ctx, { id: early.id, booking: { type: 'private' } })).rejects.toMatchObject({ code: 'validation', message: FROM_BEFORE_START('01-01-2026') });
+    const [a, b] = (await listBankTransactions(T.ctx, { status: 'before_start' })).items.filter((t) => t.bookingDate === '2025-11-21');
+    expect(await markBankTransactionDuplicate(T.ctx, { id: a!.id, duplicateOfId: b!.id })).toMatchObject({ status: 'processed', duplicateOfId: b!.id });
+  });
 });

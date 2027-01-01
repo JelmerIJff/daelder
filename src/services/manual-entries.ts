@@ -1,9 +1,11 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines } from '@/core/manual-entry';
+import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines, isVatTransfer } from '@/core/manual-entry';
 import { type ClosedDates } from '@/core/reversal';
+import { IMPORTED_DATE } from '@/core/split-quarter';
 import { type VatCodeDef, needsCustomerVatId } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
+import { belongsInVatReturn, bookedWithoutVatText, noVatAccountAfterText, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { bankAccounts, contacts, journalEntries, ledgerAccounts, manualEntries, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -15,8 +17,8 @@ import { loadProfile } from './legal-form';
 import { loadClosedDates, reversalOf, reversalSchema } from './reversals';
 import { mutate, parseInput, read } from './run';
 import { appropriationWarning } from './unappropriated-result';
-import { type QuarterRef, correctedQuarterOf, placeVatOnQuarter, quarterInput, quarterRef, quarterSchema, recordVatCorrection, refuseUnnamedCorrection, requireCorrectableQuarter } from './vat-corrections';
-import { checkAccountFits, checkCodeIdsFit, loadVatPeriod } from './vat-period';
+import { type QuarterRef, correctedQuarterOf, importedDateNotice, placeVatOnQuarter, quarterInput, quarterRef, quarterSchema, recordVatCorrection, refuseUnnamedCorrection, requireCorrectableQuarter } from './vat-corrections';
+import { checkAccountFits, checkCodeIdsFit, loadVatPeriod, loadVatSetting, noVatAfter } from './vat-period';
 
 /**
  * Memoriaal (manual entries, PLAN.md 5.4, B31): a draft that the user edits freely, then posts as a
@@ -155,6 +157,10 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
         .from(journalEntries)
         .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.reversesEntryId, entry.id)))
     : [];
+  // With such a date it cannot be posted (B267).
+  const importedNotice = row.status === 'draft' ? await importedDateNotice(tx, ctx, row.date, 'de boeking') : null;
+  const setting = await loadVatSetting(tx, ctx.administrationId);
+  const withoutVat = row.status === 'draft' && !correctsQuarterOf(row) && setting.vatExemptFrom !== null && vatPeriodOn(setting, row.date) === 'none';
   const debit = ls.reduce((a, l) => a + (l.amountCents > 0 ? BigInt(l.amountCents) : 0n), 0n);
   const diff = ls.reduce((a, l) => a + BigInt(l.amountCents), 0n);
   return {
@@ -177,7 +183,11 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     createdAt: row.createdAt.toISOString(),
     version: versionOf(row),
     documents: await loadEntryDocuments(tx, ctx, { manualEntryId: row.id }),
-    warnings,
+    warnings: [
+      ...(importedNotice ? [{ code: IMPORTED_DATE, message: importedNotice }] : []),
+      ...(withoutVat ? [{ code: 'no_vat_return', message: bookedWithoutVatText(setting.vatExemptFrom!) }] : []),
+      ...warnings,
+    ],
   };
 }
 
@@ -331,6 +341,28 @@ export async function createManualEntryDraft(ctx: Ctx, input: z.input<typeof cre
   });
 }
 
+export const copyManualEntryInput = z.object({ id: uuid, idempotencyKey }).strict();
+
+/**
+ * A new draft with the date, description and lines of a final manual entry (B272), also of one that is reversed. The
+ * corrected quarter and the documents are not copied: they belong to what was booked. The original does not change.
+ */
+export async function copyManualEntryToDraft(ctx: Ctx, input: z.input<typeof copyManualEntryInput>): Promise<ManualEntry> {
+  const { id, idempotencyKey: key } = parseInput(copyManualEntryInput, input);
+  return mutate(ctx, { action: 'manual_entry.copy_to_draft', entityType: 'manual_entry', input: { id }, idempotencyKey: key }, async (tx) => {
+    const source = await load(tx, ctx, id);
+    if (source.status !== 'posted') throw new ServiceError('validation', 'Alleen een definitieve memoriaalboeking kan naar een nieuw concept worden gekopieerd. Dit is nog een concept: pas het zelf aan.');
+    const ls = z.array(manualEntryLineSchema).parse(source.lines);
+    await loadRefs(tx, ctx, ls);
+    const [row] = await tx
+      .insert(manualEntries)
+      .values({ administrationId: ctx.administrationId, date: source.date, description: source.description, lines: ls, createdByUserId: ctx.userId, createdVia: ctx.source })
+      .returning();
+    if (!row) throw new Error('manual entry insert returned nothing');
+    return { result: await manualEntryView(tx, ctx, row), entityId: row.id, summary: { copyOf: source.id, lines: ls.length } };
+  });
+}
+
 export async function updateManualEntryDraft(ctx: Ctx, input: z.input<typeof updateManualEntryDraftInput>): Promise<ManualEntry> {
   const { idempotencyKey: key, id, expectedVersion: version, ...data } = parseInput(updateManualEntryDraftInput, input);
   const ls = data.lines ? normalizeLines(data.lines) : undefined;
@@ -380,6 +412,16 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
     const refs = await loadRefs(tx, ctx, ls);
     for (const s of refs.sales) if (s.status !== 'final') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een definitieve verkoopfactuur.');
     for (const p of refs.purchases) if (p.status !== 'booked') throw new ServiceError('validation', 'Een memoriaalregel kan alleen verwijzen naar een geboekt inkoopstuk, niet naar een concept of een tegengeboekt stuk.');
+    const corrects = correctsQuarterOf(row);
+    const roleOf = (accountId: string) => refs.accounts.find((a) => a.id === accountId)?.systemRole ?? null;
+    const isVatAccount = (accountId: string) => ['vat_payable', 'vat_receivable'].includes(roleOf(accountId) ?? '');
+    const setting = await loadVatSetting(tx, ctx.administrationId);
+    const withoutReturn = !corrects && setting.vatExemptFrom !== null && vatPeriodOn(setting, row.date) === 'none';
+    // Before the lines are built: that asks for a VAT code on such a line, which this date does not take (B270).
+    if (withoutReturn && !isVatTransfer(ls.map((l) => ({ systemRole: roleOf(l.ledgerAccountId), hasVat: !!l.vatCodeId })))) {
+      const hasRubric = (vatCodeId: string | null) => refs.codes.some((c) => c.id === vatCodeId && belongsInVatReturn(c));
+      if (ls.some((l) => isVatAccount(l.ledgerAccountId) && !hasRubric(l.vatCodeId))) throw new ServiceError('validation', noVatAccountAfterText(setting.vatExemptFrom!));
+    }
     let built: ReturnType<typeof buildManualEntryLines>;
     try {
       built = buildManualEntryLines(
@@ -405,10 +447,9 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
       throw e;
     }
     await checkAdvanceLines(tx, ctx, row.date, ls);
-    const corrects = correctsQuarterOf(row);
+    if (withoutReturn && built.some((l) => !!l.vatRubric)) throw noVatAfter(setting.vatExemptFrom!);
     // The same lines as the database refuses in a closed VAT quarter.
-    const onVatAccount = (accountId: string) => ['vat_payable', 'vat_receivable'].includes(refs.accounts.find((a) => a.id === accountId)?.systemRole ?? '');
-    if (!corrects && built.some((l) => !!l.vatRubric || onVatAccount(l.accountId))) await refuseUnnamedCorrection(tx, ctx, { bookingDate: row.date, lines: built });
+    if (!corrects && built.some((l) => !!l.vatRubric || isVatAccount(l.accountId))) await refuseUnnamedCorrection(tx, ctx, { bookingDate: row.date, lines: built });
     const placement = corrects ? await placeVatOnQuarter(tx, ctx, { quarter: corrects, bookingDate: row.date, lines: built }) : { vatDate: row.date, corrects: null };
     // Before the booking: what is on the account now, against what this takes from it.
     const resultWarning = await resultWarnings(tx, ctx, row);

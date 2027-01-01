@@ -1,5 +1,6 @@
 import { LANGUAGE_NAMES, languageChoices } from '@/core/invoice-language';
 import type { RecordKind } from '@/core/record-number';
+import { formatDateNl } from '@/core/sales-invoice';
 import type { RecordNumberingState } from '@/services/record-numbers';
 import type { Administration } from '@/services/administration';
 import type { Partner } from '@/services/partners';
@@ -21,12 +22,14 @@ export function ReadOnlySettings({ administration: a, hasLogo, nextNumber, recor
     ['Telefoon', a.phone],
     ['Betaaltermijn', `${a.defaultPaymentTermDays} dagen`],
     ['Btw-aangifte', a.vatPeriod === 'quarter' ? 'Per kwartaal' : 'Geen btw-aangifte'],
+    ...(a.vatExemptFrom ? [['Geen btw-aangifte meer vanaf', formatDateNl(a.vatExemptFrom)] satisfies [string, string]] : []),
     ['Factuurvoettekst', a.invoiceFooter],
     ...(a.invoiceLanguages.length > 0 ? [['Talen voor facturen', languageChoices(a.invoiceLanguages).map((l) => LANGUAGE_NAMES[l]).join(', ')] satisfies [string, string]] : []),
     ...a.invoiceLanguages.map((l): [string, string | null] => [`${LANGUAGE_NAMES[l]}: voettekst`, a.invoiceFooters[l] ?? null]),
     ['Betaallink', a.paymentLink],
     ['QR-code op facturen', a.paymentQr ? 'Aan' : 'Uit'],
     ['Klantnummer op facturen', a.customerNumberOnInvoice ? 'Aan' : 'Uit'],
+    ...(a.vatPeriod === 'none' || a.vatExemptFrom !== null ? [['KOR-vermelding op facturen', a.korNoteOnInvoice ? 'Aan' : 'Uit'] satisfies [string, string]] : []),
     ['Volgend factuurnummer', nextNumber],
     ['Volgend klantnummer', recordNumbering.customer.nextNumber],
     ['Volgend productnummer', recordNumbering.product.nextNumber],

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { DrizzleQueryError, and, eq } from 'drizzle-orm';
 import { EntryDateError, FIRST_ENTRY_YEAR } from '@/core/journal';
+import { noVatAccountAfterText } from '@/core/vat-period';
 import { auditLog, idempotencyKeys } from '@/db/schema/public';
 import { NoMembershipError, withAdministration } from '@/db/tenant';
 import { BusyError } from '@/db/turns';
@@ -8,7 +9,8 @@ import { type Tx } from '@/db/types';
 import { BEFORE_IMPORTED_PERIOD, type Ctx, IMPORTED_HISTORY, NOT_SET_UP, RECENT_SIGN_IN_NEEDED, type ResolvedCtx, ServiceError, beforeImportDetails } from './context';
 import { type Action, READ_ONLY_ACTIONS, READ_ONLY_REFUSAL, can, refusal } from './permissions';
 
-const TRIGGER_MESSAGES: [RegExp, string][] = [
+/** A function gets what the pattern matched. */
+const TRIGGER_MESSAGES: [RegExp, string | ((m: RegExpExecArray) => string)][] = [
   // Corrections on a closed VAT quarter (0042_vat_corrections.sql); before the generic patterns below.
   [/cannot take corrections of more than/, 'De correcties op een kwartaal zijn per saldo meer dan EUR 1.000. Die gaan niet mee in een aangifte: daarvoor is een suppletie nodig.'],
   [/must take every open correction/, 'De correcties op een kwartaal gaan samen in een aangifte of suppletie: allemaal, of geen.'],
@@ -26,6 +28,15 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/[Ss]upplementary VAT return/, 'De suppletie past niet bij de eerdere aangifte of bij de correcties op dit kwartaal.'],
   [/reversal of entry .* must be a VAT correction/, 'De tegenboeking hoort een correctie te zijn op het kwartaal waarin de btw is aangegeven, en dat klopt niet.'],
   [/VAT correction/, 'De correctie past niet bij de boeking of bij de aangifte.'],
+  // No VAT return any more from a day (0052_no_vat_return_from.sql); before the generic patterns below.
+  [/No VAT return from (\d{4}-\d{2}-\d{2}) any more: entry \S+ cannot have VAT, such as a line on a VAT account/, (m) => noVatAccountAfterText(m[1]!)],
+  [/No VAT return from \S+ any more: entry/, 'Vanaf de dag die bij Instellingen staat, doe je geen btw-aangifte meer. Boek zonder btw: kies de btw-code zonder btw en neem het hele bedrag als kosten of omzet.'],
+  [/No VAT return from that day any more: the quarter/, 'Over dit kwartaal doe je geen btw-aangifte meer, dus er is niets af te sluiten.'],
+  [/The day without VAT returns of administration .* is fixed/, 'Er is al geboekt vanaf de dag zonder btw-aangifte, dus deze datum ligt vast.'],
+  [/The day without VAT returns .* must lie after the last closed VAT return/, 'Over dat kwartaal is al een btw-aangifte afgesloten. Kies een latere datum.'],
+  [/The day without VAT returns .* there are entries with VAT/, 'Er is al met btw geboekt vanaf die datum. Kies de eerste dag van een later kwartaal.'],
+  [/The day without VAT returns .* lies before the start/, 'De dag vanaf wanneer je geen btw-aangifte meer doet, ligt niet voor de start van je boekhouding.'],
+  [/administrations_vat_exempt_from_check/, 'De dag vanaf wanneer je geen btw-aangifte meer doet, is de eerste dag van een kwartaal. Dat kan alleen met btw-aangifte per kwartaal.'],
   // Start with an opening balance (0031_opening_balance.sql); before the generic patterns below.
   [/VAT date .* lies before the opening balance/, 'Bij deze btw-code telt de leverdatum, en die ligt voor de beginbalans. De factuur hoort dus in een btw-aangifte van voor de start: verwerk hem in je vorige pakket. Klopt de leverdatum niet, pas hem dan aan.'],
   [/Opening balance refused: .* is not over/, 'Beginnen kan vanaf 1 januari na het jaar van de balans.'],
@@ -109,6 +120,14 @@ const REFUSED: [RegExp, string][] = [
   [/^Administration \S+ is read-only$/, READ_ONLY_REFUSAL],
 ];
 
+function triggerMessage(detail: string): string | null {
+  for (const [re, text] of TRIGGER_MESSAGES) {
+    const m = re.exec(detail);
+    if (m) return typeof text === 'string' ? text : text(m);
+  }
+  return null;
+}
+
 /** Maps Postgres constraint errors to service errors with a Dutch message; other errors pass through. */
 export function mapDbError(e: unknown): unknown {
   if (e instanceof EntryDateError) {
@@ -129,7 +148,7 @@ export function mapDbError(e: unknown): unknown {
   if (code === '40P01' || code === '40001') return new ServiceError('conflict', 'Er liep tegelijk een andere wijziging. Probeer het opnieuw.', detail);
   if (code === '23505') return new ServiceError('conflict', UNIQUE_MESSAGES.find(([re]) => re.test(detail))?.[1] ?? 'Bestaat al.', detail);
   if (code === '23514' || code === '23P01' || code === '23001' || code === '23502') {
-    const message = TRIGGER_MESSAGES.find(([re]) => re.test(detail))?.[1] ?? 'Ongeldige waarde.';
+    const message = triggerMessage(detail) ?? 'Ongeldige waarde.';
     return new ServiceError('validation', message, /lies before the imported ledger history/.test(detail) ? beforeImportDetails(message) : detail);
   }
   // Drizzle puts the values of the query in its message, among them the token of a session (members.ts).

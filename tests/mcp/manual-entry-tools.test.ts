@@ -172,6 +172,28 @@ describe('manual entry tools with the real MCP client', () => {
     await client.close();
   });
 
+  it('copies a final entry to a new draft, and never one of another administration (B272)', async () => {
+    const C = await createTenant('MCP Memoriaal kopie');
+    const client = await connect(C);
+    const [deposits, revenue] = [await accountId(C.administrationId, '0510'), await accountId(C.administrationId, '8000')];
+    const line = { ledger_account_id: revenue, amount_cents: -50000, vat_code_id: await vatCodeId(C.administrationId, 'VEUD'), contact_id: (await germanCustomer(C.ctx)).id };
+    const source = await call<Draft>(client, 'create_manual_entry_draft', { date: '2026-05-01', description: 'Dienst', lines: [{ ledger_account_id: deposits, amount_cents: 50000 }, line], idempotency_key: 'me-k0' });
+    expect(await callError(client, 'copy_manual_entry_to_draft', { id: source.id, idempotency_key: 'me-k1' })).toContain('Alleen een definitieve memoriaalboeking');
+    await postManualEntry(C.ctx, { id: source.id });
+    const copy = await call<Draft>(client, 'copy_manual_entry_to_draft', { id: source.id, idempotency_key: 'me-k2' });
+    expect(copy).toMatchObject({ status: 'draft', createdVia: 'mcp', differenceCents: 0, date: '2026-05-01', description: 'Dienst', lines: source.lines });
+    expect(copy.id).not.toBe(source.id);
+    expect((await call<Draft>(client, 'copy_manual_entry_to_draft', { id: source.id, idempotency_key: 'me-k2' })).id).toBe(copy.id);
+    expect((await asOwner<{ n: number }>('select count(*)::int as n from journal_entries where administration_id = $1', [C.administrationId])).rows[0]!.n).toBe(1);
+
+    const before = (await listManualEntries(A.ctx)).items.length;
+    const other = await connect(A);
+    expect(await callError(other, 'copy_manual_entry_to_draft', { id: source.id, idempotency_key: 'me-k3' })).toContain('not_found');
+    expect((await listManualEntries(A.ctx)).items).toHaveLength(before);
+    await client.close();
+    await other.close();
+  });
+
   it('refuses without the write scope', async () => {
     const client = await connect(A, 'read');
     const res = await client.callTool({ name: 'create_manual_entry_draft', arguments: { date: '2026-05-01', description: 'x', lines: [], idempotency_key: 'me-r' } }).catch((e: Error) => e);

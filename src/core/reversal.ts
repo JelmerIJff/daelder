@@ -1,6 +1,7 @@
 import { quarterOf } from './reports';
 import { correctionLimit, quarterName } from './sales-invoice';
 import { correctionVatDate } from './vat-correction';
+import { howCorrectionCounts } from './vat-period';
 
 /**
  * Reversing a booked purchase or a memoriaal entry (B242). The reversal takes the VAT out of the quarter it is in, so
@@ -15,6 +16,8 @@ export interface ReversalCorrection {
   /** The entry is itself a correction, and in no return or supplement yet. */
   open: boolean;
   firstQuarterWithoutReturn: { start: string; end: string };
+  /** False when no return comes any more that the correction can go in (B270). */
+  returnFollows?: boolean;
 }
 
 export interface ReversibleEntry {
@@ -68,13 +71,13 @@ export function entryReversal(booked: ReversibleEntry, closed: ClosedDates, toda
   };
 }
 
-function correctionNotice({ quarter, open }: ReversalCorrection, what: 'stuk' | 'boeking'): string {
+function correctionNotice({ quarter, open, returnFollows = true }: ReversalCorrection, what: 'stuk' | 'boeking'): string {
   const over = `aangifte over ${quarterName(quarter)}`;
   if (open) {
     return `${what === 'stuk' ? 'Dit stuk' : 'Deze boeking'} is een correctie op de ${over}, en staat nog in geen aangifte of suppletie. De tegenboeking wordt ook een correctie op die aangifte. Samen heffen ze elkaar op.`;
   }
   return (
     `De btw van ${what === 'stuk' ? 'dit stuk' : 'deze boeking'} zit in de afgesloten ${over}. De tegenboeking wordt een correctie op die aangifte. ` +
-    'Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.'
+    howCorrectionCounts(returnFollows)
   );
 }

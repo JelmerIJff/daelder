@@ -523,8 +523,14 @@ daarna hebt verwijderd is er weer: [verwijder haar opnieuw](#een-administratie-v
 ## Een afgesloten periode heropenen
 
 Alleen als een correctie niet in een open periode kan, bijvoorbeeld een vergeten bankbestand van een
-afgesloten jaar. Een geïmporteerd jaar en een kwartaal waarvan de aangifte is ingediend, blijven dicht.
-De regels staan in [beslissingen.md](beslissingen.md) (B65-B68).
+afgesloten jaar. Dit blijft dicht:
+
+- een boekjaar waarvan 31 december uit je vorige pakket komt, en het jaar voor je beginbalans;
+- een kwartaal waarvan de aangifte is ingediend.
+
+Komt alleen het eerste deel van een boekjaar uit je vorige pakket, dan kun je het jaar wel heropenen. In de
+geïmporteerde dagen kun je dan nog steeds niets boeken.
+De regels staan in [beslissingen.md](beslissingen.md) (B65-B68 en B269).
 
 Kijk eerst wat er zou gebeuren. Dit wijzigt niets. Laat je `--administration` weg, dan toont het script de
 id's van je administraties.
@@ -633,7 +639,9 @@ Maak eerst de testinstallatie van de nieuwe versie, nadat je het versienummer in
 pnpm release-fixture
 ```
 
-Dat schrijft `tests/fixtures/releases/<versie>`: een verzonnen boekhouding, gemaakt met de code van die versie. Elke latere
+Dat schrijft `tests/fixtures/releases/<versie>`: een verzonnen boekhouding, gemaakt met de code van die versie. Er zit een tweede
+administratie in, van een andere gebruiker, die begint met een auditfile van 1 februari tot en met 30 november 2025. Ze heeft een
+banktransactie binnen die periode en een erna, en boekingen met btw ervoor (als de versie dat toestaat) en erna. Elke latere
 versie test daarmee haar update; zonder dit bestand faalt `pnpm test`. `pnpm test:docker` test de updates met de echte
 images en de installatie met HTTPS. De release notes noemen wat een gebruiker merkt.
 

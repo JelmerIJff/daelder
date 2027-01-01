@@ -368,7 +368,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
     'create_credit_note_draft',
     {
       title: 'Creditfactuurconcept maken',
-      description: 'Maakt een concept-creditfactuur met de regels van een definitieve factuur. Pas de regels aan voor een gedeeltelijke creditering.',
+      description: 'Maakt een concept-creditfactuur met de regels van een definitieve factuur. Pas de regels aan voor een gedeeltelijke creditering. Met een datum vanaf vatExemptFrom (get_administration) hebben de regels geen btw-code met btw, en zijn hun bedragen die van de factuur inclusief btw. Geef elke tekst in notices door aan de gebruiker.',
       inputSchema: z.object({ invoice_id: uuid, invoice_date: z.iso.date().optional(), idempotency_key: idempotencyKey }).strict(),
       outputSchema: salesInvoiceSchema,
       annotations: write,

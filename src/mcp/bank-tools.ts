@@ -103,11 +103,11 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Banktransacties',
       description:
-        'Banktransacties. Bedragen in eurocent, positief is ontvangen. status unprocessed geeft de onverwerkte, oudste eerst (de volgorde van verwerken); anders nieuwste eerst. ruleProposal is het voorstel van een boekingsregel. possibleDuplicateOfId wijst op een transactie die misschien dubbel is ingelezen; bij een geboekte transactie is de betaling dan misschien twee keer geboekt. duplicateOfId is gevuld als ze zo is gemarkeerd (die telt nergens mee en staat bij processed).',
+        'Banktransacties. Bedragen in eurocent, positief is ontvangen. status unprocessed geeft de onverwerkte, oudste eerst (de volgorde van verwerken); anders nieuwste eerst. ruleProposal is het voorstel van een boekingsregel. possibleDuplicateOfId wijst op een transactie die misschien dubbel is ingelezen; bij een geboekte transactie is de betaling dan misschien twee keer geboekt. duplicateOfId is gevuld als ze zo is gemarkeerd (die telt nergens mee en staat bij processed). status before_start geeft de transacties van voor de start van de boekhouding hier: ze zitten al in het vorige pakket of in de beginbalans, tellen niet als onverwerkt en zijn niet te boeken, dus daar hoeft niets mee.',
       inputSchema: z
         .object({
           bank_account_id: uuid.optional(),
-          status: z.enum(['unprocessed', 'processed', 'all']).default('all'),
+          status: z.enum(['unprocessed', 'processed', 'before_start', 'all']).default('all'),
           search: z.string().max(100).optional().describe('Zoekt in tegenpartij, IBAN en omschrijving.'),
           limit: z.number().int().min(1).max(100).default(50),
           cursor: z.string().max(100).optional().describe('nextCursor van de vorige pagina.'),

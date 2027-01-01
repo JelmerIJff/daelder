@@ -109,12 +109,15 @@ describe.each(versions)('an installation of %s', (version) => {
     await query('grant execute on function app.vat_correction_counts_from(uuid, uuid) to frugalbird_app');
     // The ICP list asks for the VAT id that a line keeps (0049).
     await query('alter table journal_lines add column customer_vat_id text');
+    // A closed quarter asks from which day no return is filed any more (0052).
+    await query('alter table administrations add column vat_exempt_from date');
     const closings = (fixture.expected as { closings: Awaited<ReturnType<typeof services.listFiscalYearClosings>> }).closings;
     before = { figures: await figures(), view: await releaseView(ctx(), { ...services, listFiscalYearClosings: async () => closings }), accounts: await accounts() };
     await query('drop table read_only_administrations');
     await query('drop function app.vat_correction_counts_from(uuid, uuid)');
     await query('drop table vat_corrections');
     await query('alter table journal_lines drop column customer_vat_id');
+    await query('alter table administrations drop column vat_exempt_from');
     await query('alter table vat_returns drop column kind, drop column prior_payable_cents, drop column supplement_no');
     expect((await pendingMigrations(urls.ownerUrl))?.from).toBe(fixture.migration);
     await runMigrations(urls.ownerUrl);

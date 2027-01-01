@@ -1,7 +1,9 @@
 import { type Page, expect, test } from './test';
 import { addVirtualAuthenticator, createUserWithAdministration } from './helpers';
+import { shot } from './mail/helpers';
 
 const YEAR = new Date().getFullYear();
+const korNote = (page: Page) => page.getByLabel('Vermelding van de KOR, op een factuur zonder btw');
 const NAME = 'Naam van je bedrijf of organisatie';
 
 async function openSetup(page: Page, options?: { named: boolean }) {
@@ -35,10 +37,12 @@ test('a new owner goes through the first setup once, on one screen', async ({ pa
   await expect(primary).toBeDisabled();
   await expect(secondary).toBeDisabled();
   await page.getByRole('radio', { name: 'Ik gebruik de KOR' }).check();
-  await expect(note).toContainText('kleineondernemersregeling');
-  await expect(primary).toBeDisabled();
+  await expect(note).toHaveCount(0);
+  await expect(page.getByLabel('De KOR geldt vanaf')).toBeVisible();
+  await expect(primary).toBeEnabled();
   await page.getByRole('radio', { name: 'Nee', exact: true }).check();
   await expect(note).toHaveCount(0);
+  await expect(page.getByLabel('De KOR geldt vanaf')).toHaveCount(0);
   await expect(page.getByText('Deze keuze ligt vast na de eerste boeking.', { exact: false })).toBeVisible();
   await page.getByRole('radio', { name: 'Ja, per kwartaal' }).check();
   await expect(primary).toBeEnabled();
@@ -104,6 +108,9 @@ test('a new owner goes through the first setup once, on one screen', async ({ pa
   await expect(page.getByTestId('form-success')).toBeVisible();
   await page.reload();
   await expect(start).toHaveValue('2025-04-01');
+  // Every invoice has VAT for a return, so there is nothing to say about an exemption (B274).
+  await expect(page.getByLabel('Klantnummer, als de klant er een heeft')).toBeVisible();
+  await expect(korNote(page)).toHaveCount(0);
 
   await page.goto('/start');
   await expect(page).toHaveURL(/\/$/);
@@ -124,4 +131,80 @@ test('the setup asks for a missing company name and can continue to the import o
   await page.getByRole('button', { name: 'Opslaan en oude boekhouding importeren' }).click();
   await expect(page).toHaveURL(/\/instellingen\/import$/, { timeout: 20_000 });
   await expect(page.getByTestId('administration-name')).toHaveText(administration);
+});
+
+// The small businesses scheme as an answer on the first setup (B273), with the sentence about it on invoices (B274).
+
+const KOR_NOTE = 'Op deze factuur is de vrijstelling van de kleineondernemersregeling van toepassing (artikel 25 Wet OB).';
+const korDay = (page: Page) => page.getByLabel('De KOR geldt vanaf');
+
+test('with the KOR from the start there are no VAT returns, and invoices say so', async ({ page }) => {
+  const { administration } = await openSetup(page);
+  const kor = page.getByRole('radio', { name: 'Ik gebruik de KOR' });
+  await kor.check();
+  await expect(korDay(page)).toHaveValue('');
+  await expect(korDay(page).locator('option').first()).toHaveText('de start van mijn boekhouding');
+  await expect(korDay(page)).toHaveAccessibleDescription(new RegExp(`Je boekt zonder btw.*Op je facturen zet Daelder: "${KOR_NOTE.replace(/[().]/g, '\\$&')}" Uitzetten kan bij Instellingen\\..*omzetgrens van EUR 20\\.000`));
+  await expect(kor).toHaveAccessibleDescription(/Je boekt zonder btw/);
+  await page.getByRole('button', { name: 'Naar mijn boekhouding' }).click();
+  await expect(page.getByTestId('administration-name')).toHaveText(administration, { timeout: 20_000 });
+
+  await page.goto('/instellingen');
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toHaveValue('none');
+  await expect(page.getByLabel('Btw-aangifte', { exact: true }).locator('option:checked')).toHaveText('Geen btw-aangifte');
+  await expect(page.getByLabel('Factuurvoettekst', { exact: true })).toHaveValue('');
+  await expect(korNote(page)).toBeChecked();
+  await expect(korNote(page)).toHaveAccessibleDescription(`Op de factuur staat dan: "${KOR_NOTE}" In de taal van de factuur. Op een factuur met btw staat de zin niet.`);
+
+  await korNote(page).uncheck();
+  await page.getByRole('button', { name: 'Factuurinstellingen opslaan' }).click();
+  await expect(page.getByText('Factuurinstellingen opgeslagen.')).toBeVisible();
+  await page.reload();
+  await expect(korNote(page)).toBeVisible();
+  await expect(korNote(page)).not.toBeChecked();
+});
+
+test('with the KOR from a later day returns stop on that day', async ({ page }) => {
+  const { administration } = await openSetup(page);
+  await page.getByRole('radio', { name: 'Ik gebruik de KOR' }).check();
+  await korDay(page).selectOption({ label: `1 april ${YEAR}` });
+  await expect(korDay(page)).toHaveAccessibleDescription(new RegExp(`Tot 1 april ${YEAR} doe je btw-aangifte per kwartaal.*Op je facturen zonder btw zet Daelder: .*Uitzetten kan bij Instellingen`));
+  // Books that start on that day have the scheme from their start.
+  await page.getByRole('button', { name: 'Wijzig' }).click();
+  await page.getByLabel('Startdatum').fill(`${YEAR}-04-01`);
+  await expect(korDay(page)).toHaveValue('');
+  await expect(korDay(page)).toHaveAccessibleDescription(/Je boekt zonder btw/);
+  await page.getByLabel('Startdatum').fill(`${YEAR}-01-01`);
+  await korDay(page).selectOption({ label: `1 april ${YEAR}` });
+  await page.getByRole('button', { name: 'Naar mijn boekhouding' }).click();
+  await expect(page.getByTestId('administration-name')).toHaveText(administration, { timeout: 20_000 });
+
+  await page.goto('/instellingen');
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toHaveValue('quarter');
+  await expect(page.getByLabel('Geen btw-aangifte meer vanaf')).toHaveValue(`${YEAR}-04-01`);
+  await expect(page.getByLabel('Factuurvoettekst', { exact: true })).toHaveValue('');
+  await expect(korNote(page)).toBeChecked();
+  await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  await expect(page.getByTestId('quarter-status-2')).toHaveText('Geen aangifte');
+  await expect(page.getByTestId('quarter-status-1')).not.toHaveText('Geen aangifte');
+
+  // The settings with the day and the checkbox fit a phone.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/instellingen');
+  await expect(korNote(page)).toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await shot(page, 'instellingen-kor-telefoon');
+});
+
+test('the setup with the KOR chosen does not scroll sideways on a phone', async ({ page }) => {
+  await openSetup(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByRole('radio', { name: 'Ik gebruik de KOR' }).check();
+  const expectNoSideways = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await expect(korDay(page)).toBeVisible();
+  await expectNoSideways();
+  await shot(page, 'start-kor-telefoon');
+  await korDay(page).selectOption({ label: `1 april ${YEAR}` });
+  await expectNoSideways();
+  await shot(page, 'start-kor-later-telefoon');
 });

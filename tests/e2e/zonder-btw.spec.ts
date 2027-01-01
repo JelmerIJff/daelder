@@ -216,8 +216,8 @@ test('an administration without VAT returns, from the first setup to closing the
 
   // After the bookings the choice is fixed.
   await page.goto('/instellingen');
-  await expect(page.getByLabel('Btw-aangifte')).toHaveValue('none');
-  await expect(page.getByLabel('Btw-aangifte')).toBeDisabled();
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toHaveValue('none');
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toBeDisabled();
 
   const rows = await ownerQuery<{ n: string }>(
     'select count(*)::text as n from journal_lines where vat_rubric is not null and administration_id = (select id from administrations where name = $1)',
@@ -243,12 +243,12 @@ test('the choice can change at Instellingen until the first booking, and an audi
 
   await page.goto('/instellingen');
   await page.waitForLoadState('networkidle');
-  await page.getByLabel('Btw-aangifte').selectOption({ label: 'Geen btw-aangifte' });
+  await page.getByLabel('Btw-aangifte', { exact: true }).selectOption({ label: 'Geen btw-aangifte' });
   await page.getByRole('button', { name: 'Bedrijfsgegevens opslaan' }).click();
   await expect(page.getByTestId('form-success')).toBeVisible();
   await page.reload();
-  await expect(page.getByLabel('Btw-aangifte')).toHaveValue('none');
-  await expect(page.getByLabel('Btw-aangifte')).toBeEnabled();
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toHaveValue('none');
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toBeEnabled();
 
   // Its form has no VAT code any more, and still saves
   await page.goto('/producten');
@@ -277,5 +277,5 @@ test('the choice can change at Instellingen until the first booking, and an audi
   await page.goto('/rapporten/export');
   await expectNoVat(page, /btw|kwartaal/i);
   await page.goto('/instellingen');
-  await expect(page.getByLabel('Btw-aangifte')).toBeDisabled();
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toBeDisabled();
 });

@@ -4,6 +4,8 @@ import { Badge } from '@/components/ui/badge';
 import { appropriatesResult, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { formatSharePercentage } from '@/core/partners';
+import { shiftDate } from '@/core/vat-closing';
+import { noReturnText, vatPeriodOn } from '@/core/vat-period';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { type PeriodBankBalance } from '@/services/bank-balance';
 import { type ClearingBalance } from '@/services/clearing-balance';
@@ -12,12 +14,14 @@ import { getLegalFormProfile } from '@/services/legal-form';
 import { getPartnerCapital } from '@/services/partners';
 import { type Reopening, getPeriodStatus } from '@/services/reports';
 import { type LateDraftSalesInvoices } from '@/services/sales-invoices';
-import { getVatPeriod } from '@/services/vat-period';
+import { areReturnsDone } from '@/services/vat-corrections';
+import { getVatSetting } from '@/services/vat-period';
 import { FilterForm, Money, ReportHeader, YearSelect, formatDateNl, parseYear, qs } from '../shared';
 import { CloseYearButton, SetFiledOnButton } from './close-buttons';
 import { CloseYearDivision } from './close-year-division';
 import { ClosedQuarter } from './closed-quarter';
 import { OpenQuarter } from './open-quarter';
+import { OwnVatNotice } from './own-vat';
 import { type QuarterFigures, ReturnFigures } from './return-figures';
 
 export const metadata: Metadata = { title: 'Periodes' };
@@ -191,24 +195,26 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams;
   const ctx = await requireSessionCtx();
   const year = parseYear(sp);
-  const [status, profile, vatPeriod] = await Promise.all([getPeriodStatus(ctx, { year }), getLegalFormProfile(ctx), getVatPeriod(ctx)]);
+  const [status, profile, vatSetting] = await Promise.all([getPeriodStatus(ctx, { year }), getLegalFormProfile(ctx), getVatSetting(ctx)]);
   const { words } = profile;
   const appropriates = appropriatesResult(profile);
   const terms = status.annualAccounts;
   // Without VAT returns there are no quarters, only the year.
-  const withVat = vatPeriod !== 'none';
+  const withVat = vatSetting.vatPeriod !== 'none';
+  const returnsDone = vatSetting.vatExemptFrom !== null && (await areReturnsDone(ctx));
   const details = await Promise.all(status.quarters.map((q) => getVatQuarter(ctx, { year, quarter: q.quarter })));
   const { items: closings } = await listFiscalYearClosings(ctx);
   const yearClosing = closings.find((c) => c.year === year) ?? null;
   const yearWarnings = [...status.warnings, ...status.clearingBalances.map((c) => c.message)];
   // What a vof or maatschap divides when the year is closed, with the proposal on percentage.
   const division = profile.hasPartners && !status.yearClosed ? await getPartnerCapital(ctx, { year }) : null;
-  const [canCloseQuarter, canCloseSupplement, canCloseYear, canSetFiledOn, canAppropriate] = await Promise.all([
+  const [canCloseQuarter, canCloseSupplement, canCloseYear, canSetFiledOn, canAppropriate, canHandleOwnVat] = await Promise.all([
     sessionCan('vat_quarter.close'),
     sessionCan('vat_supplement.close'),
     sessionCan('fiscal_year.close'),
     sessionCan('vat_return.set_filed_on'),
     sessionCan('result_appropriation.create_draft'),
+    sessionCan('own_vat.set_handled'),
   ]);
 
   return (
@@ -217,7 +223,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
         title={`Periodes, ${year}`}
         description={
           withVat
-            ? 'Een kwartaal sluit je af na de btw-aangifte, het jaar daarna. Afsluiten kan in de app niet ongedaan worden gemaakt. Een fout in de btw van een afgesloten kwartaal boek je als correctie op dat kwartaal: tot en met EUR 1.000 per saldo kan ze mee in de volgende aangifte, daarboven maak je hier een suppletie.'
+            ? `Een kwartaal sluit je af na de btw-aangifte, het jaar daarna. Afsluiten kan in de app niet ongedaan worden gemaakt. Een fout in de btw van een afgesloten kwartaal boek je als correctie op dat kwartaal: ${returnsDone ? 'je doet geen btw-aangifte meer, dus daarna maak je hier een suppletie.' : 'tot en met EUR 1.000 per saldo kan ze mee in de volgende aangifte, daarboven maak je hier een suppletie.'}`
             : 'Een jaar sluit je af als het voorbij is en alles is verwerkt. Afsluiten kan in de app niet ongedaan worden gemaakt; correcties gaan in de eerstvolgende open periode.'
         }
       >
@@ -230,24 +236,27 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
           {status.quarters.map((q) => {
             const d = details[q.quarter - 1]!;
             const imported = q.state === 'imported';
-            const open = !imported && !d.closed && !q.vatLocked;
-            const figures: QuarterFigures = { vatReturn: d.vatReturn, payableCents: d.payableCents, roundingCents: d.roundingCents, parts: d.parts };
+            // Also in a closed year, where such a quarter never had a return.
+            const noReturn = !imported && vatPeriodOn(vatSetting, q.from) === 'none';
+            const open = !imported && !noReturn && !d.closed && !q.vatLocked;
+            const figures: QuarterFigures = { vatReturn: d.vatReturn, payableCents: d.payableCents, roundingCents: d.roundingCents, parts: d.parts, prior: d.prior };
             const beforeStart = q.state === 'before_start';
-            const label = imported ? 'Geïmporteerd' : q.fullLocked ? 'Jaar afgesloten' : q.vatLocked ? 'Btw afgesloten' : beforeStart ? 'Voor de start' : 'Open';
+            const label = imported ? 'Geïmporteerd' : noReturn ? 'Geen aangifte' : q.fullLocked ? 'Jaar afgesloten' : q.vatLocked ? 'Btw afgesloten' : beforeStart ? 'Voor de start' : 'Open';
             return (
               <section key={q.quarter} id={`kwartaal-${q.quarter}`} className="flex scroll-mt-20 flex-col md:scroll-mt-4 gap-3 border-t border-rule pt-4 pb-8" data-testid={`quarter-${q.quarter}`} aria-label={`Kwartaal ${q.quarter}`}>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-lg">
                     Kwartaal {q.quarter} <span className="text-sm font-normal text-muted-foreground">({formatDateNl(q.from)} - {formatDateNl(q.to)})</span>
                   </h2>
-                  <Badge variant={imported || beforeStart || q.vatLocked || q.fullLocked ? 'secondary' : 'outline'} data-testid={`quarter-status-${q.quarter}`}>
+                  <Badge variant={imported || noReturn || beforeStart || q.vatLocked || q.fullLocked ? 'secondary' : 'outline'} data-testid={`quarter-status-${q.quarter}`}>
                     {label}
                   </Badge>
                 </div>
                 {imported && <p className="text-sm text-muted-foreground">Dit kwartaal komt uit de auditfile. De btw-aangifte erover heb je met je vorige pakket gedaan, dus hier is niets af te sluiten.</p>}
-                {d.ownVatNotDeclared && <p className="text-sm font-semibold text-warning" data-testid={`own-vat-${q.quarter}`}>{d.ownVatNotDeclared.message}</p>}
-                {d.outsideReturn && <p className="text-sm font-semibold text-warning" data-testid={`outside-return-${q.quarter}`}>{d.outsideReturn.message}</p>}
-                {!open && <ReturnFigures quarter={q.quarter} figures={figures} />}
+                {noReturn && <p className="text-sm text-muted-foreground" data-testid={`no-return-${q.quarter}`}>{noReturnText(vatSetting.vatExemptFrom!)}</p>}
+                {d.ownVatNotDeclared && <OwnVatNotice key={q.from} quarter={q.quarter} periodStart={q.from} ownVat={d.ownVatNotDeclared} mayHandle={canHandleOwnVat} />}
+                {d.outsideReturn && <p className={d.prior && !open && !d.outsideReturn.balanceLeft ? 'text-sm text-muted-foreground' : 'text-sm font-semibold text-warning'} data-testid={`outside-return-${q.quarter}`}>{d.outsideReturn.message}</p>}
+                {!open && !noReturn && <ReturnFigures quarter={q.quarter} figures={figures} />}
                 {d.closed && d.closedAt && (
                   <p className="text-sm text-muted-foreground">
                     Afgesloten op {formatDateNl(d.closedAt.slice(0, 10))}
@@ -265,6 +274,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                     waiting={d.waitingCorrections}
                     canClose={d.canClose}
                     mayClose={canCloseQuarter}
+                    lastReturn={vatPeriodOn(vatSetting, shiftDate(q.to, 1)) === 'none'}
                     warnings={[...(q.lateDraftSalesInvoices.count > 0 ? [`${lateDraftsTitle(q.lateDraftSalesInvoices.count)} ${q.lateDraftSalesInvoices.advice}`] : []), ...q.clearingBalances.map((c) => c.message)]}
                   >
                     <p className="text-sm text-muted-foreground">Uiterste aangiftedatum: {formatDateNl(q.returnDueDate)}.</p>
@@ -280,9 +290,11 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                   </OpenQuarter>
                 )}
                 <Reopenings items={status.reopenings.filter((r) => r.kind !== 'year' && r.quarter === q.quarter)} />
-                <Link className="inline-flex min-h-10 items-center self-start text-sm underline underline-offset-4" href={`/rapporten/btw${qs({ jaar: year, kwartaal: q.quarter })}`}>
-                  Btw-overzicht bekijken
-                </Link>
+                {!noReturn && (
+                  <Link className="inline-flex min-h-10 items-center self-start text-sm underline underline-offset-4" href={`/rapporten/btw${qs({ jaar: year, kwartaal: q.quarter })}`}>
+                    Btw-overzicht bekijken
+                  </Link>
+                )}
               </section>
             );
           })}

@@ -58,9 +58,9 @@ export class Installation {
     return this.compose(['exec', '-T', 'db', 'psql', '-U', 'postgres', '-d', 'frugalbird', '-v', 'ON_ERROR_STOP=1', '-Atc', query]);
   }
 
-  /** The page as the signed-in user sees it, in their only administration (chosen after signing in). */
+  /** The page as the signed-in user sees it, in their only administration (chosen after signing in). A fixture can hold one of somebody else too. */
   async page(browser: SoftBrowser, url: string): Promise<{ status: number; headers: Headers; html: string }> {
-    await this.sql('update auth.sessions set active_administration_id = (select id from public.administrations limit 1)');
+    await this.sql('update auth.sessions set active_administration_id = (select m.administration_id from public.memberships m where m.user_id = auth.sessions.user_id limit 1)');
     const res = await browser.fetch(url);
     return { status: res.status, headers: res.headers, html: await res.text() };
   }

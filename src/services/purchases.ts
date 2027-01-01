@@ -5,6 +5,7 @@ import { detectUploadType, UPLOAD_EXTENSIONS } from '@/core/file-type';
 import { UnbalancedEntryError } from '@/core/journal';
 import { MAX_DOCUMENT_LINE_COUNT, StatedVatError, buildPrivatePaymentEntry, buildPurchaseEntry } from '@/core/postings';
 import {
+  LINES_WITHOUT_VAT,
   type ParsedExtraction,
   type PurchaseLineDraft,
   type PurchaseWarning,
@@ -15,6 +16,7 @@ import {
   proposePurchase,
   purchaseTotals,
   purchaseVatDate,
+  purchaseVatDay,
   purchaseWarnings,
   rememberedDefaults,
   separateReturnWarning,
@@ -24,8 +26,9 @@ import {
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { quarterOf } from '@/core/vat-closing';
 import { closedServiceDateText, correctedReversalText, movedReversalText, undoneCorrectionText } from '@/core/purchase-reversal';
+import { IMPORTED_DATE } from '@/core/split-quarter';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
-import { type VatPeriod, vatClosedOn } from '@/core/vat-period';
+import { type VatPeriod, belongsInVatReturn, bookedWithoutVatText, vatClosedOn, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { BusyError, inTurn } from '@/db/turns';
@@ -39,8 +42,8 @@ import { readDocument, storeDocument } from './documents';
 import { type EntryDocumentTarget, entryDocumentTargetInput, requireEntryDocumentTarget } from './entry-documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { ownerAccounts, requirePartner } from './partners';
-import { type QuarterRef, correctedQuarterOf, expectedCorrection, placeReversal, placeVat, quarterRef, quarterSchema, recordVatCorrection, undoneCorrection } from './vat-corrections';
-import { checkCodeFits, loadClosedVatRanges, loadVatPeriod, noVatCode } from './vat-period';
+import { type QuarterRef, correctedQuarterOf, expectedCorrection, importedDateNotice, placeReversal, placeVat, quarterRef, quarterSchema, recordVatCorrection, undoneCorrection } from './vat-corrections';
+import { checkCodeFits, checkCodeFitsOn, loadClosedVatRanges, loadVatSetting, noVatCode } from './vat-period';
 import { reversalOf, reversalSchema, vatOfEntry } from './reversals';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { MAX_UPLOAD_BYTES, inUploadTurn, limitUploads } from './upload-limit';
@@ -177,7 +180,7 @@ async function loadBooks(tx: Tx, administrationId: string) {
   const fallbackExpense = accountRows.find((a) => a.code === '4900' && a.type === 'expense')?.id ?? accountRows.find((a) => a.type === 'expense' && !a.archivedAt)?.id;
   const prepayment = accountRows.find((a) => a.code === '1190' && a.type === 'asset')?.id ?? role('suspense');
   return {
-    vatPeriod: await loadVatPeriod(tx, administrationId),
+    vatSetting: await loadVatSetting(tx, administrationId),
     codeRows,
     codeById: new Map(codeRows.map((c) => [c.id, c])),
     codeIdByCode: new Map(codeRows.map((c) => [c.code, c.id])),
@@ -271,9 +274,10 @@ function rememberedFor(contact: typeof contacts.$inferSelect | undefined, books:
   };
 }
 
-function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books) {
+/** `invoiceDate` is the date of the draft: from the day without returns the VAT goes into the costs (B270). */
+function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books, invoiceDate: string | null) {
   if (!books.fallbackExpense || !books.prepayment) throw new ServiceError('validation', 'Er is geen kostenrekening of rekening voor vooruitbetalingen in het grootboekschema.');
-  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: books.vatPeriod });
+  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: vatPeriodOn(books.vatSetting, invoiceDate) });
 }
 
 /** Creditors balance per document, as owed to the supplier (positive). */
@@ -413,6 +417,12 @@ function buildBooking(d: Pick<DocRow, 'invoiceDate' | 'deliveryDate' | 'currency
   return { invoiceDate: d.invoiceDate, lines, totals, entryLines, vatDate };
 }
 
+/** The day on which the VAT of these lines belongs (B166): from the day without returns they have none (B270). */
+function vatDayOf(d: Pick<DocRow, 'invoiceDate' | 'deliveryDate'>, rows: readonly LineRow[], books: Books): string | null {
+  const vatCodes = rows.map((l) => books.codeById.get(l.vatCodeId)?.code ?? '?');
+  return purchaseVatDay({ invoiceDate: d.invoiceDate, deliveryDate: d.deliveryDate, vatCodes, codes: books.defs, creditNote: (totalsOf(rows, books).totalCents ?? 0) < 0 });
+}
+
 /** The closed quarter that a draft would correct if it were booked now (B250). A supplier that is still missing changes nothing about that. */
 async function draftCorrects(tx: Tx, ctx: Ctx, d: DocRow, rows: readonly LineRow[], books: Books): Promise<QuarterRef | null> {
   let booking: ReturnType<typeof buildBooking>;
@@ -449,8 +459,17 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
   const parsed = ext?.status === 'succeeded' ? parsedResult(ext.result) : null;
 
   const warnings: PurchaseWarning[] = [];
-  if (parsed) {
-    const fromProposal = propose(parsed, contact, books).warnings.filter((w) => ['prepayment_settled', 'foreign_vat', 'unknown_rate', 'vat_not_found', 'import_of_goods'].includes(w.code));
+  const vatPeriod = vatPeriodOn(books.vatSetting, vatDayOf(d, lineRows, books));
+  if (d.status === 'draft' && vatPeriod !== books.vatSetting.vatPeriod) warnings.push({ code: 'no_vat_return', message: bookedWithoutVatText(books.vatSetting.vatExemptFrom!) });
+  const proposal = parsed && propose(parsed, contact, books, d.invoiceDate);
+  const hasVat = (codes: readonly string[]) => codes.some((c) => belongsInVatReturn(books.defs.get(c)!));
+  // A draft from the day without returns on that gets an earlier date. Without a reading the app cannot tell whether there is VAT.
+  if (d.status === 'draft' && books.vatSetting.vatExemptFrom !== null && d.invoiceDate && vatPeriod === 'quarter' && lineRows.length > 0
+    && !hasVat(lineRows.map((l) => books.codeById.get(l.vatCodeId)!.code)) && (!proposal || hasVat(proposal.lines.map((l) => l.vatCode)))) {
+    warnings.push({ code: 'lines_without_vat', message: LINES_WITHOUT_VAT });
+  }
+  if (proposal) {
+    const fromProposal = proposal.warnings.filter((w) => ['prepayment_settled', 'foreign_vat', 'unknown_rate', 'vat_not_found', 'import_of_goods'].includes(w.code));
     warnings.push(...fromProposal);
   }
   const lines = lineRows.map((l) => ({
@@ -479,19 +498,21 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     }
   }
   if (d.currency !== 'EUR' && !d.fxRateE6) {
-    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de ${books.vatPeriod === 'none' ? 'factuurdatum' : 'btw-datum'} (B24).` });
+    warnings.push({ code: 'foreign_currency', message: `De bedragen staan in ${d.currency}. Vul de koers in: de ECB-koers of de laatst bekende verkoopkoers op de ${vatPeriod === 'none' ? 'factuurdatum' : 'btw-datum'} (B24).` });
   }
-  if (books.vatPeriod === 'none') {
+  if (vatPeriod === 'none') {
     const w = separateReturnWarning({ countries: [contact?.countryCode, parsed?.supplier.countryCode], vatTreatment: parsed?.vatTreatment ?? null, supplyType: parsed?.supplyType ?? 'unknown' });
     if (w && d.status !== 'reversed' && !d.isImported) warnings.push(w);
   } else {
     warnings.push(...purchaseWarnings({ totalCents: d.totalCents ?? 0, customerDetailsOnDocument: d.customerDetailsOnDocument }));
   }
   if (d.status === 'draft' || (d.status === 'booked' && (open.get(id) ?? 0) !== 0)) {
-    const paid = await directPaymentOf(tx, ctx, d, contact?.companyName ?? parsed?.supplier.name ?? null, books.vatPeriod, lineRows.length === 0 || lineRows.some((l) => books.codeById.get(l.vatCodeId)?.mechanism !== 'none'));
+    const paid = await directPaymentOf(tx, ctx, d, contact?.companyName ?? parsed?.supplier.name ?? null, vatPeriod, lineRows.length === 0 || lineRows.some((l) => books.codeById.get(l.vatCodeId)?.mechanism !== 'none'));
     if (paid) warnings.push(paid.warning);
   }
   warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
+  const importedNotice = d.status === 'draft' && d.invoiceDate ? await importedDateNotice(tx, ctx, d.invoiceDate, 'de bon') : null;
+  if (importedNotice) warnings.push({ code: IMPORTED_DATE, message: importedNotice });
   const replaced = d.status === 'draft' ? await replacedVatDates(tx, ctx, d) : null;
   const correction = replaced?.correction;
   const reversedCorrection = correction && (correction.undone ? undoneCorrectionText(correction.corrected, correction.undone.reopened) : correctedReversalText(correction.belongs, correction.corrected));
@@ -781,7 +802,7 @@ async function extractOnce(ctx: Ctx, id: string, reading: Reading | null): Promi
       .where(and(eq(contacts.administrationId, ctx.administrationId), isNull(contacts.archivedAt)));
     const match = matchSupplier(e.supplier, candidates);
     const contact = match ? (await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, match.contactId))))[0] : undefined;
-    const proposal = propose(e, contact, books);
+    const proposal = propose(e, contact, books, e.invoiceDate);
     await tx
       .update(purchaseDocuments)
       .set({
@@ -902,6 +923,8 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
       })
       .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, d.id)));
 
+    const invoiceDate = data.invoiceDate === undefined ? d.invoiceDate : data.invoiceDate;
+    const vatPeriod = vatPeriodOn(books.vatSetting, invoiceDate);
     let rows: LineRow[] | null = null;
     if (data.lines) {
       rows = data.lines.map((l, i) => {
@@ -909,14 +932,14 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         if (!account) throw new ServiceError('validation', `Regel ${i + 1}: de rekening bestaat niet in deze administratie.`);
         if (account.systemRole && account.systemRole !== 'suspense') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen systeemrekening.`);
         if (account.type === 'revenue') throw new ServiceError('validation', `Regel ${i + 1}: kies een kosten- of activarekening, geen omzetrekening.`);
-        const code = l.vatCodeId ? books.codeById.get(l.vatCodeId) : books.vatPeriod === 'none' ? noVatCode(books.codeRows, 'purchase') : null;
+        const code = l.vatCodeId ? books.codeById.get(l.vatCodeId) : vatPeriod === 'none' ? noVatCode(books.codeRows, 'purchase') : null;
         if (code === null) throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code.`);
         if (!code) throw new ServiceError('validation', `Regel ${i + 1}: de btw-code bestaat niet in deze administratie.`);
         if (code.direction !== 'purchase') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor inkoop.`);
-        checkCodeFits(books.vatPeriod, code, `Regel ${i + 1}: `);
+        checkCodeFits(books.vatSetting.vatPeriod, code, `Regel ${i + 1}: `);
         if (l.vatCents != null && code.mechanism !== 'charged') throw new ServiceError('validation', `Regel ${i + 1}: bij ${code.code} staat geen btw-bedrag op het stuk.`);
         if (currency === 'EUR') {
-          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag ${books.vatPeriod === 'none' ? 'inclusief' : 'exclusief'} btw in.`);
+          if (l.amountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag ${vatPeriod === 'none' ? 'inclusief' : 'exclusief'} btw in.`);
           return { description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: code.id, amountCents: l.amountCents, vatCents: l.vatCents ?? null, foreignAmountCents: null, documentLineCount: l.documentLineCount };
         }
         if (l.foreignAmountCents === undefined) throw new ServiceError('validation', `Regel ${i + 1}: vul het bedrag in ${currency} in.`);
@@ -939,13 +962,19 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
       const contactChanged = contactId !== d.contactId && contactId !== null;
       const ext = d.extractionId ? (await tx.select().from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId))))[0] : undefined;
       const parsed = ext?.status === 'succeeded' ? parsedResult(ext.result) : null;
-      if (contactChanged && parsed) {
-        // A newly chosen supplier brings its remembered category: propose the lines again, unless they were changed by hand.
+      // From the day without returns the proposal is the whole amount without VAT (B270).
+      const otherProposal = vatPeriod !== vatPeriodOn(books.vatSetting, d.invoiceDate);
+      if ((contactChanged || otherProposal) && parsed) {
+        // A newly chosen supplier brings its remembered category, and another date can change whether there is VAT: propose the
+        // lines again, unless they were changed by hand.
         const contactOf = async (id: string | null) => (id ? (await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, id))))[0] : undefined);
-        const contact = await contactOf(contactId);
-        if (rememberedFor(contact, books)) {
-          const proposed = proposalRows(propose({ ...parsed, currency: d.currency }, await contactOf(d.contactId), books).lines, d.currency, d.fxRateE6, books);
-          if (sameLines(current, proposed)) rows = proposalRows(propose({ ...parsed, currency }, contact, books).lines, currency, fxRateE6, books);
+        const before = await contactOf(d.contactId);
+        const chosen = await contactOf(contactId);
+        const brings = rememberedFor(chosen, books) !== null;
+        if (brings || otherProposal) {
+          const contact = brings ? chosen : before;
+          const proposed = proposalRows(propose({ ...parsed, currency: d.currency }, before, books, d.invoiceDate).lines, d.currency, d.fxRateE6, books);
+          if (sameLines(current, proposed)) rows = proposalRows(propose({ ...parsed, currency }, contact, books, invoiceDate).lines, currency, fxRateE6, books);
         }
       }
       if (!rows && (data.currency !== undefined || data.fxRateE6 !== undefined)) {
@@ -1002,6 +1031,9 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       .where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, id)))
       .orderBy(asc(purchaseDocumentLines.position));
     if (rows.length === 0 || rows.some((l) => l.amountCents === null)) throw new ServiceError('validation', 'Vul de bedragen van alle regels in.');
+    // A service from abroad counts on its delivery date, so that one can have VAT with a later invoice (B166).
+    const vatDay = vatDayOf(d, rows, books);
+    for (const l of rows) checkCodeFitsOn(books.vatSetting, vatDay, books.codeById.get(l.vatCodeId)!);
     let built: ReturnType<typeof buildBooking>;
     try {
       built = buildBooking(d, rows, books);
@@ -1018,7 +1050,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');
-    const paid = await directPaymentOf(tx, ctx, { ...d, totalCents: totals.totalCents }, contact.companyName, books.vatPeriod, lines.some((l) => books.defs.get(l.vatCode)?.mechanism !== 'none'));
+    const paid = await directPaymentOf(tx, ctx, { ...d, totalCents: totals.totalCents }, contact.companyName, vatPeriodOn(books.vatSetting, vatDay), lines.some((l) => books.defs.get(l.vatCode)?.mechanism !== 'none'));
     const doubles = [...duplicates.map(duplicateWarning), ...(paid ? [paid.warning] : [])];
     if (doubles.length > 0 && !confirmDuplicate) throw new DuplicatePurchaseError(doubles);
 

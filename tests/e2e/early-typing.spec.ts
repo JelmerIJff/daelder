@@ -31,7 +31,7 @@ test('what is filled in at Instellingen before the page is active is saved', asy
   const activate = await openWithoutScripts(page, '/instellingen');
   const early = { Plaats: 'Zwolle', 'Start van de boekhouding': '2025-04-01', Factuurvoettekst: 'Tot ziens' };
   for (const [label, value] of Object.entries(early)) await page.getByLabel(label, { exact: true }).fill(value);
-  await page.getByLabel('Btw-aangifte').selectOption('none');
+  await page.getByLabel('Btw-aangifte', { exact: true }).selectOption('none');
   await activate();
   // One more field after that: it used to put the others back.
   await page.getByLabel('Telefoon').fill('0101234567');
@@ -41,7 +41,7 @@ test('what is filled in at Instellingen before the page is active is saved', asy
   await page.reload();
   for (const [label, value] of Object.entries(early)) await expect(page.getByLabel(label, { exact: true })).toHaveValue(value);
   await expect(page.getByLabel('Telefoon')).toHaveValue('0101234567');
-  await expect(page.getByLabel('Btw-aangifte')).toHaveValue('none');
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toHaveValue('none');
 });
 
 test('the legal form and the VAT choice made before the first setup is active are the ones that are saved', async ({ page }) => {
@@ -62,7 +62,7 @@ test('the legal form and the VAT choice made before the first setup is active ar
   await page.getByRole('button', { name: 'Naar mijn boekhouding' }).click();
   await expect(page.getByTestId('administration-name')).toHaveText(administration, { timeout: 20_000 });
   await page.goto('/instellingen');
-  await expect(page.getByLabel('Btw-aangifte')).toHaveValue('none');
+  await expect(page.getByLabel('Btw-aangifte', { exact: true })).toHaveValue('none');
 });
 
 test('a file chosen before the page is active is imported, once', async ({ page }) => {

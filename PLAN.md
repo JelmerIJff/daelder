@@ -89,6 +89,15 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   in de export, en een bv ziet ook de datum om zonder uitstel te deponeren. Afwijkingen: werk met een datum tot en met het einde van een
   import houdt afsluiten niet meer tegen, het jaaroverzicht bestaat alleen als pdf, en de export maakt per keer hooguit een halve minuut
   lang pdf's. Migraties 0047-0049, B257-B265, O38-O40. Zie "Fase 31" in paragraaf 9, met wat de app daarna nog niet kan.
+- [x] Fase 32: wat na fase 31 nog niet kon (01-01-2027). De aangifte van een kwartaal waarvan het eerste deel uit een auditfile komt,
+  telt de cijfers van het vorige pakket mee; een administratie legt vast vanaf welke dag ze geen btw-aangifte meer doet, bijvoorbeeld
+  door de KOR; eigen btw in een geïmporteerd kwartaal leg je vast als afgehandeld; een concept zegt vooraf dat een datum in de import
+  niet kan; een boekjaar waarvan alleen het eerste deel is geïmporteerd, kan worden heropend; banktransacties van voor de start tellen
+  niet meer mee; een memoriaalboeking kopieer je naar een nieuw concept; de updatetest heeft boeken met een auditfile; en bij de eerste
+  inrichting kan de KOR worden gekozen. Afwijkingen:
+  een factuur met btw over een levering van voor die dag en een factuurdatum erna wordt geweigerd met uitleg, een creditfactuur vanaf
+  die dag heeft geen btw, en de incidentele aangifte, de herziening en weer aangifte gaan doen zijn niet gebouwd. Migraties 0050-0053,
+  B266-B274, O41. Zie "Fase 32" in paragraaf 9, met wat de app daarna nog niet kan.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -106,7 +115,8 @@ Nog niet gepland en nog geen fase. Eerst een ontwerp, dan pas bouwen.
 
 Wat er voor de btw en per rechtsvorm nog ontbreekt, in deze volgorde na fase 27:
 
-- [ ] De kleineondernemersregeling (KOR) en een btw-aangifte per maand of per jaar. De start weigert ze nu allebei.
+- [ ] Een btw-aangifte per maand of per jaar; de start weigert die. Met de KOR boek je sinds fase 32 zonder btw (B270, B273, B274). Wat daar
+  nog bij ontbreekt: de omzetgrens bewaken, de losse aangifte, de herziening, en na het einde van de KOR weer btw rekenen.
 - [ ] Goederenhandel: btw-codes voor een levering binnen de EU, export, invoer-btw (issue 79) en 9% verlegd. Goederen naar Noord-Ierland gaan met
   een XI-nummer in 3b en de ICP-opgave; dat kan de app niet, ze weigert XI in 3b (B234). Privégebruik (rubriek 1d) en het btw-nummer
   van een klant controleren bij VIES. Het btw-scherm noemt 1c, 1d, 3a en 3c nu "niet ondersteund",
@@ -719,6 +729,7 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 14 | `list_partners`, `get_partner_capital` | |
 | 23 | `get_bank_round` | `confirm_bank_up_to_date` |
 | 27 | | `mark_bank_transaction_duplicate`, `unmark_bank_transaction_duplicate`, `remove_entry_document` |
+| 32 | | `copy_manual_entry_to_draft` |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, beginnen met een beginbalans, alles wat verwijdert, instellingen, grootboekschema en
@@ -2030,7 +2041,8 @@ zijn boekhouding zag.
   Daar worden ze één keer ingevuld; aanpassen kan bij Instellingen.
 - **Wat Daelder niet kan** staat niet meer op het scherm maar in `docs/rechtsvormen.md`. Dit vervangt de regel "de onboarding zegt vooraf wat niet
   kan" van fase 11 en 15 en de melding uit O19 en O20. Keuze van de eigenaar op 28-12-2026. Wie btw per maand of per jaar aangeeft of de KOR
-  gebruikt, kan dat kiezen en krijgt dan te horen dat het nog niet kan: anders kloppen de cijfers niet.
+  gebruikt, kan dat kiezen en krijgt dan te horen dat het nog niet kan: anders kloppen de cijfers niet. Sinds fase 32 kan de KOR worden
+  gekozen (B273).
 - **Beheerkoppeling:** een ander programma mag de naam van de administratie meesturen (`administrationName`). Die staat dan al ingevuld.
 - Geen migratie en geen nieuwe MCP-tool: de eerste inrichting gaat niet via MCP (SPEC.md punt 0), en de bedrijfsgegevens past ook nu alleen de
   eigenaar aan, in de app.
@@ -2522,7 +2534,8 @@ Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat e
   auditfile-formaat en de grenzen voor een ANBI kloppen (B265, B163). Wat er nog aankomt, staat bij de open vragen O38 tot en met O40.
 
 Niet gebouwd: open correcties in een administratie die overgaat op "geen btw-aangifte". Die overgang kan niet zodra er iets is geboekt of
-aangegeven, dus die toestand komt niet voor.
+aangegeven, dus die toestand komt niet voor. Sinds fase 32, punt 5 kan een administratie vanaf een datum stoppen met aangifte; een
+correctie gaat daarna met een suppletie (B270).
 
 Getest in `src/core/quarter-state.test.ts`, `split-quarter.test.ts`, `reports.test.ts`, `vat-correction.test.ts`, `company-notices.test.ts`,
 `manual-entry.test.ts` en `missing-pdfs.test.ts`; `tests/integration/imported-periods.test.ts` en `imported-periods-database.test.ts` (de
@@ -2535,18 +2548,119 @@ MCP-tests `imported-periods`, `manual-entry-tools`, `report-tools` en `private-l
 - **De cijfers van het vorige pakket bij de aangifte tellen.** Bij een kwartaal uit punt 1 geeft Daelder zijn eigen deel; de rest neem je
   over uit het vorige pakket. Op Btw-afdracht staat dus ook alleen dat deel. Het saldo dat de import op de btw-rekeningen achterlaat,
   breng je met een btw-overboeking naar Btw-afdracht (B38). De cijfers voor een suppletie over zo'n kwartaal zijn ook alleen het deel van
-  Daelder.
+  Daelder. Gebouwd in fase 32, punt 3 (B268).
 - **Een deels geïmporteerd boekjaar heropenen.** De app zegt het voor het afsluiten. Het laatste kwartaal ervan kan wel worden heropend.
+  Gebouwd in fase 32, punt 4 (B269), voor een jaar waarvan 31 december niet is geïmporteerd.
 - **Eigen btw in een kwartaal dat met het vorige pakket is aangegeven, zelf aangeven of als afgehandeld markeren.** De app noemt het
-  bedrag; de melding blijft staan nadat je de aangifte hebt verbeterd en het bedrag hebt overgeboekt.
+  bedrag; de melding blijft staan nadat je de aangifte hebt verbeterd en het bedrag hebt overgeboekt. Als afgehandeld vastleggen is
+  gebouwd in fase 32, punt 1 (B266).
 - **Banktransacties uit de geïmporteerde periode opruimen.** Ze houden niets meer tegen, maar blijven in de lijst staan. Een
-  conceptfactuur met een datum in de import zegt nog dat ze een correctie wordt; definitief maken weigert.
+  conceptfactuur met een datum in de import zegt nog dat ze een correctie wordt; definitief maken weigert. Gebouwd in fase 32, punt 6
+  (B271) en punt 2 (B267).
 - **Iemand met de KOR** blijft in de app op kwartaalaangifte (B176); een open correctie wordt dan aangeboden voor de volgende aangifte (O32).
+  Gebouwd in fase 32, punt 5 (B270).
 - **Een klant achteraf op een oude memoriaalboeking zetten**, of een minregel boeken voor een klant wiens btw-id nu ontbreekt of niet meer
   klopt. Dat gaat met Tegenboeken en opnieuw boeken. Alleen het btw-id wordt vastgelegd; de naam op de ICP-lijst volgt het contact.
+  Sinds fase 32, punt 7 neemt een nieuw concept de regels van de oude boeking over (B272).
 - **Pdf's maken bij een back-up of bij het verwijderen van een administratie.** Een factuur van voor deze versie krijgt haar pdf bij openen,
   mailen of de export van documenten. Maak die export voor je een administratie verwijdert, en herhaal hem zolang hij zegt dat er pdf's
   over zijn.
+
+### Fase 32: wat na fase 31 nog niet kon
+
+Acht punten uit "Wat de app hierna nog niet kan" van fase 31, en de KOR bij de eerste inrichting. Per punt staat wat er was, wat er nu
+is en wat er afwijkt.
+
+- [x] **1. Eigen btw in een geïmporteerd kwartaal afhandelen.** De melding over eigen boekingen met btw in een kwartaal dat met het
+  vorige pakket is aangegeven, bleef staan nadat je die aangifte zelf had aangevuld. Op Periodes leg je nu met een notitie vast dat het
+  is afgehandeld; de app bewaart wie dat deed en wanneer. Komt er een boeking bij of verandert het saldo, dan komt de melding terug
+  (B266). Er wordt niets geboekt. Alleen in de app, niet via MCP (SPEC.md punt 12).
+- [x] **2. Een concept met een datum in de geïmporteerde periode.** Een conceptfactuur kondigde een correctie aan terwijl definitief
+  maken weigerde; een conceptbon en een concept-memoriaalboeking zeiden vooraf niets. Elk concept zegt nu dat het met die datum niet
+  definitief kan worden en vanaf welke dag wel, ook via MCP (B267). Afwijking: het definitief maken van een factuur weigert zo'n datum
+  nu zelf met uitleg, ook bij een creditfactuur en een factuur zonder btw; daar weigerde alleen de database.
+- [x] **3. De cijfers van het vorige pakket in de aangifte.** Bij een kwartaal waarvan het eerste deel uit een auditfile komt, gaf
+  Daelder alleen de dagen erna. Het afsluiten vraagt nu per rubriek de cijfers van de geïmporteerde dagen, ingevuld met wat de auditfile
+  ervan heeft; je vergelijkt ze met het btw-overzicht van het vorige pakket. De aangifte, de afsluitboeking en een suppletie gaan over
+  het hele kwartaal: exacte bedragen opgeteld en één keer afgerond. De database controleert dat de afsluitboeking bij die cijfers past
+  (B268). Afwijkingen: de hoofdregels van het btw-rapport en het jaaroverzicht blijven de boeken, met de aangifte ernaast; een aangifte
+  die voor deze versie over zo'n kwartaal is afgesloten, blijft zoals ze is; en blijft er na het afsluiten een saldo op Te betalen btw
+  of Te vorderen btw staan, dan zegt het scherm waardoor en wat je eraan doet: btw van eerdere kwartalen, btw die je al zelf had
+  overgeboekt, of cijfers die afwijken van wat de auditfile op de btw-rekeningen zette.
+- [x] **4. Een deels geïmporteerd boekjaar heropenen.** Elk boekjaar met geïmporteerde dagen werd geweigerd. Nu alleen nog een jaar
+  waarvan 31 december is geïmporteerd, omdat de tegenboeking van de jaarafsluiting die datum krijgt (B269). Afwijking: de waarschuwing
+  voor het afsluiten blijft staan bij een jaar waarvan het laatste deel is geïmporteerd.
+- [x] **5. Geen btw-aangifte meer vanaf een datum, voor de KOR.** De app bleef om kwartalen vragen en bood een open correctie aan voor
+  een aangifte die er niet meer komt. Bij Instellingen leg je nu vast vanaf welke eerste dag van een kwartaal je geen aangifte meer doet.
+  Vanaf die dag boek je zonder btw en weigert de database een boeking met btw; een kwartaal heeft de staat "Geen aangifte", er valt niets
+  af te sluiten en het boekjaar wacht er niet op. Een correctie op een kwartaal van ervoor gaat na de laatste aangifte met een suppletie
+  (B270, O41). Afwijkingen:
+  - Een verkoopfactuur met een leverdatum voor die dag houdt btw, ook met een latere factuurdatum. Hoort die btw in een kwartaal van
+    ervoor, dan wordt ze daar een correctie. Ligt haar btw-datum op of na die dag, dan weigert de app de factuur met uitleg (O41).
+  - Een creditfactuur vanaf die dag op een factuur met btw krijgt geen btw en neemt het hele bedrag van de omzet (B199); het concept
+    zegt dat je de oude btw zelf terugvraagt (O32). Krijgt het concept daarna een datum van voor die dag, dan waarschuwt het dat de
+    regels geen btw hebben.
+  - Een dienst uit het buitenland telt op de leverdatum (B166): geleverd voor die dag en daarna gefactureerd, boekt ze nog met haar
+    code. Een conceptbon die een datum van voor die dag krijgt, wordt opnieuw voorgesteld; zijn de regels zelf aangepast, dan
+    waarschuwt het concept dat ze geen btw hebben.
+  - De dag kan ook worden ingesteld als er vanaf die dag met btw is geboekt, zolang die boekingen tegen elkaar wegvallen. Ze ligt
+    vast zodra er vanaf die dag is geboekt; wie zich vergist, boekt dat eerst tegen.
+  - Een auditfile of beginbalans waarmee de boekhouding na die dag zou beginnen, wordt geweigerd met uitleg.
+  - Na de laatste aangifte heeft een suppletie tot en met EUR 1.000 geen uiterste dag: er komt geen aangifte meer waarin ze mee kan.
+- [x] **6. Banktransacties van voor de start.** Ze bleven in de lijst Te verwerken staan en telden mee op het dashboard en in de
+  bankronde. Nu hebben ze de status "Van voor de start" en tellen ze nergens mee als onverwerkt (B271). Afwijking: ze staan op een eigen
+  tabblad, dat er alleen is als er zulke transacties zijn; als dubbel markeren kan nog.
+- [x] **7. Een memoriaalboeking kopiëren naar een nieuw concept.** Een klant achteraf op een oude boeking zetten ging met tegenboeken en
+  alle regels opnieuw invoeren. Nu neemt een nieuw concept de datum, de omschrijving en de regels over, met de knoppen "Kopieer naar
+  nieuw concept" en "Tegenboeken en opnieuw boeken" en de MCP-tool `copy_manual_entry_to_draft` (B272). Afwijking: het gekozen kwartaal
+  van een correctie en de documenten gaan niet mee.
+- [x] **8. De update met een geïmporteerde auditfile testen.** De verzonnen boeken van een release hadden geen auditfile. Ze bevatten nu
+  een tweede administratie die met een auditfile begint, met een eigen gebruiker; die van 0.6.3 zijn opnieuw gemaakt met de code van
+  0.6.3. De updatetest controleert daar na het migreren de kwartalen, de btw, de balans en de banktransacties, en sluit het kwartaal
+  waarin de auditfile eindigt en het boekjaar af. Afwijking: de auditfile in die boeken is geschreven met de testhulp van deze versie,
+  omdat die van 0.6.3 geen btw in een auditfile kon zetten.
+- [x] **9. De KOR kiezen bij de eerste inrichting.** Het antwoord "Ik gebruik de KOR" werd geweigerd. Nu vraagt het scherm vanaf
+  wanneer de KOR geldt. Geldt ze al bij de start van de boekhouding, dan wordt het een administratie zonder btw-aangifte. Gaat ze later
+  in, op de eerste dag van een kwartaal, dan doet de administratie aangifte per kwartaal tot die dag (punt 5) (B273). In beide gevallen
+  zet de inrichting de vermelding van de KOR op facturen aan. Dat is een instelling onder "Op de factuur": een factuur zonder btw zegt
+  dan dat de vrijstelling van de KOR van toepassing is, in de taal van de factuur. Een factuur met btw heeft die zin nooit, ook niet
+  als de gebruiker later toch voor btw-aangifte kiest. Een creditfactuur heeft hem alleen als de factuur die ze crediteert zonder btw
+  was. De voettekst blijft de eigen tekst van de gebruiker (B274). Het scherm zegt wat Daelder daarbij niet doet: de omzetgrens van EUR
+  20.000 bijhouden, een aangifte maken die je los aanvraagt, en na het einde van de KOR in dezelfde administratie weer btw rekenen.
+  Verder noemt de weigering van een auditfile met btw in een administratie zonder btw-aangifte nu de weg voor wie in dat jaar nog
+  aangifte deed, en zegt de tekst bij "oude boekhouding importeren" dat overstappen met een auditfile ook midden in een jaar kan.
+  Afwijkingen: de app onthoudt niet dat de reden de KOR is, en btw-aangifte per maand of per jaar blijft geweigerd. Migratie 0053 voor
+  de instelling. Geen MCP-tool: de eerste inrichting en de instellingen gaan niet via MCP (SPEC.md punt 0 en 12).
+
+Getest in `src/core/quarter-state.test.ts`, `split-quarter.test.ts`, `prior-figures.test.ts`, `vat-closing.test.ts`, `vat-period.test.ts`,
+`vat-correction.test.ts`, `sales-invoice.test.ts`, `reports.test.ts` en `reversal.test.ts`; `tests/integration/imported-periods.test.ts` en
+`imported-periods-database.test.ts` (de databaseregels), `no-vat-return-from.test.ts`, `manual-entry-copy.test.ts`, `releases.test.ts`,
+`vat-correction-reports.test.ts` en `roles.test.ts`; de MCP-tests `imported-periods`, `no-vat-return-from`, `manual-entry-tools` en `roles`;
+en e2e `xaf-import`, `geen-aangifte-meer`, `memoriaal-klant`, `btw-correctie` en `zonder-btw`. Punt 9: `src/core/kor.test.ts`,
+`src/core/invoice-language.test.ts`, `tests/integration/onboarding-kor.test.ts`, `tests/integration/invoice-html.test.ts` en e2e
+`onboarding` en `geen-aangifte-meer`.
+
+**Wat de app hierna nog niet kan.**
+
+- **De incidentele aangifte, de herziening en weer aangifte gaan doen.** Wie geen aangifte meer doet, doet soms toch een incidentele
+  aangifte (bijvoorbeeld voor verlegde btw), herziet eerder afgetrokken btw, of gaat weer aangifte doen na afmelden of bij een omzet
+  boven EUR 20.000. De app maakt die aangiftes niet, bewaakt de omzetgrens niet en kent geen dag vanaf wanneer er weer aangifte is (B270).
+- **De btw van een levering van voor de dag die daarna op tijd is gefactureerd.** De app weigert de factuur en zegt waarom; hoe die btw
+  wordt aangegeven, is een open vraag (O41). Een inkoopfactuur van na de dag over een levering van ervoor neemt de btw in de kosten.
+- **De oude btw bij een creditfactuur terugvragen.** De creditfactuur heeft geen btw; het terugvragen en een correctie op de opgaaf ICP
+  doet de gebruiker zelf (O32, O41). Is zo'n creditfactuur met btw geboekt voordat de dag was ingesteld, dan houdt ze het instellen
+  tegen: ze kan niet worden gecrediteerd. Neem haar btw dan terug met een memoriaalboeking, of kies een later kwartaal.
+- **Btw-codes kiezen per datum.** De keuzelijsten tonen alle codes. Een concept dat over de dag heen schuift, houdt zijn codes; boeken
+  weigert met de reden.
+- **De correctie voor privégebruik in het jaar waarin de aangifte stopt.** Het btw-rapport over dat jaar noemt haar "bij de aangifte
+  over het laatste tijdvak van het jaar"; welk tijdvak dat dan is, zegt de app niet.
+- **Eigen btw in een geïmporteerd kwartaal in Daelder aangeven.** Je vult de aangifte van het vorige pakket zelf aan en legt vast dat
+  het is afgehandeld (punt 1).
+- **Een boekjaar heropenen waarvan 31 december is geïmporteerd** (punt 4).
+- **Onthouden dat de reden de KOR is.** De app bewaakt de omzetgrens niet. De vermelding op de factuur is een instelling: wie de dag
+  pas later bij Instellingen invult, zet haar zelf aan, en ze geldt voor alle facturen zonder btw, niet per factuur (punt 9).
+- **Een auditfile overnemen over een jaar waarin de aangifte stopte.** Ligt de dag in de periode van de auditfile, dan wordt ze
+  geweigerd (punt 5); de gebruiker begint dan zonder btw-aangifte, met een beginbalans.
 
 ### Overstappen zonder auditfile (issue 36)
 

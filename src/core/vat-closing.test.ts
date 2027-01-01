@@ -9,10 +9,12 @@ import {
   quarterOf,
   quarterRange,
   quartersToClose,
+  returnOfParts,
   roundEuro,
   roundVatReturn,
   shiftDate,
 } from './vat-closing';
+import { priorTotals } from './prior-figures';
 import { RUBRICS, type Rubric } from './vat';
 import { rubric3bOfQuarter } from './vat-correction';
 import { sumByRubric } from './vat-report';
@@ -251,6 +253,48 @@ describe('buildVatClosing with corrections that go along (B251)', () => {
     const stray = (amountCents: number) => ({ amountCents, vatRubric: null, vatComponent: null, account: 'vat_payable' }) as const;
     expect(() => buildVatClosing({ lines: [...sale(10000, 2100)], corrections: [stray(-500)], accounts: ACCOUNTS })).toThrow(VatClosingError);
     expect(() => buildVatClosing({ lines: [stray(500)], corrections: [stray(-500)], accounts: ACCOUNTS })).toThrow(VatClosingError);
+  });
+});
+
+describe('buildVatClosing with the figures of the previous package (B268)', () => {
+  const rubrics = (f: Partial<Record<Rubric, [base: number, vat: number]>>) => priorTotals(Object.fromEntries(RUBRICS.map((r) => [r, { baseCents: f[r]?.[0] ?? 0, vatCents: f[r]?.[1] ?? 0 }])) as Parameters<typeof priorTotals>[0]);
+  const own = [...sale(10050, 2111), ...purchase(4250)];
+  const prior = rubrics({ '1a': [10060, 2199], '3b': [30000, 0], '5b': [0, 1040] });
+  const booked = (r: ReturnType<typeof buildVatClosing>) => r.lines.map((l) => [l.accountId, l.amountCents]);
+
+  it('adds the exact amounts of the three parts and rounds the sum once', () => {
+    const r = buildVatClosing({ lines: own, corrections: sale(100, 21), prior, accounts: ACCOUNTS });
+    // 21.11 + 0.21 + 21.99 = 43.31; each part rounded on its own would give 42. 5b: 42.50 + 10.40 = 52.90, not 43 + 11.
+    expect(r.vatReturn.rubrics['1a']).toEqual({ exact: { baseCents: 20210, vatCents: 4331 }, rounded: { baseCents: 20200, vatCents: 4300 } });
+    expect(r.vatReturn.rubrics['3b'].exact.baseCents).toBe(30000);
+    expect(r.vatReturn.input5b).toEqual({ exactCents: 5290, roundedCents: 5300 });
+    expect(r).toMatchObject({ payableCents: -1000, roundingCents: -41 });
+    // The parts are those of Daelder itself.
+    expect(r.parts?.['1a']).toEqual({ quarter: { baseCents: 10050, vatCents: 2111 }, corrections: { baseCents: 100, vatCents: 21 } });
+    expect(returnOfParts(r.parts!, prior.rubrics)).toEqual(r.vatReturn);
+  });
+
+  it('the VAT accounts are 0 after the entry, with the imported lines that have the VAT of the figures', () => {
+    const imported = [...sale(10060, 2199), ...purchase(1040)];
+    const r = buildVatClosing({ lines: own, corrections: sale(100, 21), prior, accounts: ACCOUNTS });
+    expect(booked(r)).toEqual([['P1500', 4331], ['R1400', -5290], ['S1550', 1000], ['X4930', -41]]);
+    expect(isBalanced(r.lines)).toBe(true);
+    const on = (account: string, lines: readonly VatClosingLineInput[]) =>
+      [...lines.filter((l) => l.account === (account === 'P1500' ? 'vat_payable' : 'vat_receivable')), ...r.lines.filter((l) => l.accountId === account)].reduce((a, l) => a + l.amountCents, 0);
+    const here = [...own, ...sale(100, 21)];
+    // Without the imported lines: the due VAT of the figures in debit, their input VAT in credit.
+    expect([on('P1500', here), on('R1400', here)]).toEqual([2199, -1040]);
+    expect([on('P1500', [...here, ...imported]), on('R1400', [...here, ...imported])]).toEqual([0, 0]);
+  });
+
+  it('a quarter with nothing but those figures has an entry, and zero figures change nothing', () => {
+    expect(booked(buildVatClosing({ lines: [], prior: rubrics({ '1a': [-10000, -2100] }), accounts: ACCOUNTS }))).toEqual([['P1500', -2100], ['S1550', 2100]]);
+    expect(buildVatClosing({ lines: own, prior: rubrics({}), accounts: ACCOUNTS })).toEqual(buildVatClosing({ lines: own, accounts: ACCOUNTS }));
+  });
+
+  it('the lines of the quarter itself must still agree with the VAT accounts', () => {
+    const stray = { amountCents: -2199, vatRubric: null, vatComponent: null, account: 'vat_payable' } as const;
+    expect(() => buildVatClosing({ lines: [...own, stray], prior, accounts: ACCOUNTS })).toThrow(VatClosingError);
   });
 });
 

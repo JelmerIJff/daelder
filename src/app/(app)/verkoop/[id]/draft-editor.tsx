@@ -17,15 +17,19 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { CORRECTION_LIMIT_TEXT, CorrectionQuestion } from '@/components/vat-correction';
+import { CorrectionQuestion } from '@/components/vat-correction';
+import { CorrectionLimit } from '@/components/vat-returns-done';
+import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
 import { type InvoiceLanguage, LANGUAGE_NAMES } from '@/core/invoice-language';
 import { draftNumber, fillInvoiceText, PLACEHOLDER_NAMES, unknownPlaceholders } from '@/core/invoice-text';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { hasPaymentAmount, normalizePaymentLink, paymentLinkErrors, paymentLinkHost } from '@/core/payment-link';
-import { addDays, formatQuantity, icpVatIdNotice, invoiceTotals, invoiceVatTiming, isIsoDate, lineTotalCents, parseQuantityMilli, signedAmount, vatTimingText } from '@/core/sales-invoice';
+import { type QuarterBooks, importedDate } from '@/core/quarter-state';
+import { addDays, formatQuantity, icpVatIdNotice, invoiceTotals, invoiceVatPeriod, invoiceVatTiming, isIsoDate, lineTotalCents, parseQuantityMilli, signedAmount, vatTimingText, vatWithoutReturn } from '@/core/sales-invoice';
+import { importedDateText } from '@/core/split-quarter';
 import { vatCodeMap } from '@/core/vat';
 import { vatCalendar } from '@/core/vat-correction';
-import { type ClosedVatRange } from '@/core/vat-period';
+import { CREDIT_LINES_WITHOUT_VAT, type ClosedVatRange, belongsInVatReturn, creditWithoutVatText } from '@/core/vat-period';
 import type { ErrorDetail } from '@/lib/action';
 import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
 import type { LedgerAccount } from '@/services/ledger-accounts';
@@ -81,7 +85,7 @@ function Filled({ text, typed, id }: { text: string; typed: string; id: string }
   return <p id={id} className="px-3 pb-2 text-xs wrap-anywhere whitespace-pre-line text-muted-foreground"><span className="sr-only">Op de factuur: </span>{text}</p>;
 }
 
-export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, withVat, closedVatRanges, accounts, products, revenueWord, sellerDetails, missingIban, fixedPaymentLink }: { textSource: TextSource; /** To check the VAT id for the ICP return. */ buyer: { countryCode: string; vatId: string | null }; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; /** To say where the VAT of a late invoice goes. */ closedVatRanges: ClosedVatRange[]; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban; /** From the settings; used when nothing is pasted here. */ fixedPaymentLink: string | null }) {
+export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice, vatCodes, withVat, vatExemptFrom, closedVatRanges, imports, accounts, products, revenueWord, sellerDetails, missingIban, fixedPaymentLink }: { /** A credit note on an invoice with VAT. */ creditsVat: boolean; textSource: TextSource; /** To check the VAT id for the ICP return. */ buyer: { countryCode: string; vatId: string | null }; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; /** From this day on an invoice has no VAT (B270). */ vatExemptFrom: string | null; /** To say where the VAT of a late invoice goes. */ closedVatRanges: ClosedVatRange[]; /** To say that a date in or before one takes no invoice. */ imports: QuarterBooks['imports']; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban; /** From the settings; used when nothing is pasted here. */ fixedPaymentLink: string | null }) {
   const router = useRouter();
   const may = useCan();
   const canEdit = may('sales_invoice.update_draft');
@@ -170,21 +174,38 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
       ? `Leeg: de vaste link naar ${fixedHost}.`
       : `Plak bijvoorbeeld een betaalverzoek${total ? ` over ${total}` : ''}. Zo'n verzoek kan verlopen.`;
 
+  // With such a date it cannot become final (B267).
+  const importedOn = isIsoDate(invoiceDate) ? importedDate(invoiceDate, imports) : null;
   const typedCodes = () => lines.map((l) => ({ vatCode: codeById.get(l.vatCodeId)?.code ?? '' }));
+  const typedDraft = () => ({ kind: invoice.kind, invoiceDate, deliveryDate: deliveryDate || null, lines: typedCodes(), codes: defs });
   // Where the VAT goes with the dates and codes as they are typed now (B232).
   const vatTiming = () => {
-    if (!withVat || !isIsoDate(invoiceDate)) return null;
+    if (!withVat || !isIsoDate(invoiceDate) || importedOn) return null;
     try {
-      return invoiceVatTiming({ kind: invoice.kind, invoiceDate, deliveryDate: deliveryDate || null, lines: typedCodes(), codes: defs }, vatCalendar(closedVatRanges));
+      return invoiceVatTiming(typedDraft(), vatCalendar(closedVatRanges, vatExemptFrom));
     } catch {
       // Codes that cannot be on one invoice, or half a date: making it final says so.
       return null;
     }
   };
+  const setting = { vatPeriod: 'quarter', vatExemptFrom } as const;
+  const withoutVatFrom = () => {
+    if (!vatExemptFrom || !isIsoDate(invoiceDate) || importedOn) return null;
+    return invoiceVatPeriod(typedDraft(), vatTiming() ?? { vatDate: invoiceDate, corrects: null }, setting) === 'none' ? vatExemptFrom : null;
+  };
+  const noVatSince = withoutVatFrom();
+  // Its amounts include the VAT of the invoice (B199); with a VAT code it cannot become final.
+  const hasVatCode = lines.some((l) => { const code = codeById.get(l.vatCodeId); return code && belongsInVatReturn(code); });
+  const creditsWithoutVat = creditsVat && noVatSince !== null && !hasVatCode;
+  // Made from that day on and now dated before it: its lines still have no VAT, while returns are filed on this date.
+  const linesWithoutVat = creditsVat && !!vatExemptFrom && isIsoDate(invoiceDate) && !importedOn && noVatSince === null && !hasVatCode;
+  // Why it cannot become final with these dates and codes (B270).
+  const typedTiming = vatTiming();
+  const refusal = typedTiming && vatWithoutReturn(typedDraft(), typedTiming, setting);
   // What to know before it is final. Via MCP a draft carries the same texts.
   const notices = () => {
     const timing = vatTiming();
-    return [timing && vatTimingText(timing, 'draft'), withVat ? icpVatIdNotice({ kind: invoice.kind, lines: typedCodes(), codes: defs, buyer }) : null].filter((n) => n !== null);
+    return [timing && !refusal ? vatTimingText(timing, 'draft', { returnFollows: noVatFrom(vatExemptFrom, timing.vatDate) === null }) : null, linesWithoutVat ? CREDIT_LINES_WITHOUT_VAT : null, withVat ? icpVatIdNotice({ kind: invoice.kind, lines: typedCodes(), codes: defs, buyer }) : null].filter((n) => n !== null);
   };
 
   const values = (): DraftValues => ({ invoiceDate, deliveryDate, reference, notes, language, paymentLink: invoice.kind === 'invoice' ? paymentLink : undefined, lines });
@@ -285,6 +306,14 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
         )}
         <Field label="Notities" htmlFor="notes" className="flex-[3_1_18rem]"><Textarea id="notes" className="min-h-8.5" rows={1} value={notes} onChange={(e) => setNotes(e.target.value)} /><Filled id="notes-filled" typed={notes} text={printed(notes)} /></Field>
       </FieldSheet>
+      {importedOn && (
+        <Alert data-testid="imported-date">
+          <AlertDescription className="wrap-anywhere hyphens-auto">{importedDateText(importedOn, 'de factuur')}</AlertDescription>
+        </Alert>
+      )}
+      {noVatSince && <WithoutVatNotice from={noVatSince} text={creditsWithoutVat ? creditWithoutVatText(noVatSince) : undefined} />}
+      {refusal && vatExemptFrom && <WithoutVatNotice from={vatExemptFrom} text={refusal} />}
+      {linesWithoutVat && vatExemptFrom && <WithoutVatNotice from={vatExemptFrom} text={CREDIT_LINES_WITHOUT_VAT} />}
 
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">Regels</h2>
@@ -401,7 +430,7 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
           <AlertDescription className="flex flex-col gap-3">
             <p>Na definitief maken krijgt de factuur een nummer, wordt de journaalpost geboekt en kan de factuur niet meer worden gewijzigd. Wijzigingen worden eerst opgeslagen.</p>
             {notices().map((n) => <p key={n} data-testid="confirm-notice">{n}</p>)}
-            {corrects && <p>{CORRECTION_LIMIT_TEXT}</p>}
+            {corrects && <p><CorrectionLimit /></p>}
             {linkHost && (
               <p className="wrap-anywhere" data-testid="confirm-payment-link">
                 Online betalen gaat via <strong>{linkHost}</strong>{pasted && fixedHost && fixedHost !== linkHost && <>, niet via je vaste link naar {fixedHost}</>}.

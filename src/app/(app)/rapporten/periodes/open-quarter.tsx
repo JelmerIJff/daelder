@@ -10,18 +10,22 @@ import { Input } from '@/components/ui/input';
 import { vatQuarterLabel } from '@/components/vat-correction';
 import { CorrectionEntries, TermNotice, bookings, netVatText } from '@/components/vat-correction-list';
 import { formatEuro } from '@/core/money';
+import { priorTotals, priorVatWarning } from '@/core/prior-figures';
 import { formatDateNl } from '@/core/sales-invoice';
+import { returnOfParts } from '@/core/vat-closing';
+import { supplementOnlyText } from '@/core/vat-correction';
 import type { VatQuarter } from '@/services/closing';
 import type { CorrectionChoice, QuarterRef } from '@/services/vat-corrections';
 import { closeQuarterAction, previewQuarterAction } from './actions';
 import { ClosingWarnings } from './close-buttons';
+import { PriorFields, type PriorText, priorText, toPriorRubrics } from './prior-fields';
 import { type QuarterFigures, ReturnFigures, ReturnParts } from './return-figures';
 
 type Waiting = VatQuarter['waitingCorrections'][number];
 
 const nothingToDeclareText = (g: Waiting) => `De correcties op ${vatQuarterLabel(g)} (${bookings(g.entries.length)}) veranderen geen bedrag in een aangifte. Ze tellen na het afsluiten als verwerkt.`;
 const supplementText = (g: Waiting) =>
-  `Dat is meer dan EUR 1.000, dus er gaat niets van mee in deze aangifte. Je kunt dit kwartaal gewoon afsluiten. Er is een suppletie over ${vatQuarterLabel(g)} nodig, uiterlijk ${formatDateNl(g.supplementDueDate!)}, of eerder als je de fout eerder zag.`;
+  g.supplementDueDate === null ? `Er gaat niets van mee in deze aangifte. Je kunt dit kwartaal gewoon afsluiten. ${supplementOnlyText(g.entries.length)}` : `Dat is meer dan EUR 1.000, dus er gaat niets van mee in deze aangifte. Je kunt dit kwartaal gewoon afsluiten. Er is een suppletie over ${vatQuarterLabel(g)} nodig, uiterlijk ${formatDateNl(g.supplementDueDate)}, of eerder als je de fout eerder zag.`;
 
 /** While the quarter cannot be closed there is nothing to choose yet: one line per corrected quarter. */
 function WaitingLine({ group: g }: { group: Waiting }) {
@@ -35,13 +39,13 @@ function WaitingLine({ group: g }: { group: Waiting }) {
 }
 
 /** The corrections on one earlier quarter, with the choice when there is one (B251). No choice is made beforehand. */
-function WaitingGroup({ group: g, closing, answer, missing, onAnswer }: { group: Waiting; closing: number; answer: boolean | undefined; missing: boolean; onAnswer: (include: boolean) => void }) {
+function WaitingGroup({ group: g, closing, lastReturn, answer, missing, onAnswer }: { group: Waiting; closing: number; lastReturn: boolean; answer: boolean | undefined; missing: boolean; onAnswer: (include: boolean) => void }) {
   const id = `${closing}-${g.year}-${g.quarter}`;
   const testId = `waiting-${g.year}-${g.quarter}`;
   if (g.verdict === 'nothing_to_declare') return <p data-testid={testId}>{nothingToDeclareText(g)}</p>;
   const options = [
     { include: true, label: 'Meenemen in deze aangifte', text: 'Ze gaan allemaal mee, in de rubrieken waar ze normaal staan.' },
-    { include: false, label: 'Niet meenemen', text: 'Ze blijven open staan. Je maakt er een suppletie van, of je neemt ze mee bij het volgende kwartaal.' },
+    { include: false, label: 'Niet meenemen', text: `Ze blijven open staan. Je maakt er een suppletie van${lastReturn ? '' : ', of je neemt ze mee bij het volgende kwartaal'}.` },
   ];
   return (
     <div className="flex flex-col gap-2" data-testid={testId}>
@@ -98,19 +102,23 @@ interface Props {
   canClose: boolean;
   /** Whether this user may close it. */
   mayClose: boolean;
+  /** No return follows after this one (B270). */
+  lastReturn: boolean;
   warnings: readonly string[];
   /** What to look at before closing. */
   children: React.ReactNode;
 }
 
 /** A quarter without a return: what closing would file, the question about corrections on earlier quarters (B251), and closing it. */
-export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClose, warnings, children }: Props) {
+export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClose, lastReturn, warnings, children }: Props) {
   const router = useRouter();
   const [answers, setAnswers] = useState<Record<string, boolean>>({});
   const [preview, setPreview] = useState<{ of: string; figures: QuarterFigures } | null>(null);
   const [undecided, setUndecided] = useState<QuarterRef[]>([]);
   const [asking, setAsking] = useState(false);
   const [filedOn, setFiledOn] = useState('');
+  /** What is typed for the days from the previous package (B268); null until something changes. Kept when closing fails. */
+  const [typed, setTyped] = useState<PriorText | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, run] = useTransition();
   const [computing, compute] = useTransition();
@@ -146,6 +154,11 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
     };
   }, [included, wanted, year, quarter, router]);
 
+  const proposal = figures.prior;
+  const priorFields = proposal && (typed ?? priorText(proposal.rubrics));
+  const prior = priorFields && toPriorRubrics(priorFields);
+  const priorReady = proposal === null || prior !== null;
+
   function answer(g: Waiting, include: boolean) {
     setError(null);
     setAsking(false);
@@ -156,7 +169,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
     setError(null);
     setUndecided([]);
     run(async () => {
-      const r = await closeQuarterAction(year, quarter, filedOn || null, choices);
+      const r = await closeQuarterAction(year, quarter, filedOn || null, choices, prior);
       if (r.ok) {
         setAsking(false);
         router.refresh();
@@ -171,7 +184,22 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
     });
   }
 
-  const payableCents = shown?.payableCents ?? 0;
+  // The return with the figures of the previous package as they are typed: every amount on the screen follows the fields (B268).
+  const withTyped = (f: QuarterFigures | null): QuarterFigures | null => {
+    if (!f?.parts || !f.prior || !prior || typed === null) return f;
+    const vatReturn = returnOfParts(f.parts, prior);
+    const { due5aCents, input5bCents, totalCents } = priorTotals(prior);
+    return {
+      ...f,
+      vatReturn,
+      payableCents: vatReturn.total.roundedCents,
+      roundingCents: vatReturn.total.roundedCents - vatReturn.total.exactCents,
+      prior: { ...f.prior, rubrics: prior, due5aCents, input5bCents, totalCents },
+    };
+  };
+  const typedShown = withTyped(shown);
+  const payableCents = typedShown?.payableCents ?? 0;
+  const priorWarning = proposal && prior ? priorVatWarning(priorTotals(prior), proposal.onVatAccounts) : null;
   const names = (groups: readonly Waiting[]) => new Intl.ListFormat('nl').format(groups.map(vatQuarterLabel));
   const along = toChoose.filter((g) => answerFor(g));
   const left = waiting.filter((g) => g.verdict === 'supplement' || (g.choiceNeeded && answerFor(g) === false));
@@ -180,7 +208,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
   return (
     <>
       <div className={shown === null ? 'opacity-50' : undefined} aria-busy={shown === null}>
-        <ReturnFigures quarter={quarter} figures={shown ?? figures} />
+        <ReturnFigures quarter={quarter} figures={typedShown ?? figures} />
       </div>
       {children}
       {waiting.length > 0 && (
@@ -189,6 +217,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
             waiting.map((g) => (
               <WaitingGroup
                 key={vatQuarterLabel(g)}
+                lastReturn={lastReturn}
                 group={g}
                 closing={quarter}
                 answer={answerFor(g)}
@@ -201,7 +230,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
               {waiting.map((g) => <WaitingLine key={vatQuarterLabel(g)} group={g} />)}
             </ul>
           )}
-          {choosing && along.length > 0 && shown && <ReturnParts quarter={quarter} figures={shown} />}
+          {choosing && along.length > 0 && typedShown && <ReturnParts quarter={quarter} figures={typedShown} />}
           <p role="status" className="text-muted-foreground empty:hidden">{computing ? 'De aangifte wordt opnieuw berekend...' : ''}</p>
         </div>
       )}
@@ -229,8 +258,14 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
           )}
           {asking && shown && (
             <div role="alertdialog" aria-label={`Kwartaal ${quarter} afsluiten`} className="flex flex-col gap-3 border-y border-rule py-4" data-testid={`close-quarter-confirm-${quarter}`}>
+              {proposal && priorFields && <PriorFields quarter={quarter} through={proposal.through} values={priorFields} onChange={setTyped} />}
+              {proposal && (
+                <p role="status" className={prior ? 'text-sm font-semibold' : 'text-sm font-semibold text-destructive'} data-testid={`prior-total-${quarter}`}>
+                  {prior ? `Aangifte over het hele kwartaal: ${formatEuro(Math.abs(payableCents))} ${payableCents < 0 ? 'terug te vragen' : 'te betalen'}.` : 'Vul in elk vak een geldig bedrag in, bijvoorbeeld 1.250,00. Is er niets, vul dan 0 in.'}
+                </p>
+              )}
               <p className="text-sm">
-                Kwartaal {quarter} {year} afsluiten? De aangifte ({payableCents < 0 ? 'terug te vragen' : 'te betalen'}: {formatEuro(Math.abs(payableCents))}) wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
+                Kwartaal {quarter} {year} afsluiten? De aangifte{!proposal && ` (${payableCents < 0 ? 'terug te vragen' : 'te betalen'}: ${formatEuro(Math.abs(payableCents))})`} wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
               </p>
               {(along.length > 0 || left.length > 0) && (
                 <p className="text-sm">
@@ -238,12 +273,12 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
                   {left.length > 0 && `De correcties op ${names(left)} gaan niet mee en blijven open staan.`}
                 </p>
               )}
-              <ClosingWarnings items={warnings} testId={`close-quarter-warning-${quarter}`} />
+              <ClosingWarnings items={[...(priorWarning ? [priorWarning] : []), ...warnings]} testId={`close-quarter-warning-${quarter}`} />
               <Field label="Aangifte gedaan op (optioneel)" htmlFor={`filed-${quarter}`} className="w-full max-w-64">
                 <Input id={`filed-${quarter}`} type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)} />
               </Field>
               <div className="flex flex-wrap items-center gap-2.5">
-                <Button type="button" disabled={pending || !ready} onClick={close}>
+                <Button type="button" disabled={pending || !ready || !priorReady} onClick={close}>
                   Ja, kwartaal afsluiten
                 </Button>
                 <Button type="button" variant="outline" onClick={() => setAsking(false)}>

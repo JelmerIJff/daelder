@@ -16,10 +16,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { CorrectionNotice, CorrectionQuestion } from '@/components/vat-correction';
+import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { type PurchaseLine, StatedVatError } from '@/core/postings';
-import { purchaseTotals, statedVatText, toEuroCents } from '@/core/purchase';
+import { purchaseTotals, purchaseVatDay, statedVatText, toEuroCents } from '@/core/purchase';
+import { isIsoDate } from '@/core/sales-invoice';
 import { vatCodeMap } from '@/core/vat';
 import type { ErrorDetail } from '@/lib/action';
 import { formatFxRateE6, parseFxRateE6 } from '@/lib/fx-rate';
@@ -30,7 +32,7 @@ import type { VatCode } from '@/services/vat-codes';
 import type { QuarterRef } from '@/services/vat-corrections';
 import { TitleRow } from '../../verkoop/title-row';
 import { TotalRow, Totals } from '../../verkoop/totals';
-import { type PurchaseDraftValues, type PurchaseLineValues, type SaveResult, chooseSupplier, deleteDraft, retryExtraction, saveAndBook, saveDraft } from '../actions';
+import { type PurchaseDraftValues, type PurchaseLineValues, type SaveResult, changeInvoiceDate, chooseSupplier, deleteDraft, retryExtraction, saveAndBook, saveDraft } from '../actions';
 import { ExtractionBadge, PurchaseStatusBadge } from '../status-badge';
 import { WarningList, WarningText } from '../warning-list';
 
@@ -68,6 +70,7 @@ export function ReviewEditor({
   accounts,
   vatCodes,
   withVat,
+  vatExemptFrom,
   preview,
 }: {
   doc: PurchaseDocument;
@@ -76,6 +79,8 @@ export function ReviewEditor({
   vatCodes: VatCode[];
   /** False without VAT returns: no VAT codes, and the line amounts include VAT. */
   withVat: boolean;
+  /** From this day on a document is booked without VAT (B270). */
+  vatExemptFrom: string | null;
   preview: React.ReactNode;
 }) {
   const router = useRouter();
@@ -114,6 +119,8 @@ export function ReviewEditor({
   );
   /** Lines changed on this screen are never replaced by a new proposal. A ref, because an answer from the server can arrive after the change. */
   const linesEdited = useRef(false);
+  /** The day without returns when the date of the last proposal lies from it; null otherwise. */
+  const linesWithoutVatFrom = useRef(noVatFrom(vatExemptFrom, doc.invoiceDate));
   const editLines = (change: (p: PurchaseLineValues[]) => PurchaseLineValues[]) => {
     linesEdited.current = true;
     setLines(change);
@@ -169,6 +176,9 @@ export function ReviewEditor({
     }
   }, [lines, defs, codeById, foreign, fxRateE6, withVat]);
 
+  // By the day its VAT belongs on, which for a service from abroad is its delivery date.
+  const withoutVatFrom = noVatFrom(vatExemptFrom, isIsoDate(invoiceDate) ? purchaseVatDay({ invoiceDate, deliveryDate: deliveryDate || null, vatCodes: lines.map((l) => codeById.get(l.vatCodeId)?.code ?? ''), codes: defs, creditNote: (totals?.totalCents ?? 0) < 0 }) : null);
+
   const values = (): PurchaseDraftValues => ({
     contactId,
     newSupplier: creating ? { companyName: newName, vatId: newVatId, kvkNumber: newKvk, countryCode: newCountry } : null,
@@ -217,16 +227,30 @@ export function ReviewEditor({
   function pickSupplier(id: string) {
     setContactId(id);
     if (!id) return;
+    proposeAgain(() => chooseSupplier(doc.id, id), `Leverancier gekozen. Je eigen regels zijn behouden; controleer de kostenrekening${withVat ? ' en de btw-code' : ''}.`);
+  }
+
+  /** A date across the day without returns brings other lines: with or without VAT (B270). */
+  function pickInvoiceDate(date: string) {
+    setInvoiceDate(date);
+    // While a year is typed the field already holds a date, such as in the year 202.
+    if (!canEdit || !isIsoDate(date) || date < '1900') return;
+    if (noVatFrom(vatExemptFrom, date) === linesWithoutVatFrom.current) return;
+    linesWithoutVatFrom.current = noVatFrom(vatExemptFrom, date);
+    proposeAgain(() => changeInvoiceDate(doc.id, date), 'Datum gewijzigd. Je eigen regels zijn behouden; controleer de btw-codes en de bedragen.');
+  }
+
+  function proposeAgain(change: () => ReturnType<typeof chooseSupplier>, kept: string) {
     reset();
     start(async () => {
-      const r = await chooseSupplier(doc.id, id);
+      const r = await change();
       if (!r.ok) {
         setError(r.error);
         setDetails(r.details);
         return;
       }
       if (!r.data.lines) return;
-      if (linesEdited.current) setSaved(`Leverancier gekozen. Je eigen regels zijn behouden; controleer de kostenrekening${withVat ? ' en de btw-code' : ''}.`);
+      if (linesEdited.current) setSaved(kept);
       else setLines(r.data.lines);
     });
   }
@@ -355,7 +379,7 @@ export function ReviewEditor({
             </Alert>
           )}
 
-          <WarningList warnings={doc.warnings} />
+          <WarningList warnings={doc.warnings.filter((w) => w.code !== 'no_vat_return')} />
 
           <ReadOnly when={!canEdit}>
           <div className="flex flex-col gap-3">
@@ -385,7 +409,7 @@ export function ReviewEditor({
             </div>
             <FieldSheet>
               <Field label="Factuurnummer" htmlFor="invoiceNumber" className="flex-[1_1_9rem]"><Input id="invoiceNumber" value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} /></Field>
-              <Field label="Factuurdatum" htmlFor="invoiceDate" className="flex-[1_1_9rem]"><Input id="invoiceDate" type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></Field>
+              <Field label="Factuurdatum" htmlFor="invoiceDate" className="flex-[1_1_9rem]"><Input id="invoiceDate" type="date" value={invoiceDate} onChange={(e) => pickInvoiceDate(e.target.value)} /></Field>
               <Field label="Leverdatum" htmlFor="deliveryDate" className="flex-[1_1_9rem]" hint={withVat && lines.some((l) => ['4a', '4b'].includes(codeById.get(l.vatCodeId)?.vatRubric ?? '')) ? 'Bij een dienst uit het buitenland bepaalt deze datum in welk kwartaal de btw valt. Bij een periode: de laatste dag, of de betaaldatum als je vooruit betaalt.' : undefined}><Input id="deliveryDate" type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} /></Field>
               <Field label="Vervaldatum" htmlFor="dueDate" className="flex-[1_1_9rem]"><Input id="dueDate" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></Field>
               <Field label="Omschrijving" htmlFor="description" className="flex-[4_1_14rem]"><Input id="description" value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
@@ -396,6 +420,7 @@ export function ReviewEditor({
                 </Field>
               )}
             </FieldSheet>
+            {withoutVatFrom && <WithoutVatNotice from={withoutVatFrom} />}
           </div>
 
           <section className="flex flex-col gap-3">

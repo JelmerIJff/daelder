@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { type LegalFormProfile } from '@/core/legal-form-profiles';
 import { type Ctx, ServiceError } from '@/services/context';
 import { getVatQuarter, vatQuarterSchema } from '@/services/closing';
-import { createManualEntryDraft, getManualEntry, listManualEntries, manualEntrySchema, updateManualEntryDraft } from '@/services/manual-entries';
+import { copyManualEntryToDraft, createManualEntryDraft, getManualEntry, listManualEntries, manualEntrySchema, updateManualEntryDraft } from '@/services/manual-entries';
 import { readOnly, run } from './server';
 
 /**
@@ -103,7 +103,7 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advances
     {
       title: 'Btw-kwartaal',
       description:
-        'De btw-aangifte van een kwartaal per rubriek, exact en afgerond op hele euro\'s in het voordeel van de ondernemer (B9), met het te betalen bedrag en het afrondingsverschil. Voor een afgesloten kwartaal de vastgelegde aangifte; voor een open kwartaal wat afsluiten zou vastleggen en wat het tegenhoudt. state zegt of het kwartaal open, afgesloten of geïmporteerd is: van een geïmporteerd kwartaal is de aangifte met het vorige pakket gedaan, dus daarvan zijn er hier geen cijfers en is er niets af te sluiten. Is ownVatNotDeclared gevuld, dan staan er in een geïmporteerd kwartaal toch eigen boekingen met btw, die in geen aangifte zitten: geef de message daarvan door. Is outsideReturn gevuld, dan zit het eerste deel van het kwartaal, of het hele kwartaal, niet in deze aangifte: geef de message daarvan door aan de gebruiker voordat die aangifte doet. Correcties op eerdere, al afgesloten kwartalen staan er apart bij: waitingCorrections wachten op deze aangifte, met per kwartaal of ze mee mogen; includedCorrections zijn meegenomen; openCorrections staan nog open op dit kwartaal, met de uiterste dag voor een suppletie. Is termPassed true, dan is het kwartaal te lang geleden om nog zeker te corrigeren: geef termNotice door aan de gebruiker. supplement heeft dan de cijfers voor het suppletieformulier als die nu wordt gemaakt, supplements de afgesloten suppleties, en rubric3b wat er bij een gewijzigde rubriek 3b in de brief aan het Central Liaison Office moet. Een kwartaal of suppletie afsluiten en de indieningsdatum invullen kan alleen in de app. Niet in een administratie zonder btw-aangifte.',
+        'De btw-aangifte van een kwartaal per rubriek, exact en afgerond op hele euro\'s in het voordeel van de ondernemer (B9), met het te betalen bedrag en het afrondingsverschil. Voor een afgesloten kwartaal de vastgelegde aangifte; voor een open kwartaal wat afsluiten zou vastleggen en wat het tegenhoudt. state zegt of het kwartaal open, afgesloten of geïmporteerd is: van een geïmporteerd kwartaal is de aangifte met het vorige pakket gedaan, dus daarvan zijn er hier geen cijfers en is er niets af te sluiten. Bij no_return doet de administratie vanaf dat kwartaal geen btw-aangifte meer (vatExemptFrom in get_administration): er is niets aan te geven of af te sluiten. Is ownVatNotDeclared gevuld, dan staan er in een geïmporteerd kwartaal toch eigen boekingen met btw, die in geen aangifte zitten: geef de message daarvan door. Is outsideReturn gevuld, dan heeft Daelder de btw van het eerste deel van het kwartaal, of van het hele kwartaal, niet zelf: geef de message daarvan door aan de gebruiker voordat die aangifte doet. Zijn die dagen geïmporteerd, dan heeft prior de cijfers van het vorige pakket erover, als deel van deze aangifte: bij een open kwartaal een voorstel uit de import, dat de gebruiker bij het afsluiten in de app vergelijkt en zo nodig aanpast, bij een afgesloten kwartaal wat is vastgelegd. Correcties op eerdere, al afgesloten kwartalen staan er apart bij: waitingCorrections wachten op deze aangifte, met per kwartaal of ze mee mogen; includedCorrections zijn meegenomen; openCorrections staan nog open op dit kwartaal, met de uiterste dag voor een suppletie. Is termPassed true, dan is het kwartaal te lang geleden om nog zeker te corrigeren: geef termNotice door aan de gebruiker. supplement heeft dan de cijfers voor het suppletieformulier als die nu wordt gemaakt, supplements de afgesloten suppleties, en rubric3b wat er bij een gewijzigde rubriek 3b in de brief aan het Central Liaison Office moet. Een kwartaal of suppletie afsluiten en de indieningsdatum invullen kan alleen in de app. Niet in een administratie zonder btw-aangifte.',
       inputSchema: z.object({ year: z.number().int().min(2000).max(2999), quarter: z.number().int().min(1).max(4) }).strict(),
       outputSchema: vatQuarterSchema,
       annotations: readOnly,
@@ -167,6 +167,23 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advances
             idempotencyKey: a.idempotency_key,
           }),
         );
+      }),
+  );
+
+  server.registerTool(
+    'copy_manual_entry_to_draft',
+    {
+      title: 'Memoriaalboeking kopiëren naar een concept',
+      description:
+        'Maakt van een definitieve memoriaalboeking een nieuw concept met dezelfde datum, omschrijving en regels (rekening, bedrag, btw-code, contact en de factuur of bon). Handig om een oude boeking opnieuw te maken met iets anders erin, zoals een klant bij een regel die erom vraagt: pas het concept daarna aan met update_manual_entry_draft. Het kwartaal dat de boeking verbetert (correctsQuarter) en de stukken gaan niet mee. De oorspronkelijke boeking blijft staan en telt mee tot de gebruiker haar in de app tegenboekt; zeg dat erbij, anders staat het bedrag er na het definitief maken twee keer in. Er wordt niets geboekt: de gebruiker maakt het concept definitief in de app.',
+      inputSchema: z.object({ id: uuid.describe('De definitieve memoriaalboeking (list_manual_entries).'), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: manualEntrySchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return copyManualEntryToDraft(ctx, { id: a.id, idempotencyKey: a.idempotency_key });
       }),
   );
 }

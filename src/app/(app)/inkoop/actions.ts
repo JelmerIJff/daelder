@@ -158,10 +158,18 @@ export async function saveDraft(id: string, v: PurchaseDraftValues): Promise<Sav
  * proposes the lines again; those come back so the form can show them (null: lines unchanged).
  */
 export async function chooseSupplier(id: string, contactId: string): Promise<ActionResult<{ lines: PurchaseLineValues[] | null }>> {
-  const ctx = await requireActionCtx();
+  return proposeAgain(await requireActionCtx(), id, { contactId: contactId || null });
+}
+
+/** The same for an invoice date on the other side of the day from which no VAT return is filed any more (B270). */
+export async function changeInvoiceDate(id: string, invoiceDate: string): Promise<ActionResult<{ lines: PurchaseLineValues[] | null }>> {
+  return proposeAgain(await requireActionCtx(), id, { invoiceDate });
+}
+
+async function proposeAgain(ctx: Ctx, id: string, change: { contactId: string | null } | { invoiceDate: string }): Promise<ActionResult<{ lines: PurchaseLineValues[] | null }>> {
   const result = await runAction(async () => {
     const before = await getPurchaseDocument(ctx, id);
-    const after = await updatePurchaseDocumentDraft(ctx, { id, contactId: contactId || null });
+    const after = await updatePurchaseDocumentDraft(ctx, { id, ...change });
     const key = (d: typeof before) => JSON.stringify(d.lines.map((l) => [l.ledgerAccountId, l.vatCodeId, l.amountCents, l.vatCents, l.foreignAmountCents, l.documentLineCount]));
     if (key(before) === key(after)) return { lines: null };
     const plain = (cents: number | null) => (cents === null ? '' : formatEuro(cents).replace('EUR ', ''));
