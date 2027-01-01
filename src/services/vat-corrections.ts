@@ -1,11 +1,13 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { FIRST_ENTRY_YEAR } from '@/core/journal';
+import { sumCents } from '@/core/money';
+import { type Period } from '@/core/reports';
 import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
 import { type VatClosingLineInput, quarterOf, quarterRange, shiftDate } from '@/core/vat-closing';
-import { type CorrectionVerdict, correctableThrough, correctionTerm, correctionVatDate, correctionVerdict, isCorrectable, supplementDueDate } from '@/core/vat-correction';
+import { type CorrectionVerdict, correctableThrough, correctionTerm, correctionVatDate, correctionVerdict, isCorrectable, openCorrectionsText, supplementDueDate } from '@/core/vat-correction';
 import { type RubricLine, sumByRubric } from '@/core/vat-report';
 import { type JournalSourceType } from '@/db/journal-store';
 import { vatCorrections, vatReturns } from '@/db/schema/public';
@@ -464,6 +466,46 @@ export async function loadCorrectionsOf(tx: Tx, administrationId: string, entryI
   if (entryIds.length === 0) return [];
   const ids = sql.join(entryIds.map((id) => sql`${id}::uuid`), sql`, `);
   return (await loadGroups(tx, administrationId, sql`c.entry_id in (${ids})`)).map((g) => g.group);
+}
+
+// ===== Open corrections in the reports (B256) =====
+
+/** What is open on one quarter, without the bookings themselves. */
+export const openCorrectionSummarySchema = z.object({
+  ...quarterSchema.shape,
+  count: z.number().int().describe('Aantal open correcties.'),
+  netVatCents: openCorrectionGroupSchema.shape.netVatCents,
+  verdict: openCorrectionGroupSchema.shape.verdict,
+  supplementDueDate: openCorrectionGroupSchema.shape.supplementDueDate,
+  joinsQuarter: openCorrectionGroupSchema.shape.joinsQuarter,
+  ...correctionTermFields,
+  message: z.string().describe('Wat er open staat en wat ermee gebeurt, in gewone woorden, met termNotice erbij. Geef dit door.'),
+});
+export type OpenCorrectionSummary = z.infer<typeof openCorrectionSummarySchema>;
+
+export function summarizeOpen(group: OpenCorrectionGroup): OpenCorrectionSummary {
+  const { year, quarter, netVatCents, verdict, supplementDueDate, joinsQuarter, correctableThrough, termPassed, termNotice } = group;
+  const summary = { year, quarter, count: group.entries.length, netVatCents, verdict, supplementDueDate, joinsQuarter, correctableThrough, termPassed, termNotice };
+  return { ...summary, message: openCorrectionsText(summary) };
+}
+
+export const periodOpenCorrectionsSchema = correctionGroupSchema.extend({
+  entries: correctionGroupSchema.shape.entries.describe('De open correcties met een btw-datum in deze periode.'),
+  netVatCents: correctionGroupSchema.shape.netVatCents.describe('Per saldo van deze entries: verschil in verschuldigde btw min verschil in voorbelasting. Positief is te betalen.'),
+  onQuarter: openCorrectionSummarySchema.describe('Alles wat op het verbeterde kwartaal open staat, ook met een btw-datum buiten deze periode. Daarover gaan verdict en de uiterste dag.'),
+});
+export type PeriodOpenCorrections = z.infer<typeof periodOpenCorrectionsSchema>;
+
+/** The open corrections with a VAT date in the period, per corrected quarter. The verdict is over all that is open on that quarter. */
+export async function loadOpenCorrectionsIn(tx: Tx, administrationId: string, period: Period): Promise<PeriodOpenCorrections[]> {
+  return (await loadOpenCorrections(tx, administrationId)).flatMap(({ group }) => {
+    const entries = group.entries.filter((e) => e.vatDate >= period.from && e.vatDate <= period.to);
+    if (entries.length === 0) return [];
+    const { year, quarter, periodStart, periodEnd } = group;
+    const total = (rubric: Rubric, amount: 'baseCents' | 'vatCents') => sumCents(entries.flatMap((e) => e.rubrics.filter((r) => r.rubric === rubric).map((r) => r[amount])));
+    const rubrics = RUBRICS.map((rubric) => ({ rubric, baseCents: total(rubric, 'baseCents'), vatCents: total(rubric, 'vatCents') })).filter((r) => r.baseCents !== 0 || r.vatCents !== 0);
+    return [{ year, quarter, periodStart, periodEnd, entries, rubrics, netVatCents: sumCents(entries.map((e) => e.netVatCents)), onQuarter: summarizeOpen(group) }];
+  });
 }
 
 // ===== Declaring corrections =====

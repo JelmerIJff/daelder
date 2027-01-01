@@ -1,4 +1,4 @@
-import { type Cents, sumCents } from './money';
+import { type Cents, formatEuro, sumCents } from './money';
 import { type IcpLine, type IcpList, type IcpRow, type Period, icpList } from './reports';
 import { formatDateNl } from './sales-invoice';
 import { RUBRICS } from './vat';
@@ -112,6 +112,33 @@ export function correctionVerdict(lines: readonly RubricLine[]): CorrectionBalan
   if (Math.abs(netVatCents) > CORRECTION_LIMIT_CENTS) return { netVatCents, verdict: 'supplement' };
   const hasAmount = RUBRICS.some((r) => r !== '3b' && (rubrics[r].baseCents !== 0 || rubrics[r].vatCents !== 0));
   return { netVatCents, verdict: hasAmount ? 'may_join' : 'nothing_to_declare' };
+}
+
+/** The corrections that are open on one quarter, as the reports show them. */
+export interface OpenCorrections extends CorrectionBalance, CorrectionTerm {
+  year: number;
+  quarter: number;
+  /** The number of corrections. */
+  count: number;
+  /** The quarter whose return they may go along in; null for `supplement`. */
+  joinsQuarter: { year: number; quarter: number } | null;
+  /** The last day for a supplement; null for `nothing_to_declare`. */
+  supplementDueDate: string | null;
+}
+
+/** What is open on a quarter and what happens to it, in Dutch (B256). */
+export function openCorrectionsText(c: OpenCorrections): string {
+  const label = (q: { year: number; quarter: number } | null) => (q ? `Q${q.quarter} ${q.year}` : 'het volgende kwartaal');
+  const one = c.count === 1;
+  const open = `Op ${label(c)} ${one ? 'staat 1 correctie' : `staan ${c.count} correcties`} open`;
+  const term = c.termNotice ? ` ${c.termNotice}` : '';
+  if (c.verdict === 'nothing_to_declare') return `${open}, maar er verandert geen bedrag in een aangifte. Ze ${one ? 'telt' : 'tellen'} als verwerkt zodra je ${label(c.joinsQuarter)} afsluit.`;
+  const net = c.netVatCents === 0 ? 'geen btw' : `${formatEuro(Math.abs(c.netVatCents))} ${c.netVatCents > 0 ? 'te betalen' : 'terug'}`;
+  return `${open}, per saldo ${net}. ${
+    c.verdict === 'supplement'
+      ? `Dat is meer dan EUR 1.000, dus er is een suppletie nodig: uiterlijk ${formatDateNl(c.supplementDueDate!)}, of eerder als je de fout eerder zag.`
+      : `Bij het afsluiten van ${label(c.joinsQuarter)} kies je of die ${one ? 'meegaat' : 'meegaan'} in die aangifte. Je kunt er ook een suppletie van maken.`
+  }${term}`;
 }
 
 // ===== Rubric 3b and the ICP return =====

@@ -10,6 +10,7 @@ import {
   icpReturn,
   interestFreeThrough,
   isCorrectable,
+  openCorrectionsText,
   rubric3bOfQuarter,
   supplementDueDate,
   vatCalendar,
@@ -179,6 +180,30 @@ describe('the term of a correction that is not declared yet (B250)', () => {
 
   it('has no notice when there is nothing left to declare', () => {
     expect(correctionTerm('2026-03-31', '2032-01-01', 'nothing')).toEqual({ correctableThrough: '2031-12-31', termPassed: true, termNotice: null });
+  });
+});
+
+describe('openCorrectionsText (B256)', () => {
+  const group = { year: 2026, quarter: 1, count: 1, netVatCents: -8400, verdict: 'may_join' as const, joinsQuarter: { year: 2026, quarter: 3 }, supplementDueDate: '2026-10-05', correctableThrough: '2031-12-31', termPassed: false, termNotice: null };
+
+  it('small: the choice waits at closing', () => {
+    expect(openCorrectionsText(group)).toBe('Op Q1 2026 staat 1 correctie open, per saldo EUR 84,00 terug. Bij het afsluiten van Q3 2026 kies je of die meegaat in die aangifte. Je kunt er ook een suppletie van maken.');
+    expect(openCorrectionsText({ ...group, count: 2, netVatCents: 0 })).toMatch(/^Op Q1 2026 staan 2 correcties open, per saldo geen btw\. .*of die meegaan/);
+  });
+
+  it('above the limit: a supplement, with its last day', () => {
+    expect(openCorrectionsText({ ...group, count: 2, netVatCents: 105000, verdict: 'supplement', joinsQuarter: null })).toBe(
+      'Op Q1 2026 staan 2 correcties open, per saldo EUR 1.050,00 te betalen. Dat is meer dan EUR 1.000, dus er is een suppletie nodig: uiterlijk 05-10-2026, of eerder als je de fout eerder zag.',
+    );
+  });
+
+  it('after the last day it ends with what to ask first', () => {
+    const late = openCorrectionsText({ ...group, ...correctionTerm('2026-03-31', '2032-01-01') });
+    expect(late).toBe(`${openCorrectionsText(group)} ${TERM_PASSED}${REVERSE}`);
+  });
+
+  it('nothing to declare: processed at the next closing', () => {
+    expect(openCorrectionsText({ ...group, netVatCents: 0, verdict: 'nothing_to_declare', supplementDueDate: null })).toBe('Op Q1 2026 staat 1 correctie open, maar er verandert geen bedrag in een aangifte. Ze telt als verwerkt zodra je Q3 2026 afsluit.');
   });
 });
 

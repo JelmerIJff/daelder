@@ -2425,6 +2425,9 @@ Per punt staat wat er is gebouwd en wat er afwijkt van dat ontwerp.
   boeking.
 - [x] **4. Rubriek 3b en de opgaaf ICP.** Het 3b-bedrag van een correctie komt in geen latere aangifte. Bij het kwartaal staat 3b zoals
   aangegeven en zoals het moet zijn, voor de brief aan de Belastingdienst, en de ICP-lijst toont de correctieregels voor rubriek 2a (B253).
+- [x] **5. Rapporten.** Een correctie telt in het kwartaal van de aangifte waarin ze is meegenomen, in geen kwartaal als ze in een suppletie
+  staat, en staat apart zolang ze open is. Het btw-rapport over een afgesloten kwartaal is daarmee altijd de aangifte (B256). Het dashboard,
+  het jaaroverzicht, de periodestatus, `get_vat_report` en `get_vat_quarter` volgen dezelfde regel.
 ### Overstappen zonder auditfile (issue 36)
 
 SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.

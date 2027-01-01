@@ -76,7 +76,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     {
       title: 'Btw-overzicht',
       description:
-        'Btw-overzicht per periode op btw-datum: exacte bedragen per rubriek (1a t/m 5b), 5a, 5b en het totaal (positief is te betalen), plus de lijst per klant voor de ICP-opgave (rubriek 3b). Met drill_down_rubric de onderliggende journaalregels van een rubriek; hun reportedCents tellen op tot het rubriekbedrag. Niet in een administratie zonder btw-aangifte.',
+        'Btw-overzicht per periode op btw-datum: exacte bedragen per rubriek (1a t/m 5b), 5a, 5b en het totaal (positief is te betalen), plus de lijst per klant voor de ICP-opgave (rubriek 3b). Over een afgesloten kwartaal is dit de aangifte. Een correctie op een afgesloten kwartaal telt in het kwartaal van de aangifte waarin ze is meegenomen (parts en includedCorrections); staat ze nog open of in een suppletie, dan telt ze niet mee en staat ze apart (openCorrections, supplements). Correcties op rubriek 3b staan in icp.corrections, voor rubriek 2a van de opgaaf ICP. Met drill_down_rubric de onderliggende journaalregels van een rubriek; hun reportedCents tellen op tot het rubriekbedrag. Niet in een administratie zonder btw-aangifte.',
       inputSchema: z
         .object({
           ...periodArgs,
@@ -199,7 +199,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'get_dashboard',
     {
       title: 'Dashboard',
-      description: 'Btw van dit en het vorige kwartaal (positief is te betalen), onverwerkte banktransacties, conceptbonnen, geboekte bonnen die nog openstaan en openstaande verkoopfacturen.',
+      description: 'Btw van dit en het vorige kwartaal (positief is te betalen), per afgesloten kwartaal of er correcties open staan die op een keuze of een suppletie wachten (vatCorrections; geef message door), onverwerkte banktransacties, conceptbonnen, geboekte bonnen die nog openstaan en openstaande verkoopfacturen.',
       inputSchema: z.object({ date: date.optional().describe('Peildatum; standaard vandaag.') }).strict(),
       outputSchema: advancesAccount ? dashboardViewSchema.extend({ notices: dashboardViewSchema.shape.notices.describe('Signaal over de jaarstukken. Geen advies.') }) : dashboardViewSchema,
       annotations: readOnly,
@@ -211,7 +211,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'get_period_status',
     {
       title: 'Periodestatus',
-      description: 'Per kwartaal van een jaar: btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten; per bankrekening of het saldo in het grootboek op de laatste dag gelijk is aan dat van de bank; wat er op die dag nog op Kruisposten en Vraagposten staat (clearingBalances), met wat je dan nakijkt; per kwartaal de conceptfacturen met een latere factuurdatum waarvan de btw er nog in hoort; en welke afsluitingen zijn heropend. Afsluiten kan alleen in de app, heropenen alleen met een script.',
+      description: 'Per kwartaal van een jaar: btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten; per bankrekening of het saldo in het grootboek op de laatste dag gelijk is aan dat van de bank; wat er op die dag nog op Kruisposten en Vraagposten staat (clearingBalances), met wat je dan nakijkt; per kwartaal de conceptfacturen met een latere factuurdatum waarvan de btw er nog in hoort; per afgesloten kwartaal of er correcties op open staan (openCorrections) en hoeveel suppleties erover zijn; en welke afsluitingen en suppleties zijn heropend. Afsluiten kan alleen in de app, heropenen alleen met een script.',
       inputSchema: z.object({ year: z.number().int().min(1900).max(9999) }).strict(),
       outputSchema: advancesAccount ? periodStatusWithDocumentsSchema : periodStatusSchema,
       annotations: readOnly,
@@ -236,7 +236,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     {
       title: 'Export aanvragen',
       description:
-        `Maakt een export en geeft een download-URL die vijf minuten geldig is. tables_csv: elke tabel van de administratie als CSV in een zip (tabellen.csv legt het formaat uit). documents_zip: alle documenten (bonnen, facturen, bankbestanden) in een zip. year_overview_pdf: jaaroverzicht (${words.result.inline}, balans, btw per kwartaal) voor year. Er is ook een bestand met de hele boekhouding van een boekjaar voor een accountant, de Belastingdienst of een ander pakket: zie kind. Wijzigt geen boekhoudgegevens, maar bewaart de export als document; daarom de scope write.`,
+        `Maakt een export en geeft een download-URL die vijf minuten geldig is. tables_csv: elke tabel van de administratie als CSV in een zip (tabellen.csv legt het formaat uit). documents_zip: alle documenten (bonnen, facturen, bankbestanden) in een zip. year_overview_pdf: jaaroverzicht (${words.result.inline}, balans, btw per kwartaal, suppleties) voor year. Er is ook een bestand met de hele boekhouding van een boekjaar voor een accountant, de Belastingdienst of een ander pakket: zie kind. Wijzigt geen boekhoudgegevens, maar bewaart de export als document; daarom de scope write.`,
       inputSchema: z
         .object({
           kind: z

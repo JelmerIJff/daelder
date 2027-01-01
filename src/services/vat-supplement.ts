@@ -1,8 +1,9 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { sumCents } from '@/core/money';
 import { today } from '@/core/today';
-import { type VatClosingLineInput, buildVatSupplement, quarterRange, roundEuro } from '@/core/vat-closing';
+import { type Period } from '@/core/reports';
+import { type VatClosingLineInput, buildVatSupplement, quarterOf, quarterRange, roundEuro } from '@/core/vat-closing';
 import { correctionTerm, interestFreeThrough, rubric3bOfQuarter } from '@/core/vat-correction';
 import { insertJournalEntry } from '@/db/journal-store';
 import { journalEntries, vatReturns } from '@/db/schema/public';
@@ -23,6 +24,7 @@ import {
   loadOpenCorrections,
   quarterInput,
   quarterLabel,
+  quarterSchema,
   toClosingLine,
 } from './vat-corrections';
 import { requireVatReturns } from './vat-period';
@@ -184,6 +186,32 @@ async function compute(tx: Tx, ctx: Ctx, forms: readonly VatReturnRow[], lines3b
     accounts: await loadVatAccounts(tx, ctx),
   });
   return { figures: withContext(forms, open.group, figures, 'open'), lines };
+}
+
+// ===== In the reports (B256) =====
+
+/** A supplement on one line. */
+export const supplementLineSchema = z.object({
+  vatReturnId: z.uuid(),
+  ...quarterSchema.shape,
+  supplementNo: vatSupplementSchema.shape.supplementNo,
+  payableCents: z.number().int().describe('Het verschil met wat eerder is aangegeven, in hele euro\'s. Positief: te betalen. Negatief: terug te krijgen.'),
+  closedAt: z.string(),
+  filedOn: z.string().nullable().describe('De indieningsdatum; null als die nog niet is ingevuld.'),
+});
+export type SupplementLine = z.infer<typeof supplementLineSchema>;
+
+/** The supplements that count over the quarters that overlap the period, in order. */
+export async function loadSupplementLines(tx: Tx, administrationId: string, period: Period): Promise<SupplementLine[]> {
+  const rows = await tx
+    .select()
+    .from(vatReturns)
+    .where(and(eq(vatReturns.administrationId, administrationId), eq(vatReturns.kind, 'supplement'), isNull(vatReturns.reopenedAt), lte(vatReturns.periodStart, period.to), gte(vatReturns.periodEnd, period.from)))
+    .orderBy(asc(vatReturns.periodStart), asc(vatReturns.supplementNo));
+  return rows.map((r) => {
+    const { year, quarter } = quarterOf(r.periodStart);
+    return { vatReturnId: r.id, year, quarter, supplementNo: r.supplementNo!, payableCents: r.payableCents, closedAt: r.createdAt.toISOString(), filedOn: r.filedOn };
+  });
 }
 
 // ===== Closing =====

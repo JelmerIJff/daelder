@@ -3,6 +3,7 @@ import { formatEuro } from '@/core/money';
 import { type AccountAmount, type BalanceSheet, type PeriodStatus, type ProfitAndLoss, RUBRIC_LABELS, type ResultAllocation } from '@/core/reports';
 import { formatDateNl } from '@/core/sales-invoice';
 import { type Rubric } from '@/core/vat';
+import { type OpenCorrections } from '@/core/vat-correction';
 
 type CapitalAmounts = Record<'openingCents' | 'depositsCents' | 'withdrawalsCents' | 'incomeTaxCents' | 'otherCents' | 'profitShareCents' | 'closingCents', number>;
 interface PartnerCapitalPrint {
@@ -12,7 +13,7 @@ interface PartnerCapitalPrint {
   undividedResultCents: number;
 }
 
-/** Everything printed on the year overview (SPEC.md 9): profit and loss, balance sheet, VAT per quarter. */
+/** Everything printed on the year overview (SPEC.md 9): profit and loss, balance sheet, VAT per quarter with the supplements. */
 export interface YearOverviewView {
   year: number;
   /** What the report of income and costs is called for the legal form. */
@@ -22,7 +23,10 @@ export interface YearOverviewView {
   profitAndLoss: ProfitAndLoss;
   balanceSheet: BalanceSheet;
   /** Empty when the administration files no VAT returns; then the page about VAT is left out. */
-  vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number }[];
+  vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number; correctionsTotalCents: number }[];
+  supplements: { year: number; quarter: number; supplementNo: number; payableCents: number; filedOn: string | null }[];
+  /** `netVatCents` is over the corrections of the year; `onQuarter` over all that is open on the corrected quarter. */
+  openCorrections: { year: number; quarter: number; netVatCents: number; entries: readonly unknown[]; onQuarter: OpenCorrections }[];
   periodStatus: PeriodStatus;
   /** Only in a vof or maatschap. */
   partnerCapital?: PartnerCapitalPrint;
@@ -92,6 +96,33 @@ const VAT_ROWS: [string, (q: YearOverviewView['vatQuarters'][number]) => number]
   [RUBRIC_LABELS.total, (q) => q.totalCents],
 ];
 
+const quarterName = (q: { year: number; quarter: number }) => `kwartaal ${q.quarter} van ${q.year}`;
+const toPayOrBack = (cents: number) => (cents === 0 ? eur(0) : `${eur(Math.abs(cents))} ${cents > 0 ? 'te betalen' : 'terug'}`);
+
+/** The supplements over the quarters of the year, a line each: they are in none of the quarters (B256). */
+function supplementTable(supplements: YearOverviewView['supplements']): string {
+  if (supplements.length === 0) return '';
+  const row = (s: YearOverviewView['supplements'][number]) =>
+    `<tr><td>Suppletie ${s.supplementNo} over ${quarterName(s)}</td><td>${s.filedOn ? `ingediend op ${esc(formatDateNl(s.filedOn))}` : 'nog geen indieningsdatum'}</td><td class="num">${toPayOrBack(s.payableCents)}</td></tr>`;
+  return `<h3>Suppleties</h3>
+<table class="supplements">${supplements.map(row).join('')}</table>
+<p class="note">Een suppletie zit niet in de bedragen per kwartaal. Het bedrag is het verschil met wat eerder is aangegeven, in hele euro's.</p>`;
+}
+
+/** The corrections that are in no return or supplement yet (B256). */
+function openCorrectionsTable(open: YearOverviewView['openCorrections']): string {
+  if (open.length === 0) return '';
+  const what = ({ verdict, joinsQuarter, supplementDueDate }: OpenCorrections) => {
+    if (verdict === 'supplement') return `suppletie nodig, uiterlijk ${esc(formatDateNl(supplementDueDate!))}`;
+    return verdict === 'may_join' ? `kan mee in de aangifte over ${quarterName(joinsQuarter!)}` : 'verandert geen bedrag in een aangifte';
+  };
+  // After the last day to correct the quarter: what to ask before declaring anything (B250).
+  const terms = [...new Set(open.flatMap((c) => c.onQuarter.termNotice ?? []))].map((text) => `\n<p class="note">${esc(text)}</p>`).join('');
+  return `<h3>Correcties die nog niet zijn aangegeven</h3>
+<table class="open-corrections">${open.map((c) => `<tr><td>Op ${quarterName(c)} (${c.entries.length} ${c.entries.length === 1 ? 'boeking' : 'boekingen'})</td><td>${what(c.onQuarter)}</td><td class="num">${toPayOrBack(c.netVatCents)}</td></tr>`).join('')}</table>
+<p class="note">Deze correcties zitten niet in de bedragen per kwartaal.</p>${terms}`;
+}
+
 /** A self-contained HTML page (no external resources) that Chromium prints to A4. */
 export function renderYearOverviewHtml(v: YearOverviewView): string {
   const pl = v.profitAndLoss;
@@ -106,6 +137,10 @@ export function renderYearOverviewHtml(v: YearOverviewView): string {
     const year = v.vatQuarters.reduce((a, q) => a + pick(q), 0);
     return `<tr><td>${esc(label)}</td>${cells}<td class="num">${eur(year)}</td></tr>`;
   }).join('');
+  const withCorrections = v.vatQuarters.some((q) => q.correctionsTotalCents !== 0);
+  const correctionsRow = withCorrections
+    ? `<tr><td class="muted">Waarvan correcties op eerdere kwartalen</td>${v.vatQuarters.map((q) => `<td class="num muted">${eur(q.correctionsTotalCents)}</td>`).join('')}<td class="num muted">${eur(v.vatQuarters.reduce((a, q) => a + q.correctionsTotalCents, 0))}</td></tr>`
+    : '';
   return `<!doctype html>
 <html lang="nl"><head><meta charset="utf-8"><title>Jaaroverzicht ${v.year}</title>
 <style>
@@ -173,9 +208,12 @@ ${v.vatQuarters.length === 0 ? '' : `<div class="vat">
 <table>
   <tr><th>Rubriek</th>${vatHead}<th class="num">Jaar</th></tr>
   ${vatRows}
+  ${correctionsRow}
   <tr><td class="muted">Status</td>${v.vatQuarters.map((q) => `<td class="num muted">${esc(status(q.quarter))}</td>`).join('')}<td></td></tr>
 </table>
 <p class="note">De aangifte zelf rondt af op hele euro's (B9); dit overzicht toont de exacte bedragen uit de administratie. Rubrieken 1c, 1d, 3a en 3c worden niet ondersteund.</p>
+${supplementTable(v.supplements)}
+${openCorrectionsTable(v.openCorrections)}
 </div>`}
 </body></html>`;
 }
