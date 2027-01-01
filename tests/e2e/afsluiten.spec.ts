@@ -262,9 +262,9 @@ test('a new memoriaal with a VAT correction above EUR 1.000 keeps its warning on
   await page.getByRole('button', { name: 'Definitief maken' }).click();
   await expect(page).toHaveURL(/\/memoriaal\/[0-9a-f-]{36}$/, { timeout: 20_000 });
   await expect(page.getByTestId('entry-posted')).toBeVisible();
-  await expect(page.getByTestId('entry-warnings')).toContainText('Btw-afdracht');
+  await expect(page.getByTestId('entry-warnings')).toContainText('veranderen de btw samen met meer dan EUR 1.000');
   await page.reload();
-  await expect(page.getByTestId('entry-warnings')).toContainText('Btw-afdracht');
+  await expect(page.getByTestId('entry-warnings')).toContainText('veranderen de btw samen met meer dan EUR 1.000');
   // Reversed on the same day: no effect left, so no warning either
   await page.getByRole('button', { name: 'Tegenboeken' }).click();
   await page.getByRole('button', { name: 'Ja, tegenboeken' }).click();

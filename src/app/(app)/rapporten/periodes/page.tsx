@@ -71,7 +71,7 @@ function Blockers({ b, year, quarter }: { b: ClosingBlockers; year: number; quar
   if (b.draftSalesInvoices > 0) {
     notes.push(
       <li key="ds">
-        {b.draftSalesInvoices} concept-verkoopfactu{b.draftSalesInvoices === 1 ? 'ur' : 'ren'} met een datum in dit kwartaal. Die houden het afsluiten niet tegen. Hoort een factuur bij dit kwartaal, maak haar dan eerst definitief: na het afsluiten kan dat alleen nog met een datum in een open periode.
+        {b.draftSalesInvoices} concept-verkoopfactu{b.draftSalesInvoices === 1 ? 'ur' : 'ren'} met een datum in dit kwartaal. Die houden het afsluiten niet tegen. Hoort een factuur bij dit kwartaal, maak haar dan eerst definitief: na het afsluiten wordt ze een correctie op deze aangifte.
       </li>,
     );
   }
@@ -214,7 +214,14 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
 
   return (
     <div className="max-w-5xl">
-      <ReportHeader title={`Periodes, ${year}`} description={`${withVat ? 'Een kwartaal sluit je af na de btw-aangifte, het jaar daarna.' : 'Een jaar sluit je af als het voorbij is en alles is verwerkt.'} Afsluiten kan in de app niet ongedaan worden gemaakt; correcties gaan in de eerstvolgende open periode.`}>
+      <ReportHeader
+        title={`Periodes, ${year}`}
+        description={
+          withVat
+            ? 'Een kwartaal sluit je af na de btw-aangifte, het jaar daarna. Afsluiten kan in de app niet ongedaan worden gemaakt. Een fout in de btw van een afgesloten kwartaal boek je als correctie op dat kwartaal: tot en met EUR 1.000 per saldo kan ze mee in de volgende aangifte, daarboven maak je hier een suppletie.'
+            : 'Een jaar sluit je af als het voorbij is en alles is verwerkt. Afsluiten kan in de app niet ongedaan worden gemaakt; correcties gaan in de eerstvolgende open periode.'
+        }
+      >
         <FilterForm>
           <YearSelect year={year} />
         </FilterForm>

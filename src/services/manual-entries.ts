@@ -468,8 +468,9 @@ async function suppletionWarnings(tx: Tx, ctx: Ctx, row: Row): Promise<{ code: s
       code: 'suppletion',
       message:
         'De memoriaalboekingen van dit kwartaal veranderen de btw samen met meer dan EUR 1.000. Dat bedrag komt in de aangifte van dit kwartaal. ' +
-        'Corrigeren ze een tijdvak dat al is aangegeven, dan moet dat met een suppletie bij de Belastingdienst (B21) en mag het niet ook in deze aangifte. ' +
-        `${undo} Boek de correctie daarna zonder btw-codes, met het btw-bedrag op Btw-afdracht.`,
+        'Verbeteren ze een kwartaal dat al is aangegeven, dan moet dat met een suppletie bij de Belastingdienst (B21) en mag het niet ook in deze aangifte. ' +
+        `${undo} Is de aangifte over dat kwartaal in Daelder afgesloten, boek de correctie daarna opnieuw met btw-codes en kies daarbij het kwartaal dat ze verbetert. ` +
+        'Is het een geïmporteerd kwartaal of een van voor de start in Daelder, dan maak je de suppletie buiten Daelder: boek de correctie daarna zonder btw-codes, met het btw-bedrag op Btw-afdracht.',
     },
   ];
 }

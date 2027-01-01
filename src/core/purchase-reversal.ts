@@ -51,7 +51,7 @@ export function movedReversalText(vatDate: string, reversalVatDate: string): str
     'Geef dit concept daarom ook een factuurdatum in dat kwartaal, of in een later kwartaal als dat al is afgesloten; anders klopt de btw niet. ' +
     `Boek je het stuk niet opnieuw, dan is de hele btw van het oude stuk een correctie. ${correctionLimit(from)} ` +
     'Boek je het wel opnieuw en verschilt de btw meer dan EUR 1.000 van het oude stuk, dan moet dat verschil met een suppletie bij de Belastingdienst en mag het niet ook in de aangifte. ' +
-    'Boek dit concept dan met de oude bedragen en de oude btw. Corrigeer daarna het hele verschil met een memoriaalboeking zonder btw-codes: het bedrag zonder btw op de kosten, het btw-bedrag op Btw-afdracht en het totaal op Crediteuren bij dit stuk.'
+    `Boek dit concept dan met de oude bedragen en de oude btw. Boek daarna het verschil met een memoriaalboeking met btw-codes, met het totaal op Crediteuren bij dit stuk, en kies daarbij ${from} als het kwartaal dat ze verbetert.`
   );
 }
 
@@ -64,7 +64,7 @@ export function movedReversalText(vatDate: string, reversalVatDate: string): str
 export function closedServiceDateText(vatDate: string, closedReason: string, replaced: { vatDate: string; reversalVatDate: string } | null): string {
   const start = `De btw van deze dienst hoort bij de leverdatum ${formatDateNl(vatDate)}, en ${closedReason}.`;
   if (!replaced) {
-    return `${start} Is die btw al aangegeven, kies dan de code zonder btw. Zo niet, en scheelt het hooguit EUR 1.000 aan btw, maak de leverdatum dan leeg: de btw gaat dan mee in de aangifte van de factuurdatum. Scheelt het meer, dan is een suppletie nodig.`;
+    return `${start} Is die btw al aangegeven, kies dan de code zonder btw. Zo niet, en scheelt het hooguit EUR 1.000 aan btw, maak de leverdatum dan leeg: de btw gaat dan mee in de aangifte van de factuurdatum. Scheelt het meer, dan is een suppletie bij de Belastingdienst nodig. Die maak je buiten Daelder, want de aangifte over dat kwartaal is niet in Daelder afgesloten.`;
   }
   const noVat = 'Kies geen code zonder btw, want dan ontbreekt de btw in de aangifte.';
   if (sameQuarter(replaced.vatDate, replaced.reversalVatDate)) {

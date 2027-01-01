@@ -125,8 +125,8 @@ async function findQuarter(tx: Tx, input: ReopenInput, year: number, quarter: nu
   if (!ret) throw invalid(`${label} is niet afgesloten met een btw-aangifte in Daelder.`);
   if (ret.filedOn) {
     throw invalid(
-      `De aangifte over ${label} is ingediend op ${nl(ret.filedOn)}; dit kwartaal blijft dicht. Een btw-verschil tot en met EUR 1.000 gaat mee in de volgende aangifte ` +
-        `(boek de correctie in de eerste open periode). Is het verschil groter, dien dan een suppletie in, uiterlijk acht weken nadat je de fout hebt ontdekt.`,
+      `De aangifte over ${label} is ingediend op ${nl(ret.filedOn)}; dit kwartaal blijft dicht. Boek een correctie op ${label}. Is het btw-verschil per saldo hooguit EUR 1.000, dan kan ze mee in de volgende aangifte. ` +
+        `Is het meer, maak dan onder Rapporten, Periodes een suppletie en dien die in, uiterlijk acht weken nadat je de fout hebt ontdekt.`,
     );
   }
   // So a quarter with a supplement over it stays closed too: that needs the filing date (B252, B255).

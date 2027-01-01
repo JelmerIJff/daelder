@@ -316,7 +316,7 @@ describe('the advice for a VAT correction above EUR 1.000 (B78, B250)', () => {
     const t = await createTenant('Suppletie memoriaal');
     await closeVatQuarter(t.ctx, { year: 2026, quarter: 1, filedOn: '2026-04-20' });
     const wrong = await post(t, '2026-05-01', FORGOTTEN);
-    expect(wrong.warnings).toEqual([{ code: 'suppletion', message: expect.stringMatching(/niet ook in deze aangifte.*tegen op haar eigen datum.*zonder btw-codes.*Btw-afdracht/) }]);
+    expect(wrong.warnings).toEqual([{ code: 'suppletion', message: expect.stringMatching(/niet ook in deze aangifte.*tegen op haar eigen datum.*met btw-codes en kies daarbij het kwartaal dat ze verbetert/) }]);
     expect(codes(await getManualEntry(t.ctx, wrong.id))).toEqual(['suppletion']);
     expect(await payableQ2(t)).toBe(105000);
     expect(codes(await reverseManualEntry(t.ctx, { id: wrong.id, date: '2026-05-01' }))).toEqual([]);

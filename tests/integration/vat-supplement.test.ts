@@ -454,6 +454,12 @@ describe('reopening (B255)', () => {
     expect(await quarter(t, Q2)).toMatchObject({ closed: false, payableCents: 0, supplement: null, supplements: [], rubric3b: null });
     expect(await closeVatQuarter(t.ctx, Q2)).toMatchObject({ payableCents: 0, openCorrections: { netVatCents: 110000 }, supplement: { priorPayableCents: 0, payableCents: 110000 } });
   });
+
+  it('a filed quarter points to a correction and the supplement in the app', async () => {
+    const t = await books('Kwartaal ingediend');
+    await setVatReturnFiledOn(t.ctx, { vatReturnId: (await quarter(t, Q2)).vatReturnId!, filedOn: '2026-07-20' });
+    expect((await refusal(reopen(t, theQuarter(Q2))))!.message).toMatch(/Boek een correctie op Q2 2026\..*volgende aangifte.*Rapporten, Periodes een suppletie/);
+  });
 });
 
 it('another administration sees none of it, and cannot set its filing date', async () => {

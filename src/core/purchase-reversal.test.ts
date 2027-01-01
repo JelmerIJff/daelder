@@ -12,6 +12,7 @@ describe('what a draft that replaces a reversed document says', () => {
     expect(text).toContain('uit de aangifte over het tweede kwartaal van 2026');
     expect(text).toContain('Geef dit concept daarom ook een factuurdatum in dat kwartaal');
     expect(text).toMatch(/hooguit EUR 1\.000.*suppletie/);
+    expect(text).toMatch(/memoriaalboeking met btw-codes, met het totaal op Crediteuren bij dit stuk, en kies daarbij het eerste kwartaal van 2026 als het kwartaal dat ze verbetert\.$/);
   });
 
   it('nothing when both are in the same quarter', () => {

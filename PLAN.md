@@ -76,6 +76,12 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   Vraagposten bij het afsluiten, een auditfile zonder beginbalans en de melding voor een bv over het resultaat. Afwijkingen: de saldocontrole
   van de bank is niet strenger geworden, het inlezen waarschuwt; ook binnenlands verlegde btw (VVERL) is niet meer direct te boeken.
   Migratie 0041, B242-B249. Zie "Fase 29" in paragraaf 9, met wat de app daarna nog niet kan.
+- [x] Fase 30: een aangegeven btw-kwartaal corrigeren en de suppletie (31-12-2026, issue 59). Een boeking waarvan de btw in een afgesloten
+  kwartaal hoort, wordt na een bevestiging een correctie op die aangifte; bij het afsluiten vraagt de app per kwartaal of kleine correcties
+  meegaan, en daarboven maakt ze de cijfers voor de suppletie. Afwijkingen: een suppletie sluit pas af als de vorige aangifte over het
+  kwartaal een indieningsdatum heeft, een indieningsdatum kan niet in de toekomst liggen, en staat een correctie na de vijf jaar nog open,
+  dan waarschuwt de app in plaats van te weigeren. Migraties 0042-0046, B250-B256, O34-O37. Zie "Fase 30" in paragraaf 9, met wat de app
+  daarna nog niet kan.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -95,8 +101,8 @@ Wat er voor de btw en per rechtsvorm nog ontbreekt, in deze volgorde na fase 27:
 
 - [ ] De kleineondernemersregeling (KOR) en een btw-aangifte per maand of per jaar. De start weigert ze nu allebei.
 - [ ] Goederenhandel: btw-codes voor een levering binnen de EU, export, invoer-btw (issue 79) en 9% verlegd. Goederen naar Noord-Ierland gaan met
-  een XI-nummer in 3b en de ICP-opgave; dat kan de app niet, ze weigert XI in 3b (B234). Privégebruik (rubriek 1d), de cijfers
-  voor een suppletie (issue 59) en het btw-nummer van een klant controleren bij VIES. Het btw-scherm noemt 1c, 1d, 3a en 3c nu "niet ondersteund",
+  een XI-nummer in 3b en de ICP-opgave; dat kan de app niet, ze weigert XI in 3b (B234). Privégebruik (rubriek 1d) en het btw-nummer
+  van een klant controleren bij VIES. Het btw-scherm noemt 1c, 1d, 3a en 3c nu "niet ondersteund",
   terwijl de rekenkern ze met eigen codes wel optelt.
 - [ ] Afschrijvingen (fase 26, ontworpen), en standaardrekeningen voor kas, voorraad, overlopende posten, en leningen en loon buiten de bv.
   Een verkoopfactuur in vreemde valuta.
@@ -1259,7 +1265,7 @@ Uitvoering (18-11-2026), afwijkingen van het plan:
   alleen door de eigenaarsrol, met de exacte tegenboeking van de afsluitpost; uniciteit en sloten tellen alleen wat nog
   geldt. De geschiedenis staat op het periodescherm en in `get_period_status`. Getest in `tests/integration/reopening.test.ts`,
   `backup-restore` (terugzetten met een heropende periode), `report-tools` (MCP) en e2e `afsluiten`. Niet opgelost: een
-  vergeten bon met btw in een ingediend kwartaal op de eigen boekdatum, en het verwerken van een suppletie.
+  vergeten bon met btw in een ingediend kwartaal op de eigen boekdatum, en het verwerken van een suppletie. Allebei gebouwd in fase 30.
 
 ### Open source (23-12-2026)
 
@@ -2227,9 +2233,10 @@ Wat er daarna nog ontbreekt staat onder "Later".
 
 **Wat de app hierna nog niet kan.** Wat bij deze negen punten bleek te ontbreken en nu alleen een melding kreeg.
 
-- [ ] **Suppletie.** Hoort de btw van een late factuur (punt 3) in een kwartaal dat al is ingediend, dan zet de app haar in het lopende kwartaal en
-  zegt dat erbij. Een correctie tot en met EUR 1.000 mag zo in de eerstvolgende aangifte; daarboven is een suppletie nodig, en die kan de app niet
-  maken (issue 59). Bron: belastingdienst.nl, "Btw-aangifte corrigeren".
+- [x] **Suppletie.** Hoort de btw van een late factuur (punt 3) in een kwartaal dat al is ingediend, dan zette de app haar in het lopende kwartaal en
+  zei dat erbij. Een correctie tot en met EUR 1.000 mag zo in de eerstvolgende aangifte; daarboven is een suppletie nodig, en die kon de app niet
+  maken (issue 59). Bron: belastingdienst.nl, "Btw-aangifte corrigeren". Gebouwd in fase 30 (B250-B256): de factuur wordt een correctie op dat
+  kwartaal, en de app maakt de cijfers voor de suppletie.
 - [x] **Een te laat concept bij het afsluiten.** Het afsluiten telde conceptfacturen alleen op factuurdatum. Een concept van april waarvan de btw in
   het eerste kwartaal hoort (B232), wordt nu ook genoemd. Gebouwd in fase 28, punt 2 (B240).
 - [ ] **Een fout beginsaldo van een bankrekening** is in de app niet te verbeteren (B198). Punt 1 meldt het verschil, maar de gebruiker kan er daarna
@@ -2432,6 +2439,26 @@ Per punt staat wat er is gebouwd en wat er afwijkt van dat ontwerp.
   haar correcties staan dan weer open. Heropen je een kwartaal dat correcties heeft meegenomen, dan staan die weer open (B255).
   Afwijking: een kwartaal met een suppletie is niet te heropenen omdat de aangifte dan is ingediend. Voor een kwartaal waar al correcties
   op staan, noemt het script de volgorde om ze in de aangifte van dat kwartaal zelf te krijgen.
+- [x] **7. Oude meldingen.** De adviezen om een correctie zonder btw-codes op Btw-afdracht te boeken of een datum in een open kwartaal te
+  kiezen, en de tekst dat Daelder geen suppletie kan maken, zijn vervangen. Voor een kwartaal dat buiten Daelder is afgesloten, blijft de
+  oude weg en zegt de app dat erbij.
+
+Getest in `src/core/vat-correction.test.ts` en `vat-closing.test.ts`, `tests/integration/vat-corrections.test.ts` (de databaseregels),
+`booking-vat-corrections`, `closed-quarter-bookings`, `vat-supplement` en `vat-correction-reports`, de MCP-tests van inkoop, bank,
+memoriaal en rapporten, en e2e `btw-correctie` en `suppletie`.
+
+**Wat de app hierna nog niet kan.**
+
+- **Een suppletie over een heel jaar.** De Belastingdienst staat dat toe; de app maakt er alleen een per kwartaal.
+- **Een kwartaal dat niet in Daelder is afgesloten**: een geïmporteerd jaar of een kwartaal van voor de start. Daar blijft de weg van
+  B78, en de cijfers voor de suppletie reken je zelf uit.
+- **Indienen, de brief over 3b en een bezwaar.** De app geeft de cijfers; ze houdt niet bij of de brief is verstuurd.
+- **Belastingrente en boete uitrekenen.**
+- **Een bon uit een afgesloten boekjaar als inkoopstuk.** Dat gaat met een memoriaalboeking in het open jaar die het kwartaal noemt.
+- **Een correctie afboeken die niet meer kan worden aangegeven.** Na de vijf jaar boek je haar zelf tegen (O37).
+- **De grens van EUR 1.000 over de tijd** (O34), **een inkoopfactuur die te laat binnenkomt** (O35) en **een kleine correctie na een
+  suppletie** (O36) zijn open vragen in docs/beslissingen.md.
+
 ### Overstappen zonder auditfile (issue 36)
 
 SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.

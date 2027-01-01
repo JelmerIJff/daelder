@@ -401,6 +401,13 @@ describe('a memoriaal that corrects a quarter (B250)', () => {
     expect((await getManualEntry(t.ctx, draft.id)).status).toBe('draft');
   });
 
+  it('is left out of the warning about more than EUR 1.000 of VAT, for itself and for other entries', async () => {
+    const t = await closedBooks('Memoriaal melding');
+    expect((await memo(t, '2026-08-01', due(150000), Q1)).warnings).toEqual([]);
+    expect((await memo(t, '2026-08-01', due(90000))).warnings).toEqual([]);
+    expect((await memo(t, '2026-08-01', due(20000))).warnings).toEqual([{ code: 'suppletion', message: expect.stringMatching(/kies daarbij het kwartaal dat ze verbetert\. Is het een geïmporteerd kwartaal of een van voor de start in Daelder.*zonder btw-codes.*Btw-afdracht\.$/) }]);
+  });
+
   it('with only 3b it counts as handled at the next closing without a question, and 3b of that return stays as it is', async () => {
     const t = await closedBooks('Memoriaal 3b');
     const m = await memo(t, '2026-08-01', euService(50000), Q1);
