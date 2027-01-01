@@ -8,15 +8,18 @@ import { formatDateNl } from '@/core/sales-invoice';
 import { importedDateText } from '@/core/split-quarter';
 import { today } from '@/core/today';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
-import { type VatClosingLineInput, quarterOf, quarterRange, shiftDate } from '@/core/vat-closing';
-import { type CorrectionVerdict, correctableThrough, correctionTerm, correctionVatDate, correctionVerdict, isCorrectable, joiningQuarter, openCorrectionsText, supplementDueDate } from '@/core/vat-correction';
+import { type VatClosingLineInput, quarterOf, quarterRange } from '@/core/vat-closing';
+import { CORRECTION_LIMIT_CENTS, type CorrectionVerdict, correctableThrough, correctionTerm, correctionQuarter, correctionVatDate, correctionVerdict, isCorrectable, joiningQuarter, openCorrectionsText, supplementDueDate } from '@/core/vat-correction';
 import { type RubricLine, sumByRubric } from '@/core/vat-report';
+import { type VatSetting, noReturnText, vatPeriodOn } from '@/core/vat-period';
 import { type JournalSourceType } from '@/db/journal-store';
-import { vatCorrections, vatReturns } from '@/db/schema/public';
+import { periodLocks, vatCorrections, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { BEFORE_IMPORTED_PERIOD, type Ctx, IMPORTED_HISTORY, ServiceError, beforeImportDetails } from './context';
 import { closedPeriods } from './direct-payments';
 import { loadImports } from './imported-periods';
+import { read } from './run';
+import { loadVatSetting, noVatAfter } from './vat-period';
 
 /**
  * Corrections on a VAT quarter whose return is closed (docs/voorstel-suppletie.md, B250-B254): where the VAT of a new
@@ -40,10 +43,30 @@ export const quarterRef = ({ year, quarter }: QuarterRef): QuarterRef => ({ year
 /** The return of a quarter that counts: not a supplement, and not reopened. */
 const regularReturns = (administrationId: string) => and(eq(vatReturns.administrationId, administrationId), eq(vatReturns.kind, 'return'), isNull(vatReturns.reopenedAt));
 
-/** The quarter that starts after the last closed return; null while no return is closed. */
+/**
+ * The quarter that starts after the last closed return, where corrections get their VAT date; null while no return is
+ * closed. Without returns any more it can be a later one: see `correctionQuarter` (B270).
+ */
 export async function firstQuarterWithoutReturn(tx: Tx, administrationId: string): Promise<Quarter | null> {
   const [last] = await tx.select({ end: sql<string | null>`max(${vatReturns.periodEnd})::text` }).from(vatReturns).where(regularReturns(administrationId));
-  return last?.end ? quarterOf(shiftDate(last.end, 1)) : null;
+  if (!last?.end) return null;
+  const { vatExemptFrom } = await loadVatSetting(tx, administrationId);
+  const [years] = await tx
+    .select({ through: sql<string | null>`max(${periodLocks.endDate})::text` })
+    .from(periodLocks)
+    .where(and(eq(periodLocks.administrationId, administrationId), eq(periodLocks.kind, 'full'), isNull(periodLocks.releasedAt)));
+  return correctionQuarter({ lastReturnEnd: last.end, vatExemptFrom, yearsClosedThrough: years?.through ?? null });
+}
+
+/** Whether a return comes over the quarter that starts on `start`, which can take corrections along (B270). */
+export const returnFollows = (setting: VatSetting, start: string): boolean => vatPeriodOn(setting, start) === 'quarter';
+
+/** The day without returns is set and the last return is closed, so a correction always takes a supplement (B270). */
+export function areReturnsDone(ctx: Ctx): Promise<boolean> {
+  return read(ctx, async (tx) => {
+    const first = await firstQuarterWithoutReturn(tx, ctx.administrationId);
+    return first !== null && !returnFollows(await loadVatSetting(tx, ctx.administrationId), first.start);
+  });
 }
 
 async function hasReturn(tx: Tx, administrationId: string, quarter: Quarter): Promise<boolean> {
@@ -150,6 +173,8 @@ export async function expectedCorrection(tx: Tx, ctx: Ctx, input: { vatDate: str
 export async function placeVat(tx: Tx, ctx: Ctx, input: { vatDate: string; bookingDate: string; lines: readonly BookedLine[]; vatCorrection?: boolean; inClosedYear?: string }): Promise<VatPlacement> {
   const quarter = await changedReturn(tx, ctx, input);
   if (!quarter) {
+    const from = inReturn(input.lines) ? await noReturnSince(tx, ctx, input.vatDate) : null;
+    if (from) throw noVatAfter(from);
     if (input.vatCorrection) {
       throw new ServiceError(
         'validation',
@@ -167,6 +192,12 @@ export async function placeVat(tx: Tx, ctx: Ctx, input: { vatDate: string; booki
   await refuseClosedYear(tx, ctx, quarter, input.bookingDate, input.inClosedYear);
   if (!input.vatCorrection) askConfirmation(quarter, 'Deze boeking');
   return onQuarter(tx, ctx.administrationId, quarter, input.bookingDate);
+}
+
+/** The day without returns when `vatDate` lies on or after it (B270); null while returns are filed on that date. */
+async function noReturnSince(tx: Tx, ctx: Ctx, vatDate: string): Promise<string | null> {
+  const setting = await loadVatSetting(tx, ctx.administrationId);
+  return vatPeriodOn(setting, vatDate) === 'none' ? setting.vatExemptFrom : null;
 }
 
 async function refuseClosedYear(tx: Tx, ctx: Ctx, quarter: Quarter, bookingDate: string, advice?: string): Promise<void> {
@@ -261,6 +292,8 @@ export async function placeReversal(
   const target = input.hasVat ? await reversalTarget(tx, ctx.administrationId, input.original) : null;
   if (!target) {
     if (input.vatCorrection) throw new ServiceError('validation', 'Deze tegenboeking verandert geen btw-aangifte die in Daelder is afgesloten, dus ze is geen correctie. Boek tegen zonder die bevestiging.');
+    const from = input.hasVat ? await noReturnSince(tx, ctx, input.vatDate) : null;
+    if (from) throw new ServiceError('validation', reversalWithoutReturnText(from));
     return { vatDate: input.vatDate, corrects: null };
   }
   if (!target.hasReturn) throw new ServiceError('validation', reopenedQuarterText(target.quarter));
@@ -271,6 +304,10 @@ export async function placeReversal(
   if (!input.vatCorrection) askConfirmation(target.quarter, 'Deze tegenboeking');
   return { ...(await onQuarter(tx, ctx.administrationId, target.quarter, input.bookingDate)), rubric3bPeriodStart: target.rubric3bPeriodStart };
 }
+
+/** A reversal that would put VAT on a day without returns, because the quarter of the entry takes no correction here (B270). */
+const reversalWithoutReturnText = (from: string) =>
+  `${noReturnText(from)} De tegenboeking zou btw op die datum zetten, en dat kan niet meer. Herstel de kosten of de omzet met een memoriaalboeking zonder btw-code.`;
 
 /** Stores which quarter a new entry corrects, in the transaction that made the entry; nothing for an ordinary booking. */
 export async function recordVatCorrection(tx: Tx, ctx: Ctx, input: { entryId: string; placement: VatPlacement; lines: readonly BookedLine[] }): Promise<void> {
@@ -352,9 +389,9 @@ export const correctionTermFields = {
 export const openCorrectionGroupSchema = correctionGroupSchema.extend({
   verdict: z
     .enum(['nothing_to_declare', 'may_join', 'supplement'] satisfies CorrectionVerdict[])
-    .describe('may_join: per saldo hooguit EUR 1.000, mag mee in de volgende aangifte als de gebruiker dat bij het afsluiten kiest. supplement: meer dan EUR 1.000, gaat nooit mee en vraagt een suppletie. nothing_to_declare: er komt niets van in een aangifte, bijvoorbeeld alleen rubriek 3b.'),
-  supplementDueDate: z.string().nullable().describe('Uiterste dag voor een suppletie: acht weken na de dag waarop de eerste open correctie is geboekt, of eerder als de fout eerder is gezien. Verplicht is een suppletie alleen bij verdict supplement. Null bij nothing_to_declare.'),
-  joinsQuarter: quarterSchema.nullable().describe('Het kwartaal van de aangifte waarin ze mee kunnen: het eerste zonder aangifte, of een later kwartaal als daar een btw-datum van deze correcties in ligt. Een correctie gaat nooit mee in een aangifte over een kwartaal van voor haar btw-datum. Null bij verdict supplement.'),
+    .describe('may_join: per saldo hooguit EUR 1.000, mag mee in de volgende aangifte als de gebruiker dat bij het afsluiten kiest. supplement: meer dan EUR 1.000, gaat nooit mee en vraagt een suppletie. Doet de administratie geen btw-aangifte meer (vatExemptFrom in get_administration), dan is het ook supplement tot en met EUR 1.000. nothing_to_declare: er komt niets van in een aangifte, bijvoorbeeld alleen rubriek 3b.'),
+  supplementDueDate: z.string().nullable().describe('Uiterste dag voor een suppletie: acht weken na de dag waarop de eerste open correctie is geboekt, of eerder als de fout eerder is gezien. Verplicht is een suppletie alleen bij verdict supplement. Null bij nothing_to_declare, en bij hooguit EUR 1.000 zonder volgende aangifte.'),
+  joinsQuarter: quarterSchema.nullable().describe('Het kwartaal van de aangifte waarin ze mee kunnen: het eerste zonder aangifte, of een later kwartaal als daar een btw-datum van deze correcties in ligt. Een correctie gaat nooit mee in een aangifte over een kwartaal van voor haar btw-datum. Null bij verdict supplement, en als er geen btw-aangifte meer komt.'),
   ...correctionTermFields,
 });
 export type OpenCorrectionGroup = z.infer<typeof openCorrectionGroupSchema>;
@@ -421,6 +458,11 @@ export function dueDateOf(group: { entries: readonly Pick<CorrectionGroup['entri
   return due < last ? due : last;
 }
 
+/** The same, but null for corrections of up to EUR 1,000 that take a supplement because no return follows: the eight weeks are for larger ones (B270). */
+export function supplementDueDateOf(group: Pick<CorrectionGroup, 'entries' | 'periodEnd' | 'netVatCents'>, follows: boolean): string | null {
+  return follows || Math.abs(group.netVatCents) > CORRECTION_LIMIT_CENTS ? dueDateOf(group) : null;
+}
+
 /** The corrections that meet `where` (on `vat_corrections c`), per corrected quarter, oldest first. */
 async function loadGroups(tx: Tx, administrationId: string, where: ReturnType<typeof sql>): Promise<LoadedCorrections[]> {
   const { rows } = await tx.execute<CorrectionLineRow>(sql`
@@ -469,6 +511,7 @@ async function loadGroups(tx: Tx, administrationId: string, where: ReturnType<ty
 export async function loadOpenCorrections(tx: Tx, administrationId: string, only: { periodStart?: string; through?: string } = {}): Promise<LoadedCorrections<OpenCorrectionGroup>[]> {
   const first = await firstQuarterWithoutReturn(tx, administrationId);
   if (!first) return [];
+  const setting = await loadVatSetting(tx, administrationId);
   const groups = await loadGroups(
     tx,
     administrationId,
@@ -477,15 +520,17 @@ export async function loadOpenCorrections(tx: Tx, administrationId: string, only
         ${only.periodStart ? sql`and c.period_start = ${only.periodStart}::date` : sql``}`,
   );
   return groups.filter((g) => only.through === undefined || g.countsFrom <= only.through).map(({ group, lines, countsFrom }) => {
-    const { verdict } = correctionVerdict(lines);
+    const joins = joiningQuarter(first, countsFrom);
+    const follows = returnFollows(setting, joins.start);
+    const { verdict } = correctionVerdict(lines, { returnFollows: follows });
     return {
       lines,
       countsFrom,
       group: {
         ...group,
         verdict,
-        supplementDueDate: verdict === 'nothing_to_declare' ? null : dueDateOf(group),
-        joinsQuarter: verdict === 'supplement' ? null : quarterRef(joiningQuarter(first, countsFrom)),
+        supplementDueDate: verdict === 'nothing_to_declare' ? null : supplementDueDateOf(group, follows),
+        joinsQuarter: verdict === 'supplement' || !follows ? null : quarterRef(joins),
         ...correctionTerm(group.periodEnd, today(), verdict === 'nothing_to_declare' ? 'nothing' : 'open'),
       },
     };
@@ -568,6 +613,9 @@ export function chooseCorrections(waiting: readonly LoadedCorrections<OpenCorrec
   const same = (a: QuarterRef) => (b: QuarterRef) => a.year === b.year && a.quarter === b.quarter;
   for (const [i, c] of choices.entries()) {
     const group = waiting.find((w) => same(c)(w.group))?.group;
+    if (group?.verdict === 'supplement' && group.supplementDueDate === null) {
+      throw new ServiceError('validation', `De correcties op ${quarterLabel(c)} tellen in een kwartaal waarover je geen btw-aangifte meer doet. Die gaan niet mee in deze aangifte: daarvoor is een suppletie nodig.`);
+    }
     if (group?.verdict === 'supplement') {
       throw new ServiceError('validation', `De correcties op ${quarterLabel(c)} zijn per saldo meer dan EUR 1.000. Die gaan niet mee in deze aangifte: daarvoor is een suppletie nodig.`);
     }

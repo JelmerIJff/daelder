@@ -26,6 +26,14 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/[Ss]upplementary VAT return/, 'De suppletie past niet bij de eerdere aangifte of bij de correcties op dit kwartaal.'],
   [/reversal of entry .* must be a VAT correction/, 'De tegenboeking hoort een correctie te zijn op het kwartaal waarin de btw is aangegeven, en dat klopt niet.'],
   [/VAT correction/, 'De correctie past niet bij de boeking of bij de aangifte.'],
+  // No VAT return any more from a day (0052_no_vat_return_from.sql); before the generic patterns below.
+  [/No VAT return from \S+ any more: entry/, 'Vanaf de dag die bij Instellingen staat, doe je geen btw-aangifte meer. Boek zonder btw: kies de btw-code zonder btw en neem het hele bedrag als kosten of omzet.'],
+  [/No VAT return from that day any more: the quarter/, 'Over dit kwartaal doe je geen btw-aangifte meer, dus er is niets af te sluiten.'],
+  [/The day without VAT returns of administration .* is fixed/, 'Er is al geboekt vanaf de dag zonder btw-aangifte, dus deze datum ligt vast.'],
+  [/The day without VAT returns .* must lie after the last closed VAT return/, 'Over dat kwartaal is al een btw-aangifte afgesloten. Kies een latere datum.'],
+  [/The day without VAT returns .* there are entries with VAT/, 'Er is al met btw geboekt vanaf die datum. Kies de eerste dag van een later kwartaal.'],
+  [/The day without VAT returns .* lies before the start/, 'De dag vanaf wanneer je geen btw-aangifte meer doet, ligt niet voor de start van je boekhouding.'],
+  [/administrations_vat_exempt_from_check/, 'De dag vanaf wanneer je geen btw-aangifte meer doet, is de eerste dag van een kwartaal. Dat kan alleen met btw-aangifte per kwartaal.'],
   // Start with an opening balance (0031_opening_balance.sql); before the generic patterns below.
   [/VAT date .* lies before the opening balance/, 'Bij deze btw-code telt de leverdatum, en die ligt voor de beginbalans. De factuur hoort dus in een btw-aangifte van voor de start: verwerk hem in je vorige pakket. Klopt de leverdatum niet, pas hem dan aan.'],
   [/Opening balance refused: .* is not over/, 'Beginnen kan vanaf 1 januari na het jaar van de balans.'],

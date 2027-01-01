@@ -15,7 +15,9 @@ import { Button, ButtonGroup } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { CORRECTION_LIMIT_TEXT, CorrectionNote, CorrectionQuestionBody, ReversedAsCorrection, vatQuarterLabel } from '@/components/vat-correction';
+import { CorrectionNote, CorrectionQuestionBody, ReversedAsCorrection, vatQuarterLabel } from '@/components/vat-correction';
+import { CorrectionLimit } from '@/components/vat-returns-done';
+import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
 import { formatEuro } from '@/core/money';
 import type { LegalFormWords } from '@/core/legal-form-profiles';
 import { formatDateNl } from '@/core/sales-invoice';
@@ -51,6 +53,8 @@ export interface FlowProps {
   people: { id: string; name: string; openCents: number }[] | null;
   /** False without VAT returns: no VAT codes and no VAT payment. */
   withVat: boolean;
+  /** A transaction from this day on is booked without VAT (B270). */
+  vatExemptFrom: string | null;
 }
 
 const REASONS: Record<Suggestion['reasons'][number], string> = {
@@ -125,7 +129,7 @@ const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
 const DUPLICATE_BOX = 'flex focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground';
 const ACTION = 'max-md:h-12 max-md:px-2 max-md:whitespace-normal';
 
-export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat, closedQuarters }: FlowProps) {
+export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat, vatExemptFrom, closedQuarters }: FlowProps) {
   const may = useCan();
   // Without these the transactions can still be looked at, with nothing to click or press that books.
   const canBook = may('bank_transaction.book');
@@ -321,6 +325,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
     />
   );
 
+  const withoutVatFrom = detail ? noVatFrom(vatExemptFrom, detail.bookingDate) : null;
   const other = detail?.otherTransaction ?? null;
   const candidates = detail?.duplicateCandidates ?? [];
   const candidate = candidates.find((c) => c.id === duplicateOf);
@@ -665,7 +670,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     <Alert className="max-w-3xl" role="note" data-testid="reverse-notice">
                       <AlertDescription>
                         <p>{detail.booking.reversal.notice}</p>
-                        {detail.booking.reversal.correctsQuarter && <p>{CORRECTION_LIMIT_TEXT}</p>}
+                        {detail.booking.reversal.correctsQuarter && <p><CorrectionLimit /></p>}
                       </AlertDescription>
                     </Alert>
                   )}
@@ -808,6 +813,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                       Is de btw naar de klant verlegd, zoals bij een dienst aan een bedrijf in een ander EU-land? Maak dan een verkoopfactuur en koppel de ontvangst daaraan.
                     </p>
                   )}
+                  {withoutVatFrom && <div className="@2xl/main:col-span-2"><WithoutVatNotice from={withoutVatFrom} /></div>}
                   <Combobox
                     id="direct-account"
                     label="Grootboekrekening"
@@ -817,7 +823,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     onChange={(v) => {
                       setDirectAccount(v);
                       const def = ledgerAccounts.find((a) => a.id === v)?.defaultVatCodeId;
-                      setDirectVat(def && vatOptions.some((o) => o.value === def) ? def : '');
+                      setDirectVat(def && !withoutVatFrom && vatOptions.some((o) => o.value === def) ? def : '');
                     }}
                     onCommit={(v) => (withVat ? setTimeout(() => document.getElementById('direct-vat')?.focus(), 0) : submitDirect(v, ''))}
                   />

@@ -111,6 +111,7 @@ const COLUMN_NAMES: Record<string, string> = {
   import_start_date: 'Importstartdatum',
   update_reminder: 'Herinnering',
   vat_period: 'Btw-aangifte',
+  vat_exempt_from: 'Geen btw-aangifte meer vanaf',
   kor_enabled: 'Kleineondernemersregeling',
   logo_document_id: 'Logo',
   invoice_number_format: 'Nummerformaat',

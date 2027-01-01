@@ -9,10 +9,12 @@ import { netVatText } from '@/components/vat-correction-list';
 import { longDate } from '@/core/bank-guides';
 import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
+import { noReturnText, vatPeriodOn } from '@/core/vat-period';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { systemNotices } from '@/lib/system-notices';
 import { dueBankAccounts } from '@/services/bank-round';
 import { getDashboardView, listOpenItems, type OpenItemView } from '@/services/reports';
+import { getVatSetting } from '@/services/vat-period';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 
@@ -39,18 +41,25 @@ const FIGURE_NOTE = 'col-start-1 row-start-2 text-muted-foreground @2xl/main:row
 
 export default async function DashboardPage() {
   const ctx = await requireSessionCtx();
-  const [d, receivables, notices] = await Promise.all([getDashboardView(ctx), listOpenItems(ctx, { kind: 'receivable', limit: 100 }), systemNotices()]);
+  const [d, receivables, notices, vatSetting] = await Promise.all([getDashboardView(ctx), listOpenItems(ctx, { kind: 'receivable', limit: 100 }), systemNotices(), getVatSetting(ctx)]);
   const invoices = [...receivables.items].sort(byDueDate).slice(0, MAX_ROWS);
   const canBook = await sessionCan('bank_transaction.book');
   const due = (await sessionCan('bank_file.import')) ? await dueBankAccounts(ctx) : [];
   // All accounts wait for the return of the same quarter.
   const waiting = due.find((a) => a.due.vatReturn)?.due.vatReturn;
   // Both are null in an administration without VAT returns.
-  const vat = d.vat;
+  // Nor is there an amount from the day on that no return is filed any more (B270).
+  const hasReturn = (q: typeof d.vat) => q !== null && vatPeriodOn(vatSetting, q.from) === 'quarter';
+  const vat = hasReturn(d.vat) ? d.vat : null;
   const prev = d.previousQuarterVat;
   const payable = !!vat && vat.totalCents >= 0;
   const quarter = vat ? `kwartaal\u00a0${vat.quarter}` : '';
   const vatAmount = vat ? formatEuro(Math.abs(vat.totalCents)).replaceAll(' ', '\u00a0') : '';
+  const previousOpen = prev?.state === 'open' && (
+    <p className="mt-2 text-warning" data-testid="vat-previous-open">
+      Kwartaal {prev.quarter} {prev.year} is nog niet afgesloten (aangifte uiterlijk {formatDateNl(prev.returnDueDate)}).
+    </p>
+  );
   return (
     <div data-testid="dashboard">
       <h1 className="sr-only">Dashboard</h1>
@@ -149,11 +158,14 @@ export default async function DashboardPage() {
               {vat.importedTotalCents !== 0 && ` Volgens de auditfile gaat het om ${netVatText(vat.importedTotalCents)}.`}
             </p>
           )}
-          {prev?.state === 'open' && (
-            <p className="mt-2 text-warning" data-testid="vat-previous-open">
-              Kwartaal {prev.quarter} {prev.year} is nog niet afgesloten (aangifte uiterlijk {formatDateNl(prev.returnDueDate)}).
-            </p>
-          )}
+          {previousOpen}
+        </div>
+      )}
+      {/* In the first quarter without a return the last one can still be open. */}
+      {!vat && hasReturn(prev) && (
+        <div data-testid="no-vat-return" className="pt-1 pb-8">
+          <p className="text-muted-foreground md:text-lg">{noReturnText(vatSetting.vatExemptFrom!)}</p>
+          {previousOpen}
         </div>
       )}
 

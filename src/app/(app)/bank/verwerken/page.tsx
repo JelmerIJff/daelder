@@ -12,7 +12,7 @@ import { type BankTransaction, getBankTransaction, listBankAccounts, listBankTra
 import { type Ctx, ServiceError } from '@/services/context';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { listPartners } from '@/services/partners';
-import { getClosedVatRanges, getVatPeriod } from '@/services/vat-period';
+import { getClosedVatRanges, getVatSetting } from '@/services/vat-period';
 import { ProcessFlow } from './process-flow';
 
 export const metadata: Metadata = { title: 'Bank verwerken' };
@@ -31,7 +31,7 @@ async function linkedTransaction(ctx: Ctx, id: string | string[] | undefined): P
 export default async function VerwerkenPage({ searchParams }: { searchParams: Promise<{ transactie?: string | string[] }> }) {
   const ctx = await requireSessionCtx();
   const { transactie } = await searchParams;
-  const [linked, unprocessed, beforeStart, accounts, ledger, vatCodes, profile, vatPeriod, partners, people, closedVatRanges] = await Promise.all([
+  const [linked, unprocessed, beforeStart, accounts, ledger, vatCodes, profile, { vatPeriod, vatExemptFrom }, partners, people, closedVatRanges] = await Promise.all([
     linkedTransaction(ctx, transactie),
     listBankTransactions(ctx, { status: 'unprocessed', limit: 100 }),
     listBankTransactions(ctx, { status: 'before_start', limit: 100 }),
@@ -39,7 +39,7 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
     allLedgerAccounts(ctx),
     allVatCodes(ctx),
     getLegalFormProfile(ctx),
-    getVatPeriod(ctx),
+    getVatSetting(ctx),
     listPartners(ctx),
     listPeople(ctx),
     getClosedVatRanges(ctx),
@@ -63,6 +63,7 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
       linked={linked && { id: linked.id, tab: linked.status }}
       words={profile.words}
       withVat={vatPeriod !== 'none'}
+      vatExemptFrom={vatExemptFrom}
       canBookPrivate={hasPrivateBooking(profile)}
       partners={partners.items.map((p) => ({ id: p.id, position: p.position, name: p.name }))}
       people={people}

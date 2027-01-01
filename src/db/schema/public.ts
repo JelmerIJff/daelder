@@ -72,6 +72,8 @@ export const administrations = pgTable(
     /** The fixed link to pay online, with fields that are filled in per invoice (B223). */
     paymentLink: text('payment_link'),
     vatPeriod: text('vat_period').$type<VatPeriod>().notNull().default('quarter'),
+    /** The first day without a VAT return any more (B270): the first day of a quarter. Null while returns are filed. */
+    vatExemptFrom: date('vat_exempt_from'),
     korEnabled: boolean('kor_enabled').notNull().default(false),
     bookkeepingStartDate: date('bookkeeping_start_date'),
     legalForm: text('legal_form').$type<LegalForm>().notNull().default('sole_proprietorship'),
@@ -82,6 +84,7 @@ export const administrations = pgTable(
   (t) => [
     check('administrations_number_start_check', sql`(${t.customerNumberStart} is null or ${t.customerNumberStart} ~ '^[0-9]{1,9}$') and (${t.productNumberStart} is null or ${t.productNumberStart} ~ '^[0-9]{1,9}$')`),
     check('administrations_vat_period_check', sql`${t.vatPeriod} in ('quarter', 'none')`),
+    check('administrations_vat_exempt_from_check', sql`${t.vatExemptFrom} is null or (${t.vatPeriod} = 'quarter' and extract(day from ${t.vatExemptFrom}) = 1 and extract(month from ${t.vatExemptFrom}) in (1, 4, 7, 10))`),
     // B22: KOR is not supported in v1.
     check('administrations_kor_check', sql`${t.korEnabled} = false`),
     // Another legal form needs its own ledger schema and year closing first (B70). The same list as SUPPORTED_LEGAL_FORMS.

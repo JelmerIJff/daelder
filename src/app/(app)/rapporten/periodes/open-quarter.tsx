@@ -13,6 +13,7 @@ import { formatEuro } from '@/core/money';
 import { priorTotals, priorVatWarning } from '@/core/prior-figures';
 import { formatDateNl } from '@/core/sales-invoice';
 import { returnOfParts } from '@/core/vat-closing';
+import { supplementOnlyText } from '@/core/vat-correction';
 import type { VatQuarter } from '@/services/closing';
 import type { CorrectionChoice, QuarterRef } from '@/services/vat-corrections';
 import { closeQuarterAction, previewQuarterAction } from './actions';
@@ -24,7 +25,7 @@ type Waiting = VatQuarter['waitingCorrections'][number];
 
 const nothingToDeclareText = (g: Waiting) => `De correcties op ${vatQuarterLabel(g)} (${bookings(g.entries.length)}) veranderen geen bedrag in een aangifte. Ze tellen na het afsluiten als verwerkt.`;
 const supplementText = (g: Waiting) =>
-  `Dat is meer dan EUR 1.000, dus er gaat niets van mee in deze aangifte. Je kunt dit kwartaal gewoon afsluiten. Er is een suppletie over ${vatQuarterLabel(g)} nodig, uiterlijk ${formatDateNl(g.supplementDueDate!)}, of eerder als je de fout eerder zag.`;
+  g.supplementDueDate === null ? `Er gaat niets van mee in deze aangifte. Je kunt dit kwartaal gewoon afsluiten. ${supplementOnlyText(g.entries.length)}` : `Dat is meer dan EUR 1.000, dus er gaat niets van mee in deze aangifte. Je kunt dit kwartaal gewoon afsluiten. Er is een suppletie over ${vatQuarterLabel(g)} nodig, uiterlijk ${formatDateNl(g.supplementDueDate)}, of eerder als je de fout eerder zag.`;
 
 /** While the quarter cannot be closed there is nothing to choose yet: one line per corrected quarter. */
 function WaitingLine({ group: g }: { group: Waiting }) {
@@ -38,13 +39,13 @@ function WaitingLine({ group: g }: { group: Waiting }) {
 }
 
 /** The corrections on one earlier quarter, with the choice when there is one (B251). No choice is made beforehand. */
-function WaitingGroup({ group: g, closing, answer, missing, onAnswer }: { group: Waiting; closing: number; answer: boolean | undefined; missing: boolean; onAnswer: (include: boolean) => void }) {
+function WaitingGroup({ group: g, closing, lastReturn, answer, missing, onAnswer }: { group: Waiting; closing: number; lastReturn: boolean; answer: boolean | undefined; missing: boolean; onAnswer: (include: boolean) => void }) {
   const id = `${closing}-${g.year}-${g.quarter}`;
   const testId = `waiting-${g.year}-${g.quarter}`;
   if (g.verdict === 'nothing_to_declare') return <p data-testid={testId}>{nothingToDeclareText(g)}</p>;
   const options = [
     { include: true, label: 'Meenemen in deze aangifte', text: 'Ze gaan allemaal mee, in de rubrieken waar ze normaal staan.' },
-    { include: false, label: 'Niet meenemen', text: 'Ze blijven open staan. Je maakt er een suppletie van, of je neemt ze mee bij het volgende kwartaal.' },
+    { include: false, label: 'Niet meenemen', text: `Ze blijven open staan. Je maakt er een suppletie van${lastReturn ? '' : ', of je neemt ze mee bij het volgende kwartaal'}.` },
   ];
   return (
     <div className="flex flex-col gap-2" data-testid={testId}>
@@ -101,13 +102,15 @@ interface Props {
   canClose: boolean;
   /** Whether this user may close it. */
   mayClose: boolean;
+  /** No return follows after this one (B270). */
+  lastReturn: boolean;
   warnings: readonly string[];
   /** What to look at before closing. */
   children: React.ReactNode;
 }
 
 /** A quarter without a return: what closing would file, the question about corrections on earlier quarters (B251), and closing it. */
-export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClose, warnings, children }: Props) {
+export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClose, lastReturn, warnings, children }: Props) {
   const router = useRouter();
   const [answers, setAnswers] = useState<Record<string, boolean>>({});
   const [preview, setPreview] = useState<{ of: string; figures: QuarterFigures } | null>(null);
@@ -201,6 +204,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
             waiting.map((g) => (
               <WaitingGroup
                 key={vatQuarterLabel(g)}
+                lastReturn={lastReturn}
                 group={g}
                 closing={quarter}
                 answer={answerFor(g)}

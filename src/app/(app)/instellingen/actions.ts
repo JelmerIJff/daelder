@@ -34,6 +34,8 @@ export interface CompanyValues {
   bookkeepingStartDate: string;
   /** Only sent when the user changed it. */
   vatPeriod?: VatPeriod;
+  /** The day without VAT returns (B270), or empty. Only sent when the user changed it. */
+  vatExemptFrom?: string;
 }
 
 export async function saveCompany(values: CompanyValues): Promise<ActionResult> {
@@ -59,6 +61,7 @@ export async function saveCompany(values: CompanyValues): Promise<ActionResult> 
       invoiceFooter: blank(values.invoiceFooter),
       bookkeepingStartDate: blank(values.bookkeepingStartDate),
       ...(values.vatPeriod ? { vatPeriod: values.vatPeriod } : {}),
+      ...(values.vatExemptFrom !== undefined ? { vatExemptFrom: blank(values.vatExemptFrom) } : {}),
     });
     return undefined;
   });

@@ -33,6 +33,7 @@ import {
 import { type AnnualAccountsDates, type CompanyNotice, annualAccountsDates, annualAccountsNotice, excessiveLoan, foundationAccountsDates, longDate, unappropriatedYears } from '@/core/company-notices';
 import { type ResultWords, appropriatesResult } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
+import { vatPeriodOn } from '@/core/vat-period';
 import { QUARTER_STATES, type QuarterBooks, type QuarterState, isPartlyImportedToYearEnd } from '@/core/quarter-state';
 import { type AccountType } from '@/core/seed-data';
 import { importedDaysText, priorLeftOutText, priorTotals } from '@/core/prior-figures';
@@ -83,7 +84,7 @@ import {
   quarterSchema,
   summarizeOpen,
 } from './vat-corrections';
-import { getVatPeriod, loadVatPeriod, requireVatReturns } from './vat-period';
+import { getVatPeriod, loadVatPeriod, loadVatSetting, requireVatReturns } from './vat-period';
 import { type SupplementLine, loadSupplementLines, supplementLineSchema } from './vat-supplement';
 
 export { RUBRIC_LABELS, UNSUPPORTED_RUBRICS };
@@ -934,7 +935,7 @@ export const periodStatusInput = z.object({ year: z.number().int().min(1900).max
 export const periodStatusSchema = z.object({
   year: z.number().int(),
   yearClosed: z.object({ closedAt: z.string() }).nullable(),
-  quartersToClose: z.array(z.number().int()).describe('De btw-kwartalen die nog moeten worden afgesloten voordat het boekjaar kan worden afgesloten. Geïmporteerde kwartalen en kwartalen voor de start van de boekhouding horen daar niet bij.'),
+  quartersToClose: z.array(z.number().int()).describe('De btw-kwartalen die nog moeten worden afgesloten voordat het boekjaar kan worden afgesloten. Geïmporteerde kwartalen, kwartalen waarover geen btw-aangifte meer wordt gedaan en kwartalen voor de start van de boekhouding horen daar niet bij.'),
   quarters: z.array(
     z.object({
       quarter: z.number().int(),
@@ -943,10 +944,10 @@ export const periodStatusSchema = z.object({
       vatLocked: z.boolean().describe('Btw-slot: boekingen met btw in dit kwartaal worden geweigerd. Een geïmporteerd kwartaal heeft geen slot in Daelder en is toch alleen-lezen; zie state.'),
       state: z
         .enum(QUARTER_STATES)
-        .describe('open: nog af te sluiten in Daelder; get_vat_quarter zegt wat dat tegenhoudt. closed: afgesloten in Daelder. imported: de laatste dag van het kwartaal komt uit de geïmporteerde auditfile, dus de aangifte is met het vorige pakket gedaan en het kwartaal is hier niet af te sluiten. before_start: het kwartaal ligt voor de start van de boekhouding.'),
+        .describe('open: nog af te sluiten in Daelder; get_vat_quarter zegt wat dat tegenhoudt. closed: afgesloten in Daelder. imported: de laatste dag van het kwartaal komt uit de geïmporteerde auditfile, dus de aangifte is met het vorige pakket gedaan en het kwartaal is hier niet af te sluiten. no_return: over dit kwartaal doet de administratie geen btw-aangifte meer (vatExemptFrom in get_administration), dus er is niets af te sluiten. before_start: het kwartaal ligt voor de start van de boekhouding.'),
       fullLocked: z.boolean().describe('Volledig slot: elke boeking in dit kwartaal wordt geweigerd.'),
       vatReturn: z.object({ id: z.uuid(), periodStart: z.string(), periodEnd: z.string(), payableCents: z.number().int(), filedOn: z.string().nullable() }).nullable(),
-      returnDueDate: z.string().describe('Uiterste datum voor de aangifte en voor de bijschrijving van de betaling: de laatste dag van de maand na het kwartaal, ook in een weekend. Geldt niet bij state imported.'),
+      returnDueDate: z.string().describe('Uiterste datum voor de aangifte en voor de bijschrijving van de betaling: de laatste dag van de maand na het kwartaal, ook in een weekend. Geldt niet bij state imported en no_return.'),
       bankBalances: z.array(periodBankBalanceSchema).describe('Per bankrekening het saldo in het grootboek en bij de bank op de laatste dag van het kwartaal. Een verschil houdt het afsluiten niet tegen. Leeg als het kwartaal niet voorbij is of voor de start van de boekhouding ligt.'),
       clearingBalances: z.array(clearingBalanceSchema).describe('Wat er op de laatste dag van het kwartaal nog op Kruisposten en Vraagposten staat. Leeg als dat niets is. Het kan kloppen en houdt het afsluiten niet tegen; message zegt wat je nakijkt.'),
       lateDraftSalesInvoices: lateDraftSalesInvoicesSchema.describe('Conceptfacturen met een factuurdatum na dit kwartaal waarvan de btw in dit kwartaal hoort, omdat de factuur te laat is of de btw op de leverdatum telt. Ze houden het afsluiten niet tegen. Geef advice door. Leeg als het kwartaal is afgesloten.'),
@@ -1135,7 +1136,7 @@ const quarterVatSchema = z.object({
   to: z.string(),
   returnDueDate: z.string(),
   vatLocked: z.boolean(),
-  state: z.enum(QUARTER_STATES).describe('open: nog af te sluiten in Daelder. closed: afgesloten. imported: het kwartaal komt uit de auditfile, dus de aangifte hoort bij het vorige pakket en hier is niets af te sluiten; de bedragen komen dan uit dat bestand. before_start: het kwartaal ligt voor de start van de boekhouding.'),
+  state: z.enum(QUARTER_STATES).describe('open: nog af te sluiten in Daelder. closed: afgesloten. imported: het kwartaal komt uit de auditfile, dus de aangifte hoort bij het vorige pakket en hier is niets af te sluiten; de bedragen komen dan uit dat bestand. no_return: over dit kwartaal doet de administratie geen btw-aangifte meer, dus er is geen bedrag en returnDueDate geldt niet. before_start: het kwartaal ligt voor de start van de boekhouding.'),
   due5aCents: z.number().int(),
   input5bCents: z.number().int(),
   totalCents: z.number().int().describe('Positief: te betalen. Negatief: terug te vragen. Van een kwartaal waarvan de eerste dagen uit een auditfile komen met de cijfers over die dagen, zoals in de aangifte.'),
@@ -1306,9 +1307,11 @@ export interface YearOverview {
    * Per quarter what the VAT report over it has (B256, B260): its own entries, the corrections that went along and what comes from
    * an auditfile. Of the last two also the net VAT, and whether they have an amount in any rubric. `outsideReturn` says
    * of which days Daelder does not have the VAT itself, and `priorMessage` that the return has other figures over the
-   * imported days than these (B268). Empty without VAT returns.
+   * imported days than these (B268). Without the quarters that have no return (B270); empty without VAT returns.
    */
   vatQuarters: { quarter: number; period: Period; rubrics: VatReportView['rubrics']; due5aCents: number; input5bCents: number; totalCents: number; correctionsTotalCents: number; hasCorrections: boolean; importedTotalCents: number; hasImported: boolean; outsideReturn: OutsideReturn | null; priorMessage: string | null }[];
+  /** The day without returns, when quarters of the year are left out of `vatQuarters` because of it. */
+  noVatReturnFrom?: string;
   /** The supplements over the quarters of the year; not in `vatQuarters`. */
   supplements: SupplementLine[];
   /** The corrections that count from a day in the year and are in no return or supplement yet; not in `vatQuarters`. */
@@ -1328,7 +1331,8 @@ export async function getYearOverview(ctx: Ctx, input: { year: number }): Promis
     const [adm] = await tx.select({ name: administrations.name }).from(administrations).where(eq(administrations.id, ctx.administrationId));
     const books = await loadBooks(tx, ctx.administrationId);
     const lines = await loadLines(tx, ctx.administrationId, { dateTo: y.to });
-    const quarters = (await loadVatPeriod(tx, ctx.administrationId)) === 'quarter' ? [1, 2, 3, 4] : [];
+    const setting = await loadVatSetting(tx, ctx.administrationId);
+    const quarters = [1, 2, 3, 4].filter((quarter) => vatPeriodOn(setting, quarterPeriod(year, quarter).from) === 'quarter');
     const vatLines = await loadLines(tx, ctx.administrationId, { vatPeriod: y, withRubric: true });
     const status = await loadPeriodStatus(tx, ctx, year);
     const quarterBooks = await loadQuarterBooks(tx, ctx);
@@ -1342,6 +1346,7 @@ export async function getYearOverview(ctx: Ctx, input: { year: number }): Promis
       administrationName: adm?.name ?? '',
       profitAndLoss: { ...profitAndLoss(books.accounts, lines, y), ...(allocation ? { allocation } : {}) },
       balanceSheet: balanceSheet(books.accounts, lines, y.to),
+      ...(setting.vatExemptFrom !== null && quarters.length < 4 ? { noVatReturnFrom: setting.vatExemptFrom } : {}),
       vatQuarters: quarters.map((quarter) => {
         const r = vatReport(vatLines, quarterPeriod(year, quarter));
         const prior = priors.find((x) => x.from === r.period.from);

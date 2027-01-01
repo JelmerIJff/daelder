@@ -81,6 +81,11 @@ describe('a reversal that corrects a closed quarter (B254)', () => {
     expect(entryReversal({ ...goods, corrects: on(Q1, Q2) }, closed({ vat: '2026-03-31' }), '2026-08-01', 'stuk')).toMatchObject({ date: '2026-08-01', vatDate: '2026-06-30' });
   });
 
+  it('says that a supplement is needed when no return follows any more (B270)', () => {
+    const r = entryReversal({ ...goods, corrects: { ...on(Q1, Q2), returnFollows: false } }, closed({ vat: '2026-03-31' }), TODAY, 'stuk');
+    expect(r.notice).toBe('De btw van dit stuk zit in de afgesloten aangifte over het eerste kwartaal van 2026. De tegenboeking wordt een correctie op die aangifte. Je doet geen btw-aangifte meer, dus die gaat met een suppletie.');
+  });
+
   it('of a correction that is still open cancels it out, on its own date while that is open', () => {
     const correction: ReversibleEntry = { date: '2026-03-20', vatDate: '2026-04-01', vat: 'return', corrects: on(Q1, Q2, true) };
     expect(entryReversal(correction, closed({ vat: '2026-03-31' }), TODAY, 'boeking')).toEqual({

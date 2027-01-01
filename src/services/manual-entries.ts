@@ -5,6 +5,7 @@ import { type ClosedDates } from '@/core/reversal';
 import { IMPORTED_DATE } from '@/core/split-quarter';
 import { type VatCodeDef, needsCustomerVatId } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
+import { bookedWithoutVatText, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { bankAccounts, contacts, journalEntries, ledgerAccounts, manualEntries, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -17,7 +18,7 @@ import { loadClosedDates, reversalOf, reversalSchema } from './reversals';
 import { mutate, parseInput, read } from './run';
 import { appropriationWarning } from './unappropriated-result';
 import { type QuarterRef, correctedQuarterOf, importedDateNotice, placeVatOnQuarter, quarterInput, quarterRef, quarterSchema, recordVatCorrection, refuseUnnamedCorrection, requireCorrectableQuarter } from './vat-corrections';
-import { checkAccountFits, checkCodeIdsFit, loadVatPeriod } from './vat-period';
+import { checkAccountFits, checkCodeIdsFit, loadVatPeriod, loadVatSetting, noVatAfter } from './vat-period';
 
 /**
  * Memoriaal (manual entries, PLAN.md 5.4, B31): a draft that the user edits freely, then posts as a
@@ -158,6 +159,8 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     : [];
   // With such a date it cannot be posted (B267).
   const importedNotice = row.status === 'draft' ? await importedDateNotice(tx, ctx, row.date, 'de boeking') : null;
+  const setting = await loadVatSetting(tx, ctx.administrationId);
+  const withoutVat = row.status === 'draft' && !correctsQuarterOf(row) && setting.vatExemptFrom !== null && vatPeriodOn(setting, row.date) === 'none';
   const debit = ls.reduce((a, l) => a + (l.amountCents > 0 ? BigInt(l.amountCents) : 0n), 0n);
   const diff = ls.reduce((a, l) => a + BigInt(l.amountCents), 0n);
   return {
@@ -180,7 +183,11 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     createdAt: row.createdAt.toISOString(),
     version: versionOf(row),
     documents: await loadEntryDocuments(tx, ctx, { manualEntryId: row.id }),
-    warnings: importedNotice ? [{ code: IMPORTED_DATE, message: importedNotice }, ...warnings] : warnings,
+    warnings: [
+      ...(importedNotice ? [{ code: IMPORTED_DATE, message: importedNotice }] : []),
+      ...(withoutVat ? [{ code: 'no_vat_return', message: bookedWithoutVatText(setting.vatExemptFrom!) }] : []),
+      ...warnings,
+    ],
   };
 }
 
@@ -411,6 +418,8 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
     const corrects = correctsQuarterOf(row);
     // The same lines as the database refuses in a closed VAT quarter.
     const onVatAccount = (accountId: string) => ['vat_payable', 'vat_receivable'].includes(refs.accounts.find((a) => a.id === accountId)?.systemRole ?? '');
+    const setting = await loadVatSetting(tx, ctx.administrationId);
+    if (!corrects && vatPeriodOn(setting, row.date) === 'none' && built.some((l) => !!l.vatRubric)) throw noVatAfter(setting.vatExemptFrom!);
     if (!corrects && built.some((l) => !!l.vatRubric || onVatAccount(l.accountId))) await refuseUnnamedCorrection(tx, ctx, { bookingDate: row.date, lines: built });
     const placement = corrects ? await placeVatOnQuarter(tx, ctx, { quarter: corrects, bookingDate: row.date, lines: built }) : { vatDate: row.date, corrects: null };
     // Before the booking: what is on the account now, against what this takes from it.

@@ -19,15 +19,15 @@ import {
   correctionGroupSchema,
   correctionTermFields,
   declareCorrections,
-  dueDateOf,
   loadDeclaredCorrections,
   loadOpenCorrections,
   quarterInput,
   quarterLabel,
   quarterSchema,
+  supplementDueDateOf,
   toClosingLine,
 } from './vat-corrections';
-import { requireVatReturns } from './vat-period';
+import { loadVatSetting, requireVatReturns } from './vat-period';
 import { type VatReturnRow, findRegularReturn, loadVatAccounts, lockPeriods, storedReturn, vatReturnCounts, vatReturnRubricsSchema } from './vat-return';
 
 /**
@@ -43,7 +43,7 @@ export const supplementFiguresSchema = z.object({
   priorPayableCents: z.number().int().describe('"Totaalbedrag eerdere btw-aangifte over dit tijdvak": de aangifte plus de eerdere suppleties.'),
   payableCents: z.number().int().describe('Het afgeronde eindtotaal min priorPayableCents. Positief: te betalen, na de naheffingsaanslag. Negatief: terug te krijgen.'),
   roundingCents: z.number().int().describe('Wat op Afrondingsverschillen btw-aangifte komt: negatief is een voordeel, positief een nadeel. Altijd minder dan EUR 8.'),
-  dueDate: z.string().describe('Uiterste dag om de suppletie in te dienen: acht weken na de dag waarop de eerste correctie is geboekt, of eerder als de fout eerder is gezien.'),
+  dueDate: z.string().nullable().describe('Uiterste dag om de suppletie in te dienen: acht weken na de dag waarop de eerste correctie is geboekt, of eerder als de fout eerder is gezien. Null bij hooguit EUR 1.000 in een administratie die geen btw-aangifte meer doet: die termijn geldt voor grotere bedragen.'),
   ...correctionTermFields,
   interestFreeThrough: z.string().describe('Tot en met deze dag ingediend kost de suppletie geen belastingrente.'),
   rubric3bChanges: z.boolean().describe('Of rubriek 3b anders is dan op de vorige aangifte of suppletie over dit kwartaal. Dan is ook een brief aan het Central Liaison Office nodig.'),
@@ -121,11 +121,12 @@ function withContext(
   corrections: CorrectionGroup,
   figures: Pick<SupplementFigures, 'vatReturn' | 'priorPayableCents' | 'payableCents' | 'roundingCents'>,
   what: 'open' | 'closed_supplement' | 'nothing',
+  dueDate: string | null,
 ): SupplementFigures {
   const filed = forms.filter((f) => f.kind === 'supplement' && f.filedOn).at(-1);
   return {
     ...figures,
-    dueDate: dueDateOf(corrections),
+    dueDate,
     ...correctionTerm(corrections.periodEnd, today(), what),
     interestFreeThrough: interestFreeThrough(corrections.periodEnd),
     rubric3bChanges: rounded3b(figures) !== rounded3b(storedReturn(forms.at(-1)!)),
@@ -142,7 +143,7 @@ async function closedSupplement(tx: Tx, row: VatReturnRow, before: readonly VatR
   if (!corrections) throw new Error('a supplement always has corrections');
   const { vatReturn, roundingCents } = storedReturn(row);
   return {
-    ...withContext(before, corrections, { vatReturn, priorPayableCents: row.priorPayableCents!, payableCents: row.payableCents, roundingCents }, row.filedOn ? 'nothing' : 'closed_supplement'),
+    ...withContext(before, corrections, { vatReturn, priorPayableCents: row.priorPayableCents!, payableCents: row.payableCents, roundingCents }, row.filedOn ? 'nothing' : 'closed_supplement', supplementDueDateOf(corrections, (await loadVatSetting(tx, row.administrationId)).vatExemptFrom === null)),
     vatReturnId: row.id,
     supplementNo: row.supplementNo!,
     periodStart: row.periodStart,
@@ -185,7 +186,7 @@ async function compute(tx: Tx, ctx: Ctx, forms: readonly VatReturnRow[], lines3b
     rubric3bCents: rubric3bOfQuarter(storedReturn(forms[0]!).vatReturn.rubrics['3b'].exact.baseCents, lines3b),
     accounts: await loadVatAccounts(tx, ctx),
   });
-  return { figures: withContext(forms, open.group, figures, 'open'), lines };
+  return { figures: withContext(forms, open.group, figures, 'open', open.group.supplementDueDate), lines };
 }
 
 // ===== In the reports (B256) =====
@@ -221,7 +222,7 @@ export const closeVatSupplementInput = quarterInput.extend({ idempotencyKey: z.s
 /** Why there is nothing for a supplement in corrections that change no amount of a return. */
 function nothingToDeclare(group: OpenCorrectionGroup): string {
   const q = quarterLabel(group);
-  const processed = `De correcties tellen als verwerkt zodra je ${quarterLabel(group.joinsQuarter!)} afsluit.`;
+  const processed = group.joinsQuarter ? `De correcties tellen als verwerkt zodra je ${quarterLabel(group.joinsQuarter)} afsluit.` : 'Verder hoef je er niets voor aan te geven.';
   return group.rubrics.length > 0
     ? `De correcties op ${q} veranderen alleen rubriek 3b. Daarvoor is geen suppletie nodig: stuur alleen een brief aan het Central Liaison Office. ${processed}`
     : `De correcties op ${q} heffen elkaar op, dus een suppletie is niet nodig. ${processed}`;

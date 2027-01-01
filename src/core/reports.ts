@@ -853,10 +853,10 @@ export function periodStatus(
   locks: readonly PeriodLockInput[],
   returns: readonly VatReturnInput[],
   closings: readonly { year: number; closedAt: string }[],
-  { imports, start }: Pick<QuarterBooks, 'imports' | 'start'> = { imports: [], start: null },
+  { imports, start, vatExemptFrom }: Pick<QuarterBooks, 'imports' | 'start' | 'vatExemptFrom'> = { imports: [], start: null },
 ): PeriodStatus {
   const closing = closings.find((c) => c.year === year);
-  const books: QuarterBooks = { locks, imports, start, vatStart: null };
+  const books: QuarterBooks = { locks, imports, start, vatStart: null, vatExemptFrom };
   const quarters = ([1, 2, 3, 4] as const).map((quarter) => {
     const p = quarterPeriod(year, quarter);
     return {

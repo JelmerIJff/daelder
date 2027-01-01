@@ -29,6 +29,7 @@ export function CompanyForm({ administration: a, vatPeriodFixed }: { administrat
     defaultPaymentTermDays: String(a.defaultPaymentTermDays),
     invoiceFooter: a.invoiceFooter ?? '',
     bookkeepingStartDate: a.bookkeepingStartDate ?? '',
+    vatExemptFrom: a.vatExemptFrom ?? '',
   });
   const [vatPeriod, setVatPeriod] = useState<VatPeriod>(a.vatPeriod);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +43,8 @@ export function CompanyForm({ administration: a, vatPeriodFixed }: { administrat
     setError(null);
     setSaved(null);
     start(async () => {
-      const r = await saveCompany({ ...v, ...(vatPeriod === a.vatPeriod ? {} : { vatPeriod }) });
+      const { vatExemptFrom, ...values } = v;
+      const r = await saveCompany({ ...values, ...(vatPeriod === a.vatPeriod ? {} : { vatPeriod }), ...(vatPeriod === 'none' || vatExemptFrom === (a.vatExemptFrom ?? '') ? {} : { vatExemptFrom }) });
       if (r.ok) setSaved('Bedrijfsgegevens opgeslagen.');
       else {
         setError(r.error);
@@ -79,6 +81,16 @@ export function CompanyForm({ administration: a, vatPeriodFixed }: { administrat
                 <option value="none">Geen btw-aangifte</option>
               </NativeSelect>
             </Field>
+            {vatPeriod === 'quarter' && (
+              <Field
+                label="Geen btw-aangifte meer vanaf"
+                htmlFor="vatExemptFrom"
+                className="w-full"
+                hint="Vul dit in als je vanaf een kwartaal geen btw-aangifte meer doet, bijvoorbeeld door de kleineondernemersregeling (KOR). Kies de eerste dag van dat kwartaal. Vanaf die dag boek je zonder btw en sluit je geen kwartalen meer af. Zet zelf in de voettekst van je factuur dat de vrijstelling van toepassing is. Een aangifte die je bij de Belastingdienst los aanvraagt, bijvoorbeeld voor verlegde btw of een herziening, maakt Daelder niet."
+              >
+                <Input id="vatExemptFrom" type="date" value={v.vatExemptFrom} onChange={set('vatExemptFrom')} className="dark:[color-scheme:dark]" />
+              </Field>
+            )}
             <Field label="Factuurvoettekst" htmlFor="invoiceFooter" className="w-full" hint="Mag invulvelden hebben, zoals {factuurnummer} en {vervaldatum}."><Textarea id="invoiceFooter" value={v.invoiceFooter} onChange={set('invoiceFooter')} /></Field>
           </FieldSheet>
           <div className="flex flex-col gap-3">

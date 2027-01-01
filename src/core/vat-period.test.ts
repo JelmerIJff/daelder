@@ -4,7 +4,7 @@ import { type ParsedExtraction, emptyExtraction, proposePurchase, purchaseLinesW
 import { type FinalizationInput, validateFinalization } from './sales-invoice';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { vatCodeMap } from './vat';
-import { type ClosedVatRange, belongsInVatReturn, codeWithoutVat, isStandardCodeWithoutVat, vatClosedOn } from './vat-period';
+import { type ClosedVatRange, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, isStandardCodeWithoutVat, noVatAfterText, vatClosedOn, vatPeriodOn } from './vat-period';
 
 // PLAN.md fase 10 (B82, B83): an administration that files no VAT returns.
 
@@ -28,6 +28,24 @@ describe('VAT codes without VAT returns', () => {
 
   it('knows the two codes the app puts on a line itself', () => {
     expect(STANDARD_VAT_CODES.filter((c) => isStandardCodeWithoutVat(c.code)).map((c) => c.code).sort()).toEqual(['IGEEN', 'VGEEN']);
+  });
+});
+
+describe('vatPeriodOn (B270): no return any more from a date', () => {
+  it.each([
+    ['without a date', 'quarter', null, '2026-10-01', 'quarter'],
+    ['the day before', 'quarter', '2026-10-01', '2026-09-30', 'quarter'],
+    ['the day itself', 'quarter', '2026-10-01', '2026-10-01', 'none'],
+    ['later', 'quarter', '2026-10-01', '2027-03-15', 'none'],
+    ['a document without a date yet', 'quarter', '2026-10-01', null, 'quarter'],
+    ['an administration that never files', 'none', null, '2026-01-01', 'none'],
+  ] as const)('%s', (_n, vatPeriod, vatExemptFrom, date, expected) => {
+    expect(vatPeriodOn({ vatPeriod, vatExemptFrom }, date)).toBe(expected);
+  });
+
+  it('names the date in the refusal and in the notice of a form', () => {
+    expect(noVatAfterText('2026-10-01')).toBe('Vanaf 01-10-2026 doe je geen btw-aangifte meer. Boek zonder btw: kies de btw-code zonder btw en neem het hele bedrag als kosten of omzet.');
+    expect(bookedWithoutVatText('2026-10-01')).toBe('Vanaf 01-10-2026 doe je geen btw-aangifte meer. Met deze datum boek je zonder btw.');
   });
 });
 

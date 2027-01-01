@@ -1,5 +1,5 @@
 import { type Cents, formatEuro } from './money';
-import { type ImportedDate, type QuarterBooks, type Range, auditfiles, quarterState } from './quarter-state';
+import { type ImportedDate, type QuarterBooks, type Range, auditfiles, isWithoutReturn, quarterState } from './quarter-state';
 import { formatDateNl } from './sales-invoice';
 import { quarterOf, shiftDate } from './vat-closing';
 
@@ -27,7 +27,7 @@ const BALANCE_LEFT = 'Staat er daarna nog een saldo van eerdere kwartalen op Te 
 /** The last imported day of a quarter with a return here of which an auditfile holds the first part; null for any other quarter. */
 export function importedThrough(range: Range, books: QuarterBooks): string | null {
   const state = quarterState(range, books);
-  if (state === 'imported' || state === 'before_start' || (books.start !== null && range.end < books.start)) return null;
+  if (state === 'imported' || state === 'before_start' || isWithoutReturn(range.start, books) || (books.start !== null && range.end < books.start)) return null;
   return auditfiles(books).map((i) => i.to).filter((to) => range.start <= to && to < range.end).sort().at(-1) ?? null;
 }
 
@@ -40,7 +40,7 @@ export function importedThrough(range: Range, books: QuarterBooks): string | nul
  */
 export function outsideReturn(range: Range, books: QuarterBooks, { withPrior = false, balanceLeft = false }: { withPrior?: boolean; balanceLeft?: boolean } = {}): OutsideReturn | null {
   const state = quarterState(range, books);
-  if (state === 'imported' || state === 'before_start') return null;
+  if (state === 'imported' || state === 'before_start' || isWithoutReturn(range.start, books)) return null;
   const { start, end } = range;
   // The lock of a closed year lies over the quarters before the start too, and those have no return.
   if (books.start !== null && end < books.start) return null;

@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { CorrectionNotice, CorrectionQuestion } from '@/components/vat-correction';
+import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { type PurchaseLine, StatedVatError } from '@/core/postings';
@@ -68,6 +69,7 @@ export function ReviewEditor({
   accounts,
   vatCodes,
   withVat,
+  vatExemptFrom,
   preview,
 }: {
   doc: PurchaseDocument;
@@ -76,6 +78,8 @@ export function ReviewEditor({
   vatCodes: VatCode[];
   /** False without VAT returns: no VAT codes, and the line amounts include VAT. */
   withVat: boolean;
+  /** From this day on a document is booked without VAT (B270). */
+  vatExemptFrom: string | null;
   preview: React.ReactNode;
 }) {
   const router = useRouter();
@@ -127,6 +131,7 @@ export function ReviewEditor({
   const [pending, start] = useTransition();
 
   const foreign = currency !== 'EUR';
+  const withoutVatFrom = noVatFrom(vatExemptFrom, invoiceDate);
   const defs = useMemo(() => vatCodeMap(vatCodes), [vatCodes]);
   const codeById = useMemo(() => new Map(vatCodes.map((c) => [c.id, c])), [vatCodes]);
   const selectable = selectableCodes(vatCodes, null);
@@ -355,7 +360,7 @@ export function ReviewEditor({
             </Alert>
           )}
 
-          <WarningList warnings={doc.warnings} />
+          <WarningList warnings={doc.warnings.filter((w) => w.code !== 'no_vat_return')} />
 
           <ReadOnly when={!canEdit}>
           <div className="flex flex-col gap-3">
@@ -396,6 +401,7 @@ export function ReviewEditor({
                 </Field>
               )}
             </FieldSheet>
+            {withoutVatFrom && <WithoutVatNotice from={withoutVatFrom} />}
           </div>
 
           <section className="flex flex-col gap-3">

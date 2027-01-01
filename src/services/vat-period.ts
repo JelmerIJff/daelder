@@ -1,9 +1,10 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { addDays } from '@/core/sales-invoice';
+import { and, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { addDays, formatDateNl } from '@/core/sales-invoice';
 import { purchaseLinesWithVatIncluded, toEuroCents } from '@/core/purchase';
 import { type VatCodeDef, type VatDirection, vatCodeMap } from '@/core/vat';
-import { type ClosedVatRange, VAT_ACCOUNT_ROLES, type VatPeriod, belongsInVatReturn, codeWithoutVat } from '@/core/vat-period';
-import { administrations, ledgerImports, manualEntries, periodLocks, products, purchaseDocumentLines, purchaseDocuments, salesInvoiceLines, salesInvoices, vatCodes, vatReturns } from '@/db/schema/public';
+import { quarterOf } from '@/core/vat-closing';
+import { type ClosedVatRange, VAT_ACCOUNT_ROLES, type VatPeriod, type VatSetting, belongsInVatReturn, codeWithoutVat, noVatAfterText, vatPeriodOn } from '@/core/vat-period';
+import { administrations, journalEntries, ledgerImports, manualEntries, periodLocks, products, purchaseDocumentLines, purchaseDocuments, salesInvoiceLines, salesInvoices, vatCodes, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
 import { hasBookings } from './legal-form';
@@ -14,10 +15,19 @@ import { read } from './run';
 const NONE = 'Deze administratie doet geen btw-aangifte.';
 export const VAT_PERIOD_FIXED = 'Er is al geboekt of een btw-kwartaal afgesloten, dus de keuze voor wel of geen btw-aangifte ligt vast.';
 
-export async function loadVatPeriod(tx: Tx, administrationId: string): Promise<VatPeriod> {
-  const [row] = await tx.select({ vatPeriod: administrations.vatPeriod }).from(administrations).where(eq(administrations.id, administrationId));
+export async function loadVatSetting(tx: Tx, administrationId: string): Promise<VatSetting> {
+  const [row] = await tx.select({ vatPeriod: administrations.vatPeriod, vatExemptFrom: administrations.vatExemptFrom }).from(administrations).where(eq(administrations.id, administrationId));
   if (!row) throw notFound('Administratie');
-  return row.vatPeriod;
+  return row;
+}
+
+export async function loadVatPeriod(tx: Tx, administrationId: string): Promise<VatPeriod> {
+  return (await loadVatSetting(tx, administrationId)).vatPeriod;
+}
+
+/** The choice with the day without returns (B270), for a form that says how a date is booked. */
+export function getVatSetting(ctx: Ctx): Promise<VatSetting> {
+  return read(ctx, (tx) => loadVatSetting(tx, ctx.administrationId));
 }
 
 export function getVatPeriod(ctx: Ctx): Promise<VatPeriod> {
@@ -71,6 +81,15 @@ export function checkCodeFits(period: VatPeriod, code: Parameters<typeof belongs
   if (period === 'none' && belongsInVatReturn(code)) {
     throw new ServiceError('validation', `${where}${where ? NONE.replace('Deze', 'deze') : NONE} Laat de btw-code weg en vul bedragen in inclusief btw.`);
   }
+}
+
+/** The refusal of a booking with VAT from the day without returns (B270). */
+export const noVatAfter = (from: string) => new ServiceError('validation', noVatAfterText(from));
+
+/** checkCodeFits for a document whose VAT belongs on `date`: from the day without returns it has none (B270). */
+export function checkCodeFitsOn(setting: VatSetting, date: string | null, code: Parameters<typeof belongsInVatReturn>[0], where = ''): void {
+  checkCodeFits(setting.vatPeriod, code, where);
+  if (vatPeriodOn(setting, date) === 'none' && belongsInVatReturn(code)) throw noVatAfter(setting.vatExemptFrom!);
 }
 
 /** Refuses a VAT account when there are no VAT returns: VAT belongs in the costs (B115). */
@@ -158,6 +177,42 @@ export async function changeVatPeriod(tx: Tx, administrationId: string, next: Va
   for (const m of memoriaal) {
     const lines = (m.lines as Record<string, unknown>[]).map((l) => ({ ...l, vatCodeId: null }));
     await tx.update(manualEntries).set({ lines, updatedAt: new Date() }).where(and(eq(manualEntries.administrationId, administrationId), eq(manualEntries.id, m.id)));
+  }
+}
+
+/**
+ * Checks a change of the day without returns (B270) and of the start of the bookkeeping next to it. The caller holds the
+ * period guard when the day changes, and updates the administration itself. The database checks the same (0052).
+ */
+export async function checkVatExemptFrom(tx: Tx, administrationId: string, next: { vatPeriod: VatPeriod; vatExemptFrom: string | null; bookkeepingStartDate: string | null }): Promise<void> {
+  const { vatExemptFrom: old } = await loadVatSetting(tx, administrationId);
+  const day = next.vatExemptFrom;
+  if (day !== old) {
+    if (old !== null) {
+      const [booked] = await tx.select({ id: journalEntries.id }).from(journalEntries).where(and(eq(journalEntries.administrationId, administrationId), gte(journalEntries.date, old))).limit(1);
+      if (booked) throw new ServiceError('validation', `Er is al geboekt vanaf ${formatDateNl(old)}, dus deze datum ligt vast.`);
+    }
+    if (day !== null) {
+      if (next.vatPeriod === 'none') throw new ServiceError('validation', `${NONE} Een datum waarop de aangifte stopt is dan niet nodig.`);
+      if (quarterOf(day).start !== day) throw new ServiceError('validation', 'Kies de eerste dag van een kwartaal: 1 januari, 1 april, 1 juli of 1 oktober.');
+      const [closed] = await tx
+        .select({ end: vatReturns.periodEnd })
+        .from(vatReturns)
+        .where(and(eq(vatReturns.administrationId, administrationId), eq(vatReturns.kind, 'return'), isNull(vatReturns.reopenedAt), gte(vatReturns.periodEnd, day)))
+        .orderBy(desc(vatReturns.periodEnd))
+        .limit(1);
+      if (closed) throw new ServiceError('validation', `De btw-aangifte tot en met ${formatDateNl(closed.end)} is al afgesloten. Kies een datum daarna.`);
+      const [withVat] = await tx
+        .select({ entryNo: journalEntries.entryNo, date: journalEntries.date })
+        .from(journalEntries)
+        .where(and(eq(journalEntries.administrationId, administrationId), gte(journalEntries.vatDate, day), sql`app.has_vat_without_return(${journalEntries.administrationId}, ${journalEntries.id})`))
+        .orderBy(journalEntries.entryNo)
+        .limit(1);
+      if (withVat) throw new ServiceError('validation', `Er is al met btw geboekt vanaf ${formatDateNl(day)}, zoals boeking ${withVat.entryNo} van ${formatDateNl(withVat.date)}. Kies de eerste dag van een later kwartaal.`);
+    }
+  }
+  if (day !== null && next.bookkeepingStartDate !== null && day < next.bookkeepingStartDate) {
+    throw new ServiceError('validation', `Je boekhouding begint op ${formatDateNl(next.bookkeepingStartDate)}. De dag vanaf wanneer je geen btw-aangifte meer doet, ligt daar niet voor.`);
   }
 }
 

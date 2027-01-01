@@ -13,7 +13,9 @@ import { Button } from '@/components/ui/button';
 import { LINE_CONTROL } from '@/components/ui/control';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
-import { CORRECTION_LIMIT_TEXT, CorrectionNote, CorrectionQuestion, ReversedAsCorrection, vatQuarterLabel } from '@/components/vat-correction';
+import { CorrectionNote, CorrectionQuestion, ReversedAsCorrection, vatQuarterLabel } from '@/components/vat-correction';
+import { CorrectionLimit } from '@/components/vat-returns-done';
+import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro } from '@/core/money';
 import { importedDate } from '@/core/quarter-state';
@@ -119,7 +121,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const [warnings, setWarnings] = useState<{ code: string; message: string }[]>([]);
   // The page also has the warnings that still hold: the state is lost when a new entry gets its own page. The one about
   // the date follows what is typed, at the date.
-  const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => w.code !== IMPORTED_DATE && !warnings.some((x) => x.code === w.code))];
+  const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => w.code !== IMPORTED_DATE && w.code !== 'no_vat_return' && !warnings.some((x) => x.code === w.code))];
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reverseDate, setReverseDate] = useState(today());
   const [reversing, setReversing] = useState(false);
@@ -142,6 +144,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
 
   const roleOf = (accountId: string) => options.accounts.find((a) => a.id === accountId)?.role ?? null;
 
+  const withoutVatFrom = posted || corrects ? null : noVatFrom(options.vatExemptFrom, date);
   const codeAsksCustomer = (vatCodeId: string) => options.vatCodes.some((c) => c.id === vatCodeId && c.needsCustomer);
   /** Whether a line asks for the customer instead of a document. Such a code does not fit on these three accounts. */
   const asksCustomer = (l: LineState) => codeAsksCustomer(l.vatCodeId) && !['debtors', 'creditors', 'advances_payable'].includes(roleOf(l.accountId) ?? '');
@@ -291,6 +294,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
           <AlertDescription className="wrap-anywhere hyphens-auto">{importedDateText(importedOn, 'de boeking')}</AlertDescription>
         </Alert>
       )}
+      {withoutVatFrom && <WithoutVatNotice from={withoutVatFrom} />}
 
       <h2 className="mt-2 text-lg">Regels</h2>
       <LineSheet>
@@ -463,7 +467,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
           )}
           {corrects && !importedOn && (
             <p className="text-sm" data-testid="corrects-quarter-hint">
-              De aangifte over {vatQuarterLabel(corrects)} is al afgesloten. Deze boeking wordt een correctie op die aangifte. {CORRECTION_LIMIT_TEXT}
+              De aangifte over {vatQuarterLabel(corrects)} is al afgesloten. Deze boeking wordt een correctie op die aangifte. <CorrectionLimit />
             </p>
           )}
         </div>
@@ -512,7 +516,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
                 <Alert data-testid="reverse-notice" className="max-w-xl">
                   <AlertDescription>
                     <p>{entry.reversal.notice}</p>
-                    {entry.reversal.correctsQuarter && <p>{CORRECTION_LIMIT_TEXT}</p>}
+                    {entry.reversal.correctsQuarter && <p><CorrectionLimit /></p>}
                   </AlertDescription>
                 </Alert>
               )}

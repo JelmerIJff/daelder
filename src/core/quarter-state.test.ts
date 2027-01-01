@@ -31,6 +31,26 @@ describe('quarterState', () => {
   });
 });
 
+describe('a quarter from the date without returns (B270)', () => {
+  const exempt = (b: Partial<QuarterBooks> = {}) => books({ vatExemptFrom: '2026-10-01', ...b });
+
+  it('has no return; the quarters before it stay as they are', () => {
+    expect(states(2026, exempt())).toEqual(['open', 'open', 'open', 'no_return']);
+    expect(states(2027, exempt())).toEqual(['no_return', 'no_return', 'no_return', 'no_return']);
+    expect(states(2026, exempt({ start: '2026-04-01', locks: [{ startDate: '2026-04-01', endDate: '2026-06-30' }] }))).toEqual(['before_start', 'closed', 'open', 'no_return']);
+  });
+
+  it('is closed or imported when its year is', () => {
+    expect(states(2026, exempt({ locks: [{ startDate: '2026-01-01', endDate: '2026-12-31' }] }))).toEqual(['closed', 'closed', 'closed', 'closed']);
+    expect(states(2026, exempt({ imports: [xaf('2026-01-01', '2026-12-31')] }))).toEqual(['imported', 'imported', 'imported', 'imported']);
+  });
+
+  it('does not hold up closing the year', () => {
+    expect(openQuarters(2026, exempt()).map((q) => q.quarter)).toEqual([1, 2, 3]);
+    expect(openQuarters(2027, exempt())).toEqual([]);
+  });
+});
+
 describe('openQuarters', () => {
   it('are the quarters that closing the year asks for', () => {
     const numbers = (year: number, b: QuarterBooks) => openQuarters(year, b).map((q) => q.quarter);

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { type PriorRubrics, type VatOnAccounts, priorRubricsSchema, priorTotals, samePriorRubrics } from '@/core/prior-figures';
-import { QUARTER_STATES, type QuarterBooks, type QuarterState, bookableFrom, openQuarters, quarterState } from '@/core/quarter-state';
+import { QUARTER_STATES, type QuarterBooks, type QuarterState, bookableFrom, isWithoutReturn, openQuarters, quarterState } from '@/core/quarter-state';
 import { type OwnVatHandled, importedThrough, outsideReturn, ownVatInImportedQuarterText } from '@/core/split-quarter';
 import { VatClosingError, buildVatClosing, buildYearClosing, quarterOf, quarterRange, shiftDate } from '@/core/vat-closing';
 import { DistributionError, MAX_PARTNERS, type PartnerAccountRef, type PartnerAmount, type PartnerBalance, buildPartnershipClosing } from '@/core/partners';
@@ -35,7 +35,7 @@ import {
   quarterLabel,
   toClosingLine,
 } from './vat-corrections';
-import { loadVatPeriod, requireVatReturns } from './vat-period';
+import { loadVatPeriod, loadVatSetting, requireVatReturns } from './vat-period';
 import { type StoredPrior, type VatReturnRow, assertFilingDate, findRegularReturn, loadVatAccounts, lockPeriods, storedReturn, systemAccount, vatReturnCounts, vatReturnPartsSchema, vatReturnRubricsSchema } from './vat-return';
 import { loadSupplementState, openSupplementSchema, rubric3bSchema, vatSupplementSchema } from './vat-supplement';
 
@@ -103,7 +103,7 @@ export const vatQuarterSchema = z.object({
   canClose: z.boolean(),
   state: z
     .enum(QUARTER_STATES)
-    .describe('open: af te sluiten in Daelder zodra het kwartaal voorbij is en blockers leeg is. closed: afgesloten in Daelder. imported: de laatste dag van het kwartaal komt uit de geïmporteerde auditfile, dus de aangifte is met het vorige pakket gedaan; het kwartaal is hier niet af te sluiten, en vatReturn en blockers zijn null. before_start: het kwartaal ligt voor de start van de boekhouding.'),
+    .describe('open: af te sluiten in Daelder zodra het kwartaal voorbij is en blockers leeg is. closed: afgesloten in Daelder. imported: de laatste dag van het kwartaal komt uit de geïmporteerde auditfile, dus de aangifte is met het vorige pakket gedaan; het kwartaal is hier niet af te sluiten, en vatReturn en blockers zijn null. no_return: over dit kwartaal doet de administratie geen btw-aangifte meer (vatExemptFrom in get_administration), dus er is niets af te sluiten, en vatReturn en blockers zijn null. before_start: het kwartaal ligt voor de start van de boekhouding.'),
   outsideReturn: outsideReturnSchema
     .nullable()
     .describe('Alleen bij state open of closed: als Daelder de btw van het eerste deel van het kwartaal, of van het hele kwartaal, niet zelf heeft. Reason imported: die dagen komen uit de auditfile. Is prior gevuld, dan tellen hun cijfers mee in vatReturn; anders niet. Reason before_start: die dagen liggen voor de start van de boekhouding en zitten niet in vatReturn. Geef message door voordat de gebruiker aangifte doet.'),
@@ -170,7 +170,7 @@ export async function loadQuarterBooks(tx: Tx, ctx: Ctx): Promise<QuarterBooks> 
                    where e.administration_id = a.id and e.ledger_import_id is null and e.vat_date < a.bookkeeping_start_date
                      and exists (select 1 from journal_lines l where l.administration_id = e.administration_id and l.entry_id = e.id and l.vat_rubric is not null)))::text as vat_start
       from administrations a where a.id = ${ctx.administrationId} and a.bookkeeping_start_date is not null`);
-  return { locks, imports, start: await bookkeepingStart(tx, ctx), vatStart: r.rows[0]?.vat_start ?? null };
+  return { locks, imports, start: await bookkeepingStart(tx, ctx), vatStart: r.rows[0]?.vat_start ?? null, vatExemptFrom: (await loadVatSetting(tx, ctx.administrationId)).vatExemptFrom };
 }
 
 /**
@@ -391,6 +391,7 @@ function blockerMessage(b: ClosingBlockers): string {
 const NOT_CLOSABLE: Record<Exclude<QuarterState, 'open' | 'before_start'>, (quarter: string) => string> = {
   closed: (quarter) => `${quarter} is al afgesloten.`,
   imported: (quarter) => `${quarter} komt uit de auditfile en is al afgesloten: de btw-aangifte erover heb je met je vorige pakket gedaan.`,
+  no_return: (quarter) => `Over ${quarter} doe je geen btw-aangifte meer, dus er is niets af te sluiten.`,
 };
 
 async function closedView(tx: Tx, ctx: Ctx, r: VatReturnRow): Promise<VatQuarter> {
@@ -452,8 +453,8 @@ export async function getVatQuarter(ctx: Ctx, input: z.input<typeof vatQuarterIn
     if (closed) return closedView(tx, ctx, closed);
     const books = await loadQuarterBooks(tx, ctx);
     const state = quarterState({ start, end }, books);
-    // Nothing to compute for an imported quarter: its return is not here, and nothing in it can be solved.
-    const c = state === 'imported' ? null : await computeQuarter(tx, ctx, books, q.year, q.quarter, q.corrections);
+    // Nothing to compute for an imported quarter: its return is not here, and nothing in it can be solved. Nor without a return any more.
+    const c = state === 'imported' || isWithoutReturn(start, books) ? null : await computeQuarter(tx, ctx, books, q.year, q.quarter, q.corrections);
     const figures = c?.prior ? priorFiguresView({ ...c.prior, proposal: true }) : null;
     return {
       year: q.year,
@@ -575,7 +576,7 @@ export async function closeVatQuarter(ctx: Ctx, input: z.input<typeof closeVatQu
     const existing = await findRegularReturn(tx, ctx.administrationId, start);
     const books = await loadQuarterBooks(tx, ctx);
     const refused = existing ? 'closed' : quarterState({ start, end }, books);
-    if (refused === 'closed' || refused === 'imported') throw new ServiceError('conflict', NOT_CLOSABLE[refused](`Q${data.quarter} ${data.year}`));
+    if (refused === 'closed' || refused === 'imported' || refused === 'no_return') throw new ServiceError('conflict', NOT_CLOSABLE[refused](`Q${data.quarter} ${data.year}`));
     if (data.filedOn) assertFilingDate(data.filedOn, end, 'return');
     const c = await computeQuarter(tx, ctx, books, data.year, data.quarter, data.corrections, data.prior);
     if (hasBlockers(c.blockers) || !c.closing) throw new ServiceError('validation', blockerMessage(c.blockers), c.blockers);
@@ -666,7 +667,7 @@ export async function closeFiscalYear(ctx: Ctx, input: z.input<typeof closeFisca
     const prevEnd = shiftDate(first, -1);
     if (start !== null && prevEnd >= start && !(await isYearLocked(tx, ctx, prevEnd))) throw new ServiceError('validation', `Sluit eerst boekjaar ${data.year - 1} af.`);
 
-    // Without VAT returns there are no quarters to close first (B82).
+    // Without VAT returns there are no quarters to close first (B82), and none from the day they stop (B270).
     const quarters = (await loadVatPeriod(tx, ctx.administrationId)) === 'none' ? [] : openQuarters(data.year, books);
     const open = quarters.map((q) => `Q${q.quarter}`);
     if (open.length > 0) throw new ServiceError('validation', `Sluit eerst de btw-kwartalen af: ${open.join(', ')} ${data.year}.`, { openQuarters: open });

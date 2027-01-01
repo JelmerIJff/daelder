@@ -91,6 +91,16 @@ describe('outsideReturn', () => {
   });
 });
 
+describe('a quarter without a return any more (B270)', () => {
+  const exempt = { locks: [], imports: [{ from: '2026-01-01', to: '2026-10-31', format: 'xaf_4_0' }], start: '2026-01-01', vatStart: null, vatExemptFrom: '2026-10-01' };
+  const q4 = { start: '2026-10-01', end: '2026-12-31' };
+  it('has nothing that its return could miss, also after its year was closed', () => {
+    for (const books of [exempt, { ...exempt, locks: [{ startDate: '2026-01-01', endDate: '2026-12-31' }] }]) {
+      expect([outsideReturn(q4, books), importedThrough(q4, books)]).toEqual([null, null]);
+    }
+  });
+});
+
 describe('importedThrough', () => {
   const through = (year: number, q: number, b: QuarterBooks) => importedThrough(quarterRange(year, q), b);
 

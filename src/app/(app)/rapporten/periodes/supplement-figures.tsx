@@ -92,15 +92,19 @@ export function SupplementFigures({ quarter, figures: f, asOf }: { quarter: Quar
             <dd className="text-right" data-testid="supplement-rounding"><Money cents={Math.abs(f.roundingCents)} /></dd>
           </>
         )}
-        <dt>Uiterlijk indienen</dt>
-        <dd className="text-right tabular-nums" data-testid="supplement-due">{formatDateNl(f.dueDate)}</dd>
+        {f.dueDate && (
+          <>
+            <dt>Uiterlijk indienen</dt>
+            <dd className="text-right tabular-nums" data-testid="supplement-due">{formatDateNl(f.dueDate)}</dd>
+          </>
+        )}
         <dt>Geen belastingrente bij indienen tot en met</dt>
         <dd className="text-right tabular-nums" data-testid="supplement-interest-free">{formatDateNl(f.interestFreeThrough)}</dd>
       </dl>
       {asOf !== undefined && f.payableCents > 0 && asOf > f.interestFreeThrough && (
         <p data-testid="supplement-interest">De dag tot wanneer indienen geen belastingrente kost, is voorbij. Reken op belastingrente over het bedrag dat je bijbetaalt.</p>
       )}
-      <p className="text-muted-foreground">Zag je de fout eerder dan je haar boekte, dan is de uiterste dag ook eerder: acht weken nadat je haar zag.</p>
+      {f.dueDate && <p className="text-muted-foreground">Zag je de fout eerder dan je haar boekte, dan is de uiterste dag ook eerder: acht weken nadat je haar zag.</p>}
       {f.rubric3bChanges && (
         <p data-testid="supplement-letter">
           <span className="font-semibold text-warning">Let op.</span> Rubriek 3b verandert. Stuur daarom ook een brief aan het Central Liaison Office van de Belastingdienst.

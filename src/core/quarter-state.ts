@@ -17,24 +17,31 @@ export interface QuarterBooks {
   start: string | null;
   /** The day from which Daelder has the VAT: the setting for the start, or an earlier entry of its own with VAT. Null without that setting. */
   vatStart: string | null;
+  /** The first day without a return any more (B270). */
+  vatExemptFrom?: string | null;
 }
 
 /**
  * - `open`: it is closed here, once it is over and nothing holds it up.
  * - `closed`: its return is closed here, or its year is.
  * - `imported`: the auditfile holds its last day, so its return was filed with the previous package.
+ * - `no_return`: no return is filed over it any more (B270).
  * - `before_start`: it ended before the start of the bookkeeping.
  */
-export const QUARTER_STATES = ['open', 'closed', 'imported', 'before_start'] as const;
+export const QUARTER_STATES = ['open', 'closed', 'imported', 'no_return', 'before_start'] as const;
 export type QuarterState = (typeof QUARTER_STATES)[number];
 
 export type Range = { start: string; end: string };
 /** The imports that have history of their own. */
 export const auditfiles = (books: Pick<QuarterBooks, 'imports'>) => books.imports.filter((i) => i.format !== OPENING_BALANCE);
 
+/** Whether no return is filed over the quarter that starts on `start`, also when its year is closed (B270). */
+export const isWithoutReturn = (start: string, { vatExemptFrom }: Pick<QuarterBooks, 'vatExemptFrom'>): boolean => !!vatExemptFrom && start >= vatExemptFrom;
+
 export function quarterState({ start, end }: Range, books: QuarterBooks): QuarterState {
   if (auditfiles(books).some((i) => i.from <= end && end <= i.to)) return 'imported';
   if (books.locks.some((l) => [start, end].some((d) => l.startDate <= d && d <= l.endDate))) return 'closed';
+  if (isWithoutReturn(start, books)) return 'no_return';
   if (books.start !== null && end < books.start) return 'before_start';
   return 'open';
 }

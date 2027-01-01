@@ -29,7 +29,7 @@ import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { shiftDate } from '@/core/vat-closing';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
-import { type VatPeriod } from '@/core/vat-period';
+import { type VatPeriod, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import {
   administrations,
@@ -58,7 +58,7 @@ import { loadDuplicateCandidates, loadPossibleDuplicates } from './bank-duplicat
 import { ownerAccounts, requirePartner } from './partners';
 import { fixedDateReversalOf, fixedDateReversalSchema, vatOfEntry } from './reversals';
 import { type QuarterRef, correctedQuarterOf, placeReversal, placeVat, quarterLabel, quarterRef, quarterSchema, recordVatCorrection, unconfirmedCorrection } from './vat-corrections';
-import { checkAccountFits, checkCodeFits, loadVatPeriod } from './vat-period';
+import { checkAccountFits, checkCodeFits, checkCodeFitsOn, loadVatPeriod, loadVatSetting } from './vat-period';
 import { can, refusal } from './permissions';
 import { mutate, parseInput, read, requirePermission } from './run';
 import { inUploadTurn, inUserTurn, limitUploads } from './upload-limit';
@@ -258,8 +258,10 @@ async function loadBooks(tx: Tx, administrationId: string) {
   const accountRows = await tx.select().from(ledgerAccounts).where(eq(ledgerAccounts.administrationId, administrationId));
   const role = (r: string) => accountRows.find((a) => a.systemRole === r)?.id;
   const bankLedgers = new Set((await tx.select({ id: bankAccounts.ledgerAccountId }).from(bankAccounts).where(eq(bankAccounts.administrationId, administrationId))).map((r) => r.id));
+  const vatSetting = await loadVatSetting(tx, administrationId);
   return {
-    vatPeriod: await loadVatPeriod(tx, administrationId),
+    vatSetting,
+    vatPeriod: vatSetting.vatPeriod,
     codeById: new Map(codeRows.map((c) => [c.id, c])),
     codeIdByCode: new Map(codeRows.map((c) => [c.code, c.id])),
     defs: vatCodeMap(codeRows.map(toDef)),
@@ -348,14 +350,19 @@ function ruleView(r: typeof bookingRules.$inferSelect, vatPeriod: VatPeriod): Bo
 
 async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder> {
   const rows = await tx.select().from(bookingRules).where(and(eq(bookingRules.administrationId, administrationId), eq(bookingRules.isActive, true)));
-  const vatPeriod = await loadVatPeriod(tx, administrationId);
+  const setting = await loadVatSetting(tx, administrationId);
   const codes = new Map((await tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId))).map((c) => [c.id, toDef(c)]));
-  return ruleFinder(
+  const find = ruleFinder(
     rows.map((row) => {
-      const rule = ruleView(row, vatPeriod);
+      const rule = ruleView(row, setting.vatPeriod);
       return { ...rule, vatCode: (rule.vatCodeId && codes.get(rule.vatCodeId)) || null };
     }),
   );
+  // From the day without returns a rule books the whole amount without its VAT code (B270).
+  return (t) => {
+    const rule = find(t);
+    return rule && vatPeriodOn(setting, t.bookingDate) === 'none' ? { ...rule, vatCodeId: null, vatCode: null } : rule;
+  };
 }
 
 type RuleFinder = (t: TxRow) => (BookingRuleDef & { vatCode: VatCodeDef | null }) | null;
@@ -1103,7 +1110,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       difference: differenceAccount ? { accountId: differenceAccount, amountCents: alloc.differenceCents } : undefined,
     };
     // B24/B27: a currency difference changes no VAT and needs no warning; a payment difference may.
-    if (alloc.differenceCents !== 0 && booking.difference === 'payment_difference') writtenOff = { differenceCents: alloc.differenceCents, purchase: ordered.every((i) => i.kind === 'purchase_document'), received: t.amountCents > 0 };
+    if (alloc.differenceCents !== 0 && booking.difference === 'payment_difference' && ordered.some((i) => vatPeriodOn(books.vatSetting, i.date) === 'quarter')) writtenOff = { differenceCents: alloc.differenceCents, purchase: ordered.every((i) => i.kind === 'purchase_document'), received: t.amountCents > 0 };
   } else if (booking.type === 'direct') {
     const account = books.accountById.get(booking.ledgerAccountId);
     if (!account) throw notFound('Grootboekrekening');
@@ -1112,7 +1119,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       const code = books.codeById.get(booking.vatCodeId);
       if (!code) throw notFound('Btw-code');
       if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
-      checkCodeFits(books.vatPeriod, code);
+      checkCodeFitsOn(books.vatSetting, t.bookingDate, code);
       checkDirectCode(code, directionOf(t.amountCents));
       checkAccountVatCode(account, code);
       vatCode = code.code;

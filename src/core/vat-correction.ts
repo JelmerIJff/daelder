@@ -66,12 +66,26 @@ export interface VatCalendar {
   correctionOn: (date: string, bookingDate: string) => string | null;
 }
 
-export function vatCalendar(ranges: readonly ClosedVatRange[]): VatCalendar {
+/**
+ * The quarter in which corrections get their VAT date: the first after the last return that is closed in the app (B250).
+ * When no return follows any more, its fiscal year can be closed without a return over it (B270); then it is the first
+ * quarter after the closed years. The database computes the same (`app.correction_quarter_start`, 0052).
+ */
+export function correctionQuarter({ lastReturnEnd, vatExemptFrom, yearsClosedThrough }: { lastReturnEnd: string; vatExemptFrom: string | null; yearsClosedThrough: string | null }): ReturnType<typeof quarterOf> {
+  const first = quarterOf(shiftDate(lastReturnEnd, 1));
+  const inClosedYear = vatExemptFrom !== null && first.start >= vatExemptFrom && yearsClosedThrough !== null && first.start <= yearsClosedThrough;
+  return inClosedYear ? quarterOf(shiftDate(yearsClosedThrough, 1)) : first;
+}
+
+export function vatCalendar(ranges: readonly ClosedVatRange[], vatExemptFrom: string | null = null): VatCalendar {
+  const lastOf = (of: readonly ClosedVatRange[]) => of.map((r) => r.to).sort().at(-1) ?? null;
   const returns = ranges.filter((r) => r.isReturn);
-  const last = returns.map((r) => r.to).sort().at(-1);
+  const lastReturnEnd = lastOf(returns);
+  // A closed year takes everything before it along, so its range has no first day.
+  const yearsClosedThrough = lastOf(ranges.filter((r) => r.from === ''));
   return {
     closedOn: (date) => vatClosedOn(ranges, date),
-    correctionOn: (date, bookingDate) => (last && returns.some((r) => r.from <= date && date <= r.to) ? correctionVatDate(bookingDate, quarterOf(shiftDate(last, 1))) : null),
+    correctionOn: (date, bookingDate) => (lastReturnEnd && returns.some((r) => r.from <= date && date <= r.to) ? correctionVatDate(bookingDate, correctionQuarter({ lastReturnEnd, vatExemptFrom, yearsClosedThrough })) : null),
   };
 }
 
@@ -101,7 +115,7 @@ export const CORRECTION_LIMIT_CENTS: Cents = 100_000;
 /**
  * - `nothing_to_declare`: no amount would enter a return, for example only 3b (B253).
  * - `may_join`: may go along in the next return; the user chooses.
- * - `supplement`: above the limit, never along in a return.
+ * - `supplement`: above the limit, or no return follows any more (B270): never along in a return.
  */
 export type CorrectionVerdict = 'nothing_to_declare' | 'may_join' | 'supplement';
 
@@ -113,13 +127,14 @@ export interface CorrectionBalance {
 
 /**
  * What can happen with the corrections on one quarter (B251). `lines` are the journal lines of all corrections
- * that are open on that quarter; lines without a rubric do not count.
+ * that are open on that quarter; lines without a rubric do not count. `returnFollows`: false when the quarter whose
+ * return would take them along has no return any more.
  */
-export function correctionVerdict(lines: readonly RubricLine[]): CorrectionBalance {
+export function correctionVerdict(lines: readonly RubricLine[], { returnFollows = true } = {}): CorrectionBalance {
   const { rubrics, totalCents: netVatCents } = sumByRubric(lines);
   if (Math.abs(netVatCents) > CORRECTION_LIMIT_CENTS) return { netVatCents, verdict: 'supplement' };
   const hasAmount = RUBRICS.some((r) => r !== '3b' && (rubrics[r].baseCents !== 0 || rubrics[r].vatCents !== 0));
-  return { netVatCents, verdict: hasAmount ? 'may_join' : 'nothing_to_declare' };
+  return { netVatCents, verdict: !hasAmount ? 'nothing_to_declare' : returnFollows ? 'may_join' : 'supplement' };
 }
 
 /** The corrections that are open on one quarter, as the reports show them. */
@@ -128,11 +143,15 @@ export interface OpenCorrections extends CorrectionBalance, CorrectionTerm {
   quarter: number;
   /** The number of corrections. */
   count: number;
-  /** The quarter whose return can take all of them along; null for `supplement`. */
+  /** The quarter whose return can take all of them along; null for `supplement`, and when no return follows any more (B270). */
   joinsQuarter: { year: number; quarter: number } | null;
-  /** The last day for a supplement; null for `nothing_to_declare`. */
+  /** The last day for a supplement; null for `nothing_to_declare`, and for a `supplement` of up to EUR 1,000 because no return follows: the eight weeks are for larger ones. */
   supplementDueDate: string | null;
 }
+
+/** Why corrections of up to EUR 1,000 take a supplement too: no return follows any more (B270). */
+export const supplementOnlyText = (count: number) =>
+  `Je doet geen btw-aangifte meer, dus ${count === 1 ? 'deze correctie gaat' : 'deze correcties gaan'} met een suppletie, ook als het om EUR 1.000 of minder gaat.`;
 
 /** What is open on a quarter and what happens to it, in Dutch (B256). */
 export function openCorrectionsText(c: OpenCorrections): string {
@@ -140,11 +159,16 @@ export function openCorrectionsText(c: OpenCorrections): string {
   const one = c.count === 1;
   const open = `Op ${label(c)} ${one ? 'staat 1 correctie' : `staan ${c.count} correcties`} open`;
   const term = c.termNotice ? ` ${c.termNotice}` : '';
-  if (c.verdict === 'nothing_to_declare') return `${open}, maar er verandert geen bedrag in een aangifte. Ze ${one ? 'telt' : 'tellen'} als verwerkt zodra je ${label(c.joinsQuarter)} afsluit.`;
+  if (c.verdict === 'nothing_to_declare') {
+    const then = c.joinsQuarter ? `Ze ${one ? 'telt' : 'tellen'} als verwerkt zodra je ${label(c.joinsQuarter)} afsluit.` : 'Je hoeft er niets voor aan te geven.';
+    return `${open}, maar er verandert geen bedrag in een aangifte. ${then}`;
+  }
   const net = c.netVatCents === 0 ? 'geen btw' : `${formatEuro(Math.abs(c.netVatCents))} ${c.netVatCents > 0 ? 'te betalen' : 'terug'}`;
   return `${open}, per saldo ${net}. ${
     c.verdict === 'supplement'
-      ? `Dat is meer dan EUR 1.000, dus er is een suppletie nodig: uiterlijk ${formatDateNl(c.supplementDueDate!)}, of eerder als je de fout eerder zag.`
+      ? c.supplementDueDate === null
+        ? supplementOnlyText(c.count)
+        : `Dat is meer dan EUR 1.000, dus er is een suppletie nodig: uiterlijk ${formatDateNl(c.supplementDueDate)}, of eerder als je de fout eerder zag.`
       : `Bij het afsluiten van ${label(c.joinsQuarter)} kies je of die ${one ? 'meegaat' : 'meegaan'} in die aangifte. Je kunt er ook een suppletie van maken.`
   }${term}`;
 }

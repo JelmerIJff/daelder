@@ -1,3 +1,4 @@
+import { formatDateNl } from './sales-invoice';
 import { type VatDirection } from './vat';
 
 /**
@@ -7,6 +8,40 @@ import { type VatDirection } from './vat';
  */
 export const VAT_PERIODS = ['quarter', 'none'] as const;
 export type VatPeriod = (typeof VAT_PERIODS)[number];
+
+/**
+ * The choice with the day from which the administration files no return any more (B270), for example with the small
+ * businesses scheme (KOR): the first day of a quarter, or null. Only with returns per quarter.
+ */
+export interface VatSetting {
+  vatPeriod: VatPeriod;
+  vatExemptFrom: string | null;
+}
+
+/**
+ * Whether a document has VAT for a return (B270). `date` is the day its VAT belongs on, before a correction on a closed
+ * quarter gets its VAT date: that one can lie after the day without returns. Without a date yet it still has.
+ */
+export function vatPeriodOn({ vatPeriod, vatExemptFrom }: VatSetting, date: string | null): VatPeriod {
+  return vatPeriod === 'none' || (vatExemptFrom !== null && date !== null && date >= vatExemptFrom) ? 'none' : 'quarter';
+}
+
+const noReturnFrom = (from: string) => `Vanaf ${formatDateNl(from)} doe je geen btw-aangifte meer.`;
+
+/** Why a booking with VAT is refused from that day on. */
+export const noVatAfterText = (from: string) => `${noReturnFrom(from)} Boek zonder btw: kies de btw-code zonder btw en neem het hele bedrag als kosten of omzet.`;
+
+/** What a draft with a date from that day on says. */
+export const bookedWithoutVatText = (from: string) => `${noReturnFrom(from)} Met deze datum boek je zonder btw.`;
+
+/** What a quarter from that day on says. */
+export const noReturnText = noReturnFrom;
+
+/** How a correction on a closed quarter gets to the tax authority: known only at the next closing, or never with a return. */
+export const howCorrectionCounts = (returnFollows: boolean) =>
+  returnFollows
+    ? 'Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.'
+    : 'Je doet geen btw-aangifte meer, dus die gaat met een suppletie.';
 
 /** What both a VatCodeDef and a row of vat_codes have. */
 interface CodeLike {

@@ -16,6 +16,7 @@ import {
   invoiceTotals,
   invoiceVatTiming,
   lateDraftsAdvice,
+  invoiceVatPeriod,
   vatTimingText,
   latestInvoiceDate,
   lineTotalCents,
@@ -514,6 +515,27 @@ describe('an invoice that is issued too late (B232)', () => {
       expect(vatTimingText(timing('2026-03-20', null, {}, returned), 'final')).toBe('De btw van deze factuur hoort in het eerste kwartaal van 2026, maar die aangifte was al afgesloten. De factuur is een correctie op die aangifte.');
       expect(vatTimingText(timing('2026-04-02', null), 'draft')).toBeNull();
     });
+  });
+});
+
+describe('an invoice around the date without returns (B270)', () => {
+  const setting = { vatPeriod: 'quarter', vatExemptFrom: '2026-10-01' } as const;
+  it('goes by the day its VAT belongs on, not by the date of a correction', () => {
+    const on = (vatDate: string, corrects: { year: number; quarter: number } | null = null) => invoiceVatPeriod({ vatDate, corrects }, setting);
+    expect(on('2026-09-30')).toBe('quarter');
+    expect(on('2026-10-01')).toBe('none');
+    expect(on('2026-10-20', { year: 2026, quarter: 3 })).toBe('quarter');
+    expect(invoiceVatPeriod({ vatDate: '2026-10-20', corrects: null }, { vatPeriod: 'quarter', vatExemptFrom: null })).toBe('quarter');
+  });
+
+  it('a correction then always takes a supplement, and the text says so', () => {
+    const timing = { late: null, corrects: { year: 2026, quarter: 3 } };
+    expect(vatTimingText(timing, 'draft', { returnFollows: false })).toBe(
+      'De btw van deze factuur hoort in het derde kwartaal van 2026, en die aangifte is al afgesloten. Definitief maken boekt daarom een correctie op die aangifte. Je doet geen btw-aangifte meer, dus die gaat met een suppletie.',
+    );
+    expect(lateDraftsAdvice([{}], { returnFollows: false })).toBe(
+      'Maak dit concept definitief voordat je dit kwartaal afsluit. Daarna kan het ook nog, maar dan wordt de factuur een correctie op dit kwartaal. Je doet geen btw-aangifte meer, dus die gaat met een suppletie.',
+    );
   });
 });
 

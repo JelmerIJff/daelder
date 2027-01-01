@@ -12,7 +12,7 @@ import { applyLegalForm, hasBookings } from './legal-form';
 import { applyPartners, newPartnersInput } from './partners';
 import { checkedPaymentLink } from './payment-link';
 import { mutate, parseInput, read } from './run';
-import { changeVatPeriod } from './vat-period';
+import { changeVatPeriod, checkVatExemptFrom } from './vat-period';
 
 export const administrationSchema = z.object({
   id: z.uuid(),
@@ -45,6 +45,7 @@ export const administrationSchema = z.object({
   customerNumberOnInvoice: z.boolean(),
   /** `none`: no VAT returns, so no VAT in the books (B82). */
   vatPeriod: z.enum(VAT_PERIODS),
+  vatExemptFrom: z.string().nullable().describe('De eerste dag vanaf wanneer de administratie geen btw-aangifte meer doet, bijvoorbeeld door de kleineondernemersregeling. Vanaf die dag wordt zonder btw geboekt: de btw hoort bij de kosten en facturen hebben geen btw. Null als dat niet speelt. De gebruiker wijzigt dit in de app, bij Instellingen.'),
   korEnabled: z.boolean(),
   bookkeepingStartDate: z.string().nullable(),
   readOnlySince: z.string().optional().describe('Alleen als de administratie op alleen-lezen staat: sinds wanneer. Lezen en exporteren kan dan nog, wijzigen niet.'),
@@ -77,6 +78,7 @@ const columns = {
   paymentLink: administrations.paymentLink,
   customerNumberOnInvoice: administrations.customerNumberOnInvoice,
   vatPeriod: administrations.vatPeriod,
+  vatExemptFrom: administrations.vatExemptFrom,
   korEnabled: administrations.korEnabled,
   bookkeepingStartDate: administrations.bookkeepingStartDate,
 };
@@ -120,6 +122,8 @@ export const updateAdministrationInput = z
     bookkeepingStartDate: z.iso.date().nullable().optional(),
     /** Whether VAT returns are filed; fixed after the first booking (B82). */
     vatPeriod: z.enum(VAT_PERIODS).optional(),
+    /** The first day without a VAT return any more, the first day of a quarter (B270); null removes it. */
+    vatExemptFrom: z.iso.date().nullable().optional(),
   })
   .strict();
 
@@ -129,10 +133,23 @@ export async function updateAdministration(ctx: Ctx, input: z.input<typeof updat
   if (plain.paymentLink !== undefined) plain.paymentLink = checkedPaymentLink(plain.paymentLink);
   const footers = invoiceFooters && JSON.stringify(Object.fromEntries(Object.entries(invoiceFooters).map(([language, text]) => [language, text || null])));
   return mutate(ctx, { action: 'administration.update', entityType: 'administration', input: data }, async (tx) => {
-    if (data.vatPeriod) {
+    if (data.vatPeriod || data.vatExemptFrom !== undefined) {
       // No booking until commit: whether something is booked decides whether the choice may change.
       await tx.execute(sql`select app.lock_periods_for_closing()`);
+    }
+    if (data.vatPeriod) {
       await changeVatPeriod(tx, ctx.administrationId, data.vatPeriod);
+      // Without returns at all there is no day on which they stop.
+      if (data.vatPeriod === 'none' && data.vatExemptFrom === undefined) plain.vatExemptFrom = null;
+    }
+    if (plain.vatExemptFrom !== undefined || plain.bookkeepingStartDate !== undefined) {
+      const [current] = await tx
+        .select({ vatPeriod: administrations.vatPeriod, vatExemptFrom: administrations.vatExemptFrom, bookkeepingStartDate: administrations.bookkeepingStartDate })
+        .from(administrations)
+        .where(eq(administrations.id, ctx.administrationId));
+      if (!current) throw notFound('Administratie');
+      const { vatPeriod = current.vatPeriod, vatExemptFrom = current.vatExemptFrom, bookkeepingStartDate = current.bookkeepingStartDate } = plain;
+      await checkVatExemptFrom(tx, ctx.administrationId, { vatPeriod, vatExemptFrom, bookkeepingStartDate });
     }
     const [row] = await tx.update(administrations).set({ ...plain, ...(footers ? { invoiceFooters: sql`jsonb_strip_nulls(${administrations.invoiceFooters} || ${footers}::jsonb)` } : {}) }).where(eq(administrations.id, ctx.administrationId)).returning(columns);
     if (!row) throw notFound('Administratie');
@@ -150,7 +167,7 @@ export async function needsOnboarding(ctx: Ctx): Promise<boolean> {
 }
 
 export const completeOnboardingInput = updateAdministrationInput
-  .omit({ invoiceLanguages: true, invoiceFooters: true, paymentLink: true })
+  .omit({ invoiceLanguages: true, invoiceFooters: true, paymentLink: true, vatExemptFrom: true })
   .extend({
     legalForm: z.enum(SUPPORTED_LEGAL_FORMS),
     /** Required for a vof or maatschap, refused for another legal form. */

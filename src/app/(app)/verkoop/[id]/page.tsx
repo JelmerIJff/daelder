@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import { INVOICE_LANGUAGES, languageChoices } from '@/core/invoice-language';
 import { ibansIn } from '@/core/purchase-text';
 import { validateFinalization } from '@/core/sales-invoice';
-import type { VatPeriod } from '@/core/vat-period';
+import { type VatPeriod, vatPeriodOn } from '@/core/vat-period';
 import { allLedgerAccounts, allProducts, allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
 import { type Administration, getAdministration } from '@/services/administration';
@@ -12,7 +12,7 @@ import { ServiceError } from '@/services/context';
 import { getImports } from '@/services/imported-periods';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { footerIn, getSalesInvoice } from '@/services/sales-invoices';
-import { getClosedVatRanges, getVatPeriod } from '@/services/vat-period';
+import { getClosedVatRanges, getVatSetting } from '@/services/vat-period';
 import { DraftEditor, type MissingIban, type TextSource } from './draft-editor';
 import { FinalView } from './final-view';
 
@@ -26,14 +26,14 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
     throw e;
   });
   if (invoice.status === 'final') return <FinalView ctx={ctx} invoice={invoice} />;
-  const [vatCodes, accounts, products, vatPeriod, { words }, administration, contact, closedVatRanges, imports] = await Promise.all([allVatCodes(ctx, true), allLedgerAccounts(ctx), allProducts(ctx), getVatPeriod(ctx), getLegalFormProfile(ctx), getAdministration(ctx), getContact(ctx, invoice.contactId), getClosedVatRanges(ctx), getImports(ctx)]);
-  const sellerDetails = await missingSellerDetails(administration, invoice.invoiceDate, vatPeriod);
+  const [vatCodes, accounts, products, vatSetting, { words }, administration, contact, closedVatRanges, imports] = await Promise.all([allVatCodes(ctx, true), allLedgerAccounts(ctx), allProducts(ctx), getVatSetting(ctx), getLegalFormProfile(ctx), getAdministration(ctx), getContact(ctx, invoice.contactId), getClosedVatRanges(ctx), getImports(ctx)]);
+  const sellerDetails = await missingSellerDetails(administration, invoice.invoiceDate, vatPeriodOn(vatSetting, invoice.correctsQuarter ? null : (invoice.vatDate ?? invoice.invoiceDate)));
   // Not required, but without it the customer cannot see where to pay. A credit note asks for no payment, and
   // somebody can have put the IBAN in the footer.
   const withoutIban = invoice.kind === 'invoice' && !administration.iban && ibansIn(footerIn(invoice.language, administration) ?? '').length === 0;
   const missingIban: MissingIban | undefined = !withoutIban ? undefined : sellerDetails ? 'here' : (await sessionCan('administration.update')) ? 'settings' : 'owner';
   const textSource = { customer: contact.companyName, attention: contact.attention, paymentTermDays: contact.paymentTermDays ?? administration.defaultPaymentTermDays, footer: Object.fromEntries(INVOICE_LANGUAGES.map((l) => [l, footerIn(l, administration)])) as TextSource['footer'] };
-  return <DraftEditor textSource={textSource} buyer={{ countryCode: contact.countryCode, vatId: contact.vatId }} languages={languageChoices(administration.invoiceLanguages, invoice.language)} sellerDetails={sellerDetails} missingIban={missingIban} fixedPaymentLink={administration.paymentLink} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} closedVatRanges={closedVatRanges} imports={imports} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
+  return <DraftEditor textSource={textSource} buyer={{ countryCode: contact.countryCode, vatId: contact.vatId }} languages={languageChoices(administration.invoiceLanguages, invoice.language)} sellerDetails={sellerDetails} missingIban={missingIban} fixedPaymentLink={administration.paymentLink} revenueWord={words.result.revenue} key={invoice.id} invoice={invoice} vatCodes={vatCodes} withVat={vatSetting.vatPeriod !== 'none'} vatExemptFrom={vatSetting.vatExemptFrom} closedVatRanges={closedVatRanges} imports={imports} accounts={accounts.filter((a) => a.type === 'revenue')} products={products} />;
 }
 
 /**
