@@ -204,8 +204,9 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const allVatLocked = status.quarters.every((q) => q.vatLocked);
   // What a vof or maatschap divides when the year is closed, with the proposal on percentage.
   const division = profile.hasPartners && !status.yearClosed ? await getPartnerCapital(ctx, { year }) : null;
-  const [canCloseQuarter, canCloseYear, canSetFiledOn, canAppropriate] = await Promise.all([
+  const [canCloseQuarter, canCloseSupplement, canCloseYear, canSetFiledOn, canAppropriate] = await Promise.all([
     sessionCan('vat_quarter.close'),
+    sessionCan('vat_supplement.close'),
     sessionCan('fiscal_year.close'),
     sessionCan('vat_return.set_filed_on'),
     sessionCan('result_appropriation.create_draft'),
@@ -242,8 +243,8 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                     {d.filedOn ? `; aangifte gedaan op ${formatDateNl(d.filedOn)}` : ''}.
                   </p>
                 )}
-                {d.closed && !d.filedOn && d.vatReturnId && canSetFiledOn && <SetFiledOnButton vatReturnId={d.vatReturnId} quarter={q.quarter} />}
-                {d.closed && <ClosedQuarter d={d} />}
+                {d.closed && !d.filedOn && d.vatReturnId && canSetFiledOn && <SetFiledOnButton vatReturnId={d.vatReturnId} what="aangifte" id={String(q.quarter)} />}
+                {d.closed && <ClosedQuarter d={d} mayMakeSupplement={canCloseSupplement} maySetFiledOn={canSetFiledOn} />}
                 {open && (
                   <OpenQuarter
                     key={`${year}-${q.quarter}`}

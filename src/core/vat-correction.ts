@@ -1,4 +1,4 @@
-import { type Cents } from './money';
+import { type Cents, sumCents } from './money';
 import { formatDateNl } from './sales-invoice';
 import { RUBRICS } from './vat';
 import { quarterOf, shiftDate } from './vat-closing';
@@ -79,6 +79,11 @@ export function supplementDueDate(firstBookedOn: string): string {
   return shiftDate(firstBookedOn, 56);
 }
 
+/** The last day to file a supplement without interest: within three months after the year of the quarter (B252). */
+export function interestFreeThrough(periodEnd: string): string {
+  return `${quarterOf(periodEnd).year + 1}-03-31`;
+}
+
 // ===== The limit =====
 
 /** Up to and including this net amount, to pay or to get back, corrections may go along in the next return (B251). */
@@ -106,4 +111,15 @@ export function correctionVerdict(lines: readonly RubricLine[]): CorrectionBalan
   if (Math.abs(netVatCents) > CORRECTION_LIMIT_CENTS) return { netVatCents, verdict: 'supplement' };
   const hasAmount = RUBRICS.some((r) => r !== '3b' && (rubrics[r].baseCents !== 0 || rubrics[r].vatCents !== 0));
   return { netVatCents, verdict: hasAmount ? 'may_join' : 'nothing_to_declare' };
+}
+
+// ===== Rubric 3b and the ICP return =====
+
+/**
+ * Rubric 3b of a quarter as it should be, for the letter and the supplement (B253). `filed3bCents` is the exact base
+ * in the regular return, not in a supplement: that already has corrections in it. `corrections3b` are the lines of
+ * every correction on 3b of the quarter, open or declared; other rubrics do not count.
+ */
+export function rubric3bOfQuarter(filed3bCents: Cents, corrections3b: readonly RubricLine[]): Cents {
+  return sumCents([filed3bCents, sumByRubric(corrections3b).rubrics['3b'].baseCents]);
 }

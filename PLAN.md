@@ -2416,6 +2416,13 @@ Per punt staat wat er is gebouwd en wat er afwijkt van dat ontwerp.
   open staan meegaan, als ze samen hooguit EUR 1.000 btw zijn. Er is geen voorkeuze en geen instelling. Meenemen kan alleen voor alle
   correcties op dat kwartaal tegelijk; boven de grens gaat er geen mee en gaat het afsluiten door (B251). De database weigert een aangifte
   die een deel meeneemt of boven de grens komt.
+- [x] **3. De suppletie.** Over een afgesloten kwartaal met open correcties toont de app wat er op het formulier komt: elke rubriek zoals
+  ze had moeten zijn, opnieuw afgerond (B9), het bedrag van de eerdere aangifte en het verschil. Afsluiten legt dat vast, koppelt alle
+  open correcties en boekt het verschil op de dag van afsluiten (B252). Niet via MCP.
+  Afwijking: een suppletie sluit pas af als de vorige aangifte of suppletie over het kwartaal een indieningsdatum heeft, en een
+  indieningsdatum kan niet in de toekomst liggen (migratie 0044). De uiterste datum ligt nooit na 31 december van het vijfde jaar; staat
+  een correctie daarna nog open, dan waarschuwt de app en weigert ze niet (O37). Een suppletie waarbij niets te boeken valt, heeft geen
+  boeking.
 ### Overstappen zonder auditfile (issue 36)
 
 SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.

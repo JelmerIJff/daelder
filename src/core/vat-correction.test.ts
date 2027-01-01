@@ -6,7 +6,9 @@ import {
   correctionTerm,
   correctionVatDate,
   correctionVerdict,
+  interestFreeThrough,
   isCorrectable,
+  rubric3bOfQuarter,
   supplementDueDate,
   vatCalendar,
 } from './vat-correction';
@@ -51,6 +53,11 @@ describe('time limits (B250, B252)', () => {
     expect(supplementDueDate('2026-12-31')).toBe('2027-02-25');
     expect(supplementDueDate('2028-01-31')).toBe('2028-03-27');
   });
+
+  it('no interest through 31 March of the year after', () => {
+    expect(interestFreeThrough('2026-03-31')).toBe('2027-03-31');
+    expect(interestFreeThrough('2026-12-31')).toBe('2027-03-31');
+  });
 });
 
 describe('correctionVerdict (B251: EUR 1,000 per corrected quarter, net)', () => {
@@ -85,6 +92,14 @@ describe('correctionVerdict (B251: EUR 1,000 per corrected quarter, net)', () =>
     ] as const;
     expect(correctionVerdict(lines)).toEqual({ netVatCents: -8400, verdict: 'may_join' });
     expect(correctionVerdict([...lines, ...reverseLines(lines)])).toEqual({ netVatCents: 0, verdict: 'nothing_to_declare' });
+  });
+});
+
+describe('rubric3bOfQuarter (B253: the amount for the letter)', () => {
+  it('is the filed base plus every 3b correction; other rubrics do not count', () => {
+    expect(rubric3bOfQuarter(500000, [])).toBe(500000);
+    expect(rubric3bOfQuarter(500000, [...euService(120050), ...euService(-20000), ...sale(2100, 10000)])).toBe(600050);
+    expect(rubric3bOfQuarter(0, euService(-40000))).toBe(-40000);
   });
 });
 

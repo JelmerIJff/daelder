@@ -3,7 +3,8 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { createManualEntryDraft, getManualEntry, listManualEntries, postManualEntry } from '../../src/services/manual-entries';
-import { closeVatQuarter } from '../../src/services/closing';
+import { closeVatQuarter, setVatReturnFiledOn } from '../../src/services/closing';
+import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { completeSeller, dutchCustomer, finalInvoice } from '../helpers/sales';
@@ -124,6 +125,25 @@ describe('manual entry tools with the real MCP client', () => {
     expect(tools.find((t) => t.name === 'create_manual_entry_draft')!.description).toMatch(/zonder corrects_quarter niet definitief te maken\. Vraag de gebruiker dan eerst/);
     await postManualEntry(C.ctx, { id: d.id });
     expect(await call(client, 'get_vat_quarter', q2)).toMatchObject({ payableCents: 0, waitingCorrections: [{ ...q1, entries: [{ manualEntryId: d.id }], choiceNeeded: true }] });
+    await client.close();
+  });
+
+  it('get_vat_quarter gives the figures of a supplement, before and after the user closes it (B252)', async () => {
+    const C = await createTenant('MCP Suppletie');
+    const q1 = { year: 2026, quarter: 1 };
+    const ret = await closeVatQuarter(C.ctx, q1);
+    const code = await vatCodeId(C.administrationId, 'V21');
+    const line = async (account: string, amountCents: number, vatCodeId?: string) => ({ ledgerAccountId: await accountId(C.administrationId, account), amountCents, vatCodeId });
+    const d = await createManualEntryDraft(C.ctx, { date: '2026-05-01', description: 'Vergeten factuur', correctsQuarter: q1, lines: [await line('1000', 605000), await line('8000', -500000, code), await line('1500', -105000, code)] });
+    await postManualEntry(C.ctx, { id: d.id });
+    const client = await connect(C);
+    const figures = { priorPayableCents: 0, payableCents: 105000, vatReturn: { rubrics: { '1a': { rounded: { baseCents: 500000, vatCents: 105000 } } } }, interestFreeThrough: '2027-03-31', correctableThrough: '2031-12-31', termPassed: false, termNotice: null };
+    expect(await call(client, 'get_vat_quarter', q1)).toMatchObject({ supplement: { ...figures, blockedBy: { kind: 'return', supplementNo: null, vatReturnId: ret.vatReturnId } }, supplements: [] });
+    await setVatReturnFiledOn(C.ctx, { vatReturnId: ret.vatReturnId!, filedOn: '2026-04-20' });
+    expect(await call(client, 'get_vat_quarter', q1)).toMatchObject({ supplement: { blockedBy: null } });
+    expect((await client.listTools()).tools.find((t) => t.name === 'get_vat_quarter')!.description).toContain('termPassed true');
+    const { vatReturnId } = await closeVatSupplement(C.ctx, q1);
+    expect(await call(client, 'get_vat_quarter', q1)).toMatchObject({ supplement: null, supplements: [{ ...figures, vatReturnId, supplementNo: 1, filedOn: null, corrections: { entries: [{ manualEntryId: d.id }] } }] });
     await client.close();
   });
 

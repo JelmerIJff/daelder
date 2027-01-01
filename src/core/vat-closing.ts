@@ -12,7 +12,7 @@ import { type RubricTotals, sumByRubric } from './vat-report';
 
 export class VatClosingError extends Error {
   constructor(
-    public readonly code: 'vat_accounts_mismatch',
+    public readonly code: 'vat_accounts_mismatch' | 'prior_amount_mismatch',
     message: string,
   ) {
     super(message);
@@ -183,6 +183,55 @@ function addTotals(a: RubricTotals['rubrics'], b: RubricTotals['rubrics']): Rubr
   const due5aCents = sumCents(DUE_RUBRICS.map((r) => rubrics[r].vatCents));
   const input5bCents = rubrics['5b'].vatCents;
   return { rubrics, due5aCents, input5bCents, totalCents: sumCents([due5aCents, -input5bCents]) };
+}
+
+// ===== Supplementary return =====
+
+/** Eight rubrics have VAT, and each rounds by less than a euro (B252). */
+const MAX_SUPPLEMENT_ROUNDING_CENTS = 800;
+
+export interface VatSupplement {
+  /** Every rubric as it should have been, exact and rounded (B9). */
+  vatReturn: VatReturn;
+  /** "Totaalbedrag eerdere btw-aangifte over dit tijdvak". */
+  priorPayableCents: Cents;
+  /** The rounded total minus the prior amount: positive is to pay, negative to get back. */
+  payableCents: Cents;
+  /** What goes to Afrondingsverschillen: negative is in our favour, positive a cost. Always under EUR 8. */
+  roundingCents: Cents;
+  /** The closing entry; empty when the corrections change no VAT. */
+  lines: JournalLineDraft[];
+}
+
+/**
+ * The supplementary return over a closed quarter (B252).
+ *
+ * - `base`: the rubrics of the return, or of the last supplement over the quarter, as stored. Only the exact
+ *   amounts count.
+ * - `priorPayableCents`: what the return and the earlier supplements made payable, rounded as filed.
+ * - `corrections`: the journal lines with a rubric or on a VAT account of all corrections open on the quarter.
+ * - `rubric3bCents`: 3b as it should be, from `rubric3bOfQuarter`. The 3b lines in `corrections` are not added to it (B253).
+ *
+ * Refused when the VAT of the corrections is not what they have on the VAT accounts, and when the prior amount
+ * cannot be that of `base`.
+ */
+export function buildVatSupplement(input: {
+  base: Readonly<Record<Rubric, { exact: VatReturnAmounts }>>;
+  priorPayableCents: Cents;
+  corrections: readonly VatClosingLineInput[];
+  rubric3bCents: Cents;
+  accounts: VatClosingAccounts;
+}): VatSupplement {
+  const { priorPayableCents } = input;
+  const corrections = totalsOnVatAccounts(withoutRubric3b(input.corrections));
+  const base = perRubric((r) => (r === '3b' ? { ...input.base[r].exact, baseCents: input.rubric3bCents } : input.base[r].exact));
+  const vatReturn = roundVatReturn(addTotals(base, corrections.rubrics));
+  const payableCents = sumCents([vatReturn.total.roundedCents, -priorPayableCents]);
+  const entry = settlementEntry(corrections, payableCents, input.accounts, 'Btw-suppletie');
+  if (Math.abs(entry.roundingCents) >= MAX_SUPPLEMENT_ROUNDING_CENTS) {
+    throw new VatClosingError('prior_amount_mismatch', `The prior amount ${priorPayableCents} does not belong to the earlier return: a rounding difference of ${entry.roundingCents}`);
+  }
+  return { vatReturn, priorPayableCents, payableCents, ...entry };
 }
 
 // ===== Dates and quarters =====

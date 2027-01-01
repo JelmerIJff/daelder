@@ -29,7 +29,8 @@ import {
   toClosingLine,
 } from './vat-corrections';
 import { loadVatPeriod, requireVatReturns } from './vat-period';
-import { type VatReturnRow, findRegularReturn, loadVatAccounts, lockPeriods, storedReturn, systemAccount, vatReturnCounts, vatReturnPartsSchema, vatReturnRubricsSchema } from './vat-return';
+import { type VatReturnRow, assertFilingDate, findRegularReturn, loadVatAccounts, lockPeriods, storedReturn, systemAccount, vatReturnCounts, vatReturnPartsSchema, vatReturnRubricsSchema } from './vat-return';
+import { loadSupplementState, openSupplementSchema, vatSupplementSchema } from './vat-supplement';
 
 /**
  * Closing a VAT quarter and a fiscal year (PLAN.md 5.6, SPEC 11; B9, B30, B32). Not available via
@@ -91,6 +92,8 @@ export const vatQuarterSchema = z.object({
     .describe('Alleen bij het eerste kwartaal zonder aangifte: de open correcties per eerder, afgesloten kwartaal. Met choiceNeeded tellen ze niet mee in vatReturn zolang er niet is gekozen.'),
   includedCorrections: z.array(correctionGroupSchema).describe('Alleen bij een afgesloten kwartaal: de correcties op eerdere kwartalen die in deze aangifte zijn meegenomen.'),
   openCorrections: openCorrectionGroupSchema.nullable().describe('Alleen bij een afgesloten kwartaal: de correcties op dit kwartaal die nog in geen aangifte of suppletie staan.'),
+  supplement: openSupplementSchema.nullable().describe('Alleen bij een afgesloten kwartaal met openCorrections waarvan iets in een aangifte komt (verdict supplement of may_join): de cijfers voor het suppletieformulier als de suppletie nu wordt gemaakt, met al die correcties. Nog niet vastgelegd.'),
+  supplements: z.array(vatSupplementSchema).describe('De suppleties over dit kwartaal die zijn afgesloten, oudste eerst.'),
 });
 export type VatQuarter = z.infer<typeof vatQuarterSchema>;
 
@@ -194,6 +197,7 @@ async function computeQuarter(tx: Tx, ctx: Ctx, y: number, q: number, choices: r
      where e.administration_id = ${ctx.administrationId} and e.vat_date between ${start}::date and ${end}::date
        and (l.vat_rubric is not null or a.system_role in ('vat_payable', 'vat_receivable'))
        and not exists (select 1 from vat_corrections c where c.administration_id = e.administration_id and c.entry_id = e.id)
+       and not exists (select 1 from vat_returns s where s.administration_id = e.administration_id and s.id = e.vat_return_id and s.kind = 'supplement')
        and not app.is_vat_transfer(e.administration_id, e.id)`);
   let closing: QuarterComputation['closing'] = null;
   let mismatch = false;
@@ -289,6 +293,7 @@ async function closedView(tx: Tx, ctx: Ctx, r: VatReturnRow): Promise<VatQuarter
     waitingCorrections: [],
     includedCorrections: await loadDeclaredCorrections(tx, ctx.administrationId, r.id),
     openCorrections: open?.group ?? null,
+    ...(await loadSupplementState(tx, ctx, r, open)),
   };
 }
 
@@ -336,6 +341,8 @@ export async function getVatQuarter(ctx: Ctx, input: z.input<typeof vatQuarterIn
       waitingCorrections: c.waiting.map(({ group }) => ({ ...group, choiceNeeded: group.verdict === 'may_join' })),
       includedCorrections: [],
       openCorrections: null,
+      supplement: null,
+      supplements: [],
     };
   });
 }
@@ -426,7 +433,7 @@ export async function closeVatQuarter(ctx: Ctx, input: z.input<typeof closeVatQu
     if (existing || (await isLocked(tx, ctx, start, ['vat', 'full'])) || (await isLocked(tx, ctx, end, ['vat', 'full']))) {
       throw new ServiceError('conflict', `Q${data.quarter} ${data.year} is al afgesloten.`);
     }
-    if (data.filedOn && data.filedOn <= end) throw new ServiceError('validation', 'De aangifte kan pas na afloop van het kwartaal zijn ingediend.');
+    if (data.filedOn) assertFilingDate(data.filedOn, end, 'return');
     const c = await computeQuarter(tx, ctx, data.year, data.quarter, data.corrections);
     if (hasBlockers(c.blockers) || !c.closing) throw new ServiceError('validation', blockerMessage(c.blockers), c.blockers);
     const { undecided, along } = c.chosen;
@@ -595,21 +602,24 @@ export async function listPeriodLocks(ctx: Ctx): Promise<{ items: { kind: string
 export const setVatReturnFiledOnInput = z.object({ vatReturnId: z.uuid(), filedOn: z.iso.date(), idempotencyKey }).strict();
 
 /**
- * Records the date the return of a closed quarter was filed (closing usually comes first). Set once,
- * after the end of the quarter; the database refuses a second change and any other change (0008).
+ * Records the date the return of a closed quarter, or a supplement over it, was filed (closing usually comes first).
+ * Set once, after the end of the quarter and not in the future; the database refuses a second change and any other change (0008). Gives the
+ * quarter back, for a supplement too: its date is in `supplements`.
  */
 export async function setVatReturnFiledOn(ctx: Ctx, input: z.input<typeof setVatReturnFiledOnInput>): Promise<VatQuarter> {
   const { idempotencyKey: key, ...data } = parseInput(setVatReturnFiledOnInput, input);
   return mutate(ctx, { action: 'vat_return.set_filed_on', entityType: 'vat_return', input: data, idempotencyKey: key }, async (tx) => {
     const [r] = await tx.select().from(vatReturns).where(and(eq(vatReturns.administrationId, ctx.administrationId), eq(vatReturns.id, data.vatReturnId), isNull(vatReturns.reopenedAt))).for('update');
     if (!r) throw new ServiceError('not_found', 'Btw-aangifte niet gevonden.');
-    if (r.filedOn) throw new ServiceError('conflict', `De indieningsdatum van deze aangifte staat al op ${r.filedOn}.`);
-    if (data.filedOn <= r.periodEnd) throw new ServiceError('validation', 'De aangifte kan pas na afloop van het kwartaal zijn ingediend.');
+    const what = r.kind === 'supplement' ? 'suppletie' : 'aangifte';
+    if (r.filedOn) throw new ServiceError('conflict', `De indieningsdatum van deze ${what} staat al op ${r.filedOn}.`);
+    assertFilingDate(data.filedOn, r.periodEnd, r.kind);
     const [updated] = await tx
       .update(vatReturns)
       .set({ filedOn: data.filedOn })
       .where(and(eq(vatReturns.administrationId, ctx.administrationId), eq(vatReturns.id, r.id)))
       .returning();
-    return { result: await closedView(tx, ctx, updated!), entityId: r.id, summary: { filedOn: data.filedOn } };
+    const ofQuarter = r.kind === 'supplement' ? await findRegularReturn(tx, ctx.administrationId, r.periodStart) : updated;
+    return { result: await closedView(tx, ctx, ofQuarter!), entityId: r.id, summary: { filedOn: data.filedOn, ...(r.kind === 'supplement' ? { supplementNo: r.supplementNo } : {}) } };
   });
 }

@@ -7,6 +7,7 @@ import { requireActionCtx } from '@/lib/session';
 import { closeFiscalYear, closeVatQuarter, getVatQuarter, setVatReturnFiledOn } from '@/services/closing';
 import { ServiceError } from '@/services/context';
 import { type CorrectionChoice, type QuarterRef, quarterSchema } from '@/services/vat-corrections';
+import { closeVatSupplement } from '@/services/vat-supplement';
 import type { QuarterFigures } from './return-figures';
 
 function refresh() {
@@ -41,6 +42,15 @@ export async function closeQuarterAction(year: number, quarter: number, filedOn:
   return { ...r, undecided };
 }
 
+export async function closeSupplementAction(year: number, quarter: number): Promise<ActionResult<void>> {
+  const ctx = await requireActionCtx();
+  const r = await runAction(async () => {
+    await closeVatSupplement(ctx, { year, quarter });
+  });
+  if (r.ok) refresh();
+  return r;
+}
+
 /** `distribution`: only in a vof or maatschap, the result per partner. */
 export async function closeYearAction(year: number, distribution?: { partnerId: string; amountCents: number }[]): Promise<ActionResult<void>> {
   const ctx = await requireActionCtx();
@@ -51,6 +61,7 @@ export async function closeYearAction(year: number, distribution?: { partnerId: 
   return r;
 }
 
+/** Of a return or a supplement. */
 export async function setFiledOnAction(vatReturnId: string, filedOn: string): Promise<ActionResult<void>> {
   const ctx = await requireActionCtx();
   const r = await runAction(async () => {

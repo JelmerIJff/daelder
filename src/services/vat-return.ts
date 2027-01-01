@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { today } from '@/core/today';
 import { RUBRICS } from '@/core/vat';
 import { type VatClosingAccounts } from '@/core/vat-closing';
 import { ledgerAccounts, vatReturns } from '@/db/schema/public';
@@ -43,9 +44,10 @@ export async function vatReturnCounts(tx: Tx, r: { vatReturnId: string | null })
   return rows.length > 0;
 }
 
-/** Refuses a filing date on or before the last day of the quarter. */
+/** Refuses a filing date on or before the last day of the quarter, and one after today. It is set once, so a typing error would stay. */
 export function assertFilingDate(filedOn: string, periodEnd: string, kind: string): void {
   if (filedOn <= periodEnd) throw new ServiceError('validation', `De ${kind === 'supplement' ? 'suppletie' : 'aangifte'} kan pas na afloop van het kwartaal zijn ingediend.`);
+  if (filedOn > today()) throw new ServiceError('validation', 'De indieningsdatum kan niet in de toekomst liggen.');
 }
 
 /** Holds off every booking of this administration until commit. First in a closing, before any row lock. */

@@ -67,25 +67,24 @@ export function CloseYearButton({ year, disabled, explanation, warnings }: { yea
   );
 }
 
-export function SetFiledOnButton({ vatReturnId, quarter }: { vatReturnId: string; quarter: number }) {
+interface FiledOnProps {
+  /** Of a return or of a supplement. */
+  vatReturnId: string;
+  what: 'aangifte' | 'suppletie';
+  /** Makes the field unique on the page. */
+  id: string;
+}
+
+/** The day on which a return or supplement was filed. */
+export function FiledOnForm({ vatReturnId, what, id, onCancel }: FiledOnProps & { onCancel?: () => void }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
   const [filedOn, setFiledOn] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pending, run] = useTransition();
-  if (!open) {
-    return (
-      <div>
-        <Button type="button" variant="outline" onClick={() => setOpen(true)} data-testid={`set-filed-on-${quarter}`}>
-          Aangiftedatum vastleggen
-        </Button>
-      </div>
-    );
-  }
   return (
-    <div className="flex flex-col gap-2" data-testid={`filed-on-form-${quarter}`}>
-      <Field label="Aangifte ingediend op" htmlFor={`filed-on-${quarter}`} hint="Dit kan één keer en pas na afloop van het kwartaal." className="w-full max-w-72">
-        <Input id={`filed-on-${quarter}`} type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)} />
+    <div className="flex flex-col gap-2" data-testid={`filed-on-form-${id}`}>
+      <Field label={`${what === 'suppletie' ? 'Suppletie' : 'Aangifte'} ingediend op`} htmlFor={`filed-on-${id}`} hint="Dit kan één keer, met een datum na het kwartaal en niet later dan vandaag." className="w-full max-w-72">
+        <Input id={`filed-on-${id}`} type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)} />
       </Field>
       <div className="flex flex-wrap items-center gap-2.5">
         <Button
@@ -102,11 +101,25 @@ export function SetFiledOnButton({ vatReturnId, quarter }: { vatReturnId: string
         >
           Vastleggen
         </Button>
-        <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-          Annuleren
-        </Button>
+        {onCancel && (
+          <Button type="button" variant="outline" onClick={onCancel}>
+            Annuleren
+          </Button>
+        )}
       </div>
       <FormError error={error} />
+    </div>
+  );
+}
+
+export function SetFiledOnButton(props: FiledOnProps) {
+  const [open, setOpen] = useState(false);
+  if (open) return <FiledOnForm {...props} onCancel={() => setOpen(false)} />;
+  return (
+    <div>
+      <Button type="button" variant="outline" onClick={() => setOpen(true)} data-testid={`set-filed-on-${props.id}`}>
+        {props.what === 'suppletie' ? 'Indieningsdatum vastleggen' : 'Aangiftedatum vastleggen'}
+      </Button>
     </div>
   );
 }

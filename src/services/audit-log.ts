@@ -64,6 +64,7 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   'journal_entry.reverse': 'Journaalpost tegengeboekt',
   'vat_quarter.close': 'Btw-kwartaal afgesloten',
   'vat_quarter.reopen': 'Btw-kwartaal heropend',
+  'vat_supplement.close': 'Btw-suppletie afgesloten',
   'vat_return.set_filed_on': 'Datum van de aangifte vastgelegd',
   'fiscal_year.close': 'Boekjaar afgesloten',
   'fiscal_year.reopen': 'Boekjaar heropend',

@@ -148,3 +148,5 @@ pnpm prod exec app daelder reopen --administration <id> --quarter 2027-Q1 --emai
    ([voorstel-suppletie.md](voorstel-suppletie.md), B250).
 2. **Suppletie.** Een correctie die via een suppletie is aangegeven, mag niet ook in de volgende aangifte komen. De app heeft
    daar nog geen boeking voor. Los van heropenen op te lossen.
+   Sinds fase 30 telt een correctie in precies een aangifte of suppletie ([voorstel-suppletie.md](voorstel-suppletie.md),
+   B251 en B252).
