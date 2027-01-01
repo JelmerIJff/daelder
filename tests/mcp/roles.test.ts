@@ -53,6 +53,7 @@ const WRITES: Record<WriteTool, [Action, () => Record<string, unknown>]> = {
   confirm_booking_proposals: ['bank_transaction.confirm_proposals', () => ({})],
   create_manual_entry_draft: ['manual_entry.create_draft', () => ({ date: '2026-06-01', description: 'Concept', lines: [{ ledger_account_id: ids.cash, amount_cents: 100 }, { ledger_account_id: ids.costs, amount_cents: -100 }] })],
   update_manual_entry_draft: ['manual_entry.update_draft', () => ({ id: id(), description: 'x' })],
+  copy_manual_entry_to_draft: ['manual_entry.copy_to_draft', () => ({ id: id() })],
   create_result_appropriation_draft: ['result_appropriation.create_draft', () => ({ year: 2025, date: '2026-06-01' })],
   request_export: ['export.request', () => ({ kind: 'tables_csv' })],
 };

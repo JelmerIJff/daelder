@@ -341,6 +341,28 @@ export async function createManualEntryDraft(ctx: Ctx, input: z.input<typeof cre
   });
 }
 
+export const copyManualEntryInput = z.object({ id: uuid, idempotencyKey }).strict();
+
+/**
+ * A new draft with the date, description and lines of a final manual entry (B272), also of one that is reversed. The
+ * corrected quarter and the documents are not copied: they belong to what was booked. The original does not change.
+ */
+export async function copyManualEntryToDraft(ctx: Ctx, input: z.input<typeof copyManualEntryInput>): Promise<ManualEntry> {
+  const { id, idempotencyKey: key } = parseInput(copyManualEntryInput, input);
+  return mutate(ctx, { action: 'manual_entry.copy_to_draft', entityType: 'manual_entry', input: { id }, idempotencyKey: key }, async (tx) => {
+    const source = await load(tx, ctx, id);
+    if (source.status !== 'posted') throw new ServiceError('validation', 'Alleen een definitieve memoriaalboeking kan naar een nieuw concept worden gekopieerd. Dit is nog een concept: pas het zelf aan.');
+    const ls = z.array(manualEntryLineSchema).parse(source.lines);
+    await loadRefs(tx, ctx, ls);
+    const [row] = await tx
+      .insert(manualEntries)
+      .values({ administrationId: ctx.administrationId, date: source.date, description: source.description, lines: ls, createdByUserId: ctx.userId, createdVia: ctx.source })
+      .returning();
+    if (!row) throw new Error('manual entry insert returned nothing');
+    return { result: await manualEntryView(tx, ctx, row), entityId: row.id, summary: { copyOf: source.id, lines: ls.length } };
+  });
+}
+
 export async function updateManualEntryDraft(ctx: Ctx, input: z.input<typeof updateManualEntryDraftInput>): Promise<ManualEntry> {
   const { idempotencyKey: key, id, expectedVersion: version, ...data } = parseInput(updateManualEntryDraftInput, input);
   const ls = data.lines ? normalizeLines(data.lines) : undefined;

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { type LegalFormProfile } from '@/core/legal-form-profiles';
 import { type Ctx, ServiceError } from '@/services/context';
 import { getVatQuarter, vatQuarterSchema } from '@/services/closing';
-import { createManualEntryDraft, getManualEntry, listManualEntries, manualEntrySchema, updateManualEntryDraft } from '@/services/manual-entries';
+import { copyManualEntryToDraft, createManualEntryDraft, getManualEntry, listManualEntries, manualEntrySchema, updateManualEntryDraft } from '@/services/manual-entries';
 import { readOnly, run } from './server';
 
 /**
@@ -167,6 +167,23 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advances
             idempotencyKey: a.idempotency_key,
           }),
         );
+      }),
+  );
+
+  server.registerTool(
+    'copy_manual_entry_to_draft',
+    {
+      title: 'Memoriaalboeking kopiëren naar een concept',
+      description:
+        'Maakt van een definitieve memoriaalboeking een nieuw concept met dezelfde datum, omschrijving en regels (rekening, bedrag, btw-code, contact en de factuur of bon). Handig om een oude boeking opnieuw te maken met iets anders erin, zoals een klant bij een regel die erom vraagt: pas het concept daarna aan met update_manual_entry_draft. Het kwartaal dat de boeking verbetert (correctsQuarter) en de stukken gaan niet mee. De oorspronkelijke boeking blijft staan en telt mee tot de gebruiker haar in de app tegenboekt; zeg dat erbij, anders staat het bedrag er na het definitief maken twee keer in. Er wordt niets geboekt: de gebruiker maakt het concept definitief in de app.',
+      inputSchema: z.object({ id: uuid.describe('De definitieve memoriaalboeking (list_manual_entries).'), idempotency_key: idempotencyKey }).strict(),
+      outputSchema: manualEntrySchema,
+      annotations: write,
+    },
+    (a) =>
+      run(() => {
+        requireWrite(ctx);
+        return copyManualEntryToDraft(ctx, { id: a.id, idempotencyKey: a.idempotency_key });
       }),
   );
 }

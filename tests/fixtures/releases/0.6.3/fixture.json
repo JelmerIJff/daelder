@@ -3,15 +3,15 @@
   "migration": "0036_bunq_csv",
   "appUrl": "http://localhost:3100",
   "authSecret": "invented-secret-of-the-release-fixtures-0123456789",
-  "userId": "usr_87934d08-5619-4da1-92db-3988de9f5590",
-  "administrationId": "01a2c756-66f7-7a4c-9f93-8ea5a7a2d9c2",
+  "userId": "usr_ef42a1f2-f741-427e-af35-57546b2a54b8",
+  "administrationId": "01a2d31d-6b05-7224-9406-54b6d5c4646d",
   "passkey": {
-    "id": "jrEIpHHujXBA2l6T5qSH1RLIwR6M7-nhVRoGzd7cBq4",
-    "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgc0vT7YCDgCiGvEL6b7Q7e-BhPpVJhTROInHIujhEOZShRANCAARXHy4eqKteriTHeJKixVF-N-QD6hrMLTNc-EAOZ_3_EK2ieOYHR-QkxI__fhp9One2J3P4vkViOigRgP_QTrMZ"
+    "id": "Eskfk37dwVTraEbxjYVqa6jm14aYPks3VQRkpHUmJ-k",
+    "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgiVLgkQWB9-yDakwGAEX5pRHh8YrW265qe0j3fka7Kt-hRANCAARGZEVujUDh2dDiwiXjEO2vQbhk13K97QFah8JhYRSQqCU-vBJu8Pg2biTDdx8dL2CpPWdYglrn_wya_1gpikL5"
   },
   "mcp": {
     "clientId": "https://client.example.test/release-fixture.json",
-    "refreshToken": "nTLRzcWZAXIUjpDnvPYZLEEYnSRBOnqx"
+    "refreshToken": "iPHWuqmTyhYDZIaLodVeYPxBOcgwERAW"
   },
   "expected": {
     "vatReturns": {
@@ -21,7 +21,7 @@
           "quarter": 1,
           "periodStart": "2026-01-01",
           "periodEnd": "2026-03-31",
-          "vatReturnId": "01a2c756-6d8a-7cbd-8ee5-1ff589226dea",
+          "vatReturnId": "01a2d31d-70ee-7e67-bf58-e4b510a85883",
           "closed": true,
           "vatReturn": {
             "rubrics": {
@@ -161,9 +161,9 @@
           },
           "payableCents": 25900,
           "roundingCents": -25,
-          "journalEntryId": "01a2c756-6d8c-7201-a93a-44b1037b6194",
+          "journalEntryId": "01a2d31d-70f3-7752-a758-8e254037856b",
           "filedOn": null,
-          "closedAt": "2026-12-30T14:24:19.845Z",
+          "closedAt": "2027-01-01T21:17:31.737Z",
           "blockers": null,
           "canClose": false,
           "bookkeepingStart": "2025-03-10"
@@ -173,7 +173,7 @@
           "quarter": 4,
           "periodStart": "2025-10-01",
           "periodEnd": "2025-12-31",
-          "vatReturnId": "01a2c756-6d70-76bd-a2cc-cfbf9e989055",
+          "vatReturnId": "01a2d31d-7087-7ba8-bb08-6b36df9dd188",
           "closed": true,
           "vatReturn": {
             "rubrics": {
@@ -315,7 +315,7 @@
           "roundingCents": 0,
           "journalEntryId": null,
           "filedOn": null,
-          "closedAt": "2026-12-30T14:24:19.819Z",
+          "closedAt": "2027-01-01T21:17:31.630Z",
           "blockers": null,
           "canClose": false,
           "bookkeepingStart": "2025-03-10"
@@ -325,7 +325,7 @@
           "quarter": 3,
           "periodStart": "2025-07-01",
           "periodEnd": "2025-09-30",
-          "vatReturnId": "01a2c756-6d65-7296-b2c2-0d613b5f5072",
+          "vatReturnId": "01a2d31d-7057-7e1a-95cc-ee07bf5a95d3",
           "closed": true,
           "vatReturn": {
             "rubrics": {
@@ -467,7 +467,7 @@
           "roundingCents": 0,
           "journalEntryId": null,
           "filedOn": null,
-          "closedAt": "2026-12-30T14:24:19.807Z",
+          "closedAt": "2027-01-01T21:17:31.581Z",
           "blockers": null,
           "canClose": false,
           "bookkeepingStart": "2025-03-10"
@@ -477,7 +477,7 @@
           "quarter": 2,
           "periodStart": "2025-04-01",
           "periodEnd": "2025-06-30",
-          "vatReturnId": "01a2c756-6d59-763b-b28a-0ab1fced2b8a",
+          "vatReturnId": "01a2d31d-702d-7fec-aa84-c07911508e06",
           "closed": true,
           "vatReturn": {
             "rubrics": {
@@ -619,7 +619,7 @@
           "roundingCents": 0,
           "journalEntryId": null,
           "filedOn": null,
-          "closedAt": "2026-12-30T14:24:19.795Z",
+          "closedAt": "2027-01-01T21:17:31.551Z",
           "blockers": null,
           "canClose": false,
           "bookkeepingStart": "2025-03-10"
@@ -629,7 +629,7 @@
           "quarter": 1,
           "periodStart": "2025-01-01",
           "periodEnd": "2025-03-31",
-          "vatReturnId": "01a2c756-6d44-762a-954b-0984b266c201",
+          "vatReturnId": "01a2d31d-700a-76e5-86ca-5c0eb3739532",
           "closed": true,
           "vatReturn": {
             "rubrics": {
@@ -771,7 +771,7 @@
           "roundingCents": 0,
           "journalEntryId": null,
           "filedOn": null,
-          "closedAt": "2026-12-30T14:24:19.769Z",
+          "closedAt": "2027-01-01T21:17:31.509Z",
           "blockers": null,
           "canClose": false,
           "bookkeepingStart": "2025-03-10"
@@ -781,13 +781,13 @@
     "closings": {
       "items": [
         {
-          "id": "01a2c756-6d7c-79e0-a3af-8597137cb051",
+          "id": "01a2d31d-70b6-7a6e-8322-8fffca1d5c98",
           "year": 2025,
           "resultCents": 123456,
           "priorYearsResultCents": 0,
           "privateCents": -376544,
-          "journalEntryId": "01a2c756-6d7d-7ff7-824b-c525e92471ab",
-          "closedAt": "2026-12-30T14:24:19.829Z"
+          "journalEntryId": "01a2d31d-70bb-7b1e-b294-a9910eba7441",
+          "closedAt": "2027-01-01T21:17:31.669Z"
         }
       ]
     },
@@ -798,42 +798,42 @@
           "startDate": "2025-01-01",
           "endDate": "2025-12-31",
           "vatReturnId": null,
-          "closedAt": "2026-12-30T14:24:19.829Z"
+          "closedAt": "2027-01-01T21:17:31.669Z"
         },
         {
           "kind": "vat",
           "startDate": "2025-01-01",
           "endDate": "2025-03-31",
-          "vatReturnId": "01a2c756-6d44-762a-954b-0984b266c201",
-          "closedAt": "2026-12-30T14:24:19.769Z"
+          "vatReturnId": "01a2d31d-700a-76e5-86ca-5c0eb3739532",
+          "closedAt": "2027-01-01T21:17:31.509Z"
         },
         {
           "kind": "vat",
           "startDate": "2025-04-01",
           "endDate": "2025-06-30",
-          "vatReturnId": "01a2c756-6d59-763b-b28a-0ab1fced2b8a",
-          "closedAt": "2026-12-30T14:24:19.795Z"
+          "vatReturnId": "01a2d31d-702d-7fec-aa84-c07911508e06",
+          "closedAt": "2027-01-01T21:17:31.551Z"
         },
         {
           "kind": "vat",
           "startDate": "2025-07-01",
           "endDate": "2025-09-30",
-          "vatReturnId": "01a2c756-6d65-7296-b2c2-0d613b5f5072",
-          "closedAt": "2026-12-30T14:24:19.807Z"
+          "vatReturnId": "01a2d31d-7057-7e1a-95cc-ee07bf5a95d3",
+          "closedAt": "2027-01-01T21:17:31.581Z"
         },
         {
           "kind": "vat",
           "startDate": "2025-10-01",
           "endDate": "2025-12-31",
-          "vatReturnId": "01a2c756-6d70-76bd-a2cc-cfbf9e989055",
-          "closedAt": "2026-12-30T14:24:19.819Z"
+          "vatReturnId": "01a2d31d-7087-7ba8-bb08-6b36df9dd188",
+          "closedAt": "2027-01-01T21:17:31.630Z"
         },
         {
           "kind": "vat",
           "startDate": "2026-01-01",
           "endDate": "2026-03-31",
-          "vatReturnId": "01a2c756-6d8a-7cbd-8ee5-1ff589226dea",
-          "closedAt": "2026-12-30T14:24:19.845Z"
+          "vatReturnId": "01a2d31d-70ee-7e67-bf58-e4b510a85883",
+          "closedAt": "2027-01-01T21:17:31.737Z"
         }
       ]
     },
@@ -938,7 +938,7 @@
       "date": "2025-12-31",
       "assets": [
         {
-          "accountId": "01a2c756-66fe-7870-bdae-3655f4efdc61",
+          "accountId": "01a2d31d-6b0a-7634-a179-209e341a82a2",
           "code": "0100",
           "name": "Computers en apparatuur",
           "amountCents": 500000
@@ -947,7 +947,7 @@
       "liabilities": [],
       "equity": [
         {
-          "accountId": "01a2c756-66fe-7e6b-b28f-dbc235aeec5e",
+          "accountId": "01a2d31d-6b0a-79de-bb4c-99ccfd70557d",
           "code": "0500",
           "name": "Eigen vermogen",
           "amountCents": 500000
@@ -973,7 +973,7 @@
       },
       "revenue": [
         {
-          "accountId": "01a2c756-66ff-71f8-86cb-d4d38cebd771",
+          "accountId": "01a2d31d-6b0a-7d2d-8d8c-075fa2ded5ea",
           "code": "8000",
           "name": "Omzet",
           "amountCents": 123456
@@ -1080,7 +1080,7 @@
             "vatId": "DE123456789",
             "countryCode": "DE",
             "name": "Kunde GmbH",
-            "contactId": "01a2c756-6b56-7308-94c0-a4ff899a7e29",
+            "contactId": "01a2d31d-6d8d-7086-a433-9eaec39d3660",
             "servicesCents": 80000
           }
         ],
@@ -1093,25 +1093,25 @@
       "date": "2026-12-31",
       "assets": [
         {
-          "accountId": "01a2c756-66fe-7870-bdae-3655f4efdc61",
+          "accountId": "01a2d31d-6b0a-7634-a179-209e341a82a2",
           "code": "0100",
           "name": "Computers en apparatuur",
           "amountCents": 500000
         },
         {
-          "accountId": "01a2c756-66fe-7ed4-9f25-4da51a38ef2d",
+          "accountId": "01a2d31d-6b0a-7a49-ad8d-afa6a05907eb",
           "code": "1000",
           "name": "Bank",
           "amountCents": -2500
         },
         {
-          "accountId": "01a2c756-66fe-7f07-95ee-1aa5c51d078c",
+          "accountId": "01a2d31d-6b0a-7a7a-8e99-269ece62726a",
           "code": "1100",
           "name": "Debiteuren",
           "amountCents": 241474
         },
         {
-          "accountId": "01a2c756-66fe-7f37-907c-6913f921a4b2",
+          "accountId": "01a2d31d-6b0a-7aac-a20a-474515184f17",
           "code": "1400",
           "name": "Te vorderen btw",
           "amountCents": 2100
@@ -1119,19 +1119,19 @@
       ],
       "liabilities": [
         {
-          "accountId": "01a2c756-66fe-7f51-8139-3c64c2a45638",
+          "accountId": "01a2d31d-6b0a-7ac6-8231-0c856ead147e",
           "code": "1500",
           "name": "Te betalen btw",
           "amountCents": 2100
         },
         {
-          "accountId": "01a2c756-66fe-7f6b-babb-b3c995d76a3b",
+          "accountId": "01a2d31d-6b0a-7ae0-a563-492ac1869171",
           "code": "1550",
           "name": "Btw-afdracht",
           "amountCents": 25900
         },
         {
-          "accountId": "01a2c756-66fe-7f92-b0a9-7de9fe2690a2",
+          "accountId": "01a2d31d-6b0a-7b00-bc5f-3fd00ed7230a",
           "code": "1600",
           "name": "Crediteuren",
           "amountCents": 12100
@@ -1139,7 +1139,7 @@
       ],
       "equity": [
         {
-          "accountId": "01a2c756-66fe-7e6b-b28f-dbc235aeec5e",
+          "accountId": "01a2d31d-6b0a-79de-bb4c-99ccfd70557d",
           "code": "0500",
           "name": "Eigen vermogen",
           "amountCents": 500000
@@ -1171,13 +1171,13 @@
       },
       "revenue": [
         {
-          "accountId": "01a2c756-66ff-71f8-86cb-d4d38cebd771",
+          "accountId": "01a2d31d-6b0a-7d2d-8d8c-075fa2ded5ea",
           "code": "8000",
           "name": "Omzet",
           "amountCents": 133449
         },
         {
-          "accountId": "01a2c756-66ff-720e-8b3a-edaf173a6151",
+          "accountId": "01a2d31d-6b0a-7d45-b50a-2f02a3862a64",
           "code": "8100",
           "name": "Omzet EU (btw verlegd)",
           "amountCents": 80000
@@ -1185,19 +1185,19 @@
       ],
       "expenses": [
         {
-          "accountId": "01a2c756-66ff-7118-894f-bb23e63916ae",
+          "accountId": "01a2d31d-6b0a-7c62-943f-0de76a073b08",
           "code": "4520",
           "name": "Bankkosten",
           "amountCents": 2500
         },
         {
-          "accountId": "01a2c756-66ff-7175-9cf4-83faa60bfee9",
+          "accountId": "01a2d31d-6b0a-7cbf-b9c2-9bdd65f5edda",
           "code": "4900",
           "name": "Overige kosten",
           "amountCents": 10000
         },
         {
-          "accountId": "01a2c756-66ff-71c8-8192-b15d1f57ceb2",
+          "accountId": "01a2d31d-6b0a-7d12-bc83-fd55e0b068fd",
           "code": "4930",
           "name": "Afrondingsverschillen btw-aangifte",
           "amountCents": -25
@@ -1206,6 +1206,244 @@
       "revenueTotalCents": 213449,
       "expenseTotalCents": 12475,
       "resultCents": 200974
+    }
+  },
+  "imported": {
+    "userId": "usr_b85b9896-a352-449d-8f0d-dab4bb9264f5",
+    "email": "kim@example.test",
+    "administrationId": "01a2d31d-7169-7d7b-94ac-c0b4fc8a11e6",
+    "earlyVat": {
+      "date": "2025-01-15",
+      "netVatCents": -2100
+    },
+    "expected": {
+      "periods": {
+        "year": 2025,
+        "yearClosed": null,
+        "quarters": [
+          {
+            "quarter": 1,
+            "from": "2025-01-01",
+            "to": "2025-03-31",
+            "vatLocked": false,
+            "fullLocked": false,
+            "vatReturn": null,
+            "returnDueDate": "2025-04-30"
+          },
+          {
+            "quarter": 2,
+            "from": "2025-04-01",
+            "to": "2025-06-30",
+            "vatLocked": false,
+            "fullLocked": false,
+            "vatReturn": null,
+            "returnDueDate": "2025-07-31"
+          },
+          {
+            "quarter": 3,
+            "from": "2025-07-01",
+            "to": "2025-09-30",
+            "vatLocked": false,
+            "fullLocked": false,
+            "vatReturn": null,
+            "returnDueDate": "2025-10-31"
+          },
+          {
+            "quarter": 4,
+            "from": "2025-10-01",
+            "to": "2025-12-31",
+            "vatLocked": false,
+            "fullLocked": false,
+            "vatReturn": null,
+            "returnDueDate": "2026-01-31"
+          }
+        ],
+        "reopenings": []
+      },
+      "vat": {
+        "period": {
+          "from": "2025-01-01",
+          "to": "2025-12-31"
+        },
+        "rubrics": {
+          "1a": {
+            "baseCents": 110000,
+            "vatCents": 23100
+          },
+          "1b": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "1c": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "1d": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "1e": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "2a": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "3a": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "3b": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "3c": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "4a": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "4b": {
+            "baseCents": 0,
+            "vatCents": 0
+          },
+          "5b": {
+            "baseCents": 0,
+            "vatCents": 4200
+          }
+        },
+        "due5aCents": 23100,
+        "input5bCents": 4200,
+        "totalCents": 18900,
+        "labels": {
+          "1a": "Leveringen/diensten belast met hoog tarief",
+          "1b": "Leveringen/diensten belast met laag tarief",
+          "1c": "Leveringen/diensten belast met overige tarieven, behalve 0%",
+          "1d": "Privégebruik",
+          "1e": "Leveringen/diensten belast met 0% of niet bij u belast",
+          "2a": "Leveringen/diensten waarbij de omzetbelasting naar u is verlegd",
+          "3a": "Leveringen naar landen buiten de EU (uitvoer)",
+          "3b": "Leveringen naar of diensten in landen binnen de EU",
+          "3c": "Installatie/afstandsverkopen binnen de EU",
+          "4a": "Leveringen/diensten uit landen buiten de EU",
+          "4b": "Leveringen/diensten uit landen binnen de EU",
+          "5a": "Verschuldigde omzetbelasting",
+          "5b": "Voorbelasting",
+          "total": "Totaal te betalen of terug te vragen"
+        },
+        "unsupportedRubrics": [
+          "1c",
+          "1d",
+          "3a",
+          "3c"
+        ],
+        "notices": [
+          {
+            "code": "year_end_corrections",
+            "message": "Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app (O7). Controleer ze bij de aangifte over het laatste tijdvak van het jaar."
+          }
+        ],
+        "icp": {
+          "period": {
+            "from": "2025-01-01",
+            "to": "2025-12-31"
+          },
+          "items": [],
+          "totalCents": 0,
+          "missingVatIdCents": 0
+        },
+        "drillDown": null
+      },
+      "balance": {
+        "date": "2025-12-31",
+        "assets": [
+          {
+            "accountId": "01a2d31d-7176-73ce-b5c1-1b092e1a2e61",
+            "code": "1400",
+            "name": "Te vorderen btw",
+            "amountCents": 4200
+          }
+        ],
+        "liabilities": [
+          {
+            "accountId": "01a2d31d-7176-747c-bfa5-54d5aae22629",
+            "code": "1500",
+            "name": "Te betalen btw",
+            "amountCents": 23100
+          },
+          {
+            "accountId": "01a2d31d-7176-763c-a660-52d85bafe032",
+            "code": "1600",
+            "name": "Crediteuren",
+            "amountCents": 72100
+          }
+        ],
+        "equity": [
+          {
+            "accountId": "01a2d31d-7175-7e3c-8490-b15761cec160",
+            "code": "0500",
+            "name": "Eigen vermogen",
+            "amountCents": -193100
+          },
+          {
+            "accountId": "01a2d31d-7175-7ef5-8486-54a11acc8fe2",
+            "code": "0510",
+            "name": "Privéstortingen",
+            "amountCents": 12100
+          }
+        ],
+        "balances": {
+          "1400": 4200,
+          "1500": -23100,
+          "1600": -72100,
+          "0500": 193100,
+          "0510": -12100
+        },
+        "assetsCents": 4200,
+        "liabilitiesCents": 95200,
+        "equityCents": -181000,
+        "resultCents": 90000,
+        "currentYearResultCents": 90000,
+        "priorYearsResultCents": 0,
+        "liabilitiesAndEquityCents": 4200,
+        "balanced": true
+      },
+      "bank": {
+        "items": [
+          {
+            "id": "01a2d31d-719f-77e3-9568-a9289080c4d8",
+            "bankAccountId": "01a2d31d-719b-77d1-8ca6-36daff3b94b8",
+            "bookingDate": "2025-12-09",
+            "valueDate": "2025-12-09",
+            "amountCents": -2420,
+            "counterpartyName": "Gereedschapshandel",
+            "counterpartyIban": null,
+            "description": "Snoeischaar",
+            "paymentReference": null,
+            "status": "unprocessed",
+            "journalEntryId": null,
+            "ruleProposal": null
+          },
+          {
+            "id": "01a2d31d-719f-7503-a798-ad33fd8086fc",
+            "bankAccountId": "01a2d31d-719b-77d1-8ca6-36daff3b94b8",
+            "bookingDate": "2025-10-08",
+            "valueDate": "2025-10-08",
+            "amountCents": -1815,
+            "counterpartyName": "Kwekerij",
+            "counterpartyIban": null,
+            "description": "Plantgoed",
+            "paymentReference": null,
+            "status": "unprocessed",
+            "journalEntryId": null,
+            "ruleProposal": null
+          }
+        ],
+        "nextCursor": null
+      }
     }
   }
 }

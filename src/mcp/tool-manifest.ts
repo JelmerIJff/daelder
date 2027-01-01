@@ -75,6 +75,8 @@ export const TOOL_MANIFEST = {
   mark_bank_transaction_duplicate: { phase: 27, access: 'write' },
   unmark_bank_transaction_duplicate: { phase: 27, access: 'write' },
   remove_entry_document: { phase: 27, access: 'write' },
+  // Phase 32
+  copy_manual_entry_to_draft: { phase: 32, access: 'write' },
 } as const satisfies Record<string, { phase: number; access: ToolAccess }>;
 
 export type ToolName = keyof typeof TOOL_MANIFEST;

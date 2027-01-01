@@ -1,28 +1,46 @@
 {
   "version": 1,
-  "createdAt": "2026-12-30T14:24:20.870Z",
+  "createdAt": "2027-01-01T21:17:32.890Z",
   "database": {
     "file": "database.dump",
-    "sha256": "2897ce7b5da86bb54650639cb6ca46ad31d8b7e2da4842592548d90b2cb2cfe6",
-    "bytes": 444322
+    "sha256": "940d8208413f4b7a88d9045757a2ef978f3f438e505de5f6ceb9fe7e44a6c19a",
+    "bytes": 450204
   },
   "documents": [
     {
-      "key": "adm/01a2c756-66f7-7a4c-9f93-8ea5a7a2d9c2/bank_file/137aa60ca731eebfffc3e5decf56f426eb5070bb5e14425ecde207b60d6e9265.csv",
+      "key": "adm/01a2d31d-6b05-7224-9406-54b6d5c4646d/bank_file/137aa60ca731eebfffc3e5decf56f426eb5070bb5e14425ecde207b60d6e9265.csv",
       "sha256": "137aa60ca731eebfffc3e5decf56f426eb5070bb5e14425ecde207b60d6e9265",
       "bytes": 678,
       "mimeType": "text/csv"
     },
     {
-      "key": "adm/01a2c756-66f7-7a4c-9f93-8ea5a7a2d9c2/purchase/014dc38e9677116b1638f84eeb5a26b42ee5130b593346f6f1b48e7fbe0e1afd.pdf",
+      "key": "adm/01a2d31d-6b05-7224-9406-54b6d5c4646d/purchase/014dc38e9677116b1638f84eeb5a26b42ee5130b593346f6f1b48e7fbe0e1afd.pdf",
       "sha256": "014dc38e9677116b1638f84eeb5a26b42ee5130b593346f6f1b48e7fbe0e1afd",
       "bytes": 95,
       "mimeType": "application/pdf"
     },
     {
-      "key": "adm/01a2c756-66f7-7a4c-9f93-8ea5a7a2d9c2/purchase/76d89c0d3ece68f6739466ef17c0573c33d22d0a5c743b95e9ec3985754f0d55.pdf",
+      "key": "adm/01a2d31d-6b05-7224-9406-54b6d5c4646d/purchase/76d89c0d3ece68f6739466ef17c0573c33d22d0a5c743b95e9ec3985754f0d55.pdf",
       "sha256": "76d89c0d3ece68f6739466ef17c0573c33d22d0a5c743b95e9ec3985754f0d55",
       "bytes": 101,
+      "mimeType": "application/pdf"
+    },
+    {
+      "key": "adm/01a2d31d-7169-7d7b-94ac-c0b4fc8a11e6/bank_file/c89d4937aefc30975b9db804132e946900145a66ebd7ddffba8e9921606670d2.csv",
+      "sha256": "c89d4937aefc30975b9db804132e946900145a66ebd7ddffba8e9921606670d2",
+      "bytes": 496,
+      "mimeType": "text/csv"
+    },
+    {
+      "key": "adm/01a2d31d-7169-7d7b-94ac-c0b4fc8a11e6/ledger_file/9183f9fc3d725de1c20e2d7c652eee57e66a2f4f6496bcc7e3292925366a4cea.xml",
+      "sha256": "9183f9fc3d725de1c20e2d7c652eee57e66a2f4f6496bcc7e3292925366a4cea",
+      "bytes": 3556,
+      "mimeType": "application/xml"
+    },
+    {
+      "key": "adm/01a2d31d-7169-7d7b-94ac-c0b4fc8a11e6/purchase/38ef04197185bd33c3045f7301e6413151655dccfac8e2201adf866fd5cda4cb.pdf",
+      "sha256": "38ef04197185bd33c3045f7301e6413151655dccfac8e2201adf866fd5cda4cb",
+      "bytes": 115,
       "mimeType": "application/pdf"
     }
   ]

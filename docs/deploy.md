@@ -639,7 +639,9 @@ Maak eerst de testinstallatie van de nieuwe versie, nadat je het versienummer in
 pnpm release-fixture
 ```
 
-Dat schrijft `tests/fixtures/releases/<versie>`: een verzonnen boekhouding, gemaakt met de code van die versie. Elke latere
+Dat schrijft `tests/fixtures/releases/<versie>`: een verzonnen boekhouding, gemaakt met de code van die versie. Er zit een tweede
+administratie in, van een andere gebruiker, die begint met een auditfile van 1 februari tot en met 30 november 2025. Ze heeft een
+banktransactie binnen die periode en een erna, en boekingen met btw ervoor (als de versie dat toestaat) en erna. Elke latere
 versie test daarmee haar update; zonder dit bestand faalt `pnpm test`. `pnpm test:docker` test de updates met de echte
 images en de installatie met HTTPS. De release notes noemen wat een gebruiker merkt.
 

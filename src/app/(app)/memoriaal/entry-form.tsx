@@ -30,7 +30,7 @@ import type { ManualEntry } from '@/services/manual-entries';
 import type { QuarterRef } from '@/services/vat-corrections';
 import Link from 'next/link';
 import { EntryDocuments } from '../stukken/entry-documents';
-import { deleteEntryDraft, postEntry, reverseEntry, saveEntryDraft } from './actions';
+import { copyEntryToDraft, deleteEntryDraft, postEntry, reverseEntry, saveEntryDraft } from './actions';
 import type { FormOptions } from './form-data';
 
 interface LineState {
@@ -101,6 +101,8 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const canEdit = may(entry ? 'manual_entry.update_draft' : 'manual_entry.create_draft');
   const canPost = may('manual_entry.post');
   const canDelete = may('manual_entry.delete_draft');
+  const canCopy = may('manual_entry.copy_to_draft');
+  const canReverse = posted && !entry.reversalEntryId && may('manual_entry.reverse');
   // A posted entry and a draft that may not be changed look the same: fields off, no line buttons.
   const locked = posted || !canEdit;
   const { withVat } = options;
@@ -125,8 +127,8 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reverseDate, setReverseDate] = useState(today());
   const [reversing, setReversing] = useState(false);
-  /** The closed quarter that the reversal corrects, when the page did not say so before it was confirmed. */
-  const [correction, setCorrection] = useState<QuarterRef | null>(null);
+  /** The closed quarter that the reversal corrects, when the page did not say so before it was confirmed, and whether to book again after it. */
+  const [correction, setCorrection] = useState<{ quarter: QuarterRef; again: boolean } | null>(null);
   const [pending, run] = useTransition();
 
   const totals = useMemo(() => {
@@ -190,8 +192,24 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
     setSuccess(null);
   }
 
-  /** What the page already says about a correction is confirmed with the button; anything else is asked first. */
-  function reverse(entry: ManualEntry, vatCorrection = false) {
+  /** Makes a new draft of a final entry and opens it (B272). */
+  async function openCopy(id: string) {
+    const r = await copyEntryToDraft(id);
+    if (r.ok) router.push(`/memoriaal/${r.data.id}`);
+    else fail(r);
+  }
+
+  function copy(entry: ManualEntry) {
+    setError(null);
+    setDetails(undefined);
+    run(() => openCopy(entry.id));
+  }
+
+  /**
+   * What the page already says about a correction is confirmed with the button; anything else is asked first. With
+   * `again` the entry is copied to a new draft once it is reversed.
+   */
+  function reverse(entry: ManualEntry, again: boolean, vatCorrection = false) {
     setError(null);
     setDetails(undefined);
     setCorrection(null);
@@ -200,7 +218,8 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
       if (r.ok) {
         setWarnings([]);
         setReversing(false);
-      } else if (r.vatCorrection) return setCorrection(r.vatCorrection);
+        if (again) await openCopy(entry.id);
+      } else if (r.vatCorrection) return setCorrection({ quarter: r.vatCorrection, again });
       else fail(r);
       // After a refusal too: a quarter can have been closed or reopened since the page was loaded.
       router.refresh();
@@ -500,43 +519,52 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
       )}
       <FormSuccess message={success} />
 
-      {posted && entry && !entry.reversalEntryId && may('manual_entry.reverse') && (
-        <div className="flex flex-col gap-2" data-testid="reverse-section">
-          {!reversing && (
-            <div>
-              <Button type="button" variant="outline" onClick={() => { setReverseDate(entry.reversal?.date ?? today()); setCorrection(null); setReversing(true); }}>
-                Tegenboeken
-              </Button>
-            </div>
+      {posted && (canCopy || canReverse) && !(canReverse && reversing) && (
+        <div className="flex flex-wrap items-center gap-2.5" data-testid="posted-actions">
+          {canReverse && (
+            <Button type="button" variant="outline" disabled={pending} onClick={() => { setReverseDate(entry.reversal?.date ?? today()); setCorrection(null); setReversing(true); }}>
+              Tegenboeken
+            </Button>
           )}
-          {reversing && (
-            <div role="alertdialog" aria-label="Tegenboeken" className="flex flex-col gap-3" data-testid="reverse-box">
-              <p className="text-sm">Kies de datum van de tegenboeking. Een datum in een afgesloten boekjaar of een geïmporteerde periode kan niet. De oorspronkelijke boeking blijft staan.</p>
-              {entry.reversal?.notice && (
-                <Alert data-testid="reverse-notice" className="max-w-xl">
-                  <AlertDescription>
-                    <p>{entry.reversal.notice}</p>
-                    {entry.reversal.correctsQuarter && <p><CorrectionLimit /></p>}
-                  </AlertDescription>
-                </Alert>
+          {canCopy && (
+            <Button type="button" variant="outline" disabled={pending} onClick={() => copy(entry)}>
+              Kopieer naar nieuw concept
+            </Button>
+          )}
+        </div>
+      )}
+      {canReverse && reversing && (
+        <div role="alertdialog" aria-label="Tegenboeken" className="flex flex-col gap-3" data-testid="reverse-box">
+          <p className="text-sm">Kies de datum van de tegenboeking. Een datum in een afgesloten boekjaar of een geïmporteerde periode kan niet. De oorspronkelijke boeking blijft staan.</p>
+          {canCopy && <p className="text-sm">Wil je iets verbeteren, kies dan Tegenboeken en opnieuw boeken. Daarna opent een nieuw concept met dezelfde datum en regels, dat je aanpast en definitief maakt. Stukken gaan niet mee.</p>}
+          {entry.reversal?.notice && (
+            <Alert data-testid="reverse-notice" className="max-w-xl">
+              <AlertDescription>
+                <p>{entry.reversal.notice}</p>
+                {entry.reversal.correctsQuarter && <p><CorrectionLimit /></p>}
+              </AlertDescription>
+            </Alert>
+          )}
+          <FieldSheet className="max-w-xs">
+            <Field label="Datum tegenboeking" htmlFor="reverse-date" className="w-full">
+              <Input id="reverse-date" type="date" value={reverseDate} onChange={(e) => setReverseDate(e.target.value)} />
+            </Field>
+          </FieldSheet>
+          {correction ? (
+            <CorrectionQuestion quarter={correction.quarter} kind="reversal" pending={pending} onConfirm={() => reverse(entry, correction.again, true)} onCancel={() => setCorrection(null)} />
+          ) : (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button type="button" disabled={pending || !reverseDate} onClick={() => reverse(entry, false)}>
+                Ja, tegenboeken
+              </Button>
+              {canCopy && (
+                <Button type="button" variant="outline" disabled={pending || !reverseDate} onClick={() => reverse(entry, true)}>
+                  Tegenboeken en opnieuw boeken
+                </Button>
               )}
-              <FieldSheet className="max-w-xs">
-                <Field label="Datum tegenboeking" htmlFor="reverse-date" className="w-full">
-                  <Input id="reverse-date" type="date" value={reverseDate} onChange={(e) => setReverseDate(e.target.value)} />
-                </Field>
-              </FieldSheet>
-              {correction ? (
-                <CorrectionQuestion quarter={correction} kind="reversal" pending={pending} onConfirm={() => reverse(entry, true)} onCancel={() => setCorrection(null)} />
-              ) : (
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <Button type="button" disabled={pending || !reverseDate} onClick={() => reverse(entry)}>
-                    Ja, tegenboeken
-                  </Button>
-                  <Button type="button" variant="outline" onClick={() => setReversing(false)}>
-                    Annuleren
-                  </Button>
-                </div>
-              )}
+              <Button type="button" variant="outline" onClick={() => setReversing(false)}>
+                Annuleren
+              </Button>
             </div>
           )}
         </div>

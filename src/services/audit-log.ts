@@ -34,6 +34,7 @@ export const ACTION_LABELS: Record<Action | OtherAction, string> = {
   // Whether it went out is with the invoice.
   'sales_invoice.mail': 'Factuur laten mailen',
   'manual_entry.create_draft': 'Memoriaalconcept gemaakt',
+  'manual_entry.copy_to_draft': 'Memoriaalboeking naar nieuw concept gekopieerd',
   'manual_entry.update_draft': 'Memoriaalconcept gewijzigd',
   'manual_entry.delete_draft': 'Memoriaalconcept verwijderd',
   'manual_entry.post': 'Memoriaal definitief gemaakt',

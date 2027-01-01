@@ -228,6 +228,44 @@ test('a memoriaal names the closed quarter it corrects, and its reversal is a co
   expect(await entries(administration)).toEqual([correction(`${YEAR}-03-20`, `${YEAR}-04-01`), correction(`${YEAR}-05-05`, `${YEAR}-05-05`, true)]);
 });
 
+test('reversing a memoriaal to book it again asks about a closed quarter first, and then opens the new draft (B272)', async ({ page }) => {
+  test.slow();
+  const administration = await signUp(page);
+  await page.goto('/memoriaal/nieuw');
+  await page.getByLabel('Datum', { exact: true }).fill(`${YEAR}-03-20`);
+  await page.getByLabel('Omschrijving', { exact: true }).fill('Btw vergeten');
+  await page.getByLabel('Rekening regel 1').selectOption({ label: '0510 - Privéstortingen' });
+  await page.getByLabel('Debet regel 1').fill('21,00');
+  await page.getByLabel('Rekening regel 2').selectOption({ label: '1500 - Te betalen btw' });
+  await page.getByLabel('Btw-code regel 2').selectOption({ label: 'V21 - Verkoop 21%' });
+  await page.getByLabel('Credit regel 2').fill('21,00');
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('entry-posted')).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Tegenboeken', exact: true }).click();
+  await expect(page.getByTestId('reverse-notice')).toHaveCount(0);
+  // The quarter is closed in another tab after this page was loaded.
+  const other = await page.context().newPage();
+  await closeFirstQuarter(other);
+  await other.close();
+
+  const again = page.getByRole('button', { name: 'Tegenboeken en opnieuw boeken' });
+  const drafts = () => ownerQuery('select m.id from manual_entries m join administrations a on a.id = m.administration_id where a.name = $1 and m.status = $2', [administration, 'draft']);
+  await again.click();
+  await expect(question(page)).toContainText('Er is nu niets tegengeboekt.', { timeout: 20_000 });
+  expect(await entries(administration)).toHaveLength(1);
+  expect(await drafts()).toHaveLength(0);
+  await question(page).getByRole('button', { name: 'Annuleren' }).click();
+  await again.click();
+  await question(page).getByRole('button', { name: 'Tegenboeken als correctie' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Memoriaalboeking (concept)' })).toBeVisible({ timeout: 20_000 });
+  expect(await entries(administration)).toEqual([{ date: `${YEAR}-03-20`, vat_date: `${YEAR}-03-20`, corrects: null, reversal: false }, correction(`${YEAR}-03-20`, `${YEAR}-04-01`, true)]);
+  expect(await drafts()).toHaveLength(1);
+  // The copy has the old date, so it asks which quarter it corrects.
+  await expect(page.getByLabel('Verbetert de btw-aangifte over')).toHaveValue('');
+  await expect(page.getByTestId('corrects-quarter-closed')).toBeVisible();
+});
+
 test('a bank transaction with a VAT code in a closed quarter: left out of all proposals at once, asked with the keyboard, and reversed', async ({ page }) => {
   test.slow();
   const administration = await signUp(page);
