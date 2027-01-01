@@ -2548,6 +2548,28 @@ MCP-tests `imported-periods`, `manual-entry-tools`, `report-tools` en `private-l
   mailen of de export van documenten. Maak die export voor je een administratie verwijdert, en herhaal hem zolang hij zegt dat er pdf's
   over zijn.
 
+### Fase 32: wat na fase 31 nog niet kon
+
+Acht punten uit "Wat de app hierna nog niet kan" van fase 31. Per punt staat wat er was en wat er komt; bij het afvinken komt erbij wat
+er afwijkt.
+
+- [ ] **1. Eigen btw in een geïmporteerd kwartaal afhandelen.** De melding bleef staan nadat je de aangifte zelf had verbeterd. Je
+  markeert haar als afgehandeld; verandert het bedrag daarna, dan komt ze terug (B266).
+- [ ] **2. Een concept met een datum in de geïmporteerde periode.** Een conceptfactuur zei dat ze een correctie werd, terwijl definitief
+  maken weigert. Een concept zegt nu vooraf dat het met die datum niet definitief kan worden (B267).
+- [ ] **3. De cijfers van het vorige pakket in de aangifte.** Bij een kwartaal waarvan het eerste deel uit een auditfile komt, gaf
+  Daelder alleen de dagen erna. De aangifte, de afsluitboeking en een suppletie gaan nu over het hele kwartaal (B268).
+- [ ] **4. Een deels geïmporteerd boekjaar heropenen.** Dat kon niet. Nu wel, als de auditfile voor 31 december eindigt (B269).
+- [ ] **5. Geen btw-aangifte meer vanaf een datum, voor de KOR.** De app bleef om kwartalen vragen en bood een open correctie aan voor
+  een aangifte die er niet meer komt. Je legt de datum vast; daarna valt er niets af te sluiten en gaat een correctie met een
+  suppletie (B270, O41).
+- [ ] **6. Banktransacties van voor de start.** Ze bleven voor altijd in de lijst en in de tellingen staan. Nu tellen ze niet meer mee
+  (B271).
+- [ ] **7. Een memoriaalboeking kopiëren naar een nieuw concept.** Een klant achteraf op een oude boeking zetten ging met tegenboeken en
+  overtypen. Nu neemt een nieuw concept de regels over (B272).
+- [ ] **8. De update met een geïmporteerde auditfile testen.** De verzonnen boeken van een release bevatten geen auditfile. Nu wel, en
+  die van 0.6.3 zijn opnieuw gemaakt met de code van 0.6.3.
+
 ### Overstappen zonder auditfile (issue 36)
 
 SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.

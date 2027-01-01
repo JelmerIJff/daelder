@@ -18,6 +18,7 @@ import { CloseYearButton, SetFiledOnButton } from './close-buttons';
 import { CloseYearDivision } from './close-year-division';
 import { ClosedQuarter } from './closed-quarter';
 import { OpenQuarter } from './open-quarter';
+import { OwnVatNotice } from './own-vat';
 import { type QuarterFigures, ReturnFigures } from './return-figures';
 
 export const metadata: Metadata = { title: 'Periodes' };
@@ -203,12 +204,13 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
   const yearWarnings = [...status.warnings, ...status.clearingBalances.map((c) => c.message)];
   // What a vof or maatschap divides when the year is closed, with the proposal on percentage.
   const division = profile.hasPartners && !status.yearClosed ? await getPartnerCapital(ctx, { year }) : null;
-  const [canCloseQuarter, canCloseSupplement, canCloseYear, canSetFiledOn, canAppropriate] = await Promise.all([
+  const [canCloseQuarter, canCloseSupplement, canCloseYear, canSetFiledOn, canAppropriate, canHandleOwnVat] = await Promise.all([
     sessionCan('vat_quarter.close'),
     sessionCan('vat_supplement.close'),
     sessionCan('fiscal_year.close'),
     sessionCan('vat_return.set_filed_on'),
     sessionCan('result_appropriation.create_draft'),
+    sessionCan('own_vat.set_handled'),
   ]);
 
   return (
@@ -245,7 +247,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                   </Badge>
                 </div>
                 {imported && <p className="text-sm text-muted-foreground">Dit kwartaal komt uit de auditfile. De btw-aangifte erover heb je met je vorige pakket gedaan, dus hier is niets af te sluiten.</p>}
-                {d.ownVatNotDeclared && <p className="text-sm font-semibold text-warning" data-testid={`own-vat-${q.quarter}`}>{d.ownVatNotDeclared.message}</p>}
+                {d.ownVatNotDeclared && <OwnVatNotice key={q.from} quarter={q.quarter} periodStart={q.from} ownVat={d.ownVatNotDeclared} mayHandle={canHandleOwnVat} />}
                 {d.outsideReturn && <p className="text-sm font-semibold text-warning" data-testid={`outside-return-${q.quarter}`}>{d.outsideReturn.message}</p>}
                 {!open && <ReturnFigures quarter={q.quarter} figures={figures} />}
                 {d.closed && d.closedAt && (

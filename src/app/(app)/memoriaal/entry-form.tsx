@@ -16,7 +16,9 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { CORRECTION_LIMIT_TEXT, CorrectionNote, CorrectionQuestion, ReversedAsCorrection, vatQuarterLabel } from '@/components/vat-correction';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro } from '@/core/money';
+import { importedDate } from '@/core/quarter-state';
 import { formatDateNl } from '@/core/sales-invoice';
+import { IMPORTED_DATE, importedDateText } from '@/core/split-quarter';
 import { today } from '@/core/today';
 import { quarterOf } from '@/core/vat-closing';
 import { VAT_ACCOUNT_ROLES } from '@/core/vat-period';
@@ -115,8 +117,9 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const [outdated, setOutdated] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<{ code: string; message: string }[]>([]);
-  // The page also has the warnings that still hold: the state is lost when a new entry gets its own page.
-  const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => !warnings.some((x) => x.code === w.code))];
+  // The page also has the warnings that still hold: the state is lost when a new entry gets its own page. The one about
+  // the date follows what is typed, at the date.
+  const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => w.code !== IMPORTED_DATE && !warnings.some((x) => x.code === w.code))];
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reverseDate, setReverseDate] = useState(today());
   const [reversing, setReversing] = useState(false);
@@ -147,8 +150,11 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const quarters = corrects && !options.correctableQuarters.some((q) => vatQuarterLabel(q) === vatQuarterLabel(corrects)) ? [corrects, ...options.correctableQuarters] : options.correctableQuarters;
   const askQuarter = !posted && withVat && (corrects !== null || (quarters.length > 0 && lines.some((l) => l.vatCodeId || VAT_ACCOUNT_ROLES.has(roleOf(l.accountId)))));
 
+  /** With such a date it cannot be posted, so nothing is said about a correction (B267). */
+  const importedOn = !posted && date ? importedDate(date, options.imports) : null;
+
   /** The quarter of the date, when its return is closed and none was chosen: VAT cannot be booked there without choosing. */
-  const closedOnDate = askQuarter && !corrects && date ? quarters.find((q) => vatQuarterLabel(q) === vatQuarterLabel(quarterOf(date))) : undefined;
+  const closedOnDate = askQuarter && !corrects && date && !importedOn ? quarters.find((q) => vatQuarterLabel(q) === vatQuarterLabel(quarterOf(date))) : undefined;
 
   function patch(key: number, p: Partial<LineState>) {
     setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...p } : l)));
@@ -280,6 +286,11 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
           <Input id="m-desc" value={description} onChange={(e) => setDescription(e.target.value)} disabled={locked} maxLength={500} />
         </Field>
       </FieldSheet>
+      {importedOn && (
+        <Alert data-testid="imported-date">
+          <AlertDescription className="wrap-anywhere hyphens-auto">{importedDateText(importedOn, 'de boeking')}</AlertDescription>
+        </Alert>
+      )}
 
       <h2 className="mt-2 text-lg">Regels</h2>
       <LineSheet>
@@ -450,7 +461,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
               De btw-aangifte over {vatQuarterLabel(closedOnDate)} is al afgesloten. Kies dat kwartaal als deze boeking die aangifte verbetert, of geef de boeking een datum in een later kwartaal.
             </p>
           )}
-          {corrects && (
+          {corrects && !importedOn && (
             <p className="text-sm" data-testid="corrects-quarter-hint">
               De aangifte over {vatQuarterLabel(corrects)} is al afgesloten. Deze boeking wordt een correctie op die aangifte. {CORRECTION_LIMIT_TEXT}
             </p>

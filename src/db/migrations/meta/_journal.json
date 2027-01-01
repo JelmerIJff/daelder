@@ -351,6 +351,13 @@
       "when": 1798542000000,
       "tag": "0049_line_keeps_customer_vat_id",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798545600000,
+      "tag": "0050_own_vat_and_imported_year",
+      "breakpoints": true
     }
   ]
 }

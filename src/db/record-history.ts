@@ -60,6 +60,7 @@ export const RECORD_HISTORY: Record<string, RecordHistory> = {
   manual_entries: { none: 'Transactions: a draft is work in progress, a posted one never changes.' },
   ledger_imports: { none: 'What was imported, never changed.' },
   entry_documents: { none: 'Evidence with a booking: made or taken away, both in the audit log.' },
+  own_vat_settlements: { none: 'Never changes: a later row takes the place of an earlier one.' },
   invitations: { none: 'A step towards access, used or revoked once; who has access is in memberships.' },
   read_only_administrations: { none: 'Switched by whoever runs the server, with a line in the audit log each time.' },
   deleted_administrations: { none: 'What is left of an administration that is gone.' },

@@ -3,18 +3,20 @@ import { z } from 'zod';
 import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { sumCents } from '@/core/money';
 import { type Period } from '@/core/reports';
-import { auditfiles } from '@/core/quarter-state';
+import { importedDate } from '@/core/quarter-state';
 import { formatDateNl } from '@/core/sales-invoice';
+import { importedDateText } from '@/core/split-quarter';
 import { today } from '@/core/today';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
 import { type VatClosingLineInput, quarterOf, quarterRange, shiftDate } from '@/core/vat-closing';
 import { type CorrectionVerdict, correctableThrough, correctionTerm, correctionVatDate, correctionVerdict, isCorrectable, joiningQuarter, openCorrectionsText, supplementDueDate } from '@/core/vat-correction';
 import { type RubricLine, sumByRubric } from '@/core/vat-report';
 import { type JournalSourceType } from '@/db/journal-store';
-import { ledgerImports, vatCorrections, vatReturns } from '@/db/schema/public';
+import { vatCorrections, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { BEFORE_IMPORTED_PERIOD, type Ctx, IMPORTED_HISTORY, ServiceError, beforeImportDetails } from './context';
 import { closedPeriods } from './direct-payments';
+import { loadImports } from './imported-periods';
 
 /**
  * Corrections on a VAT quarter whose return is closed (docs/voorstel-suppletie.md, B250-B254): where the VAT of a new
@@ -109,11 +111,17 @@ async function changedReturn(tx: Tx, ctx: Ctx, input: { vatDate: string; lines: 
  * a correction that cannot be booked. `reversal`: before the period the database decides, as an entry that was already
  * there can be reversed.
  */
-async function importRefusal(tx: Tx, ctx: Ctx, bookingDate: string, { reversal = false } = {}): Promise<ServiceError | null> {
-  const imports = auditfiles({ imports: await tx.select({ from: ledgerImports.periodStart, to: ledgerImports.periodEnd, format: ledgerImports.format }).from(ledgerImports).where(eq(ledgerImports.administrationId, ctx.administrationId)) });
-  if (imports.some((i) => i.from <= bookingDate && bookingDate <= i.to)) return new ServiceError('validation', IMPORTED_HISTORY);
-  if (!reversal && imports.some((i) => bookingDate < i.from)) return new ServiceError('validation', BEFORE_IMPORTED_PERIOD, beforeImportDetails(BEFORE_IMPORTED_PERIOD));
+export async function importRefusal(tx: Tx, ctx: Ctx, bookingDate: string, { reversal = false } = {}): Promise<ServiceError | null> {
+  const where = importedDate(bookingDate, await loadImports(tx, ctx.administrationId))?.where;
+  if (where === 'inside') return new ServiceError('validation', IMPORTED_HISTORY);
+  if (where === 'before' && !reversal) return new ServiceError('validation', BEFORE_IMPORTED_PERIOD, beforeImportDetails(BEFORE_IMPORTED_PERIOD));
   return null;
+}
+
+/** What a draft says when its date lies there, before anybody tries to book it (B267); null for any other date. */
+export async function importedDateNotice(tx: Tx, ctx: Ctx, date: string, what: Parameters<typeof importedDateText>[1]): Promise<string | null> {
+  const place = importedDate(date, await loadImports(tx, ctx.administrationId));
+  return place && importedDateText(place, what);
 }
 
 /** Whether a booking on `bookingDate` can still correct this quarter: in time, and in an open fiscal year that is not imported up to that day. */
@@ -173,6 +181,8 @@ export async function placeVatOnQuarter(tx: Tx, ctx: Ctx, input: { quarter: Quar
   if (!inReturn(input.lines)) {
     throw new ServiceError('validation', `Een correctie op de btw van ${quarterLabel(quarter)} heeft minstens één regel met een btw-code voor de aangifte nodig.`);
   }
+  const refusal = await importRefusal(tx, ctx, input.bookingDate);
+  if (refusal) throw refusal;
   return onQuarter(tx, ctx.administrationId, quarter, input.bookingDate);
 }
 

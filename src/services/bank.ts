@@ -52,6 +52,7 @@ import { type Person, advancesAccount, loadPerson, owedTo } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { entryDocumentSchema, loadEntryDocuments } from './entry-documents';
+import { beforeStart, loadBookableFrom, toProcess } from './imported-periods';
 import { loadProfile, missingAccount } from './legal-form';
 import { loadDuplicateCandidates, loadPossibleDuplicates } from './bank-duplicates';
 import { ownerAccounts, requirePartner } from './partners';
@@ -127,7 +128,9 @@ export const bankTransactionSummarySchema = z.object({
   counterpartyIban: z.string().nullable(),
   description: z.string().nullable(),
   paymentReference: z.string().nullable(),
-  status: z.enum(['unprocessed', 'processed']).describe('processed: geboekt, of als dubbel gemarkeerd.'),
+  status: z
+    .enum(['unprocessed', 'processed', 'before_start'])
+    .describe('processed: geboekt, of als dubbel gemarkeerd. before_start: niet geboekt en van voor de start van de boekhouding hier; ze zit al in het vorige pakket of in de beginbalans, kan niet worden geboekt en telt nergens mee als onverwerkt.'),
   journalEntryId: z.uuid().nullable(),
   duplicateOfId: z.uuid().nullable().describe('Gevuld als de transactie als dubbel is gemarkeerd: de transactie die wel telt. Deze telt dan nergens mee.'),
   possibleDuplicateOfId: z.uuid().nullable().describe('Een aanwijzing, geen besluit: een andere transactie van dezelfde rekening, dag en bedrag uit een ander bestand, waarbij maar een van de twee een IBAN van de tegenpartij heeft. Het kunnen ook twee echte betalingen zijn. Is deze transactie zelf geboekt (journalEntryId gevuld), dan is de andere dat ook: de betaling is misschien twee keer geboekt.'),
@@ -228,8 +231,11 @@ export type BookingRule = z.infer<typeof bookingRuleSchema>;
 type TxRow = typeof bankTransactions.$inferSelect;
 type AccountRow = typeof ledgerAccounts.$inferSelect;
 
-/** Still to be processed: not booked, and not marked as a duplicate (B231). */
-const unprocessed = () => and(isNull(bankTransactions.journalEntryId), isNull(bankTransactions.duplicateOfId));
+/** `from`: the first day that takes entries (loadBookableFrom). The same rule as `toProcess` and `beforeStart` (B271). */
+function statusOf(t: TxRow, from: string | null): BankTransactionSummary['status'] {
+  if (t.journalEntryId || t.duplicateOfId) return 'processed';
+  return from !== null && t.bookingDate < from ? 'before_start' : 'unprocessed';
+}
 
 function toDef(c: typeof vatCodes.$inferSelect): VatCodeDef {
   return {
@@ -354,9 +360,8 @@ async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder
 
 type RuleFinder = (t: TxRow) => (BookingRuleDef & { vatCode: VatCodeDef | null }) | null;
 
-/** `refusal`: a rule from before its VAT code was refused still matches, and says why it cannot be booked (B245). */
+/** Only for a transaction that is to be processed. `refusal`: a rule from before its VAT code was refused still matches, and says why it cannot be booked (B245). */
 function proposalFor(t: TxRow, ruleOf: RuleFinder) {
-  if (t.journalEntryId || t.duplicateOfId) return null;
   const r = ruleOf(t);
   if (!r) return null;
   const refusal = r.vatCode && directCodeRefusal(r.vatCode, directionOf(t.amountCents));
@@ -366,7 +371,8 @@ function proposalFor(t: TxRow, ruleOf: RuleFinder) {
 /** Text of transactions imported before there was a limit (bank-file.ts). */
 const cut = (s: string | null) => s?.slice(0, 500) ?? null;
 
-function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeof loadPossibleDuplicates>>): BankTransactionSummary {
+function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeof loadPossibleDuplicates>>, from: string | null): BankTransactionSummary {
+  const status = statusOf(t, from);
   return {
     id: t.id,
     bankAccountId: t.bankAccountId,
@@ -377,11 +383,11 @@ function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeo
     counterpartyIban: cut(t.counterpartyIban),
     description: t.description?.slice(0, 2000) ?? null,
     paymentReference: cut(t.paymentReference),
-    status: t.journalEntryId || t.duplicateOfId ? 'processed' : 'unprocessed',
+    status,
     journalEntryId: t.journalEntryId,
     duplicateOfId: t.duplicateOfId,
     possibleDuplicateOfId: hints.get(t.id)?.other.id ?? null,
-    ruleProposal: proposalFor(t, ruleOf),
+    ruleProposal: status === 'unprocessed' ? proposalFor(t, ruleOf) : null,
   };
 }
 
@@ -436,8 +442,9 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
   const hints = await loadPossibleDuplicates(tx, ctx, [t.id]);
   const otherId = t.duplicateOfId ?? hints.get(t.id)?.other.id;
   const [other] = otherId ? await tx.select().from(bankTransactions).where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.id, otherId))) : [];
+  const summary = summaryOf(t, ruleOf, hints, await loadBookableFrom(tx, ctx.administrationId));
   let suggestions: BankTransaction['suggestions'] = [];
-  if (!t.journalEntryId && !t.duplicateOfId) {
+  if (summary.status === 'unprocessed') {
     const items = await openItems(tx, ctx.administrationId);
     const byId = new Map(items.map((i) => [i.id, i]));
     suggestions = suggestMatches(t, items, await contactIbanMap(tx, ctx.administrationId)).map((s) => ({
@@ -483,7 +490,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
     .orderBy(desc(journalEntries.entryNo));
   const lockedThrough = await lockedThroughDate(tx, ctx);
   return bankTransactionSchema.parse({
-    ...summaryOf(t, ruleOf, hints),
+    ...summary,
     bankAccountName: row.accountName,
     endToEndId: cut(t.endToEndId),
     mandateId: cut(t.mandateId),
@@ -513,7 +520,7 @@ export async function listBankAccounts(ctx: Ctx, input: { includeArchived?: bool
       .select({
         a: bankAccounts,
         code: ledgerAccounts.code,
-        unprocessed: sql<number>`(select count(*)::int from bank_transactions t where t.administration_id = ${bankAccounts.administrationId} and t.bank_account_id = ${bankAccounts.id} and t.journal_entry_id is null and t.duplicate_of_id is null)`,
+        unprocessed: sql<number>`(select count(*)::int from bank_transactions t where t.administration_id = ${bankAccounts.administrationId} and t.bank_account_id = ${bankAccounts.id} and ${toProcess(ctx.administrationId, 't')})`,
         total: sql<number>`(select count(*)::int from bank_transactions t where t.administration_id = ${bankAccounts.administrationId} and t.bank_account_id = ${bankAccounts.id} and t.duplicate_of_id is null)`,
         last: sql<string | null>`(select max(t.booking_date)::text from bank_transactions t where t.administration_id = ${bankAccounts.administrationId} and t.bank_account_id = ${bankAccounts.id})`,
       })
@@ -760,7 +767,7 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
           throw new ServiceError(
             'validation',
             `${missing.length} transactie(s) ${range} vallen in een afgesloten of geïmporteerde periode (tot en met ${nl(lockedThrough)}) en staan nog niet in de administratie. ` +
-              `Ze kunnen daar niet meer worden geboekt, dus er is niets geïmporteerd. Importeer een bestand dat na ${nl(lockedThrough)} begint, of heropen de periode eerst met het heropenscript (docs/deploy.md); een geïmporteerd jaar kan niet worden heropend.`,
+              `Ze kunnen daar niet meer worden geboekt, dus er is niets geïmporteerd. Importeer een bestand dat na ${nl(lockedThrough)} begint, of heropen de periode eerst met het heropenscript (docs/deploy.md); de dagen die je uit een ander pakket hebt geïmporteerd, blijven dicht.`,
             { lockedThrough, missingDates: missing },
           );
         }
@@ -948,7 +955,7 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
 export const listBankTransactionsInput = z
   .object({
     bankAccountId: uuid.optional(),
-    status: z.enum(['unprocessed', 'processed', 'all']).default('all'),
+    status: z.enum(['unprocessed', 'processed', 'before_start', 'all']).default('all'),
     search: z.string().trim().max(100).optional(),
     limit: z.number().int().min(1).max(100).default(50),
     cursor: z.string().regex(/^\d{4}-\d\d-\d\d\|[0-9a-f-]{36}$/).optional(),
@@ -957,7 +964,8 @@ export const listBankTransactionsInput = z
 
 /**
  * Unprocessed transactions oldest first (the order of the processing flow); otherwise newest first. One that is
- * marked as a duplicate is among the processed ones: there is nothing left to do with it.
+ * marked as a duplicate is among the processed ones: there is nothing left to do with it. Nor is there with one from
+ * before the start (B271), which is only in its own list and among all of them.
  * `cursor` is "date|id" of the last item of the previous page.
  */
 export async function listBankTransactions(ctx: Ctx, input: z.input<typeof listBankTransactionsInput> = {}): Promise<{ items: BankTransactionSummary[]; nextCursor: string | null }> {
@@ -978,7 +986,7 @@ export async function listBankTransactions(ctx: Ctx, input: z.input<typeof listB
         and(
           eq(bankTransactions.administrationId, ctx.administrationId),
           q.bankAccountId ? eq(bankTransactions.bankAccountId, q.bankAccountId) : undefined,
-          q.status === 'unprocessed' ? unprocessed() : q.status === 'processed' ? or(isNotNull(bankTransactions.journalEntryId), isNotNull(bankTransactions.duplicateOfId)) : undefined,
+          q.status === 'unprocessed' ? toProcess(ctx.administrationId) : q.status === 'before_start' ? beforeStart(ctx.administrationId) : q.status === 'processed' ? or(isNotNull(bankTransactions.journalEntryId), isNotNull(bankTransactions.duplicateOfId)) : undefined,
           term ? or(ilike(bankTransactions.counterpartyName, term), ilike(bankTransactions.description, term), ilike(bankTransactions.counterpartyIban, term)) : undefined,
           after,
         ),
@@ -989,7 +997,8 @@ export async function listBankTransactions(ctx: Ctx, input: z.input<typeof listB
     const pageRows = rows.slice(0, q.limit);
     const last = pageRows.at(-1);
     const hints = await loadPossibleDuplicates(tx, ctx, pageRows.filter((t) => !t.duplicateOfId).map((t) => t.id));
-    return { items: pageRows.map((t) => summaryOf(t, ruleOf, hints)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
+    const from = await loadBookableFrom(tx, ctx.administrationId);
+    return { items: pageRows.map((t) => summaryOf(t, ruleOf, hints, from)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
   });
 }
 
@@ -1033,6 +1042,8 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
   const t = await lockTransaction(tx, ctx, id);
   if (t.journalEntryId) throw new ServiceError('conflict', 'Deze transactie is al geboekt. Boek eerst tegen om haar anders te boeken.');
   if (t.duplicateOfId) throw new ServiceError('conflict', 'Deze transactie is als dubbel gemarkeerd en telt niet mee. Haal eerst die markering weg.');
+  const from = await loadBookableFrom(tx, ctx.administrationId);
+  if (from !== null && statusOf(t, from) === 'before_start') throw new ServiceError('validation', `Deze transactie is van voor ${formatDateNl(from)}. Ze zit al in je vorige pakket of in je beginbalans.`);
   const [bank] = await tx.select().from(bankAccounts).where(and(eq(bankAccounts.administrationId, ctx.administrationId), eq(bankAccounts.id, t.bankAccountId)));
   const books = await loadBooks(tx, ctx.administrationId);
   const owner = booking.type === 'private' ? await ownerAccounts(tx, ctx, booking.partnerId) : null;
@@ -1329,7 +1340,7 @@ export async function countProposals(ctx: Ctx): Promise<Map<string, number> | nu
     const rows = await tx
       .select()
       .from(bankTransactions)
-      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), unprocessed()))
+      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), toProcess(ctx.administrationId)))
       .limit(MAX_COUNTED + 1);
     if (rows.length === 0 || rows.length > MAX_COUNTED) return { rows };
     return { rows, ruleOf: await activeRules(tx, ctx.administrationId), items: await openItems(tx, ctx.administrationId), ibans: await contactIbanMap(tx, ctx.administrationId) };
@@ -1401,7 +1412,7 @@ async function confirmProposals(ctx: Ctx, input: { bankAccountId?: string; ids?:
       .where(
         and(
           eq(bankTransactions.administrationId, ctx.administrationId),
-          unprocessed(),
+          toProcess(ctx.administrationId),
           data.bankAccountId ? eq(bankTransactions.bankAccountId, data.bankAccountId) : undefined,
           data.ids ? inArray(bankTransactions.id, data.ids.length ? data.ids : ['00000000-0000-0000-0000-000000000000']) : undefined,
         ),

@@ -135,7 +135,7 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
     books: await loadBankBooks(tx, ctx),
     hints: await loadPossibleDuplicates(tx, ctx),
   }));
-  const duplicatesOf = groupBy([...hints].map(([id, { other, bookedTwice }]) => ({ id, bookedTwice, bankAccountId: other.bankAccountId })), (h) => h.bankAccountId);
+  const duplicatesOf = groupBy([...hints].map(([id, { other, bookedTwice }]) => ({ id, bookedTwice, bankAccountId: other.bankAccountId, date: other.bookingDate })), (h) => h.bankAccountId);
   const proposals = await countProposals(ctx);
   const yesterday = addDays(todayInNl(), -1);
   return {
@@ -145,7 +145,8 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
       const fileThrough = updatedThrough(files, null);
       const balance: BalanceCheck = checkBalance(files, books.daysOf(a.id));
       const duplicates = duplicatesOf.get(a.id) ?? [];
-      const unprocessed = duplicates.filter((d) => !d.bookedTwice);
+      // Both are of the same day. One from before the start is not to be processed (B271).
+      const unprocessed = duplicates.filter((d) => !d.bookedTwice && (books.startedOn === null || d.date >= books.startedOn));
       const bookedTwice = duplicates.filter((d) => d.bookedTwice);
       return {
         id: a.id,

@@ -1,11 +1,13 @@
 import '../helpers/storage';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { type VatQuarter, closeVatQuarter } from '../../src/services/closing';
+import { bookBankTransaction, importBankFile } from '../../src/services/bank';
+import { type VatQuarter, closeVatQuarter, setOwnVatHandled } from '../../src/services/closing';
 import { type Ctx } from '../../src/services/context';
 import { updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { type DashboardView, type PeriodStatusWithWarnings, type VatReportView } from '../../src/services/reports';
-import { createTenant } from '../helpers/db';
+import { ingCsv } from '../helpers/bank';
+import { accountId, createTenant, vatCodeId } from '../helpers/db';
 import { insertEarly } from '../helpers/early-entry';
 import { startAppServer } from '../helpers/http-server';
 import { importAuditfile } from '../helpers/ledger-import';
@@ -24,6 +26,7 @@ let ctx: Ctx;
 beforeAll(async () => {
   server = await startAppServer();
   ({ ctx } = await createTenant('MCP geïmporteerde periode'));
+  await importBankFile(ctx, { filename: 'bank.csv', bytes: ingCsv('NL69TEST0000000095', [{ date: '2025-11-20', amountCents: -1000, name: 'In de import' }, { date: '2025-12-20', amountCents: 500, name: 'Erna' }]) });
   await importAuditfile(ctx, miniXaf({ startDate: '2025-02-15', endDate: '2025-11-30', opening: [['1300', 50000], ['0500', -50000]], vat: true, txs: [{ date: '2025-10-10', lines: [['1300', 12100, 'A'], ['8000', -10000, undefined, 'BTW1'], ['1500', -2100]] }, { date: '2025-10-11', lines: [['1300', 30000, 'A'], ['8000', -30000, undefined, 'BTW2']] }] }), 'mcp.xaf');
   await completeSeller(ctx);
   await finalInvoice(ctx, (await dutchCustomer(ctx)).id, { invoiceDate: '2025-12-10' });
@@ -38,6 +41,35 @@ afterAll(async () => {
 
 const quarter = (q: number) => callTool<VatQuarter>(client, 'get_vat_quarter', { year: 2025, quarter: q });
 const status = () => callTool<PeriodStatusWithWarnings>(client, 'get_period_status', { year: 2025 });
+
+it('list_bank_transactions keeps a transaction from before the start apart (B271)', async () => {
+  const list = async (s?: string) => (await callTool<{ items: { id: string; bookingDate: string; status: string }[] }>(client, 'list_bank_transactions', s ? { status: s } : {})).items;
+  expect((await list()).map((t) => [t.bookingDate, t.status])).toEqual([['2025-12-20', 'unprocessed'], ['2025-11-20', 'before_start']]);
+  const [open] = await list('unprocessed');
+  expect(open).toMatchObject({ bookingDate: '2025-12-20' });
+  expect(await list('processed')).toEqual([]);
+  const early = await list('before_start');
+  expect(early).toMatchObject([{ bookingDate: '2025-11-20' }]);
+  expect(await callTool(client, 'get_dashboard', { date: '2025-12-20' })).toMatchObject({ bank: { unprocessedCount: 1 } });
+  const refused = await client.callTool({ name: 'book_bank_transaction', arguments: { id: early[0]!.id, booking: { type: 'private' }, idempotency_key: 'voor-de-start' } });
+  expect(refused.isError).toBe(true);
+  expect(JSON.stringify(refused.content)).toContain('validation: Deze transactie is van voor 01-12-2025. Ze zit al in je vorige pakket of in je beginbalans.');
+  // The quarter below is closed with nothing left to process.
+  await bookBankTransaction(ctx, { id: open!.id, booking: { type: 'private' } });
+});
+
+it('a draft with a date in the imported period says that it cannot become final (B267)', async () => {
+  const text = (what: string) => `Deze datum ligt in de periode die uit je vorige pakket komt, tot en met 30-11-2025. Met deze datum kan ${what} niet definitief worden. Kies een datum vanaf 01-12-2025.`;
+  const warning = (what: string) => ({ warnings: expect.arrayContaining([{ code: 'imported_date', message: text(what) }]) });
+  const line = { description: 'Werk', quantity_milli: 1000, unit_price_cents: 10000, vat_code_id: await vatCodeId(ctx.administrationId, 'V21') };
+  const invoice = await callTool(client, 'create_sales_invoice_draft', { contact_id: (await dutchCustomer(ctx)).id, invoice_date: '2025-11-12', lines: [line], idempotency_key: 'factuur-in-import' });
+  expect(invoice).toMatchObject({ correctsQuarter: null, notices: [text('de factuur')] });
+  const lines = await Promise.all([['4900', 100], ['0500', -100]].map(async ([code, cents]) => ({ ledger_account_id: await accountId(ctx.administrationId, String(code)), amount_cents: cents })));
+  expect(await callTool(client, 'create_manual_entry_draft', { date: '2025-11-12', description: 'In de import', lines, idempotency_key: 'memoriaal-in-import' })).toMatchObject(warning('de boeking'));
+  extractorAnswers(answer({ invoice_date: '2025-11-12', delivery_date: null, due_date: null, invoice_number: 'F-concept' }));
+  const bought = await uploadPurchaseDocument(ctx, { filename: 'concept.pdf', bytes: pdfBytes() });
+  expect(await callTool(client, 'get_purchase_document', { id: bought.id })).toMatchObject(warning('de bon'));
+});
 
 describe('the quarters of an imported period', () => {
   it('an imported quarter has no figures and cannot be closed', async () => {
@@ -72,8 +104,8 @@ describe('the quarters of an imported period', () => {
     const after = await status();
     expect(after.quarters.map((q) => q.state)).toEqual(['imported', 'imported', 'imported', 'closed']);
     expect(after.quartersToClose).toEqual([]);
-    const warning = 'Een deel van dit boekjaar komt uit de auditfile. Na het afsluiten kan dit boekjaar niet meer worden heropend.';
-    expect([before.warnings, after.warnings]).toEqual([[warning], [warning]]);
+    // The year can be reopened after it is closed, because 31 December is not in the auditfile (B269).
+    expect([before.warnings, after.warnings]).toEqual([[], []]);
     expect(await quarter(4)).toMatchObject({ state: 'closed', canClose: false, outsideReturn: { through: '2025-11-30' } });
   });
 });
@@ -82,7 +114,11 @@ it('an entry of its own with VAT before the imported period is named at its quar
   await insertEarly(ctx as Parameters<typeof insertEarly>[0], { date: '2025-01-10', lines: [['4900', 100000], ['1400', 21000, 'input'], ['0520', -121000]] });
   const q1 = await quarter(1);
   expect(q1).toMatchObject({ state: 'imported', ownVatNotDeclared: { count: 1, netVatCents: -21000, message: expect.stringContaining('per saldo EUR 210,00 terug') } });
-  expect((await status()).warnings).toContain(`Kwartaal 1: ${q1.ownVatNotDeclared!.message}`);
+  expect((await status()).warnings).toEqual([`Kwartaal 1: ${q1.ownVatNotDeclared!.message}`]);
+  // The user deals with it in the app; there is no tool for it. The tools say that it was done (B266).
+  await setOwnVatHandled(ctx, { periodStart: '2025-01-01', handled: true, note: 'Suppletie gedaan' });
+  expect((await quarter(1)).ownVatNotDeclared).toMatchObject({ count: 1, handled: { note: 'Suppletie gedaan' }, message: expect.stringMatching(/ Afgehandeld op .*Notitie: Suppletie gedaan$/) });
+  expect((await status()).warnings).toEqual([]);
 });
 
 describe('book_purchase_document', () => {

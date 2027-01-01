@@ -183,10 +183,10 @@ describe('deleting one of two full administrations', () => {
     beforeAuth = await authOf(B.userId);
   }, 120_000);
 
-  it('the administration that goes has something in every table, except the imported history', async () => {
+  it('the administration that goes has something in every table, except the imported history and what belongs to it', async () => {
     const all = await everythingOf(A.administrationId);
     const empty = (await tables('public')).filter((t) => (all[t] as { n: number }).n === 0);
-    expect(empty).toEqual(['deleted_administrations', 'ledger_imports', 'management_commands', 'read_only_administrations']);
+    expect(empty).toEqual(['deleted_administrations', 'ledger_imports', 'management_commands', 'own_vat_settlements', 'read_only_administrations']);
     expect((await getStorage().listAdministration(A.administrationId)).length).toBeGreaterThan(5);
   });
 
@@ -250,6 +250,7 @@ it('takes an administration with imported history', async () => {
   const t = await createTenant('Met auditfile');
   await importAuditfile(t.ctx, miniXaf({ startDate: '2025-01-01', opening: [['1300', 2000], ['0500', -2000]], txs: [{ date: '2025-04-10', lines: [['1300', 10000, 'A'], ['8000', -10000]] }] }), 'weg.xaf');
   expect((await asOwner('select 1 from ledger_imports where administration_id = $1', [t.administrationId])).rowCount).toBe(1);
+  await asOwner(`insert into own_vat_settlements (administration_id, period_start, period_end, handled, entry_count, net_vat_cents, created_via) values ($1, '2025-01-01', '2025-03-31', true, 1, 100, 'ui')`, [t.administrationId]);
   await remove(t.administrationId);
   expect(await mentions(t.administrationId)).toEqual(['public.deleted_administrations']);
 });
@@ -284,7 +285,7 @@ describe('what may never be deleted', () => {
       select c.relname as t, pg_get_triggerdef(tg.oid) as def from pg_trigger tg join pg_class c on c.oid = tg.tgrelid join pg_namespace n on n.oid = c.relnamespace
        where n.nspname = 'public' and not tg.tgisinternal and tg.tgname not in ('a_read_only', 'record_change') and tg.tgtype & 8 <> 0 order by 1, tg.tgname`);
     expect(r.rows.map((x) => x.t)).toEqual([
-      'audit_log', 'documents', 'entry_documents', 'fiscal_year_closings', 'invoice_emails', 'journal_entries', 'journal_lines', 'ledger_accounts', 'ledger_accounts', 'ledger_imports', 'manual_entries', 'partners',
+      'audit_log', 'documents', 'entry_documents', 'fiscal_year_closings', 'invoice_emails', 'journal_entries', 'journal_lines', 'ledger_accounts', 'ledger_accounts', 'ledger_imports', 'manual_entries', 'own_vat_settlements', 'partners',
       'period_locks', 'profit_distributions', 'purchase_document_lines', 'purchase_documents', 'record_changes', 'sales_invoice_lines', 'sales_invoices', 'vat_corrections', 'vat_returns',
     ]);
     for (const x of r.rows) expect(x.def).toMatch(/BEFORE DELETE ON public\.\w+ FOR EACH ROW WHEN \(\(NOT app\.is_being_deleted\(old\.administration_id\)\)\)/);

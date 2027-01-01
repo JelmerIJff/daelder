@@ -53,7 +53,7 @@ import { languageForCustomer, requireLanguageOn } from './invoice-languages';
 import { invoiceMailSchema, loadInvoiceMails } from './invoice-mail-history';
 import { checkedPaymentLink, refuseWrong } from './payment-link';
 import { mutate, parseInput, read } from './run';
-import { type QuarterRef, correctedQuarterOf, placeVat, quarterRef, quarterSchema, recordVatCorrection } from './vat-corrections';
+import { type QuarterRef, correctedQuarterOf, importRefusal, importedDateNotice, placeVat, quarterRef, quarterSchema, recordVatCorrection } from './vat-corrections';
 import { checkCodeFits, loadClosedVatRanges, loadVatPeriod, noVatCode } from './vat-period';
 
 // ===== Schemas =====
@@ -115,7 +115,7 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
     .nullable()
     .describe('Alleen bij een factuur die zo laat is dat de btw in een eerder kwartaal hoort dan dat van de factuurdatum; anders null. De uitleg staat in notices.'),
   correctsQuarter: quarterSchema.nullable().describe('Het btw-kwartaal waarvan de aangifte al is afgesloten en waarop de factuur een correctie is. Bij een concept: waarop ze een correctie wordt als ze nu definitief wordt gemaakt. Null als dat niet zo is.'),
-  notices: z.array(z.string()).describe('Wat de gebruiker moet weten: over een te late factuur of een correctie op een afgesloten aangifte, en bij een concept ook over een btw-id uit een ander EU-land dan dat van de klant. De app toont dezelfde teksten voor het definitief maken. Leeg als er niets is.'),
+  notices: z.array(z.string()).describe('Wat de gebruiker moet weten: over een te late factuur of een correctie op een afgesloten aangifte, en bij een concept ook over een datum in of voor de geïmporteerde periode, waarmee het niet definitief kan worden, en over een btw-id uit een ander EU-land dan dat van de klant. De app toont dezelfde teksten voor het definitief maken. Leeg als er niets is.'),
   creditedInvoiceNumber: z.string().nullable(),
   /** Draft credit note: the VAT that final credit notes for the same invoice already credited (B73). */
   creditedBefore: z.array(z.object({ vatCode: z.string(), rateBps: z.number().int(), baseCents: z.number().int(), vatCents: z.number().int() })),
@@ -426,7 +426,8 @@ type VatTimingRow = { kind: string; status: string; invoiceDate: string; deliver
 /**
  * The VAT date of an invoice, why it is late (B232), and the closed quarter it corrects (B250). A draft gets what making it final would do now. A final
  * invoice keeps what is booked: whether its quarter was closed since does not matter. The notices are what the app
- * shows before it makes the invoice final; what has to be checked before that (B234) is only said on a draft.
+ * shows before it makes the invoice final; what has to be checked before that (B234) is only said on a draft. A draft
+ * with a date in or before an imported period cannot become final, so it says that and nothing about its VAT (B267).
  */
 async function vatTimingView(
   tx: Tx,
@@ -437,7 +438,8 @@ async function vatTimingView(
 ): Promise<Pick<SalesInvoice, 'vatDate' | 'lateInvoice' | 'correctsQuarter' | 'notices'>> {
   const none = { vatDate: null, lateInvoice: null, correctsQuarter: null, notices: [] };
   const final = inv.status === 'final';
-  if ((final && booked === null) || (await loadVatPeriod(tx, ctx.administrationId)) === 'none') return none;
+  const importedNotice = final ? null : await importedDateNotice(tx, ctx, inv.invoiceDate, 'de factuur');
+  if ((final && booked === null) || (await loadVatPeriod(tx, ctx.administrationId)) === 'none') return { ...none, notices: importedNotice ? [importedNotice] : [] };
   const codes = vatCodeMap((await loadVatCodes(tx, ctx.administrationId)).map(toDef));
   const inCorrected = (date: string) => booked?.corrects?.year === quarterOf(date).year && booked.corrects.quarter === quarterOf(date).quarter;
   const calendar = booked
@@ -445,6 +447,7 @@ async function vatTimingView(
     : vatCalendar(await loadClosedVatRanges(tx, ctx.administrationId));
   const input = { ...inv, kind: inv.kind as 'invoice' | 'credit_note', lines, codes };
   const icpNotice = final ? null : icpVatIdNotice(input);
+  if (importedNotice) return { ...none, notices: [importedNotice, icpNotice].filter((n) => n !== null) };
   let timing: InvoiceVatTiming;
   try {
     timing = invoiceVatTiming(input, calendar);
@@ -841,6 +844,9 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
       credited,
     });
     if (errors.length > 0) throw new FinalizationRefused('validation', errors.map((e) => e.message).join(' '), errors);
+    // Also for a credit note and an invoice without VAT, which `placeVat` does not check (B267).
+    const refusal = await importRefusal(tx, ctx, inv.invoiceDate);
+    if (refusal) throw refusal;
 
     const calendar = vatCalendar(await loadClosedVatRanges(tx, ctx.administrationId));
     const timing = invoiceVatTiming(

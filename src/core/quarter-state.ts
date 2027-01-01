@@ -39,10 +39,10 @@ export function quarterState({ start, end }: Range, books: QuarterBooks): Quarte
   return 'open';
 }
 
-/** Whether an auditfile holds a part of the year and not all of it: such a year closes here and cannot be reopened afterwards. */
-export function isPartlyImportedYear(year: number, books: Pick<QuarterBooks, 'imports'>): boolean {
+/** Whether an auditfile holds the last part of the year and not all of it: such a year closes here and cannot be reopened afterwards (B269). */
+export function isPartlyImportedToYearEnd(year: number, books: Pick<QuarterBooks, 'imports'>): boolean {
   const [start, end] = [`${year}-01-01`, `${year}-12-31`];
-  return auditfiles(books).some((i) => i.from <= end && i.to >= start && !(i.from <= start && end <= i.to));
+  return auditfiles(books).some((i) => start < i.from && i.from <= end && end <= i.to);
 }
 
 /** The quarters that have to be closed before the year can be: the ones that are still open. */
@@ -54,4 +54,17 @@ export function openQuarters(year: number, books: QuarterBooks): ReturnType<type
 export function bookableFrom(imports: QuarterBooks['imports']): string | null {
   const last = imports.map((i) => i.to).sort().at(-1);
   return last ? shiftDate(last, 1) : null;
+}
+
+/** Where a date lies around an auditfile, when no entry can have it (B259, B267). Null for any other date, also around an opening balance. */
+export type ImportedDate =
+  | { where: 'inside'; /** The last imported day. */ through: string }
+  | { where: 'before'; /** The first imported day. */ from: string };
+
+export function importedDate(date: string, imports: QuarterBooks['imports']): ImportedDate | null {
+  const files = auditfiles({ imports });
+  const inside = files.find((i) => i.from <= date && date <= i.to);
+  if (inside) return { where: 'inside', through: inside.to };
+  const after = files.find((i) => date < i.from);
+  return after ? { where: 'before', from: after.from } : null;
 }

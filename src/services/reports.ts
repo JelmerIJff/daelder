@@ -33,7 +33,7 @@ import {
 import { type AnnualAccountsDates, type CompanyNotice, annualAccountsDates, annualAccountsNotice, excessiveLoan, foundationAccountsDates, longDate, unappropriatedYears } from '@/core/company-notices';
 import { type ResultWords, appropriatesResult } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
-import { QUARTER_STATES, type QuarterBooks, type QuarterState, isPartlyImportedYear } from '@/core/quarter-state';
+import { QUARTER_STATES, type QuarterBooks, type QuarterState, isPartlyImportedToYearEnd } from '@/core/quarter-state';
 import { type AccountType } from '@/core/seed-data';
 import { type OutsideReturn, outsideReturn } from '@/core/split-quarter';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
@@ -62,6 +62,7 @@ import { type PeriodBankBalance, loadPeriodBankBalances, periodBankBalanceSchema
 import { type ClearingBalance, clearingBalanceSchema, loadClearingBalances } from './clearing-balance';
 import { loadOwnVat, loadQuarterBooks, outsideReturnSchema } from './closing';
 import { type Ctx, ServiceError, notFound } from './context';
+import { toProcess } from './imported-periods';
 import { loadProfile } from './legal-form';
 import { type PartnerCapitalView, loadPartnerCapital } from './partners';
 import { parseInput, read } from './run';
@@ -944,7 +945,7 @@ export const periodStatusSchema = z.object({
   clearingBalances: z.array(clearingBalanceSchema).describe('Kruisposten en Vraagposten op 31 december, voor het afsluiten van het boekjaar.'),
   warnings: z
     .array(z.string())
-    .describe('Wat de gebruiker moet weten over een boekjaar met geïmporteerde boekingen: dat een deels geïmporteerd jaar na het afsluiten niet meer kan worden heropend, en per kwartaal dat eigen btw in geen aangifte zit (ownVatNotDeclared in get_vat_quarter). Houdt niets tegen. Geef dit door.'),
+    .describe('Wat de gebruiker moet weten over een boekjaar met geïmporteerde boekingen: dat een jaar waarvan het laatste deel is geïmporteerd na het afsluiten niet meer kan worden heropend, en per kwartaal dat eigen btw in geen aangifte zit (ownVatNotDeclared in get_vat_quarter), tot de gebruiker in de app heeft vastgelegd dat dat is afgehandeld. Houdt niets tegen. Geef dit door.'),
   reopenings: z
     .array(
       z.object({
@@ -1089,12 +1090,12 @@ export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStat
 async function importWarnings(tx: Tx, ctx: Ctx, status: PeriodStatusView): Promise<string[]> {
   const out: string[] = [];
   const books = await loadQuarterBooks(tx, ctx);
-  if (!status.yearClosed && isPartlyImportedYear(status.year, books)) {
-    out.push('Een deel van dit boekjaar komt uit de auditfile. Na het afsluiten kan dit boekjaar niet meer worden heropend.');
+  if (!status.yearClosed && isPartlyImportedToYearEnd(status.year, books)) {
+    out.push('Het laatste deel van dit boekjaar komt uit de auditfile. Na het afsluiten kan dit boekjaar niet meer worden heropend.');
   }
   for (const q of status.quarters.filter((x) => x.state === 'imported')) {
     const own = await loadOwnVat(tx, ctx.administrationId, { start: q.from, end: q.to });
-    if (own) out.push(`Kwartaal ${q.quarter}: ${own.message}`);
+    if (own && !own.handled) out.push(`Kwartaal ${q.quarter}: ${own.message}`);
   }
   return out;
 }
@@ -1171,7 +1172,7 @@ async function loadWorkCounts(tx: Tx, ctx: Ctx): Promise<WorkCounts> {
     })
     .from(bankTransactions)
     .innerJoin(bankAccounts, and(eq(bankAccounts.administrationId, bankTransactions.administrationId), eq(bankAccounts.id, bankTransactions.bankAccountId)))
-    .where(and(eq(bankTransactions.administrationId, ctx.administrationId), isNull(bankTransactions.journalEntryId), isNull(bankTransactions.duplicateOfId)));
+    .where(and(eq(bankTransactions.administrationId, ctx.administrationId), toProcess(ctx.administrationId)));
   const [drafts] = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(purchaseDocuments)

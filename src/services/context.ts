@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BEFORE_IMPORTED_PERIOD } from '@/core/split-quarter';
 import type { MembershipRole } from './permissions';
 
 /** Who is acting, for which administration and through which channel. */
@@ -39,7 +40,7 @@ export const NOT_SET_UP = 'Deze administratie is nog niet ingericht. Open de app
 
 /** An imported period takes no entries at all, and nothing before it does either. Said here and, when the database refuses it, in run.ts. */
 export const IMPORTED_HISTORY = 'Geïmporteerde historie is alleen-lezen; corrigeer met een memoriaalboeking in een open periode.';
-export const BEFORE_IMPORTED_PERIOD = 'Deze datum ligt voor de geïmporteerde periode. Wat daarvoor is gebeurd, zit al in de beginbalans van de auditfile.';
+export { BEFORE_IMPORTED_PERIOD };
 /** The details of a refusal before the imported period, by which a caller knows it. */
 export const beforeImportDetails = (message: string) => [{ code: 'before_imported_period', message }];
 

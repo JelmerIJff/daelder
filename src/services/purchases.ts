@@ -24,6 +24,7 @@ import {
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { quarterOf } from '@/core/vat-closing';
 import { closedServiceDateText, correctedReversalText, movedReversalText, undoneCorrectionText } from '@/core/purchase-reversal';
+import { IMPORTED_DATE } from '@/core/split-quarter';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { type VatPeriod, vatClosedOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -39,7 +40,7 @@ import { readDocument, storeDocument } from './documents';
 import { type EntryDocumentTarget, entryDocumentTargetInput, requireEntryDocumentTarget } from './entry-documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { ownerAccounts, requirePartner } from './partners';
-import { type QuarterRef, correctedQuarterOf, expectedCorrection, placeReversal, placeVat, quarterRef, quarterSchema, recordVatCorrection, undoneCorrection } from './vat-corrections';
+import { type QuarterRef, correctedQuarterOf, expectedCorrection, importedDateNotice, placeReversal, placeVat, quarterRef, quarterSchema, recordVatCorrection, undoneCorrection } from './vat-corrections';
 import { checkCodeFits, loadClosedVatRanges, loadVatPeriod, noVatCode } from './vat-period';
 import { reversalOf, reversalSchema, vatOfEntry } from './reversals';
 import { mutate, parseInput, read, requirePermission } from './run';
@@ -492,6 +493,8 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     if (paid) warnings.push(paid.warning);
   }
   warnings.push(...(await duplicatesOf(tx, ctx, d)).map(duplicateWarning));
+  const importedNotice = d.status === 'draft' && d.invoiceDate ? await importedDateNotice(tx, ctx, d.invoiceDate, 'de bon') : null;
+  if (importedNotice) warnings.push({ code: IMPORTED_DATE, message: importedNotice });
   const replaced = d.status === 'draft' ? await replacedVatDates(tx, ctx, d) : null;
   const correction = replaced?.correction;
   const reversedCorrection = correction && (correction.undone ? undoneCorrectionText(correction.corrected, correction.undone.reopened) : correctedReversalText(correction.belongs, correction.corrected));

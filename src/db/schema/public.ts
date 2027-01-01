@@ -1145,6 +1145,32 @@ export const entryDocuments = pgTable(
   ],
 );
 
+/** What the user said about the VAT of own entries in an imported quarter (B266): the latest row of a quarter counts. */
+export const ownVatSettlements = pgTable(
+  'own_vat_settlements',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    periodStart: date('period_start').notNull(),
+    periodEnd: date('period_end').notNull(),
+    handled: boolean('handled').notNull(),
+    /** The own entries with VAT at that moment, and their balance. */
+    entryCount: integer('entry_count').notNull(),
+    netVatCents: money('net_vat_cents').notNull(),
+    note: text('note'),
+    createdByUserId: text('created_by_user_id'),
+    createdVia: text('created_via').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('own_vat_settlements_administration_id_id_key').on(t.administrationId, t.id),
+    index('own_vat_settlements_period_idx').on(t.administrationId, t.periodStart, t.createdAt),
+    check('own_vat_settlements_entry_count_check', sql`${t.entryCount} >= 0 and (${t.entryCount} > 0 or not ${t.handled})`),
+    check('own_vat_settlements_note_check', sql`length(${t.note}) between 1 and 500`),
+    check('own_vat_settlements_created_via_check', sql`${t.createdVia} in ('ui', 'mcp', 'system')`),
+  ],
+);
+
 export const ledgerImports = pgTable(
   'ledger_imports',
   {

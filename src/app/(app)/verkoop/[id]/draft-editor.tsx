@@ -22,7 +22,9 @@ import { type InvoiceLanguage, LANGUAGE_NAMES } from '@/core/invoice-language';
 import { draftNumber, fillInvoiceText, PLACEHOLDER_NAMES, unknownPlaceholders } from '@/core/invoice-text';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { hasPaymentAmount, normalizePaymentLink, paymentLinkErrors, paymentLinkHost } from '@/core/payment-link';
+import { type QuarterBooks, importedDate } from '@/core/quarter-state';
 import { addDays, formatQuantity, icpVatIdNotice, invoiceTotals, invoiceVatTiming, isIsoDate, lineTotalCents, parseQuantityMilli, signedAmount, vatTimingText } from '@/core/sales-invoice';
+import { importedDateText } from '@/core/split-quarter';
 import { vatCodeMap } from '@/core/vat';
 import { vatCalendar } from '@/core/vat-correction';
 import { type ClosedVatRange } from '@/core/vat-period';
@@ -81,7 +83,7 @@ function Filled({ text, typed, id }: { text: string; typed: string; id: string }
   return <p id={id} className="px-3 pb-2 text-xs wrap-anywhere whitespace-pre-line text-muted-foreground"><span className="sr-only">Op de factuur: </span>{text}</p>;
 }
 
-export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, withVat, closedVatRanges, accounts, products, revenueWord, sellerDetails, missingIban, fixedPaymentLink }: { textSource: TextSource; /** To check the VAT id for the ICP return. */ buyer: { countryCode: string; vatId: string | null }; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; /** To say where the VAT of a late invoice goes. */ closedVatRanges: ClosedVatRange[]; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban; /** From the settings; used when nothing is pasted here. */ fixedPaymentLink: string | null }) {
+export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, withVat, closedVatRanges, imports, accounts, products, revenueWord, sellerDetails, missingIban, fixedPaymentLink }: { textSource: TextSource; /** To check the VAT id for the ICP return. */ buyer: { countryCode: string; vatId: string | null }; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; /** To say where the VAT of a late invoice goes. */ closedVatRanges: ClosedVatRange[]; /** To say that a date in or before one takes no invoice. */ imports: QuarterBooks['imports']; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban; /** From the settings; used when nothing is pasted here. */ fixedPaymentLink: string | null }) {
   const router = useRouter();
   const may = useCan();
   const canEdit = may('sales_invoice.update_draft');
@@ -170,10 +172,12 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
       ? `Leeg: de vaste link naar ${fixedHost}.`
       : `Plak bijvoorbeeld een betaalverzoek${total ? ` over ${total}` : ''}. Zo'n verzoek kan verlopen.`;
 
+  // With such a date it cannot become final (B267).
+  const importedOn = isIsoDate(invoiceDate) ? importedDate(invoiceDate, imports) : null;
   const typedCodes = () => lines.map((l) => ({ vatCode: codeById.get(l.vatCodeId)?.code ?? '' }));
   // Where the VAT goes with the dates and codes as they are typed now (B232).
   const vatTiming = () => {
-    if (!withVat || !isIsoDate(invoiceDate)) return null;
+    if (!withVat || !isIsoDate(invoiceDate) || importedOn) return null;
     try {
       return invoiceVatTiming({ kind: invoice.kind, invoiceDate, deliveryDate: deliveryDate || null, lines: typedCodes(), codes: defs }, vatCalendar(closedVatRanges));
     } catch {
@@ -285,6 +289,11 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
         )}
         <Field label="Notities" htmlFor="notes" className="flex-[3_1_18rem]"><Textarea id="notes" className="min-h-8.5" rows={1} value={notes} onChange={(e) => setNotes(e.target.value)} /><Filled id="notes-filled" typed={notes} text={printed(notes)} /></Field>
       </FieldSheet>
+      {importedOn && (
+        <Alert data-testid="imported-date">
+          <AlertDescription className="wrap-anywhere hyphens-auto">{importedDateText(importedOn, 'de factuur')}</AlertDescription>
+        </Alert>
+      )}
 
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">Regels</h2>

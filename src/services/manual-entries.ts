@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines } from '@/core/manual-entry';
 import { type ClosedDates } from '@/core/reversal';
+import { IMPORTED_DATE } from '@/core/split-quarter';
 import { type VatCodeDef, needsCustomerVatId } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -15,7 +16,7 @@ import { loadProfile } from './legal-form';
 import { loadClosedDates, reversalOf, reversalSchema } from './reversals';
 import { mutate, parseInput, read } from './run';
 import { appropriationWarning } from './unappropriated-result';
-import { type QuarterRef, correctedQuarterOf, placeVatOnQuarter, quarterInput, quarterRef, quarterSchema, recordVatCorrection, refuseUnnamedCorrection, requireCorrectableQuarter } from './vat-corrections';
+import { type QuarterRef, correctedQuarterOf, importedDateNotice, placeVatOnQuarter, quarterInput, quarterRef, quarterSchema, recordVatCorrection, refuseUnnamedCorrection, requireCorrectableQuarter } from './vat-corrections';
 import { checkAccountFits, checkCodeIdsFit, loadVatPeriod } from './vat-period';
 
 /**
@@ -155,6 +156,8 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
         .from(journalEntries)
         .where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.reversesEntryId, entry.id)))
     : [];
+  // With such a date it cannot be posted (B267).
+  const importedNotice = row.status === 'draft' ? await importedDateNotice(tx, ctx, row.date, 'de boeking') : null;
   const debit = ls.reduce((a, l) => a + (l.amountCents > 0 ? BigInt(l.amountCents) : 0n), 0n);
   const diff = ls.reduce((a, l) => a + BigInt(l.amountCents), 0n);
   return {
@@ -177,7 +180,7 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     createdAt: row.createdAt.toISOString(),
     version: versionOf(row),
     documents: await loadEntryDocuments(tx, ctx, { manualEntryId: row.id }),
-    warnings,
+    warnings: importedNotice ? [{ code: IMPORTED_DATE, message: importedNotice }, ...warnings] : warnings,
   };
 }
 

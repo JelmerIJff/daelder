@@ -2,17 +2,19 @@ import { and, asc, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { QUARTER_STATES, type QuarterBooks, type QuarterState, bookableFrom, openQuarters, quarterState } from '@/core/quarter-state';
-import { outsideReturn, ownVatInImportedQuarterText } from '@/core/split-quarter';
+import { type OwnVatHandled, outsideReturn, ownVatInImportedQuarterText } from '@/core/split-quarter';
 import { VatClosingError, buildVatClosing, buildYearClosing, quarterOf, quarterRange, shiftDate } from '@/core/vat-closing';
 import { DistributionError, MAX_PARTNERS, type PartnerAccountRef, type PartnerAmount, type PartnerBalance, buildPartnershipClosing } from '@/core/partners';
 import { today } from '@/core/today';
 import { insertJournalEntry } from '@/db/journal-store';
-import { fiscalYearClosings, journalEntries, ledgerImports, periodLocks, profitDistributions, vatReturns } from '@/db/schema/public';
+import { fiscalYearClosings, journalEntries, ownVatSettlements, periodLocks, profitDistributions, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
+import { loadImports, toProcess } from './imported-periods';
 import { loadProfile } from './legal-form';
 import { type Partner, loadDistribution, loadPartnerAccounts, loadPartners, loadYearShares } from './partners';
 import { mutate, parseInput, read } from './run';
+import { userNames } from './user-names';
 import {
   type ChosenCorrections,
   type CorrectionChoice,
@@ -70,6 +72,10 @@ export const ownVatSchema = z.object({
   count: z.number().int().describe('Aantal boekingen.'),
   netVatCents: z.number().int().describe('Verschuldigde btw min voorbelasting, in centen. Positief is te betalen.'),
   message: z.string().describe('Wat er staat en wat de gebruiker ermee doet.'),
+  handled: z
+    .object({ at: z.string().describe('De dag.'), by: z.string().nullable(), note: z.string().nullable() })
+    .nullable()
+    .describe('Gevuld als de gebruiker in de app heeft vastgelegd dat dit is afgehandeld: dan hoeft er niets meer mee. Vervalt als er daarna een boeking bij komt of wordt teruggedraaid.'),
 });
 export type OwnVat = z.infer<typeof ownVatSchema>;
 
@@ -151,7 +157,7 @@ export async function loadQuarterBooks(tx: Tx, ctx: Ctx): Promise<QuarterBooks> 
     .select({ startDate: periodLocks.startDate, endDate: periodLocks.endDate })
     .from(periodLocks)
     .where(and(eq(periodLocks.administrationId, ctx.administrationId), isNull(periodLocks.releasedAt)));
-  const imports = await tx.select({ from: ledgerImports.periodStart, to: ledgerImports.periodEnd, format: ledgerImports.format }).from(ledgerImports).where(eq(ledgerImports.administrationId, ctx.administrationId));
+  const imports = await loadImports(tx, ctx.administrationId);
   const r = await tx.execute<{ vat_start: string | null }>(sql`
     select least(a.bookkeeping_start_date,
                  (select min(e.vat_date) from journal_entries e
@@ -182,7 +188,8 @@ async function yearClosingCounts(tx: Tx, administrationId: string, c: FiscalYear
 /**
  * The VAT of entries of its own in a quarter that was filed with the previous package: an auditfile that starts inside the
  * quarter leaves room for entries before it, made before the database refused those (B259). No return here holds them.
- * Left out are transfers to Btw-afdracht, and an entry with its reversal in the same quarter.
+ * Left out are transfers to Btw-afdracht, and an entry with its reversal in the same quarter. What the user recorded about
+ * it holds only for the same count and balance (B266).
  */
 export async function loadOwnVat(tx: Tx, administrationId: string, { start, end }: { start: string; end: string }): Promise<OwnVat | null> {
   const r = await tx.execute<{ count: number; net: string }>(sql`
@@ -200,7 +207,57 @@ export async function loadOwnVat(tx: Tx, administrationId: string, { start, end 
                           and x.vat_date between ${start}::date and ${end}::date)`);
   const { count, net } = r.rows[0]!;
   const netVatCents = Number(net) || 0;
-  return count === 0 ? null : { count, netVatCents, message: ownVatInImportedQuarterText({ count, netVatCents }) };
+  if (count === 0) return null;
+  const handled = await loadOwnVatHandled(tx, administrationId, start, { count, netVatCents });
+  return { count, netVatCents, message: ownVatInImportedQuarterText({ count, netVatCents, handled }), handled };
+}
+
+async function loadOwnVatHandled(tx: Tx, administrationId: string, periodStart: string, now: { count: number; netVatCents: number }): Promise<OwnVatHandled | null> {
+  const [last] = await tx
+    .select()
+    .from(ownVatSettlements)
+    .where(and(eq(ownVatSettlements.administrationId, administrationId), eq(ownVatSettlements.periodStart, periodStart)))
+    .orderBy(desc(ownVatSettlements.createdAt), desc(ownVatSettlements.id))
+    .limit(1);
+  if (!last?.handled || last.entryCount !== now.count || last.netVatCents !== now.netVatCents) return null;
+  const names = await userNames(tx, [last.createdByUserId]);
+  return { at: last.createdAt.toISOString().slice(0, 10), by: names.get(last.createdByUserId ?? '') ?? null, note: last.note };
+}
+
+export const setOwnVatHandledInput = z
+  .object({ periodStart: z.iso.date(), handled: z.boolean(), note: z.string().trim().max(500).optional(), idempotencyKey })
+  .strict();
+
+/**
+ * Records that the user dealt with the VAT of own entries in an imported quarter, or that it is to be dealt with after
+ * all (B266). Books nothing. Only from the app, as closing a quarter.
+ */
+export async function setOwnVatHandled(ctx: Ctx, input: z.input<typeof setOwnVatHandledInput>): Promise<{ ownVatNotDeclared: OwnVat | null }> {
+  const { idempotencyKey: key, ...data } = parseInput(setOwnVatHandledInput, input);
+  return mutate(ctx, { action: 'own_vat.set_handled', entityType: 'own_vat_settlement', input: data, idempotencyKey: key }, async (tx) => {
+    await requireVatReturns(tx, ctx.administrationId);
+    const quarter = quarterOf(data.periodStart);
+    if (quarter.start !== data.periodStart) throw new ServiceError('validation', 'Kies de eerste dag van een kwartaal.');
+    const label = quarterLabel(quarter);
+    if (quarterState(quarter, await loadQuarterBooks(tx, ctx)) !== 'imported') throw new ServiceError('validation', `${label} komt niet uit de auditfile. Je legt dit alleen vast bij een geïmporteerd kwartaal.`);
+    const own = await loadOwnVat(tx, ctx.administrationId, quarter);
+    if (data.handled && !own) throw new ServiceError('validation', `In ${label} staan geen boekingen van jezelf met btw. Er is niets af te handelen.`);
+    const [row] = await tx
+      .insert(ownVatSettlements)
+      .values({
+        administrationId: ctx.administrationId,
+        periodStart: quarter.start,
+        periodEnd: quarter.end,
+        handled: data.handled,
+        entryCount: own?.count ?? 0,
+        netVatCents: own?.netVatCents ?? 0,
+        note: data.note || null,
+        createdByUserId: ctx.userId,
+        createdVia: ctx.source,
+      })
+      .returning({ id: ownVatSettlements.id });
+    return { result: { ownVatNotDeclared: await loadOwnVat(tx, ctx.administrationId, quarter) }, entityId: row!.id, summary: { periodStart: quarter.start, handled: data.handled } };
+  });
 }
 
 interface QuarterComputation {
@@ -281,8 +338,8 @@ async function periodCounts(tx: Tx, ctx: Ctx, books: QuarterBooks, periodStart: 
   const r = await tx.execute<{ bank: number; drafts: number; draft_sales: number; draft_manual: number }>(sql`
     select
       (select count(*)::int from bank_transactions t
-        where t.administration_id = ${ctx.administrationId} and t.journal_entry_id is null and t.duplicate_of_id is null
-          and t.booking_date between ${start}::date and ${end}::date) as bank,
+        where t.administration_id = ${ctx.administrationId} and ${toProcess(ctx.administrationId, 't')}
+          and t.booking_date between ${periodStart}::date and ${end}::date) as bank,
       (select count(*)::int from purchase_documents d
         where d.administration_id = ${ctx.administrationId} and d.status = 'draft'
           and (d.invoice_date between ${start}::date and ${end}::date or d.delivery_date between ${start}::date and ${end}::date

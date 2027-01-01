@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { type ActionResult, runAction } from '@/lib/action';
 import { requireActionCtx } from '@/lib/session';
-import { closeFiscalYear, closeVatQuarter, getVatQuarter, setVatReturnFiledOn } from '@/services/closing';
+import { closeFiscalYear, closeVatQuarter, getVatQuarter, setOwnVatHandled, setVatReturnFiledOn } from '@/services/closing';
 import { ServiceError } from '@/services/context';
 import { type CorrectionChoice, type QuarterRef, quarterSchema } from '@/services/vat-corrections';
 import { closeVatSupplement } from '@/services/vat-supplement';
@@ -56,6 +56,16 @@ export async function closeYearAction(year: number, distribution?: { partnerId: 
   const ctx = await requireActionCtx();
   const r = await runAction(async () => {
     await closeFiscalYear(ctx, { year, ...(distribution ? { distribution } : {}) });
+  });
+  if (r.ok) refresh();
+  return r;
+}
+
+/** Whether the VAT of own entries in an imported quarter was dealt with (B266). */
+export async function setOwnVatHandledAction(periodStart: string, handled: boolean, note: string): Promise<ActionResult<void>> {
+  const ctx = await requireActionCtx();
+  const r = await runAction(async () => {
+    await setOwnVatHandled(ctx, { periodStart, handled, note });
   });
   if (r.ok) refresh();
   return r;

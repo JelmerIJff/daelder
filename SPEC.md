@@ -121,7 +121,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     boekingsregel, een stuk bij een memoriaalboeking of banktransactie doen of weer weghalen. Een boeking
     die een correctie op een afgesloten btw-aangifte wordt, vraagt ook via MCP een uitdrukkelijke bevestiging
     in de aanroep, en de AI vraagt die eerst aan de gebruiker. Niet via MCP: factuur definitief maken, factuur mailen
-    (wat er is gemaild is wel te lezen), periode of suppletie afsluiten of heropenen, beginnen met een auditfile of
+    (wat er is gemaild is wel te lezen), periode of suppletie afsluiten of heropenen, eigen btw in een geïmporteerd
+    kwartaal als afgehandeld markeren, beginnen met een auditfile of
     beginbalans, verwijderen, instellingen, mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een
     administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp),
     en bij stamgegevens (zoals contacten, producten, rekeningen en bedrijfsgegevens) met de oude en de nieuwe waarde;

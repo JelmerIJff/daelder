@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type QuarterBooks } from './quarter-state';
-import { outsideReturn, ownVatInImportedQuarterText, splitQuarterWarning } from './split-quarter';
+import { importedDateText, outsideReturn, ownVatInImportedQuarterText, splitQuarterWarning } from './split-quarter';
 import { quarterRange } from './vat-closing';
 
 const books = (b: Partial<QuarterBooks> = {}): QuarterBooks => ({ locks: [], imports: [], start: null, vatStart: null, ...b });
@@ -82,6 +82,14 @@ describe('ownVatInImportedQuarterText', () => {
     [2, 0, 'In dit kwartaal staan 2 boekingen van jezelf met btw, per saldo geen btw. Het kwartaal is met je vorige pakket aangegeven, dus deze boekingen zitten in geen aangifte van Daelder. Kijk na of die aangifte daardoor verandert, en verbeter haar dan zelf.'],
     [1, 0, 'In dit kwartaal staat 1 boeking van jezelf met btw, per saldo geen btw. Het kwartaal is met je vorige pakket aangegeven, dus deze boeking zit in geen aangifte van Daelder. Kijk na of die aangifte daardoor verandert, en verbeter haar dan zelf.'],
   ])('%i with %i cents', (count, netVatCents, text) => expect(ownVatInImportedQuarterText({ count, netVatCents })).toBe(text));
+
+  it('ends with what the user recorded about it (B266)', () => {
+    const text = (handled: Parameters<typeof ownVatInImportedQuarterText>[0]['handled']) => ownVatInImportedQuarterText({ count: 1, netVatCents: -21000, handled });
+    const plain = ownVatInImportedQuarterText({ count: 1, netVatCents: -21000 });
+    expect(text(null)).toBe(plain);
+    expect(text({ at: '2026-03-02', by: 'Jan', note: 'Suppletie gedaan' })).toBe(`${plain} Afgehandeld op 02-03-2026 door Jan. Notitie: Suppletie gedaan`);
+    expect(text({ at: '2026-03-02', by: null, note: null })).toBe(`${plain} Afgehandeld op 02-03-2026.`);
+  });
 });
 
 describe('splitQuarterWarning', () => {
@@ -91,5 +99,16 @@ describe('splitQuarterWarning', () => {
     );
     expect(splitQuarterWarning('2025-12-31')).toBeNull();
     expect(splitQuarterWarning('2025-09-30')).toBeNull();
+  });
+});
+
+describe('importedDateText', () => {
+  it('names the last imported day, what cannot become final, and the first day that can', () => {
+    const inside = { where: 'inside', through: '2025-11-30' } as const;
+    expect(importedDateText(inside, 'de factuur')).toBe('Deze datum ligt in de periode die uit je vorige pakket komt, tot en met 30-11-2025. Met deze datum kan de factuur niet definitief worden. Kies een datum vanaf 01-12-2025.');
+    expect(importedDateText(inside, 'de bon')).toContain('kan de bon niet definitief worden');
+  });
+  it('says of a day before the period that it is in the opening balance', () => {
+    expect(importedDateText({ where: 'before', from: '2025-02-15' }, 'de boeking')).toBe('Deze datum ligt voor de geïmporteerde periode. Wat daarvoor is gebeurd, zit al in de beginbalans van de auditfile.');
   });
 });

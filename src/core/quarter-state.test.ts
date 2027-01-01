@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type QuarterBooks, bookableFrom, isPartlyImportedYear, openQuarters, quarterState } from './quarter-state';
+import { type QuarterBooks, bookableFrom, importedDate, isPartlyImportedToYearEnd, openQuarters, quarterState } from './quarter-state';
 import { quarterRange } from './vat-closing';
 
 const books = (b: Partial<QuarterBooks> = {}): QuarterBooks => ({ locks: [], imports: [], start: null, vatStart: null, ...b });
@@ -41,14 +41,14 @@ describe('openQuarters', () => {
   });
 });
 
-describe('isPartlyImportedYear', () => {
+describe('isPartlyImportedToYearEnd', () => {
   it.each([
     ['a whole year', '2025-01-01', '2025-12-31', [false, false, false]],
-    ['up to and including November', '2025-01-01', '2025-11-30', [false, true, false]],
+    ['up to and including November', '2025-01-01', '2025-11-30', [false, false, false]],
     ['from February', '2025-02-15', '2025-12-31', [false, true, false]],
-    ['across two years', '2025-07-01', '2026-06-30', [false, true, true]],
-  ])('%s', (_n, from, to, expected) => expect([2024, 2025, 2026].map((y) => isPartlyImportedYear(y, { imports: [{ from, to, format: 'xaf_4_0' }] }))).toEqual(expected));
-  it('not for an opening balance', () => expect(isPartlyImportedYear(2025, { imports: [{ from: '2025-02-01', to: '2025-12-31', format: 'opening_balance' }] })).toBe(false));
+    ['across two years', '2025-07-01', '2026-06-30', [false, true, false]],
+  ])('%s', (_n, from, to, expected) => expect([2024, 2025, 2026].map((y) => isPartlyImportedToYearEnd(y, { imports: [{ from, to, format: 'xaf_4_0' }] }))).toEqual(expected));
+  it('not for an opening balance', () => expect(isPartlyImportedToYearEnd(2025, { imports: [{ from: '2025-02-01', to: '2025-12-31', format: 'opening_balance' }] })).toBe(false));
 });
 
 describe('bookableFrom', () => {
@@ -56,5 +56,19 @@ describe('bookableFrom', () => {
     expect(bookableFrom([])).toBeNull();
     expect(bookableFrom([xaf('2025-01-01', '2025-11-30')])).toBe('2025-12-01');
     expect(bookableFrom([{ from: '2024-01-01', to: '2024-12-31', format: 'opening_balance' }])).toBe('2025-01-01');
+  });
+});
+
+describe('importedDate', () => {
+  const imports = [xaf('2025-02-15', '2025-11-30')];
+  it.each([
+    ['2025-02-14', { where: 'before', from: '2025-02-15' }],
+    ['2025-02-15', { where: 'inside', through: '2025-11-30' }],
+    ['2025-11-30', { where: 'inside', through: '2025-11-30' }],
+    ['2025-12-01', null],
+  ])('%s', (date, expected) => expect(importedDate(date, imports)).toEqual(expected));
+  it('is null without an auditfile, and for an opening balance', () => {
+    expect(importedDate('2025-02-14', [])).toBeNull();
+    expect(importedDate('2024-06-01', [{ from: '2024-01-01', to: '2024-12-31', format: 'opening_balance' }])).toBeNull();
   });
 });

@@ -111,7 +111,7 @@ export async function archiveBankAccount(id: string, archived: boolean): Promise
   return r;
 }
 
-export async function listTransactions(status: 'unprocessed' | 'processed', cursor?: string, search?: string): Promise<ActionResult<{ items: BankTransactionSummary[]; nextCursor: string | null }>> {
+export async function listTransactions(status: BankTransactionSummary['status'], cursor?: string, search?: string): Promise<ActionResult<{ items: BankTransactionSummary[]; nextCursor: string | null }>> {
   const ctx = await requireActionCtx();
   return runAction(() => listBankTransactions(ctx, { status, cursor, search: search?.trim() || undefined, limit: 100 }));
 }

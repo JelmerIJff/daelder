@@ -1,3 +1,4 @@
+import type { QuarterBooks } from '@/core/quarter-state';
 import { needsCustomerVatId } from '@/core/vat';
 import { allBookedPurchases, allContacts, allFinalInvoices, allLedgerAccounts, allVatCodes } from '@/lib/lookups';
 import { customerLabel } from '@/lib/customer-label';
@@ -5,6 +6,7 @@ import { requireSessionCtx } from '@/lib/session';
 import { codeLabel } from '@/lib/vat-code-form';
 import { listPeople } from '@/services/advances';
 import { listCorrectableQuarters } from '@/services/correctable-quarters';
+import { getImports } from '@/services/imported-periods';
 import type { QuarterRef } from '@/services/vat-corrections';
 import { getVatPeriod } from '@/services/vat-period';
 
@@ -21,11 +23,13 @@ export interface FormOptions {
   people: { id: string; label: string }[] | null;
   /** The closed VAT quarters that an entry can correct (B250). */
   correctableQuarters: QuarterRef[];
+  /** To say that a date in or before one takes no entry (B267). */
+  imports: QuarterBooks['imports'];
 }
 
 export async function loadFormOptions(): Promise<FormOptions> {
   const ctx = await requireSessionCtx();
-  const [accounts, codes, sales, purchases, vatPeriod, people, correctableQuarters, customers] = await Promise.all([
+  const [accounts, codes, sales, purchases, vatPeriod, people, correctableQuarters, customers, imports] = await Promise.all([
     allLedgerAccounts(ctx),
     allVatCodes(ctx, true),
     allFinalInvoices(ctx),
@@ -34,9 +38,11 @@ export async function loadFormOptions(): Promise<FormOptions> {
     listPeople(ctx),
     listCorrectableQuarters(ctx),
     allContacts(ctx, 'customer'),
+    getImports(ctx),
   ]);
   return {
     correctableQuarters,
+    imports,
     withVat: vatPeriod !== 'none',
     people: people?.map((p) => ({ id: p.id, label: p.name })) ?? null,
     accounts: accounts.map((a) => ({ id: a.id, label: `${a.code} - ${a.name}`, role: a.systemRole })),

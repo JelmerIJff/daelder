@@ -1,5 +1,5 @@
 import { type Cents, formatEuro } from './money';
-import { type QuarterBooks, type Range, auditfiles, quarterState } from './quarter-state';
+import { type ImportedDate, type QuarterBooks, type Range, auditfiles, quarterState } from './quarter-state';
 import { formatDateNl } from './sales-invoice';
 import { quarterOf, shiftDate } from './vat-closing';
 
@@ -53,8 +53,24 @@ export function outsideReturn(range: Range, books: QuarterBooks): OutsideReturn 
   };
 }
 
-/** What to do about entries of its own with VAT in a quarter that was filed with the previous package. */
-export function ownVatInImportedQuarterText({ count, netVatCents }: { count: number; netVatCents: Cents }): string {
+/** What the user recorded about that VAT (B266). `at`: the day, yyyy-mm-dd. */
+export interface OwnVatHandled {
+  at: string;
+  by: string | null;
+  note: string | null;
+}
+
+export function ownVatHandledText({ at, by, note }: OwnVatHandled): string {
+  return `Afgehandeld op ${formatDateNl(at)}${by ? ` door ${by}` : ''}.${note ? ` Notitie: ${note}` : ''}`;
+}
+
+/** What to do about entries of its own with VAT in a quarter that was filed with the previous package, and that it was done. */
+export function ownVatInImportedQuarterText({ count, netVatCents, handled = null }: { count: number; netVatCents: Cents; handled?: OwnVatHandled | null }): string {
+  const text = whatToDo(count, netVatCents);
+  return handled ? `${text} ${ownVatHandledText(handled)}` : text;
+}
+
+function whatToDo(count: number, netVatCents: Cents): string {
   const one = count === 1;
   const which = `In dit kwartaal ${one ? 'staat 1 boeking' : `staan ${count} boekingen`} van jezelf met btw, per saldo `;
   const filed = 'Het kwartaal is met je vorige pakket aangegeven, dus deze';
@@ -69,4 +85,15 @@ export function splitQuarterWarning(endDate: string): string | null {
   const q = quarterOf(endDate);
   if (q.end === endDate) return null;
   return `De auditfile loopt tot en met ${formatDateNl(endDate)}, en dat is niet de laatste dag van een btw-kwartaal. De aangifte over kwartaal ${q.quarter} van ${q.year} stel je daarom samen uit twee pakketten: tot en met ${formatDateNl(endDate)} uit je vorige pakket, vanaf ${formatDateNl(shiftDate(endDate, 1))} uit Daelder.`;
+}
+
+export const BEFORE_IMPORTED_PERIOD = 'Deze datum ligt voor de geïmporteerde periode. Wat daarvoor is gebeurd, zit al in de beginbalans van de auditfile.';
+
+/** The code of the warning with this text, where a draft has warnings. */
+export const IMPORTED_DATE = 'imported_date';
+
+/** What a draft says about a date with which it cannot be booked (B267). `what`: how the text names it. */
+export function importedDateText(date: ImportedDate, what: 'de factuur' | 'de bon' | 'de boeking'): string {
+  if (date.where === 'before') return BEFORE_IMPORTED_PERIOD;
+  return `Deze datum ligt in de periode die uit je vorige pakket komt, tot en met ${formatDateNl(date.through)}. Met deze datum kan ${what} niet definitief worden. Kies een datum vanaf ${formatDateNl(shiftDate(date.through, 1))}.`;
 }

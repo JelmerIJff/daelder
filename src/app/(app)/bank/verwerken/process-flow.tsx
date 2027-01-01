@@ -26,7 +26,7 @@ import { EntryDocuments } from '../../stukken/entry-documents';
 import { bookTransaction, listTransactions, loadTransaction, reverseTransaction, setDuplicateOf } from '../actions';
 import { Combobox } from './combobox';
 
-type Tab = 'unprocessed' | 'processed';
+type Tab = BankTransactionSummary['status'];
 type Difference = 'leave_open' | 'payment_difference' | 'fx_difference';
 type Suggestion = BankTransaction['suggestions'][number];
 
@@ -133,7 +133,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const canMark = may('bank_transaction.mark_duplicate');
   const [tab, setTab] = useState<Tab>(linked?.tab ?? 'unprocessed');
   const [lists, setLists] = useState<Record<Tab, ListState>>(initial);
-  const [selected, setSelected] = useState<Record<Tab, string | null>>({ unprocessed: initial.unprocessed.items[0]?.id ?? null, processed: null, ...(linked ? { [linked.tab]: linked.id } : {}) });
+  const [selected, setSelected] = useState<Record<Tab, string | null>>({ unprocessed: initial.unprocessed.items[0]?.id ?? null, processed: null, before_start: null, ...(linked ? { [linked.tab]: linked.id } : {}) });
   const [detailState, setDetail] = useState<BankTransaction | null>(null);
   const [uiState, setUiState] = useState<UiState>(blank(null));
   const [directAccount, setDirectAccount] = useState('');
@@ -690,6 +690,11 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
             </section>
           ) : (
             <>
+              {detail.status === 'before_start' && (
+                <p className="text-sm" data-testid="tx-before-start">
+                  <Badge variant="outline">Van voor de start</Badge> Deze transactie is van voor de start van je boekhouding in Daelder. Ze zit al in je vorige pakket of in je beginbalans. Je hoeft er niets mee te doen.
+                </p>
+              )}
               {detail.reversalCorrectsQuarter && <div className="text-sm"><ReversedAsCorrection quarter={detail.reversalCorrectsQuarter} /></div>}
               {detail.possibleDuplicateOfId && other && (
                 <section aria-label="Mogelijk dubbel" className="flex flex-col gap-3 text-sm" data-testid="possible-duplicate">
@@ -699,7 +704,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                   {canMark && (duplicateQuestion || <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={openDuplicate}>Markeer als dubbel</Button></div>)}
                 </section>
               )}
-              <section aria-label="Suggesties" className="flex flex-col">
+              {detail.status === 'unprocessed' && <section aria-label="Suggesties" className="flex flex-col">
                 <h2 className="text-sm font-semibold [font-stretch:normal] mb-2">Hoort bij</h2>
                 {suggestions.length === 0 && <p className="text-sm text-muted-foreground max-md:pt-2" data-testid="no-suggestions">Geen openstaande facturen of bonnen die passen.</p>}
                 <ol className={cn(suggestions.length > 0 && 'overflow-clip rounded-lg border border-input bg-field')}>
@@ -745,7 +750,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     </li>
                   ))}
                 </ol>
-              </section>
+              </section>}
 
               {needsDifference && chosenSuggestion && (
                 <fieldset className="flex flex-col text-sm" data-testid="difference">
@@ -854,7 +859,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
 
               {documents}
 
-              {canBook && (
+              {canBook && detail.status === 'unprocessed' && (
                 <div className="flex flex-col items-start gap-6 max-md:mt-auto max-md:items-stretch max-md:gap-4">
                   {(suggestions.length > 0 || canBookProposal) && (
                     <Button
@@ -900,9 +905,11 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
         <PageHeader
           title={title}
           actions={
-            <div className="flex gap-6" role="tablist" aria-label="Status">
+            <div className="flex flex-wrap gap-x-6" role="tablist" aria-label="Status">
               {tabButton('unprocessed', 'Onverwerkt')}
               {tabButton('processed', 'Verwerkt')}
+              {/* Only with such transactions: most administrations never have one (B271). */}
+              {(initial.before_start.items.length > 0 || tab === 'before_start') && tabButton('before_start', 'Van voor de start')}
             </div>
           }
         />
@@ -974,7 +981,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
           {!loadingList && list.items.length === 0 && (
             <TableRow className="max-md:block">
               <TableCell colSpan={columns} className="py-4 text-muted-foreground first:pl-3 max-md:block max-md:first:pl-0" data-testid="tx-empty">
-                {tab === 'unprocessed' ? 'Alles is verwerkt.' : 'Geen verwerkte transacties gevonden.'}
+                {tab === 'unprocessed' ? 'Alles is verwerkt.' : tab === 'processed' ? 'Geen verwerkte transacties gevonden.' : 'Geen transacties van voor de start.'}
               </TableCell>
             </TableRow>
           )}

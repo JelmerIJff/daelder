@@ -117,6 +117,7 @@ const CALLS: Record<Action, (p: Person) => Promise<unknown>> = {
   'journal_entry.post': ({ ctx }) => journal.postJournalEntry(ctx, { date: '2026-06-01', description: 'Post', lines: LINES() }),
   'journal_entry.reverse': ({ ctx }) => journal.reverseJournalEntry(ctx, { entryId: id(), date: '2026-06-01' }),
   'vat_quarter.close': ({ ctx }) => closing.closeVatQuarter(ctx, { year: 2024, quarter: 1 }),
+  'own_vat.set_handled': ({ ctx }) => closing.setOwnVatHandled(ctx, { periodStart: '2024-01-01', handled: true }),
   'vat_supplement.close': ({ ctx }) => closeVatSupplement(ctx, { year: 2024, quarter: 1 }),
   'vat_return.set_filed_on': ({ ctx }) => closing.setVatReturnFiledOn(ctx, { vatReturnId: id(), filedOn: '2026-06-01' }),
   'fiscal_year.close': ({ ctx }) => closing.closeFiscalYear(ctx, { year: 2023 }),

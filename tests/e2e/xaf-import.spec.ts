@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { ingCsv } from '../helpers/bank';
 import { insertEarly } from '../helpers/early-entry';
 import { miniXaf } from '../helpers/mini-xaf';
 import { expect, test } from './test';
@@ -111,7 +112,18 @@ test('the page Periodes after an import from 15 February up to and including 30 
   await page.goto('/rapporten/periodes?jaar=2025');
   await expect(page.getByTestId('own-vat-1')).toContainText('In dit kwartaal staat 1 boeking van jezelf met btw, per saldo EUR 210,00 terug.');
   await expect(page.getByTestId('own-vat-2')).toHaveCount(0);
-  await expect(page.getByTestId('year-warnings').getByRole('listitem')).toHaveText([/^Een deel van dit boekjaar komt uit de auditfile\. Na het afsluiten kan dit boekjaar niet meer worden heropend\.$/, /^Kwartaal 1: In dit kwartaal staat 1 boeking/]);
+  await expect(page.getByTestId('year-warnings').getByRole('listitem')).toHaveText([/^Kwartaal 1: In dit kwartaal staat 1 boeking/]);
+
+  // Dealt with: a muted line, and no warning at the year until it is taken back (B266).
+  await page.getByLabel('Notitie (mag leeg blijven)').fill('Suppletie gedaan');
+  await page.getByRole('button', { name: 'Afgehandeld', exact: true }).click();
+  await expect(page.getByTestId('own-vat-handled-1')).toContainText(/Afgehandeld op \d\d-\d\d-\d{4} door .+\. Notitie: Suppletie gedaan$/);
+  await expect(page.getByTestId('own-vat-1')).toHaveCount(0);
+  await expect(page.getByTestId('year-warnings')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Toch niet afgehandeld' }).click();
+  await expect(page.getByTestId('own-vat-1')).toBeVisible();
+  await expect(page.getByTestId('year-warnings').getByRole('listitem')).toHaveCount(1);
+
   const imported = page.getByTestId('quarter-3');
   await expect(page.getByTestId('quarter-status-3')).toHaveText('Geïmporteerd');
   await expect(imported).toContainText('Dit kwartaal komt uit de auditfile.');
@@ -133,7 +145,8 @@ test('the page Periodes after an import from 15 February up to and including 30 
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await page.getByTestId('year-status').getByRole('button', { name: /afsluiten/ }).click();
-  await expect(page.getByRole('alertdialog')).toContainText('Na het afsluiten kan dit boekjaar niet meer worden heropend.');
+  await expect(page.getByRole('alertdialog')).toContainText('Kwartaal 1: In dit kwartaal staat 1 boeking van jezelf met btw');
+  await expect(page.getByRole('alertdialog')).not.toContainText('niet meer worden heropend');
   await page.getByRole('button', { name: 'Annuleren' }).click();
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/rapporten/btw?jaar=2025&kwartaal=4');
@@ -149,4 +162,51 @@ test('the page Periodes after an import from 15 February up to and including 30 
   await expect(page.getByTestId('vat-imported')).toHaveCount(0);
   await page.goto('/rapporten/periodes?jaar=2024');
   await expect(page.getByTestId('quarter-status-4')).toHaveText('Voor de start');
+});
+
+test('after an import up to and including 30 November: bank transactions and dates from before the start', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+
+  // Read before the import: a bank file that comes after it leaves those days out.
+  await page.goto('/bank');
+  const csv = ingCsv('NL61TEST0009999999', [{ date: '2025-11-20', amountCents: -1000, name: 'Oude Hosting' }, { date: '2025-12-20', amountCents: -2000, name: 'Nieuwe Hosting' }]);
+  await page.getByTestId('import-input').setInputFiles({ name: 'ing.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+  await expect(page.getByTestId('count-new')).toHaveText('2', { timeout: 20_000 });
+  await page.goto('/bank/verwerken');
+  await expect(page.getByTestId('tx-row')).toHaveCount(2);
+  await expect(page.getByRole('tab', { name: 'Van voor de start' })).toHaveCount(0);
+
+  await page.goto('/instellingen/import');
+  await page.waitForLoadState('networkidle');
+  const file = miniXaf({ startDate: '2025-02-15', endDate: '2025-11-30', opening: [['1300', 2000], ['0500', -2000]], txs: [{ date: '2025-10-10', lines: [['4000', 12100], ['1600', -12100]] }] });
+  await page.getByLabel('Auditfile (.xaf)').setInputFiles({ name: 'deel.xaf', mimeType: 'application/xml', buffer: Buffer.from(file) });
+  await expect(page.getByTestId('import-preview')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('import-confirm').click();
+  await page.getByRole('button', { name: 'Ja, importeren' }).click();
+  await expect(page.getByTestId('import-result')).toContainText('Import voltooid: boekjaar 2025', { timeout: 60_000 });
+
+  // The one from before the start is not to be processed, and is in a list of its own (B271).
+  await page.goto('/bank');
+  await expect(page.getByTestId('unprocessed-count')).toHaveText('1 onverwerkt');
+  await page.goto('/bank/verwerken');
+  await expect(page.getByTestId('tx-row')).toHaveCount(1);
+  await expect(page.getByTestId('tx-row')).toContainText('Nieuwe Hosting');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole('tab', { name: 'Van voor de start' }).click();
+  await expect(page.getByTestId('tx-row')).toHaveCount(1);
+  await expect(page.getByTestId('tx-row')).toContainText('Oude Hosting');
+  await expect(page.getByTestId('tx-before-start')).toContainText('Ze zit al in je vorige pakket of in je beginbalans.');
+  await expect(page.getByRole('button', { name: /Direct boeken/ })).toHaveCount(0);
+  await expect(page.getByTestId('no-suggestions')).toHaveCount(0);
+
+  // A date in the imported period says so while it is typed (B267).
+  await page.goto('/memoriaal/nieuw');
+  await page.getByLabel('Datum', { exact: true }).fill('2025-11-20');
+  await expect(page.getByTestId('imported-date')).toHaveText('Deze datum ligt in de periode die uit je vorige pakket komt, tot en met 30-11-2025. Met deze datum kan de boeking niet definitief worden. Kies een datum vanaf 01-12-2025.');
+  await page.getByLabel('Datum', { exact: true }).fill('2025-12-20');
+  await expect(page.getByTestId('imported-date')).toHaveCount(0);
 });
