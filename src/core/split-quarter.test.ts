@@ -1,17 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import { type QuarterBooks } from './quarter-state';
-import { importedDateText, outsideReturn, ownVatInImportedQuarterText, splitQuarterWarning } from './split-quarter';
+import { importedDateText, importedThrough, outsideReturn, ownVatInImportedQuarterText, splitQuarterWarning } from './split-quarter';
 import { quarterRange } from './vat-closing';
 
 const books = (b: Partial<QuarterBooks> = {}): QuarterBooks => ({ locks: [], imports: [], start: null, vatStart: null, ...b });
 const xaf = (from: string, to: string) => ({ from, to, format: 'xaf_4_0' });
 const ADD_UP =
   'Tel de exacte bedragen van de twee pakketten bij elkaar op en rond daarna pas af. De btw over de dagen uit de auditfile staat nog op Te betalen btw en Te vorderen btw. Boek dat saldo met een memoriaalboeking zonder btw-codes naar Btw-afdracht, anders klopt Btw-afdracht niet met wat je betaalt.';
+const LOCK = [{ startDate: '2025-10-01', endDate: '2025-12-31' }];
 const outside = (year: number, q: number, b: QuarterBooks) => outsideReturn(quarterRange(year, q), b);
 
 describe('outsideReturn', () => {
-  it('is the imported part of a quarter', () => {
+  it('is the imported part of a quarter, of which the figures count in its return (B268)', () => {
     const b = books({ imports: [xaf('2025-01-01', '2025-11-30')], start: '2025-01-01', vatStart: '2025-12-01' });
+    const q4 = (o: Parameters<typeof outsideReturn>[2] = {}, closed = false) => outsideReturn(quarterRange(2025, 4), closed ? { ...b, locks: LOCK } : b, o);
+    const left = ' Staat er daarna nog een saldo van eerdere kwartalen op Te betalen btw of Te vorderen btw, boek dat dan met een memoriaalboeking zonder btw-codes naar Btw-afdracht.';
+    const open = 'De dagen tot en met 30-11-2025 komen uit de auditfile. Hun cijfers tellen mee in deze aangifte. Vergelijk ze bij het afsluiten met het btw-overzicht van je vorige pakket over die dagen.';
+    const closed = 'De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte.';
+    expect(q4()).toEqual({ reason: 'imported', through: '2025-11-30', message: open });
+    expect(q4({ balanceLeft: true })?.message).toBe(open + left);
+    expect(q4({ withPrior: true }, true)).toEqual({ reason: 'imported', through: '2025-11-30', message: closed });
+    expect(q4({ withPrior: true, balanceLeft: true }, true)?.message).toBe(closed + left);
+  });
+
+  it('is not in the return of a quarter that was closed without those figures', () => {
+    const b = books({ imports: [xaf('2025-01-01', '2025-11-30')], start: '2025-01-01', vatStart: '2025-12-01', locks: LOCK });
     expect(outside(2025, 4, b)).toEqual({
       reason: 'imported',
       through: '2025-11-30',
@@ -52,8 +65,12 @@ describe('outsideReturn', () => {
   });
 
   it('runs to the start of the VAT in Daelder when that is later in the quarter than the end of the auditfile', () => {
-    const b = (vatStart: string) => books({ imports: [xaf('2025-01-01', '2025-10-31')], start: '2025-01-01', vatStart });
-    expect(outside(2025, 4, b('2025-12-15'))).toEqual({
+    const b = (vatStart: string, locks: QuarterBooks['locks'] = []) => books({ imports: [xaf('2025-01-01', '2025-10-31')], start: '2025-01-01', vatStart, locks });
+    const gap = 'De dagen daarna tot en met 14-12-2025 zitten er niet in, want je boekhouding in Daelder begint op 15-12-2025. Had je toen al btw aan te geven, neem die dan over uit je vorige pakket en tel die erbij op voordat je aangifte doet, ook bij een suppletie.';
+    expect(outside(2025, 4, b('2025-12-15'))).toMatchObject({ through: '2025-12-14', message: expect.stringMatching(/^De dagen tot en met 31-10-2025 komen uit de auditfile\. .* die dagen\. De dagen daarna/) });
+    expect(outside(2025, 4, b('2025-12-15'))?.message).toContain(gap);
+    expect(outsideReturn(quarterRange(2025, 4), b('2025-12-15', LOCK), { withPrior: true })?.message).toBe(`De cijfers tot en met 31-10-2025 komen uit je vorige pakket en zitten in deze aangifte. ${gap}`);
+    expect(outside(2025, 4, b('2025-12-15', LOCK))).toEqual({
       reason: 'imported',
       through: '2025-12-14',
       message: `De cijfers tot en met 14-12-2025 zitten niet in deze aangifte: de dagen tot en met 31-10-2025 komen uit de auditfile, en je boekhouding in Daelder begint pas op 15-12-2025. Neem ze over uit je vorige pakket en tel ze erbij op voordat je aangifte doet, ook bij een suppletie. ${ADD_UP}`,
@@ -71,6 +88,23 @@ describe('outsideReturn', () => {
   it('is nothing for a quarter that was filed with the previous package, also when Daelder has the VAT from a day in it', () => {
     const b = books({ imports: [xaf('2025-02-15', '2025-11-30')], start: '2025-01-10', vatStart: '2025-01-10' });
     expect([1, 2, 3].map((q) => outside(2025, q, b))).toEqual([null, null, null]);
+  });
+});
+
+describe('importedThrough', () => {
+  const through = (year: number, q: number, b: QuarterBooks) => importedThrough(quarterRange(year, q), b);
+
+  it('is the last imported day of a quarter that is closed here and of which an auditfile ends inside it', () => {
+    const b = books({ imports: [xaf('2025-01-01', '2025-11-30')], start: '2025-01-01', vatStart: '2025-12-01' });
+    expect([through(2025, 3, b), through(2025, 4, b), through(2025, 4, { ...b, locks: LOCK }), through(2026, 1, b)]).toEqual([null, '2025-11-30', '2025-11-30', null]);
+    // Also when the start was set later: the figures are about the imported days only.
+    expect(through(2025, 4, { ...b, vatStart: '2025-12-15' })).toBe('2025-11-30');
+  });
+
+  it('is nothing for an auditfile up to the last day of a quarter, and around an opening balance', () => {
+    expect(through(2025, 4, books({ imports: [xaf('2025-01-01', '2025-12-31')], start: '2025-01-01' }))).toBeNull();
+    expect(through(2025, 4, books({ imports: [{ from: '2025-01-01', to: '2025-11-30', format: 'opening_balance' }], start: '2025-12-01' }))).toBeNull();
+    expect(through(2025, 4, books({ start: '2025-11-15', vatStart: '2025-11-15' }))).toBeNull();
   });
 });
 
@@ -93,9 +127,9 @@ describe('ownVatInImportedQuarterText', () => {
 });
 
 describe('splitQuarterWarning', () => {
-  it('says that the return comes from two packages when the auditfile stops inside a quarter', () => {
+  it('says that the quarter is closed here with the figures of the imported days when the auditfile stops inside a quarter', () => {
     expect(splitQuarterWarning('2025-11-30')).toBe(
-      'De auditfile loopt tot en met 30-11-2025, en dat is niet de laatste dag van een btw-kwartaal. De aangifte over kwartaal 4 van 2025 stel je daarom samen uit twee pakketten: tot en met 30-11-2025 uit je vorige pakket, vanaf 01-12-2025 uit Daelder.',
+      'De auditfile loopt tot en met 30-11-2025, en dat is niet de laatste dag van een btw-kwartaal. Kwartaal 4 van 2025 sluit je af in Daelder, met de cijfers van de dagen tot en met 30-11-2025 erbij. Daelder vult die in uit de auditfile. Vergelijk ze bij het afsluiten met het btw-overzicht van je vorige pakket over die dagen.',
     );
     expect(splitQuarterWarning('2025-12-31')).toBeNull();
     expect(splitQuarterWarning('2025-09-30')).toBeNull();

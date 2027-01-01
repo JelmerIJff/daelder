@@ -124,10 +124,11 @@ export function ClosedQuarter({ d, mayMakeSupplement, maySetFiledOn }: { d: VatQ
               Verwerkt bij deze aangifte: correcties op {vatQuarterLabel(g)} ({bookings(g.entries.length)}), per saldo {netVatText(g.netVatCents)}.
             </p>
           ))}
-          {/* A correction on 3b alone adds nothing to this return. */}
-          {d.includedCorrections.some((g) => g.rubrics.some((r) => r.rubric !== '3b')) && <ReturnParts quarter={d.quarter} figures={d} />}
         </div>
       )}
+      {d.prior?.warning && <p className="text-sm text-muted-foreground" data-testid={`prior-warning-${d.quarter}`}>{d.prior.warning}</p>}
+      {/* A correction on 3b alone adds nothing to this return. */}
+      {(d.prior !== null || d.includedCorrections.some((g) => g.rubrics.some((r) => r.rubric !== '3b'))) && <ReturnParts quarter={d.quarter} figures={d} />}
       <OpenCorrections d={d} mayMake={mayMakeSupplement} />
       <Rubric3b d={d} />
       {d.supplements.map((s) => <ClosedSupplement key={s.vatReturnId} d={d} s={s} maySetFiledOn={maySetFiledOn} />)}

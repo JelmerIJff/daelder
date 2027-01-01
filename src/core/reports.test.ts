@@ -23,6 +23,7 @@ import {
   vatReturnDueDate,
   yearPeriod,
 } from './reports';
+import { type PriorPart } from './prior-figures';
 import { STANDARD_CHART } from './seed-data';
 import { buildTestAdministrationEntries } from './test-administration';
 import { RUBRICS } from './vat';
@@ -404,6 +405,34 @@ describe('imported lines in the VAT report', () => {
   it('what Daelder declares is the own part and the corrections', () => {
     const r = vatReport([...file, ...own, ...corrections], Q4);
     expect(r.declared).toMatchObject({ rubrics: { '1a': { baseCents: 41000, vatCents: 8610 } }, due5aCents: 8610, totalCents: 8610 });
+    expect([r.prior.totalCents, r.priorParts, r.priorLeftOut]).toEqual([0, [], []]);
+  });
+
+  describe('with the figures of the previous package (B268)', () => {
+    const rubrics = Object.fromEntries(RUBRICS.map((r) => [r, { baseCents: r === '1a' ? 31000 : 0, vatCents: r === '1a' ? 6500 : r === '5b' ? 200 : 0 }])) as PriorPart['rubrics'];
+    const part: PriorPart = { from: Q4.from, through: '2025-11-30', rubrics };
+    const over = (period: Period) => vatReport([...file, ...own, ...corrections], period, [part]);
+
+    it('declared has them too; the totals keep what the books hold', () => {
+      const r = over(Q4);
+      expect(r.declared).toMatchObject({ rubrics: { '1a': { baseCents: 72000, vatCents: 15110 }, '5b': { vatCents: 200 } }, due5aCents: 15110, input5bCents: 200, totalCents: 14910 });
+      expect([r.prior.totalCents, r.imported.totalCents, r.totalCents]).toEqual([6300, 6300, 14910]);
+      expect(r.rubrics['1a'].vatCents).toBe(14910);
+      expect([r.priorParts, r.priorLeftOut]).toEqual([[part], []]);
+    });
+
+    it.each<[string, Period, 'in' | 'left out' | 'not there']>([
+      ['the year', yearPeriod(2025), 'in'],
+      ['exactly the imported days of the quarter', { from: '2025-10-01', to: '2025-11-30' }, 'in'],
+      ['the first month', { from: '2025-10-01', to: '2025-10-31' }, 'left out'],
+      ['from the second month', { from: '2025-11-01', to: '2025-12-31' }, 'left out'],
+      ['the days after the import', { from: '2025-12-01', to: '2025-12-31' }, 'not there'],
+      ['the quarter before', quarterPeriod(2025, 3), 'not there'],
+    ])('counts in a period with all their days: %s', (_, period, where) => {
+      const r = over(period);
+      expect([r.priorParts.length, r.priorLeftOut.length, r.prior.totalCents]).toEqual(where === 'in' ? [1, 0, 6300] : where === 'left out' ? [0, 1, 0] : [0, 0, 0]);
+      expect(r.declared.totalCents).toBe(r.own.totalCents + r.corrections.totalCents + r.prior.totalCents);
+    });
   });
 });
 

@@ -2,7 +2,7 @@ import '../helpers/storage';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bookBankTransaction, importBankFile } from '../../src/services/bank';
-import { type VatQuarter, closeVatQuarter, setOwnVatHandled } from '../../src/services/closing';
+import { type VatQuarter, setOwnVatHandled } from '../../src/services/closing';
 import { type Ctx } from '../../src/services/context';
 import { updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { type DashboardView, type PeriodStatusWithWarnings, type VatReportView } from '../../src/services/reports';
@@ -12,6 +12,7 @@ import { insertEarly } from '../helpers/early-entry';
 import { startAppServer } from '../helpers/http-server';
 import { importAuditfile } from '../helpers/ledger-import';
 import { miniXaf } from '../helpers/mini-xaf';
+import { closeSplitQuarter } from '../helpers/prior-figures';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
 import { completeSeller, dutchCustomer, finalInvoice } from '../helpers/sales';
 import { signAccessToken } from '../helpers/tokens';
@@ -76,23 +77,25 @@ describe('the quarters of an imported period', () => {
     expect(await quarter(3)).toMatchObject({ state: 'imported', canClose: false, closed: false, vatReturn: null, blockers: null, outsideReturn: null, ownVatNotDeclared: null });
   });
 
-  it('a partly imported quarter can be closed, with what is not in its return', async () => {
-    expect(await quarter(4)).toMatchObject({ state: 'open', canClose: true, payableCents: 2100, outsideReturn: { reason: 'imported', through: '2025-11-30', message: expect.stringContaining('vorige pakket') } });
+  it('a partly imported quarter can be closed, with the figures of the auditfile as a proposal', async () => {
+    expect(await quarter(4)).toMatchObject({ state: 'open', canClose: true, payableCents: 4200, outsideReturn: { reason: 'imported', through: '2025-11-30', message: expect.stringContaining('Hun cijfers tellen mee in deze aangifte. Vergelijk ze') }, prior: { through: '2025-11-30', proposal: true, source: 'auditfile', totalCents: 2100, rubrics: { '1a': { baseCents: 10000, vatCents: 2100 }, '3b': { baseCents: 30000, vatCents: 0 } }, warning: null } });
   });
 
   it('the VAT report and the dashboard keep the imported part apart', async () => {
     expect(await callTool<VatReportView>(client, 'get_vat_report', { year: 2025, quarter: 4 })).toMatchObject({
       totalCents: 4200,
-      parts: { '1a': { quarter: { vatCents: 2100 }, corrections: { vatCents: 0 }, imported: { vatCents: 2100 } } },
-      imported: { totalCents: 2100, message: expect.stringContaining('uit de auditfile') },
+      parts: { '1a': { quarter: { vatCents: 2100 }, corrections: { vatCents: 0 }, imported: { vatCents: 2100 }, prior: { vatCents: 2100 } } },
+      declared: { totalCents: 4200 },
+      prior: [{ year: 2025, quarter: 4, through: '2025-11-30', proposal: true, totalCents: 2100, message: null }],
+      imported: { totalCents: 2100, message: 'De dagen van 01-10-2025 tot en met 30-11-2025 tellen mee in de aangifte over kwartaal 4 van 2025.' },
     });
     const icp = (await callTool<VatReportView>(client, 'get_vat_report', { year: 2025, quarter: 4 }));
-    const notice = 'Op de ICP-lijst staan ook de regels uit de auditfile. Een btw-aangifte die je in Daelder maakt, bevat die niet.';
+    const notice = 'Op de ICP-lijst staan ook de regels uit de auditfile. De dagen van 01-10-2025 tot en met 30-11-2025 tellen mee in de aangifte over kwartaal 4 van 2025.';
     expect(icp.icp).toMatchObject({ totalCents: 30000, importedNotice: notice });
     expect(icp.notices).toContainEqual({ code: 'icp_imported', message: notice });
     expect(await callTool<VatReportView>(client, 'get_vat_report', { year: 2026, quarter: 1 })).toMatchObject({ imported: null, icp: { importedNotice: null } });
     const d = await callTool<DashboardView>(client, 'get_dashboard', { date: '2025-12-20' });
-    expect(d.vat).toMatchObject({ state: 'open', totalCents: 2100, importedTotalCents: 2100, outsideReturn: { through: '2025-11-30' } });
+    expect(d.vat).toMatchObject({ state: 'open', totalCents: 4200, importedTotalCents: 0, outsideReturn: { through: '2025-11-30' } });
     expect(d.previousQuarterVat).toMatchObject({ quarter: 3, state: 'imported' });
   });
 
@@ -100,13 +103,13 @@ describe('the quarters of an imported period', () => {
     const before = await status();
     expect(before.quarters.map((q) => [q.state, q.vatLocked])).toEqual([['imported', false], ['imported', false], ['imported', false], ['open', false]]);
     expect(before.quartersToClose).toEqual([4]);
-    await closeVatQuarter(ctx, { year: 2025, quarter: 4 });
+    await closeSplitQuarter(ctx, { year: 2025, quarter: 4 });
     const after = await status();
     expect(after.quarters.map((q) => q.state)).toEqual(['imported', 'imported', 'imported', 'closed']);
     expect(after.quartersToClose).toEqual([]);
     // The year can be reopened after it is closed, because 31 December is not in the auditfile (B269).
     expect([before.warnings, after.warnings]).toEqual([[], []]);
-    expect(await quarter(4)).toMatchObject({ state: 'closed', canClose: false, outsideReturn: { through: '2025-11-30' } });
+    expect(await quarter(4)).toMatchObject({ state: 'closed', canClose: false, payableCents: 4200, outsideReturn: { through: '2025-11-30', message: 'De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte.' }, prior: { proposal: false, source: 'auditfile', totalCents: 2100 } });
   });
 });
 

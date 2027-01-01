@@ -10,11 +10,14 @@ import { Input } from '@/components/ui/input';
 import { vatQuarterLabel } from '@/components/vat-correction';
 import { CorrectionEntries, TermNotice, bookings, netVatText } from '@/components/vat-correction-list';
 import { formatEuro } from '@/core/money';
+import { priorTotals, priorVatWarning } from '@/core/prior-figures';
 import { formatDateNl } from '@/core/sales-invoice';
+import { returnOfParts } from '@/core/vat-closing';
 import type { VatQuarter } from '@/services/closing';
 import type { CorrectionChoice, QuarterRef } from '@/services/vat-corrections';
 import { closeQuarterAction, previewQuarterAction } from './actions';
 import { ClosingWarnings } from './close-buttons';
+import { PriorFields, type PriorText, priorText, toPriorRubrics } from './prior-fields';
 import { type QuarterFigures, ReturnFigures, ReturnParts } from './return-figures';
 
 type Waiting = VatQuarter['waitingCorrections'][number];
@@ -111,6 +114,8 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
   const [undecided, setUndecided] = useState<QuarterRef[]>([]);
   const [asking, setAsking] = useState(false);
   const [filedOn, setFiledOn] = useState('');
+  /** What is typed for the days from the previous package (B268); null until something changes. Kept when closing fails. */
+  const [typed, setTyped] = useState<PriorText | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, run] = useTransition();
   const [computing, compute] = useTransition();
@@ -146,6 +151,11 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
     };
   }, [included, wanted, year, quarter, router]);
 
+  const proposal = figures.prior;
+  const priorFields = proposal && (typed ?? priorText(proposal.rubrics));
+  const prior = priorFields && toPriorRubrics(priorFields);
+  const priorReady = proposal === null || prior !== null;
+
   function answer(g: Waiting, include: boolean) {
     setError(null);
     setAsking(false);
@@ -156,7 +166,7 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
     setError(null);
     setUndecided([]);
     run(async () => {
-      const r = await closeQuarterAction(year, quarter, filedOn || null, choices);
+      const r = await closeQuarterAction(year, quarter, filedOn || null, choices, prior);
       if (r.ok) {
         setAsking(false);
         router.refresh();
@@ -171,7 +181,9 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
     });
   }
 
-  const payableCents = shown?.payableCents ?? 0;
+  // With the figures of the previous package as they are typed.
+  const payableCents = (shown?.parts && prior ? returnOfParts(shown.parts, prior).total.roundedCents : shown?.payableCents) ?? 0;
+  const priorWarning = proposal && prior ? priorVatWarning(priorTotals(prior), proposal.onVatAccounts) : null;
   const names = (groups: readonly Waiting[]) => new Intl.ListFormat('nl').format(groups.map(vatQuarterLabel));
   const along = toChoose.filter((g) => answerFor(g));
   const left = waiting.filter((g) => g.verdict === 'supplement' || (g.choiceNeeded && answerFor(g) === false));
@@ -229,8 +241,14 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
           )}
           {asking && shown && (
             <div role="alertdialog" aria-label={`Kwartaal ${quarter} afsluiten`} className="flex flex-col gap-3 border-y border-rule py-4" data-testid={`close-quarter-confirm-${quarter}`}>
+              {proposal && priorFields && <PriorFields quarter={quarter} through={proposal.through} values={priorFields} onChange={setTyped} />}
+              {proposal && (
+                <p role="status" className={prior ? 'text-sm font-semibold' : 'text-sm font-semibold text-destructive'} data-testid={`prior-total-${quarter}`}>
+                  {prior ? `Aangifte over het hele kwartaal: ${formatEuro(Math.abs(payableCents))} ${payableCents < 0 ? 'terug te vragen' : 'te betalen'}.` : 'Vul in elk vak een geldig bedrag in, bijvoorbeeld 1.250,00. Is er niets, vul dan 0 in.'}
+                </p>
+              )}
               <p className="text-sm">
-                Kwartaal {quarter} {year} afsluiten? De aangifte ({payableCents < 0 ? 'terug te vragen' : 'te betalen'}: {formatEuro(Math.abs(payableCents))}) wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
+                Kwartaal {quarter} {year} afsluiten? De aangifte{priorReady && ` (${payableCents < 0 ? 'terug te vragen' : 'te betalen'}: ${formatEuro(Math.abs(payableCents))})`} wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
               </p>
               {(along.length > 0 || left.length > 0) && (
                 <p className="text-sm">
@@ -238,12 +256,12 @@ export function OpenQuarter({ year, quarter, figures, waiting, canClose, mayClos
                   {left.length > 0 && `De correcties op ${names(left)} gaan niet mee en blijven open staan.`}
                 </p>
               )}
-              <ClosingWarnings items={warnings} testId={`close-quarter-warning-${quarter}`} />
+              <ClosingWarnings items={[...(priorWarning ? [priorWarning] : []), ...warnings]} testId={`close-quarter-warning-${quarter}`} />
               <Field label="Aangifte gedaan op (optioneel)" htmlFor={`filed-${quarter}`} className="w-full max-w-64">
                 <Input id={`filed-${quarter}`} type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)} />
               </Field>
               <div className="flex flex-wrap items-center gap-2.5">
-                <Button type="button" disabled={pending || !ready} onClick={close}>
+                <Button type="button" disabled={pending || !ready || !priorReady} onClick={close}>
                   Ja, kwartaal afsluiten
                 </Button>
                 <Button type="button" variant="outline" onClick={() => setAsking(false)}>

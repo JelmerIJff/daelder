@@ -5,13 +5,13 @@ import { quarterOf, shiftDate } from './vat-closing';
 
 /**
  * A quarter that is not all in Daelder (B258): of one that is closed here the first part was imported or lies before the
- * start of the bookkeeping, so its return here is not the whole return. And of one that was filed with the previous
- * package, entries of its own can be in no return.
+ * start of the bookkeeping. The return over a quarter that was imported in part takes the figures of the previous package
+ * over those days (B268). And of a quarter that was filed with the previous package, entries of its own can be in no return.
  */
 
 export interface OutsideReturn {
   reason: 'imported' | 'before_start';
-  /** The last day of the quarter that is not in its return: the last day of the quarter itself when none of it is. */
+  /** The last day of the quarter of which Daelder does not have the VAT itself: the last day of the quarter when it has none of it. */
   through: string;
   message: string;
 }
@@ -22,24 +22,46 @@ const ADD_UP =
   'Tel de exacte bedragen van de twee pakketten bij elkaar op en rond daarna pas af. De btw over de dagen uit de auditfile staat nog op Te betalen btw en Te vorderen btw. Boek dat saldo met een memoriaalboeking zonder btw-codes naar Btw-afdracht, anders klopt Btw-afdracht niet met wat je betaalt.';
 const TAKE_OVER_IF_ANY = 'neem die dan over uit je vorige pakket en tel die erbij op voordat je aangifte doet, ook bij een suppletie.';
 
+const BALANCE_LEFT = 'Staat er daarna nog een saldo van eerdere kwartalen op Te betalen btw of Te vorderen btw, boek dat dan met een memoriaalboeking zonder btw-codes naar Btw-afdracht.';
+
+/** The last imported day of a quarter with a return here of which an auditfile holds the first part; null for any other quarter. */
+export function importedThrough(range: Range, books: QuarterBooks): string | null {
+  const state = quarterState(range, books);
+  if (state === 'imported' || state === 'before_start' || (books.start !== null && range.end < books.start)) return null;
+  return auditfiles(books).map((i) => i.to).filter((to) => range.start <= to && to < range.end).sort().at(-1) ?? null;
+}
+
 /**
- * The first part of a quarter that is not in its return, because Daelder does not have the VAT of those days. Only for a
- * quarter with a return here: of the others the previous package has the whole return.
+ * The first part of a quarter of which Daelder does not have the VAT itself, and what that means for its return. Only for
+ * a quarter with a return here: of the others the previous package has the whole return.
+ *
+ * `withPrior`: the closed return holds the figures of the previous package (B268); one from before that rule does not.
+ * `balanceLeft`: the import leaves a balance on the VAT accounts that this return does not clear.
  */
-export function outsideReturn(range: Range, books: QuarterBooks): OutsideReturn | null {
+export function outsideReturn(range: Range, books: QuarterBooks, { withPrior = false, balanceLeft = false }: { withPrior?: boolean; balanceLeft?: boolean } = {}): OutsideReturn | null {
   const state = quarterState(range, books);
   if (state === 'imported' || state === 'before_start') return null;
   const { start, end } = range;
   // The lock of a closed year lies over the quarters before the start too, and those have no return.
   if (books.start !== null && end < books.start) return null;
-  const file = auditfiles(books).find((i) => start <= i.to && i.to < end);
+  const fileEnd = importedThrough(range, books);
   const beforeStart = books.vatStart !== null && books.vatStart > start ? [shiftDate(books.vatStart, -1), end].sort()[0]! : null;
   const begins = books.vatStart && formatDateNl(books.vatStart);
-  if (file) {
-    const later = beforeStart !== null && beforeStart > file.to;
-    const through = later ? beforeStart : file.to;
+  if (fileEnd) {
+    const later = beforeStart !== null && beforeStart > fileEnd;
+    const through = later ? beforeStart : fileEnd;
+    if (state === 'open' || withPrior) {
+      const message = [
+        state === 'open'
+          ? `De dagen tot en met ${formatDateNl(fileEnd)} komen uit de auditfile. Hun cijfers tellen mee in deze aangifte. Vergelijk ze bij het afsluiten met het btw-overzicht van je vorige pakket over die dagen.`
+          : `De cijfers tot en met ${formatDateNl(fileEnd)} komen uit je vorige pakket en zitten in deze aangifte.`,
+        ...(later ? [`De dagen daarna tot en met ${formatDateNl(through)} zitten er niet in, want je boekhouding in Daelder begint op ${begins}. Had je toen al btw aan te geven, ${TAKE_OVER_IF_ANY}`] : []),
+        ...(balanceLeft ? [BALANCE_LEFT] : []),
+      ];
+      return { reason: 'imported', through, message: message.join(' ') };
+    }
     const which = `De cijfers tot en met ${formatDateNl(through)} zitten niet in deze aangifte`;
-    const why = later ? `: de dagen tot en met ${formatDateNl(file.to)} komen uit de auditfile, en je boekhouding in Daelder begint pas op ${begins}` : ', want die dagen komen uit de auditfile';
+    const why = later ? `: de dagen tot en met ${formatDateNl(fileEnd)} komen uit de auditfile, en je boekhouding in Daelder begint pas op ${begins}` : ', want die dagen komen uit de auditfile';
     return { reason: 'imported', through, message: `${which}${why}. ${TAKE_OVER} ${ADD_UP}` };
   }
   if (beforeStart === null) return null;
@@ -84,7 +106,7 @@ function whatToDo(count: number, netVatCents: Cents): string {
 export function splitQuarterWarning(endDate: string): string | null {
   const q = quarterOf(endDate);
   if (q.end === endDate) return null;
-  return `De auditfile loopt tot en met ${formatDateNl(endDate)}, en dat is niet de laatste dag van een btw-kwartaal. De aangifte over kwartaal ${q.quarter} van ${q.year} stel je daarom samen uit twee pakketten: tot en met ${formatDateNl(endDate)} uit je vorige pakket, vanaf ${formatDateNl(shiftDate(endDate, 1))} uit Daelder.`;
+  return `De auditfile loopt tot en met ${formatDateNl(endDate)}, en dat is niet de laatste dag van een btw-kwartaal. Kwartaal ${q.quarter} van ${q.year} sluit je af in Daelder, met de cijfers van de dagen tot en met ${formatDateNl(endDate)} erbij. Daelder vult die in uit de auditfile. Vergelijk ze bij het afsluiten met het btw-overzicht van je vorige pakket over die dagen.`;
 }
 
 export const BEFORE_IMPORTED_PERIOD = 'Deze datum ligt voor de geïmporteerde periode. Wat daarvoor is gebeurd, zit al in de beginbalans van de auditfile.';

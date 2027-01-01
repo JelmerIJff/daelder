@@ -24,7 +24,7 @@ export interface YearOverviewView {
   profitAndLoss: ProfitAndLoss;
   balanceSheet: BalanceSheet;
   /** Empty when the administration files no VAT returns; then the page about VAT is left out. */
-  vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number; correctionsTotalCents: number; hasCorrections: boolean; importedTotalCents: number; hasImported: boolean; outsideReturn: OutsideReturn | null }[];
+  vatQuarters: { quarter: number; rubrics: Record<Rubric, { baseCents: number; vatCents: number }>; due5aCents: number; input5bCents: number; totalCents: number; correctionsTotalCents: number; hasCorrections: boolean; importedTotalCents: number; hasImported: boolean; outsideReturn: OutsideReturn | null; priorMessage: string | null }[];
   supplements: { year: number; quarter: number; supplementNo: number; payableCents: number; filedOn: string | null }[];
   /** `netVatCents` is over the corrections of the year; `onQuarter` over all that is open on the corrected quarter. */
   openCorrections: { year: number; quarter: number; netVatCents: number; entries: readonly unknown[]; onQuarter: OpenCorrections }[];
@@ -151,9 +151,9 @@ export function renderYearOverviewHtml(v: YearOverviewView): string {
       : '';
   const correctionsRow = partRow('Waarvan correcties op eerdere kwartalen', v.vatQuarters.some((q) => q.hasCorrections), (q) => q.correctionsTotalCents);
   const importedRow = partRow('Waarvan uit de auditfile', v.vatQuarters.some((q) => q.hasImported), (q) => q.importedTotalCents);
-  // Of a quarter that was imported in part: which days are not in its return.
+  // Of a quarter that was imported in part: how its return has those days, and whether with other figures than these (B268).
   const split = v.vatQuarters.filter((q) => q.outsideReturn?.reason === 'imported');
-  const importedNotes = split.map((q) => `\n<p class="note">Kwartaal ${q.quarter}: ${esc(q.outsideReturn!.message)}</p>`).join('');
+  const importedNotes = split.map((q) => `\n<p class="note">Kwartaal ${q.quarter}: ${esc(q.outsideReturn!.message)}${q.priorMessage ? ` ${esc(q.priorMessage)}` : ''}</p>`).join('');
   return `<!doctype html>
 <html lang="nl"><head><meta charset="utf-8"><title>Jaaroverzicht ${v.year}</title>
 <style>

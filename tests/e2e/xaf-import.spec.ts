@@ -100,7 +100,7 @@ test('the page Periodes after an import from 15 February up to and including 30 
   await page.waitForLoadState('networkidle');
   const file = miniXaf({ startDate: '2025-02-15', endDate: '2025-11-30', opening: [['1300', 2000], ['0500', -2000]], vat: true, txs: [{ date: '2025-10-10', lines: [['1300', 12100], ['8000', -10000, undefined, 'BTW1'], ['1500', -2100]] }, { date: '2025-10-11', lines: [['1300', 30000], ['8000', -30000, undefined, 'BTW2']] }] });
   await page.getByLabel('Auditfile (.xaf)').setInputFiles({ name: 'deel.xaf', mimeType: 'application/xml', buffer: Buffer.from(file) });
-  await expect(page.getByTestId('import-preview')).toContainText('stel je daarom samen uit twee pakketten', { timeout: 30_000 });
+  await expect(page.getByTestId('import-preview')).toContainText('Kwartaal 4 van 2025 sluit je af in Daelder, met de cijfers van de dagen tot en met 30-11-2025 erbij.', { timeout: 30_000 });
   await page.getByTestId('import-confirm').click();
   await page.getByRole('button', { name: 'Ja, importeren' }).click();
   await expect(page.getByTestId('import-result')).toContainText('Import voltooid: boekjaar 2025', { timeout: 60_000 });
@@ -132,16 +132,38 @@ test('the page Periodes after an import from 15 February up to and including 30 
   await expect(page.getByTestId('close-quarter-3')).toHaveCount(0);
 
   await expect(page.getByTestId('quarter-status-4')).toHaveText('Open');
-  await expect(page.getByTestId('outside-return-4')).toContainText('De cijfers tot en met 30-11-2025 zitten niet in deze aangifte');
+  await expect(page.getByTestId('outside-return-4')).toContainText('De dagen tot en met 30-11-2025 komen uit de auditfile. Hun cijfers tellen mee in deze aangifte.');
+  await expect(page.getByTestId('quarter-payable-4')).toHaveText('EUR 21,00');
   await expect(page.getByTestId('year-status')).toContainText('Het jaar sluit pas als kwartaal 4 is afgesloten.');
-  await page.getByTestId('close-quarter-4').click();
-  await page.getByRole('button', { name: 'Ja, kwartaal afsluiten' }).click();
-  await expect(page.getByTestId('quarter-status-4')).toHaveText('Btw afgesloten');
-  await expect(page.getByTestId('outside-return-4')).toBeVisible();
-  await expect(page.getByTestId('year-quarters-to-close')).toHaveCount(0);
-  await expect(page.getByTestId('quarter-payable-4')).toHaveText('EUR 0,00');
 
-  // The VAT report has the imported part apart: the return of the quarter has none of it.
+  // The figures of the auditfile are filled in and can be changed; the total follows (B268).
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByTestId('close-quarter-4').click();
+  const dialog = page.getByRole('alertdialog');
+  const confirm = page.getByRole('button', { name: 'Ja, kwartaal afsluiten' });
+  await expect(dialog).toContainText('Vergelijk ze met het btw-overzicht van je vorige pakket over die dagen');
+  await expect(dialog.getByLabel('Rubriek 1a, omzet')).toHaveValue('100,00');
+  await expect(dialog.getByLabel('Rubriek 1a, btw')).toHaveValue('21,00');
+  await expect(dialog.getByLabel('Rubriek 3b, omzet')).toHaveValue('300,00');
+  await expect(dialog.getByLabel('Rubriek 3b, btw')).toHaveCount(0);
+  expect(await dialog.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await dialog.getByLabel('Rubriek 5b, btw').fill('geen');
+  await expect(page.getByTestId('prior-total-4')).toContainText('Vul in elk vak een geldig bedrag in');
+  await expect(confirm).toBeDisabled();
+  await dialog.getByLabel('Rubriek 5b, btw').fill('50,00');
+  await expect(page.getByTestId('prior-total-4')).toHaveText('Aangifte over het hele kwartaal: EUR 29,00 terug te vragen.');
+  await expect(dialog).toContainText('EUR 50,00 voorbelasting');
+  await dialog.getByLabel('Rubriek 5b, btw').fill('1,00');
+  await expect(page.getByTestId('prior-total-4')).toHaveText('Aangifte over het hele kwartaal: EUR 20,00 te betalen.');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await confirm.click();
+  await expect(page.getByTestId('quarter-status-4')).toHaveText('Btw afgesloten');
+  await expect(page.getByTestId('outside-return-4')).toContainText('De cijfers tot en met 30-11-2025 komen uit je vorige pakket en zitten in deze aangifte.');
+  await expect(page.getByTestId('quarter-prior-4')).toHaveText('EUR 20,00');
+  await expect(page.getByTestId('year-quarters-to-close')).toHaveCount(0);
+  await expect(page.getByTestId('quarter-payable-4')).toHaveText('EUR 20,00');
+
+  // The VAT report has the imported part apart, and says that the return has other figures for it.
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await page.getByTestId('year-status').getByRole('button', { name: /afsluiten/ }).click();
@@ -154,7 +176,9 @@ test('the page Periodes after an import from 15 February up to and including 30 
   await expect(page.getByTestId('rubric-row-1a')).toContainText('EUR 21,00');
   await expect(page.getByTestId('rubric-imported-1a').getByRole('cell')).toHaveText(['', 'Waarvan uit de auditfile', 'EUR 100,00', 'EUR 21,00']);
   await expect(page.getByTestId('rubric-imported-5b')).toHaveCount(0);
-  await expect(page.getByTestId('vat-imported')).toContainText('Van dit totaal komt EUR 21,00 te betalen uit de auditfile. Wat uit de auditfile komt, zit niet in een aangifte die je in Daelder maakt.');
+  await expect(page.getByTestId('vat-imported')).toContainText('Van dit totaal komt EUR 21,00 te betalen uit de auditfile. De dagen van 01-10-2025 tot en met 30-11-2025 tellen mee in de aangifte over kwartaal 4 van 2025.');
+  await expect(page.getByTestId('rubric-prior-5b').getByRole('cell')).toHaveText(['', 'In de aangifte uit je vorige pakket', '', 'EUR 1,00']);
+  await expect(page.getByTestId('vat-prior')).toContainText('EUR 20,00 te betalen in plaats van EUR 21,00 te betalen');
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 

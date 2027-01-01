@@ -107,8 +107,10 @@ export interface VatClosing {
   /** The closing entry; empty when there is nothing to close. */
   lines: JournalLineDraft[];
   /** Exact, per rubric: what the quarter itself and what the corrections add. Only when `corrections` was given. */
-  parts?: Record<Rubric, { quarter: VatReturnAmounts; corrections: VatReturnAmounts }>;
+  parts?: VatReturnParts;
 }
+
+export type VatReturnParts = Record<Rubric, { quarter: VatReturnAmounts; corrections: VatReturnAmounts }>;
 
 /** The totals per rubric; refused when the VAT accounts hold something else than the VAT of the rubrics. */
 function totalsOnVatAccounts(lines: readonly VatClosingLineInput[]): RubricTotals {
@@ -158,13 +160,17 @@ function settlementEntry(totals: Pick<RubricTotals, 'due5aCents' | 'input5bCents
  * `corrections` are the same kind of lines of the corrections on earlier quarters that go along (B251).
  * They are not in `lines`. The return and the entry are over both; their 3b amounts stay out (B253).
  *
- * The VAT accounts must hold exactly the VAT of the rubrics; otherwise the return and the ledger
- * disagree and closing is refused.
+ * `prior` are the figures of the days of the quarter that come from the previous package (B268). The return and the
+ * entry are over those too: exact amounts are added, and the sum is rounded once. Their VAT is on the VAT accounts
+ * through the imported entries, which are not in `lines`.
+ *
+ * The VAT accounts must hold exactly the VAT of the rubrics of `lines` and `corrections`; otherwise the return and the
+ * ledger disagree and closing is refused.
  */
-export function buildVatClosing(input: { lines: readonly VatClosingLineInput[]; corrections?: readonly VatClosingLineInput[]; accounts: VatClosingAccounts }): VatClosing {
+export function buildVatClosing(input: { lines: readonly VatClosingLineInput[]; corrections?: readonly VatClosingLineInput[]; prior?: RubricTotals; accounts: VatClosingAccounts }): VatClosing {
   const quarter = totalsOnVatAccounts(input.lines);
   const corrections = input.corrections && totalsOnVatAccounts(withoutRubric3b(input.corrections));
-  const totals = corrections ? addTotals(quarter.rubrics, corrections.rubrics) : quarter;
+  const totals = addTotals(...[quarter, corrections, input.prior].flatMap((t) => (t ? [t.rubrics] : [])));
   const vatReturn = roundVatReturn(totals);
   const payableCents = vatReturn.total.roundedCents;
   const closing: VatClosing = { vatReturn, payableCents, ...settlementEntry(totals, payableCents, input.accounts, 'Btw-afsluiting') };
@@ -174,12 +180,18 @@ export function buildVatClosing(input: { lines: readonly VatClosingLineInput[]; 
   return closing;
 }
 
-function perRubric<T>(value: (rubric: Rubric) => T): Record<Rubric, T> {
+/** The return over the parts of a closing with other figures of the previous package (B268), as `buildVatClosing` computes it. */
+export function returnOfParts(parts: VatReturnParts, prior: RubricTotals['rubrics']): VatReturn {
+  return roundVatReturn(addTotals(perRubric((r) => parts[r].quarter), perRubric((r) => parts[r].corrections), prior));
+}
+
+export function perRubric<T>(value: (rubric: Rubric) => T): Record<Rubric, T> {
   return Object.fromEntries(RUBRICS.map((r) => [r, value(r)])) as Record<Rubric, T>;
 }
 
-function addTotals(a: RubricTotals['rubrics'], b: RubricTotals['rubrics']): RubricTotals {
-  const rubrics = perRubric((r) => ({ baseCents: sumCents([a[r].baseCents, b[r].baseCents]), vatCents: sumCents([a[r].vatCents, b[r].vatCents]) }));
+/** Exact amounts per rubric added up, with 5a, 5b and the total that follow from them. */
+export function addTotals(...all: readonly RubricTotals['rubrics'][]): RubricTotals {
+  const rubrics = perRubric((r) => ({ baseCents: sumCents(all.map((t) => t[r].baseCents)), vatCents: sumCents(all.map((t) => t[r].vatCents)) }));
   const due5aCents = sumCents(DUE_RUBRICS.map((r) => rubrics[r].vatCents));
   const input5bCents = rubrics['5b'].vatCents;
   return { rubrics, due5aCents, input5bCents, totalCents: sumCents([due5aCents, -input5bCents]) };

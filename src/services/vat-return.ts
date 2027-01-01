@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { priorRubricsSchema } from '@/core/prior-figures';
 import { today } from '@/core/today';
 import { RUBRICS } from '@/core/vat';
 import { type VatClosingAccounts } from '@/core/vat-closing';
@@ -21,12 +22,22 @@ export const vatReturnRubricsSchema = z.object({
 /** Exact, per rubric: what the quarter itself and what the corrections on earlier quarters add (B251). */
 export const vatReturnPartsSchema = z.record(z.enum(RUBRICS), z.object({ quarter: amounts, corrections: amounts }));
 
+/**
+ * Stored next to those parts, as `prior`: the figures of the previous package over the days up to `through`, the last day
+ * of an auditfile that ends inside the quarter (B268). `auditfile` when they are what that file has.
+ */
+const storedPriorSchema = z.object({ through: z.iso.date(), rubrics: priorRubricsSchema, source: z.enum(['auditfile', 'entered']) });
+export type StoredPrior = z.infer<typeof storedPriorSchema>;
+
 export type VatReturnRow = typeof vatReturns.$inferSelect;
+
+const storedReturnSchema = vatReturnRubricsSchema.extend({ roundingCents: z.number().int(), parts: z.looseObject({ prior: storedPriorSchema.optional() }).optional() });
 
 /** What `rubrics` of a return or supplement holds. */
 export function storedReturn(r: Pick<VatReturnRow, 'rubrics'>) {
-  const { roundingCents, parts, ...vatReturn } = vatReturnRubricsSchema.extend({ roundingCents: z.number().int(), parts: vatReturnPartsSchema.optional() }).parse(r.rubrics);
-  return { vatReturn, roundingCents, parts };
+  const { roundingCents, parts: stored, ...vatReturn } = storedReturnSchema.parse(r.rubrics);
+  const { prior, ...parts } = stored ?? {};
+  return { vatReturn, roundingCents, parts: stored && vatReturnPartsSchema.parse(parts), prior };
 }
 
 /** The return of the quarter that starts on this day: not a supplement, and not reopened. */

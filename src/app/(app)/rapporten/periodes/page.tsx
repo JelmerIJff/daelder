@@ -233,7 +233,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
             const d = details[q.quarter - 1]!;
             const imported = q.state === 'imported';
             const open = !imported && !d.closed && !q.vatLocked;
-            const figures: QuarterFigures = { vatReturn: d.vatReturn, payableCents: d.payableCents, roundingCents: d.roundingCents, parts: d.parts };
+            const figures: QuarterFigures = { vatReturn: d.vatReturn, payableCents: d.payableCents, roundingCents: d.roundingCents, parts: d.parts, prior: d.prior };
             const beforeStart = q.state === 'before_start';
             const label = imported ? 'Geïmporteerd' : q.fullLocked ? 'Jaar afgesloten' : q.vatLocked ? 'Btw afgesloten' : beforeStart ? 'Voor de start' : 'Open';
             return (
@@ -248,7 +248,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                 </div>
                 {imported && <p className="text-sm text-muted-foreground">Dit kwartaal komt uit de auditfile. De btw-aangifte erover heb je met je vorige pakket gedaan, dus hier is niets af te sluiten.</p>}
                 {d.ownVatNotDeclared && <OwnVatNotice key={q.from} quarter={q.quarter} periodStart={q.from} ownVat={d.ownVatNotDeclared} mayHandle={canHandleOwnVat} />}
-                {d.outsideReturn && <p className="text-sm font-semibold text-warning" data-testid={`outside-return-${q.quarter}`}>{d.outsideReturn.message}</p>}
+                {d.outsideReturn && <p className={d.prior && !open ? 'text-sm text-muted-foreground' : 'text-sm font-semibold text-warning'} data-testid={`outside-return-${q.quarter}`}>{d.outsideReturn.message}</p>}
                 {!open && <ReturnFigures quarter={q.quarter} figures={figures} />}
                 {d.closed && d.closedAt && (
                   <p className="text-sm text-muted-foreground">

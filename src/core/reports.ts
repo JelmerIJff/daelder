@@ -1,8 +1,10 @@
 import { EITHER_SIDE_ROLES } from './ledger-chart';
 import { type Cents } from './money';
+import { type PriorPart } from './prior-figures';
 import { type QuarterBooks, type QuarterState, openQuarters, quarterState } from './quarter-state';
 import { type AccountType } from './seed-data';
 import { type Rubric, type VatComponent } from './vat';
+import { addTotals } from './vat-closing';
 import { type RubricTotals, reportedCents, sumByRubric } from './vat-report';
 
 /**
@@ -29,7 +31,7 @@ export interface ReportLine {
   vatDate: string;
   /** How the entry counts in the VAT report; without it like an ordinary entry. */
   vatCounting?: VatCounting;
-  /** The entry comes from an auditfile: no return made here holds its VAT. */
+  /** The entry comes from an auditfile: a return made here has its VAT only through the figures of the previous package (B268). */
   imported?: boolean;
   sourceType: string;
   /** Set on the closing entry of a fiscal year closing (PLAN.md 5.6). */
@@ -455,7 +457,13 @@ export interface VatReport extends RubricTotals {
   own: RubricTotals;
   corrections: RubricTotals;
   imported: RubricTotals;
-  /** `own` and `corrections` together: what the returns made here hold. */
+  /** The figures of the previous package in the returns made here (B268). Not a part of the totals: those have `imported`. */
+  prior: RubricTotals;
+  /** The quarters of `prior`. */
+  priorParts: PriorPart[];
+  /** Figures of which the period has only a part of the days: they are not in `prior`. */
+  priorLeftOut: PriorPart[];
+  /** `own`, `corrections` and `prior` together: what the returns made here hold. */
   declared: RubricTotals;
   /** The corrections that went along, also those that add no amount because they only have rubric 3b. */
   correctionEntryIds: string[];
@@ -471,8 +479,11 @@ const countingOf = (l: ReportLine): VatCounting => (l.imported ? undefined : l.v
  * entry counts on its VAT date and a correction as its `vatCounting` says (B256), without its rubric 3b (B253). So
  * `declared` over a closed quarter is its return; imported lines are in the totals and a part of their own. The
  * drill-down of each rubric adds up to its amount.
+ *
+ * `priors`: the figures of the previous package in the returns over the quarters around the period. They count when the
+ * period has all the days they are about.
  */
-export function vatReport(lines: readonly ReportLine[], period: Period): VatReport {
+export function vatReport(lines: readonly ReportLine[], period: Period, priors: readonly PriorPart[] = []): VatReport {
   assertPeriod(period);
   const selected: VatDrillLine[] = [];
   const along = new Set<string>();
@@ -490,13 +501,19 @@ export function vatReport(lines: readonly ReportLine[], period: Period): VatRepo
   }
   selected.sort((a, b) => (a.countsOn !== b.countsOn ? (a.countsOn < b.countsOn ? -1 : 1) : a.entryNo !== b.entryNo ? a.entryNo - b.entryNo : a.lineNo - b.lineNo));
   const isAlong = (l: ReportLine) => countingOf(l).as === 'along';
+  const touched = priors.filter((p) => p.from <= period.to && period.from <= p.through);
+  const priorParts = touched.filter((p) => period.from <= p.from && p.through <= period.to);
+  const prior = addTotals(...priorParts.map((p) => p.rubrics));
   return {
     period,
     ...sumByRubric(selected),
     own: sumByRubric(selected.filter((l) => !isAlong(l) && !l.imported)),
     corrections: sumByRubric(selected.filter(isAlong)),
     imported: sumByRubric(selected.filter((l) => l.imported)),
-    declared: sumByRubric(selected.filter((l) => !l.imported)),
+    prior,
+    priorParts,
+    priorLeftOut: touched.filter((p) => !priorParts.includes(p)),
+    declared: addTotals(sumByRubric(selected.filter((l) => !l.imported)).rubrics, prior.rubrics),
     correctionEntryIds: [...along],
     lines: selected,
   };
