@@ -82,6 +82,13 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   kwartaal een indieningsdatum heeft, een indieningsdatum kan niet in de toekomst liggen, en staat een correctie na de vijf jaar nog open,
   dan waarschuwt de app in plaats van te weigeren. Migraties 0042-0046, B250-B256, O34-O37. Zie "Fase 30" in paragraaf 9, met wat de app
   daarna nog niet kan.
+- [x] Fase 31: geïmporteerde perioden, correcties in de rapporten en vier losse punten (01-01-2027). Een auditfile die midden in een kwartaal
+  eindigt, hield dat kwartaal, het boekjaar en elk later kwartaal dicht; zo'n kwartaal sluit je nu af in Daelder, over de dagen na de
+  import. Verder: boeken voor een geïmporteerde periode wordt geweigerd, één regel beslist overal de stand van een kwartaal, een aangifte
+  neemt geen correcties van na haar kwartaal mee, een memoriaalregel met een EU-code noemt de klant, de pdf van een definitieve factuur zit
+  in de export, en een bv ziet ook de datum om zonder uitstel te deponeren. Afwijkingen: werk met een datum tot en met het einde van een
+  import houdt afsluiten niet meer tegen, het jaaroverzicht bestaat alleen als pdf, en de export maakt per keer hooguit een halve minuut
+  lang pdf's. Migraties 0047-0049, B257-B265, O38-O40. Zie "Fase 31" in paragraaf 9, met wat de app daarna nog niet kan.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2511,6 +2518,35 @@ Acht punten die de aangifte of de boeken raken. Per punt staat wat er was, wat e
   nog ontbreekt en noemt hij elke verkoopfactuur waarvan de pdf niet in de zip zit (B264).
   Afwijking: de export maakt per keer hooguit een halve minuut lang pdf's; wie er meer heeft, exporteert nog een keer. Het adres van de
   pdf van een geïmporteerde factuur geeft een melding in plaats van een pdf.
+- [x] **8. Regels per 1 januari 2027.** Geen regel vraagt een wijziging in de app. De grens voor bovenmatig lenen van 2027, het
+  auditfile-formaat en de grenzen voor een ANBI kloppen (B265, B163). Wat er nog aankomt, staat bij de open vragen O38 tot en met O40.
+
+Niet gebouwd: open correcties in een administratie die overgaat op "geen btw-aangifte". Die overgang kan niet zodra er iets is geboekt of
+aangegeven, dus die toestand komt niet voor.
+
+Getest in `src/core/quarter-state.test.ts`, `split-quarter.test.ts`, `reports.test.ts`, `vat-correction.test.ts`, `company-notices.test.ts`,
+`manual-entry.test.ts` en `missing-pdfs.test.ts`; `tests/integration/imported-periods.test.ts` en `imported-periods-database.test.ts` (de
+databaseregels), `vat-corrections`, `vat-correction-reports`, `manual-entry-customer`, `invoice-pdf-export` en `private-limited`; de
+MCP-tests `imported-periods`, `manual-entry-tools`, `report-tools` en `private-limited`; en e2e `xaf-import`, `memoriaal-klant`, `rapporten`,
+`suppletie` en `bv`.
+
+**Wat de app hierna nog niet kan.**
+
+- **De cijfers van het vorige pakket bij de aangifte tellen.** Bij een kwartaal uit punt 1 geeft Daelder zijn eigen deel; de rest neem je
+  over uit het vorige pakket. Op Btw-afdracht staat dus ook alleen dat deel. Het saldo dat de import op de btw-rekeningen achterlaat,
+  breng je met een btw-overboeking naar Btw-afdracht (B38). De cijfers voor een suppletie over zo'n kwartaal zijn ook alleen het deel van
+  Daelder.
+- **Een deels geïmporteerd boekjaar heropenen.** De app zegt het voor het afsluiten. Het laatste kwartaal ervan kan wel worden heropend.
+- **Eigen btw in een kwartaal dat met het vorige pakket is aangegeven, zelf aangeven of als afgehandeld markeren.** De app noemt het
+  bedrag; de melding blijft staan nadat je de aangifte hebt verbeterd en het bedrag hebt overgeboekt.
+- **Banktransacties uit de geïmporteerde periode opruimen.** Ze houden niets meer tegen, maar blijven in de lijst staan. Een
+  conceptfactuur met een datum in de import zegt nog dat ze een correctie wordt; definitief maken weigert.
+- **Iemand met de KOR** blijft in de app op kwartaalaangifte (B176); een open correctie wordt dan aangeboden voor de volgende aangifte (O32).
+- **Een klant achteraf op een oude memoriaalboeking zetten**, of een minregel boeken voor een klant wiens btw-id nu ontbreekt of niet meer
+  klopt. Dat gaat met Tegenboeken en opnieuw boeken. Alleen het btw-id wordt vastgelegd; de naam op de ICP-lijst volgt het contact.
+- **Pdf's maken bij een back-up of bij het verwijderen van een administratie.** Een factuur van voor deze versie krijgt haar pdf bij openen,
+  mailen of de export van documenten. Maak die export voor je een administratie verwijdert, en herhaal hem zolang hij zegt dat er pdf's
+  over zijn.
 
 ### Overstappen zonder auditfile (issue 36)
 
