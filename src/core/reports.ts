@@ -588,30 +588,67 @@ export function openItems(accounts: readonly ReportAccount[], lines: readonly Re
   return { asOf: asOf ?? null, receivables: side('debtors'), payables: side('creditors') };
 }
 
-// ===== Ledger account statement (grootboekkaart) =====
+// ===== Ledger account statement (grootboekkaart) and trial balance (kolommenbalans) =====
+
+/**
+ * Two views of the same journal (B236). `before_closing` leaves out the closing of a year and starts revenue and
+ * expenses at 0 on 1 January, as profitAndLoss does. `as_booked` counts every entry, as the auditfile does (B133).
+ */
+export const LEDGER_VIEWS = ['before_closing', 'as_booked'] as const;
+export type LedgerView = (typeof LEDGER_VIEWS)[number];
+
+export interface AccountMovement {
+  /** Balances are debit positive. */
+  openingBalanceCents: Cents;
+  debitCents: Cents;
+  creditCents: Cents;
+  closingBalanceCents: Cents;
+}
 
 export interface StatementLine extends ReportLine {
   /** Balance after this line, debit positive. */
   balanceCents: Cents;
 }
 
-export interface LedgerStatement {
-  accountId: string;
-  period: Period;
-  openingBalanceCents: Cents;
-  lines: StatementLine[];
-  debitCents: Cents;
-  creditCents: Cents;
-  closingBalanceCents: Cents;
+/** An entry of a year closing, or its reversal after reopening. */
+export interface ClosingEntry {
+  entryId: string;
+  entryNo: number;
+  date: string;
+  description: string;
 }
 
-/** Opening balance before the period, the lines in the period in booking order with a running balance, and the closing balance. */
-export function ledgerStatement(accountId: string, lines: readonly ReportLine[], period: Period): LedgerStatement {
-  assertPeriod(period);
+export interface LedgerStatement extends AccountMovement {
+  accountId: string;
+  period: Period;
+  view: LedgerView;
+  lines: StatementLine[];
+  /** Before closing: the closing entries in the period with a line on this account, which are left out. */
+  closingEntries: ClosingEntry[];
+  /** Before closing, on a revenue or expense account: what earlier years left on it, which is left out; null when that is nothing. */
+  earlierYearsResult: AccountMovement | null;
+}
+
+export interface TrialBalance {
+  period: Period;
+  view: LedgerView;
+  /** The accounts with a balance or a movement, in the order of `accounts`. */
+  items: (AccountMovement & { accountId: string; code: string; name: string; type: AccountType })[];
+  /** Before closing: the result of earlier years that is on none of the items, debit positive; null when there is none. */
+  earlierYearsResult: AccountMovement | null;
+  /** Before closing: the closing entries in the period, which are left out. */
+  closingEntries: ClosingEntry[];
+}
+
+const isResultAccount = (a: { type: AccountType }) => a.type === 'revenue' || a.type === 'expense';
+const hasMovement = (m: AccountMovement) => m.openingBalanceCents !== 0 || m.debitCents !== 0 || m.creditCents !== 0;
+
+/** The lines of one account: what was there before the period, and the rest in booking order with a running balance. */
+function accountMovement(lines: readonly ReportLine[], period: Period): AccountMovement & { lines: StatementLine[] } {
   let balance = 0n;
   const inRange: ReportLine[] = [];
   for (const l of lines) {
-    if (l.accountId !== accountId || l.date > period.to) continue;
+    if (l.date > period.to) continue;
     // An opening balance entry on the first day is the opening balance of the period (B56).
     if (l.date < period.from || (l.date === period.from && l.sourceType === 'opening_balance')) balance += BigInt(l.amountCents);
     else inRange.push(l);
@@ -626,7 +663,60 @@ export function ledgerStatement(accountId: string, lines: readonly ReportLine[],
     else credit -= BigInt(l.amountCents);
     return { ...l, balanceCents: toCents(balance) };
   });
-  return { accountId, period, openingBalanceCents, lines: out, debitCents: toCents(debit), creditCents: toCents(credit), closingBalanceCents: toCents(balance) };
+  return { openingBalanceCents, lines: out, debitCents: toCents(debit), creditCents: toCents(credit), closingBalanceCents: toCents(balance) };
+}
+
+function closingEntriesOf(lines: readonly ReportLine[]): ClosingEntry[] {
+  const entries = new Map(lines.map((l) => [l.entryId, { entryId: l.entryId, entryNo: l.entryNo, date: l.date, description: l.entryDescription }]));
+  return [...entries.values()].sort((a, b) => a.entryNo - b.entryNo);
+}
+
+/** Opening balance before the period, the lines in the period in booking order with a running balance, and the closing balance. */
+export function ledgerStatement(account: Pick<ReportAccount, 'id' | 'type'>, lines: readonly ReportLine[], period: Period, view: LedgerView): LedgerStatement {
+  assertPeriod(period);
+  const yearStart = `${period.from.slice(0, 4)}-01-01`;
+  const counted: ReportLine[] = [];
+  const closing: ReportLine[] = [];
+  const earlier: ReportLine[] = [];
+  for (const l of lines) {
+    if (l.accountId !== account.id) continue;
+    if (view === 'before_closing' && l.fiscalYearClosingId && inPeriod(l.date, period)) closing.push(l);
+    // The closing of an earlier year is among these too: it brings them to 0.
+    else if (view === 'before_closing' && isResultAccount(account) && (l.date < yearStart || isResultOfEarlierYears(l))) earlier.push(l);
+    else counted.push(l);
+  }
+  const { lines: _lines, ...earlierYears } = accountMovement(earlier, period);
+  const earlierYearsResult = hasMovement(earlierYears) ? earlierYears : null;
+  return { accountId: account.id, period, view, ...accountMovement(counted, period), closingEntries: closingEntriesOf(closing), earlierYearsResult };
+}
+
+/** The ledger statement of every account side by side. With the row of earlier years, both balances add up to 0. */
+export function trialBalance(accounts: readonly ReportAccount[], lines: readonly ReportLine[], period: Period, view: LedgerView): TrialBalance {
+  assertPeriod(period);
+  const index = accountIndex(accounts);
+  const byAccount = new Map<string, ReportLine[]>();
+  for (const l of lines) {
+    const own = byAccount.get(accountOf(index, l.accountId).id);
+    if (own) own.push(l);
+    else byAccount.set(l.accountId, [l]);
+  }
+  const statements = accounts.map((a) => ({ a, s: ledgerStatement(a, byAccount.get(a.id) ?? [], period, view) }));
+  const total = (f: (m: AccountMovement) => Cents) => sum(statements.map(({ s }) => (s.earlierYearsResult ? f(s.earlierYearsResult) : 0)));
+  const earlierYearsResult = {
+    openingBalanceCents: total((m) => m.openingBalanceCents),
+    debitCents: total((m) => m.debitCents),
+    creditCents: total((m) => m.creditCents),
+    closingBalanceCents: total((m) => m.closingBalanceCents),
+  };
+  return {
+    period,
+    view,
+    items: statements
+      .filter(({ s }) => hasMovement(s))
+      .map(({ a, s }) => ({ accountId: a.id, code: a.code, name: a.name, type: a.type, openingBalanceCents: s.openingBalanceCents, debitCents: s.debitCents, creditCents: s.creditCents, closingBalanceCents: s.closingBalanceCents })),
+    earlierYearsResult: hasMovement(earlierYearsResult) ? earlierYearsResult : null,
+    closingEntries: view === 'before_closing' ? closingEntriesOf(lines.filter((l) => l.fiscalYearClosingId && inPeriod(l.date, period))) : [],
+  };
 }
 
 // ===== Period status =====

@@ -85,7 +85,7 @@ async function reports(t: Tenant) {
     vat: await getVatReport(t.ctx, period),
     balance: await getBalanceSheet(t.ctx, { date: '2024-12-31' }),
     nextYear: await getBalanceSheet(t.ctx, { date: '2025-01-01' }),
-    trial: (await getTrialBalance(t.ctx, period)).items.map((a) => ({ code: a.code, closing: a.closingBalanceCents })),
+    trial: (await getTrialBalance(t.ctx, { ...period, view: 'as_booked' })).items.map((a) => ({ code: a.code, closing: a.closingBalanceCents })),
   };
 }
 

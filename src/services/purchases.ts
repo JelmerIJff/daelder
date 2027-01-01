@@ -23,7 +23,7 @@ import {
 import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicateWarning, findDirectPayment, findPurchaseDuplicates } from '@/core/purchase-duplicates';
 import { formatDateNl } from '@/core/sales-invoice';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
-import type { VatPeriod } from '@/core/vat-period';
+import { type VatPeriod, vatClosedOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { BusyError, inTurn } from '@/db/turns';
@@ -34,11 +34,12 @@ import { signUploadUrl } from '@/lib/upload-url';
 import { type PersonInput, advancesAccount, checkAdvanceLines, newPersonNameField, refusePerson, requirePerson } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
 import { readDocument, storeDocument } from './documents';
+import { type EntryDocumentTarget, entryDocumentTargetInput, requireEntryDocumentTarget } from './entry-documents';
 import { getLegalFormProfile, loadProfile, missingAccount } from './legal-form';
 import { ownerAccounts, requirePartner } from './partners';
-import { checkCodeFits, loadVatPeriod, noVatCode } from './vat-period';
+import { checkCodeFits, loadClosedVatRanges, loadVatPeriod, noVatCode } from './vat-period';
 import { mutate, parseInput, read, requirePermission } from './run';
-import { inUploadTurn, limitUploads } from './upload-limit';
+import { MAX_UPLOAD_BYTES, inUploadTurn, limitUploads } from './upload-limit';
 import { LOCAL_READERS, READER_VERSION, isLocalType, readLocally } from './purchase-reader';
 import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
 import { consume } from '@/lib/rate-limit';
@@ -136,8 +137,6 @@ export type PurchaseDocument = z.infer<typeof purchaseDocumentSchema>;
 const idempotencyKey = z.string().min(1).max(200).optional();
 const cents = z.number().int().refine((n) => Number.isSafeInteger(n) && Math.abs(n) <= 1e13, 'Bedrag in centen');
 const optionalText = (max: number) => z.string().trim().max(max).transform((s) => (s === '' ? null : s)).nullable().optional();
-
-export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 // ===== Helpers =====
 
@@ -358,16 +357,6 @@ export class DuplicatePurchaseError extends ServiceError {
   constructor(public readonly duplicates: PurchaseWarning[]) {
     super('conflict', duplicates.map((w) => w.message).join(' '), duplicates);
   }
-}
-
-/** Why VAT cannot go on this date: closed, imported, or before the start of the bookkeeping. Null when it can. */
-async function vatClosedOn(tx: Tx, ctx: Ctx, date: string): Promise<string | null> {
-  const r = await tx.execute<{ closed: boolean; imported: boolean; early: boolean }>(sql`
-    select exists (select 1 from period_locks where administration_id = ${ctx.administrationId} and released_at is null and ${date}::date between start_date and end_date) as closed,
-           exists (select 1 from ledger_imports where administration_id = ${ctx.administrationId} and format <> 'opening_balance' and ${date}::date between period_start and period_end) as imported,
-           exists (select 1 from administrations where id = ${ctx.administrationId} and ${date}::date < bookkeeping_start_date) as early`);
-  const { closed, imported, early } = r.rows[0]!;
-  return closed ? 'de btw van die periode is al afgesloten' : imported ? 'die periode is geïmporteerd uit een auditfile' : early ? 'die datum ligt voor de start van je boekhouding in Daelder' : null;
 }
 
 /** Whether the reversed document had VAT in a VAT period that is closed (B78). */
@@ -756,21 +745,24 @@ async function extractOnce(ctx: Ctx, id: string, reading: Reading | null): Promi
 }
 
 /**
- * A one-time URL to upload a purchase document (MCP, PLAN.md 8), valid for 15 minutes. The same
- * idempotency key gives the same user the same URL; the request is in the audit log.
+ * A one-time URL to upload a purchase document (MCP, PLAN.md 8), valid for 15 minutes. With a target the file goes
+ * with that manual entry or bank transaction instead (B238), and with no other: the target is in the signature. The
+ * same idempotency key gives the same user the same URL; the request is in the audit log.
  */
-export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: string } = {}): Promise<{ uploadUrl: string; method: 'POST'; expiresAt: string; instructions: string }> {
-  const { idempotencyKey: key } = parseInput(z.object({ idempotencyKey }).strict(), input);
-  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: { userId: ctx.userId }, idempotencyKey: key }, async () => {
-    const signed = signUploadUrl({ administrationId: ctx.administrationId, userId: ctx.userId, clientId: ctx.clientId });
+export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: string; target?: EntryDocumentTarget } = {}): Promise<{ uploadUrl: string; method: 'POST'; expiresAt: string; instructions: string }> {
+  const { idempotencyKey: key, target } = parseInput(z.object({ idempotencyKey, target: entryDocumentTargetInput.optional() }).strict(), input);
+  if (target) await requirePermission(ctx, 'entry_document.attach');
+  return mutate(ctx, { action: 'purchase_document.request_upload', entityType: 'document', input: { userId: ctx.userId, target }, idempotencyKey: key }, async (tx) => {
+    if (target) await requireEntryDocumentTarget(tx, ctx, target);
+    const signed = signUploadUrl({ administrationId: ctx.administrationId, userId: ctx.userId, clientId: ctx.clientId, target });
     return {
       result: {
         uploadUrl: signed.url,
         method: 'POST' as const,
         expiresAt: signed.expiresAt,
-        instructions: 'POST de bytes van de pdf, foto of e-factuur (UBL) als body naar deze URL, met de bestandsnaam in de query-parameter filename. Het antwoord bevat het inkoopstuk. De URL werkt voor één bestand.',
+        instructions: `POST de bytes van de pdf, foto of e-factuur (UBL) als body naar deze URL, met de bestandsnaam in de query-parameter filename. ${target ? `Het bestand komt bij de ${'manualEntryId' in target ? 'memoriaalboeking' : 'banktransactie'} en wordt niet uitgelezen of geboekt. Het antwoord bevat het stuk.` : 'Het antwoord bevat het inkoopstuk.'} De URL werkt voor één bestand.`,
       },
-      summary: { expiresAt: signed.expiresAt },
+      summary: { expiresAt: signed.expiresAt, ...target },
     };
   });
 }
@@ -961,7 +953,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       if (e instanceof Error && /afwijkende leverdatum/.test(e.message)) throw new ServiceError('validation', e.message);
       mapCoreError(e);
     }
-    const closed = vatDate === d.invoiceDate ? null : await vatClosedOn(tx, ctx, vatDate);
+    const closed = vatDate === d.invoiceDate ? null : vatClosedOn(await loadClosedVatRanges(tx, ctx.administrationId), vatDate);
     if (closed) {
       throw new ServiceError(
         'conflict',

@@ -56,7 +56,13 @@ test('from no account, with a bank choice and a zip with a file per day, to a ba
   await upload(page, [{ name: 'transacties.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) }]);
   await expect(page.getByTestId('count-new')).toHaveText('4');
   await expect(page.getByTestId('round-standing')).toHaveText('Bij t/m gisteren');
-  await expect(page.getByTestId('round-balance')).toHaveText('Saldo klopt');
+  // The files connect, but the EUR 1.000,00 the account began with is not in the books.
+  await expect(page.getByTestId('round-balance')).toHaveText('Bestanden sluiten aan');
+  const ledger = page.getByTestId('round-ledger-mismatch');
+  await expect(ledger).toContainText('Je boekhouding wijkt EUR 1.000,00 af van de bank.');
+  await expect(ledger).toContainText('bij de bank EUR 1.209,00 en in je boekhouding EUR 0,00, met nog EUR 209,00 te verwerken.');
+  await expect(ledger).toContainText(`Het verschil was er op ${longDate(ago(4))} al`);
+  await expect(ledger).toContainText('Instellingen, Boekhouding importeren');
   await expect(page.getByTestId('round-account').getByTestId('bank-mark')).toHaveAttribute('data-bank', 'rabobank');
   await expect(page.getByTestId('round-total')).toContainText('4 transacties te verwerken');
   // The steps start closed, and open and close with the keyboard. One panel at a time.
@@ -89,9 +95,9 @@ test('a file of bunq has no balance: the app says until when, and not that it is
 
 test('a missing period is named, and gone after it is downloaded again', async ({ page }) => {
   await signUp(page);
-  const first: CamtStatement = { account: IBAN, from: ago(30), to: ago(21), openingCents: 10_000, txs: [tx(30, 1_000)] };
-  const missing: CamtStatement = { account: IBAN, from: ago(20), to: ago(11), openingCents: 11_000, txs: [tx(15, 2_500)] };
-  const last: CamtStatement = { account: IBAN, from: ago(10), to: ago(1), openingCents: 13_500, txs: [tx(5, -500)] };
+  const first: CamtStatement = { account: IBAN, from: ago(30), to: ago(21), openingCents: 0, txs: [tx(30, 1_000)] };
+  const missing: CamtStatement = { account: IBAN, from: ago(20), to: ago(11), openingCents: 1_000, txs: [tx(15, 2_500)] };
+  const last: CamtStatement = { account: IBAN, from: ago(10), to: ago(1), openingCents: 3_500, txs: [tx(5, -500)] };
 
   await upload(page, [camtFile(first)]);
   await upload(page, [camtFile(last)]);
@@ -110,6 +116,7 @@ test('a missing period is named, and gone after it is downloaded again', async (
   await upload(page, [camtFile(missing)]);
   await expect(mismatch).toHaveCount(0);
   await expect(page.getByTestId('round-balance')).toHaveText('Saldo klopt');
+  await expect(page.getByTestId('round-ledger-mismatch')).toHaveCount(0);
   await expect(page.getByTestId('import-result')).toContainText(`${camtFile(missing).name}: 1 nieuw`);
 });
 

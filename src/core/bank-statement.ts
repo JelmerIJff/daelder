@@ -220,14 +220,19 @@ export function withoutTransactionsBefore(s: ParsedStatement, startDate: string 
 
 const IBAN_SHAPE = /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/;
 
+/** The IBAN of the counter account; empty without one, or when it is another kind of account number. */
+export function counterIban(value: string | null): string {
+  const iban = normalizeIban(value) ?? '';
+  return IBAN_SHAPE.test(iban) ? iban : '';
+}
+
 /**
  * The material of the dedupe key: account, booking date, signed amount and counter account. Equal in
  * every format of the same transaction; the service stores its hash. A counter account that is not an
  * IBAN is left out: the CSV gives it, CAMT does not.
  */
 export function dedupeKeyMaterial(accountIban: string, t: Pick<ParsedTransaction, 'bookingDate' | 'amountCents' | 'counterpartyIban'>): string {
-  const counterparty = normalizeIban(t.counterpartyIban) ?? '';
-  return [normalizeIban(accountIban) ?? '', t.bookingDate, String(t.amountCents), IBAN_SHAPE.test(counterparty) ? counterparty : ''].join('|');
+  return [normalizeIban(accountIban) ?? '', t.bookingDate, String(t.amountCents), counterIban(t.counterpartyIban)].join('|');
 }
 
 /**

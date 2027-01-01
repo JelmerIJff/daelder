@@ -63,6 +63,10 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   B223-B225. Zie "Fase 24" in paragraaf 9. Fase 25 (Ponto) is uitgewerkt en nog niet gebouwd.
 - [x] Overstappen zonder auditfile (issue 36, 29-12-2026): beginbalans en openstaande facturen invullen. Migratie 0031, B198-B207, O31 en O32.
   Zie "Overstappen zonder auditfile" in paragraaf 9. Openstaande facturen inlezen uit UBL volgt apart.
+- [x] Fase 27: negen punten waar de app nu controleert, toont of bewaart wat ze eerst niet deed (31-12-2026): btw op facturen, het saldo van
+  de bank, de kolommenbalans, oude stamgegevens en stukken bij een boeking. Migraties 0037-0040, B230-B238, O33. Afwijkingen staan per punt
+  onder "Fase 27" in paragraaf 9, met wat de app daarna nog niet kan. Fase 26 (bezittingen met afschrijving) is ontworpen en wacht op akkoord;
+  de nummers van haar besluiten botsen met deze fase.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -77,6 +81,18 @@ Nog niet gepland en nog geen fase. Eerst een ontwerp, dan pas bouwen.
 - [ ] Tekst uit scans en foto's halen zonder AI, met OCR op de eigen server (issue 73).
 - [ ] AI-aanbieder, model en sleutel per administratie instellen in de app (issue 74). Hangt samen met een eigen AI-server (issue 34).
 - [ ] Controle van het boekjaar: een overzicht van wat er nog ontbreekt voor je een jaar afsluit (issue 75).
+
+Wat er voor de btw en per rechtsvorm nog ontbreekt, in deze volgorde na fase 27:
+
+- [ ] De kleineondernemersregeling (KOR) en een btw-aangifte per maand of per jaar. De start weigert ze nu allebei.
+- [ ] Goederenhandel: btw-codes voor een levering binnen de EU, export, invoer-btw (issue 79) en 9% verlegd. Goederen naar Noord-Ierland gaan met
+  een XI-nummer in 3b en de ICP-opgave; dat kan de app niet, ze weigert XI in 3b (B234). Privégebruik (rubriek 1d), de cijfers
+  voor een suppletie (issue 59) en het btw-nummer van een klant controleren bij VIES. Het btw-scherm noemt 1c, 1d, 3a en 3c nu "niet ondersteund",
+  terwijl de rekenkern ze met eigen codes wel optelt.
+- [ ] Afschrijvingen (fase 26, ontworpen), en standaardrekeningen voor kas, voorraad, overlopende posten, en leningen en loon buiten de bv.
+  Een verkoopfactuur in vreemde valuta.
+- [ ] Bv: een verlengd of gebroken eerste boekjaar, de fiscale eenheid voor de btw en de cijfers voor de deponering bij KVK.
+- [ ] E-facturen versturen. Tussen bedrijven verplicht per 1 juli 2030, digitaal rapporteren per 1 juli 2031 (kabinetsbesluit van 11-09-2026).
 
 ## 1. Beslissingen die je moet nalopen
 
@@ -109,7 +125,7 @@ keuze heb gemaakt die je anders kunt willen.
    de UI, schrap dan `book_purchase_document`.
 7. **Boekingsregels vullen een voorstel in,** ze boeken niet zelf. Er is wel een
    bulkactie "bevestig alle voorstellen". Die slaat een transactie over die past bij een
-   openstaande factuur of bon, want de regel zou kosten of omzet en btw dubbel boeken.
+   openstaande factuur of bon, of die mogelijk dubbel is ingelezen (B231), want de regel zou kosten of omzet en btw dubbel boeken.
 8. **Facturen mailen kan sinds fase 22,** als er mail is ingesteld. Daarvoor kon je alleen de pdf downloaden.
 9. **Geanonimiseerde testbestanden zijn volledig verzonnen op de structuur na:** namen, IBAN's,
    kenmerken en omschrijvingen, en sinds het open source maken ook bedragen en datums (B69).
@@ -330,6 +346,12 @@ overlap binnen dezelfde administratie en soort. Alleen INSERT voor de app-rol.
 `oauth_client_id`, `action`, `entity_type`, `entity_id`, `idempotency_key`,
 `summary` (jsonb), `request_id`. Alleen INSERT en SELECT. Elke muterende service
 loopt via een wrapper die de audit-regel in dezelfde transactie schrijft.
+`created_xact` koppelt de regel aan wat er in die transactie veranderde (B237).
+
+**record_changes**: de vroegere stand van stamgegevens (B237), geschreven door een trigger.
+`changed_at`, `created_xact`, `changed_by_user_id`, `table_name`, `record_id`, `operation`
+(`update`, `delete`), `old_values` en `new_values` (jsonb). Alleen SELECT voor de app-rol.
+Welke tabellen en kolommen staat in `src/db/record-history.ts`.
 
 **idempotency_keys**: PK `(administration_id, action, key)`, `request_hash`,
 `response` (jsonb). Zelfde sleutel en zelfde hash geeft het opgeslagen antwoord;
@@ -364,7 +386,7 @@ je een transactie aan een contact koppelt; voedt de match-suggesties.
 
 **documents**: `storage_key` (check: begint met `adm/{administration_id}/`),
 `original_filename`, `mime_type`, `size_bytes`, `sha256` (uniek per administratie),
-`kind` (`purchase`, `sales_pdf`, `bank_file`, `ledger_file`, `logo`, `export`),
+`kind` (`purchase`, `sales_pdf`, `bank_file`, `ledger_file`, `logo`, `export`, `attachment`),
 `derived_from_document_id`, `uploaded_by_user_id`, `uploaded_via`.
 
 **sales_invoices**: `kind` (`invoice`, `credit_note`), `status` (`draft`, `final`),
@@ -406,6 +428,11 @@ je een transactie aan een contact koppelt; voedt de match-suggesties.
 `lines` (jsonb: rekening, bedrag, omschrijving), `posted_at`, `posted_by_user_id`.
 Definitief maken controleert de regels en maakt de journaalpost. Geen btw-rubrieken
 op memoriaalregels in v1.
+
+**entry_documents** (B238): een stuk bij een boeking. `document_id` en precies een van
+`manual_entry_id` en `bank_transaction_id`, met `attached_by_user_id`, `attached_via` en
+`attached_at`. Wijzigen kan niet. Een trigger weigert verwijderen zodra de memoriaalboeking
+definitief is of de banktransactie ooit is geboekt.
 
 ### 5.5 Bank
 
@@ -603,7 +630,8 @@ verschuldigde btw, "aftrek" de rubriek van de voorbelasting. Bron: B1 t/m B7.
 | IBEUD | Inkoop diensten buiten EU, btw verlegd | 21% | verlegd | 4a | 4a | 5b | factuur |
 
 - VVERL en VEUD vereisen een btw-id bij de klant en zetten "btw verlegd" plus beide
-  btw-id's op de factuur (B14).
+  btw-id's op de factuur (B14). Een eigen code voor verlegde btw moet dat ook doen (B235).
+- VVRIJ zet "Vrijgesteld van btw" op de factuur. Zonder tarief staat er een streepje in de btw-kolom (B235).
 - IGEEN dekt vrijgestelde inkoop, buitenlandse btw (B19), horeca (B20) en bankkosten:
   het brutobedrag gaat naar de kosten.
 - Bij "verlegd" berekent de app de btw zelf over de grondslag en boekt die
@@ -653,7 +681,8 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
   `idempotency_key`.
 - Bestanden: `get_document` en `request_export` geven een ondertekende download-URL
   die vijf minuten geldig is. Uploaden kan inline (base64 tot 5 MB) of via
-  `request_document_upload`, dat een eenmalige upload-URL teruggeeft.
+  `request_document_upload`, dat een eenmalige upload-URL teruggeeft: voor een bon, of met
+  `manual_entry_id` of `bank_transaction_id` voor een stuk bij die boeking (B238).
 
 | Fase | Lezen (scope `read`) | Schrijven (scope `write`) |
 |---|---|---|
@@ -667,10 +696,12 @@ creditfactuur is daardoor exact het spiegelbeeld van het origineel.
 | 12 | `list_audit_log` | |
 | 14 | `list_partners`, `get_partner_capital` | |
 | 23 | `get_bank_round` | `confirm_bank_up_to_date` |
+| 27 | | `mark_bank_transaction_duplicate`, `unmark_bank_transaction_duplicate`, `remove_entry_document` |
 
 Niet via MCP: factuur definitief maken, memoriaal definitief maken, periode of jaar
 afsluiten, XAF-import, beginnen met een beginbalans, alles wat verwijdert, instellingen, grootboekschema en
-btw-codes wijzigen, mensen en rollen beheren.
+btw-codes wijzigen, mensen en rollen beheren. `remove_entry_document` haalt alleen een koppeling weg waar nog niets
+mee is geboekt; het bestand blijft.
 
 ## 9. Fases
 
@@ -2009,8 +2040,9 @@ de Engelse voettekst over en laat `invoice_footer_en` vallen. Een nieuwe taal is
 `src/core/invoice-mail.ts`; wat ontbreekt is een typefout. Aan- en uitzetten gaat niet via MCP, net als de andere instellingen. Een tool weigert
 een taal die niet aanstaat.
 
-- [ ] Laat iemand die goed Duits en iemand die goed Frans kent de teksten lezen. Vraag vooral naar: "Reverse Charge" in de
-  btw-kolom, "Steuerfrei" en "USt-IdNr. des Lieferanten"; "Date de livraison" bij diensten, "Total" naast "Total HT", en "Sans TVA".
+- [ ] Laat iemand die goed Duits en iemand die goed Frans kent de teksten lezen. Vraag vooral naar: "Steuerfrei" en "Exonéré de TVA" als
+  vermelding van de vrijstelling onder de factuur (B235), en "USt-IdNr. des Lieferanten"; "Date de livraison" bij diensten, "Total" naast
+  "Total HT", en "Sans TVA". "Reverse Charge" staat sinds B235 niet meer in de btw-kolom van nieuwe facturen.
 
 Tests: `src/core/invoice-language.test.ts`, `tests/integration/sales.test.ts`, `tests/integration/invoice-languages-migration.test.ts`,
 `tests/integration/invoice-mails.test.ts`, `tests/mcp/sales-tools.test.ts`, `tests/e2e/verkoop.spec.ts` en `tests/e2e/mail/facturen.spec.ts`.
@@ -2131,6 +2163,92 @@ Alles na het koppelen is voor beide gelijk: rekeningen kiezen, ophalen, controle
 - [ ] **Bank bijwerken** toont bij een gekoppelde rekening "Gekoppeld via Ponto" in plaats van de stappen, en waarschuwt voordat de toestemming bij de bank verloopt.
 - [ ] **Alleen lezen.** De app vraagt nooit het recht om betalingen klaar te zetten. Loskoppelen verwijdert de codes; de transacties blijven.
 - [ ] **MCP:** ophalen wel, koppelen en loskoppelen niet.
+
+### Fase 27: controleren, tonen en bewaren
+
+Negen punten waar de app controleert, toont of bewaart wat ze eerst niet deed. Per punt staat hoe het was, wat er is gebouwd en wat er afwijkt.
+Wat er daarna nog ontbreekt staat onder "Later".
+
+- [x] **1. Het banksaldo tegenover het grootboek.** "Saldo klopt" in het bankrondje zegt alleen dat de bestanden op elkaar aansluiten. Het saldo van
+  de bank wordt nergens vergeleken met het saldo van haar grootboekrekening, ook niet bij het afsluiten (`src/services/bank-round.ts`,
+  `src/services/closing.ts`). Gebouwd: het rondje en het afsluiten vergelijken nu wel, als waarschuwing (B230, `src/services/bank-balance.ts`). Afwijking:
+  een dubbel opgeslagen transactie laat meestal de bestanden zelf niet aansluiten; dan meldt B220 het en is deze vergelijking onbekend.
+- [x] **2. Een dubbele bankregel.** Een transactie die twee keer is opgeslagen, is niet weg te halen of uit te schakelen. Dat kan gebeuren als
+  iemand csv en CAMT door elkaar inleest: de sleutel bevat de tegenrekening, en die ontbreekt soms in een van de twee (`src/services/bank.ts`).
+  Gebouwd: de app wijst een mogelijk dubbele aan, en de gebruiker markeert haar; ze blijft bewaard en telt nergens mee (B231, migratie 0037).
+  Afwijking: een gemarkeerde transactie staat bij Verwerkt, en `get_bank_round` geeft ook het aantal mogelijk dubbele.
+- [x] **3. Een late factuur.** Een dienst van 10 januari met een factuur van 2 april komt in het tweede kwartaal, terwijl de btw uiterlijk op
+  15 februari verschuldigd is (Wet OB art. 13 lid 1 onder a en art. 34g). Er komt geen waarschuwing (`src/core/sales-invoice.ts`).
+  Gebouwd: de btw gaat naar het kwartaal waar ze hoort, of blijft staan als dat dicht is, met uitleg voor het definitief maken (B232). Afwijking:
+  definitief maken kan niet via MCP, dus daar staat de uitleg bij het concept en de factuur (`vatDate`, `lateInvoice`, `notices`).
+- [x] **4. Een creditnota met een andere btw-code dan de factuur.** Dan blijft rubriek 1a staan en worden 3b of 1e en de ICP-lijst negatief.
+  Gebouwd: elke btw-code die in de aangifte komt, moet op de factuur staan en heeft haar bedrag als grens (B233). De melding komt bij het definitief
+  maken; een concept laat haar niet vooraf zien, zoals de andere controles.
+- [x] **5. Verlegd en EU zonder controle op het land.** VVERL wordt geaccepteerd voor een buitenlandse klant en komt dan in 1e in plaats van in de
+  ICP-opgave. VEUD accepteert een btw-nummer van een ander land dan dat van de klant.
+  Gebouwd: 1e verlegd vraagt een btw-id met NL en 3b een uit een ander EU-land; wijkt dat land af van het adres, dan zegt de app dat vooraf (B234).
+  Afwijking: de uitleg bij een te late factuur (punt 3) staat via MCP nu samen met deze melding in `notices`.
+- [x] **6. De tekst op de factuur.** "Btw verlegd" is van een btw-code te halen, ook na gebruik, en een eigen code voor 3b of 1e vraagt geen tekst
+  en geen btw-nummer. Een vrijgestelde regel toont "0%" en noemt de vrijstelling niet (Wet OB art. 35a lid 1 onder l en m).
+  Gebouwd: een code voor verlegde btw houdt haar tekst, VVRIJ zegt "Vrijgesteld van btw" (migratie 0038), en zonder tarief staat er een streepje
+  (B235). Afwijking: btw-codes maken of wijzigen kan nog niet in de app of via MCP, dus die weigering is alleen op de service getest.
+- [x] **7. De kolommenbalans en de grootboekkaart.** Na een jaarafsluiting staan omzet en kosten daar op nul, en zolang het vorige jaar open is,
+  begint het nieuwe jaar met de omzet van vorig jaar. De winst-en-verliesrekening doet dat wel goed (`src/core/reports.ts`).
+  Gebouwd: beide staan standaard voor afsluiting, met het resultaat van open eerdere jaren op een eigen regel; "zoals geboekt" is te kiezen, ook via
+  MCP (B236). Afwijking: is er geen verschil tussen de twee weergaven, dan toont het scherm geen uitleg en geen link.
+- [x] **8. De vroegere stand van stamgegevens.** Het logboek bewaart alleen welke velden zijn gewijzigd bij rekeningen, btw-codes, relaties,
+  producten en de administratie, niet de oude en nieuwe waarde. De brochure "Uw geautomatiseerde administratie en de fiscale bewaarplicht" vraagt
+  ook de vroegere stand van vaste gegevens.
+  Gebouwd: de database bewaart bij elke wijziging en verwijdering de oude waarden, en "Wie deed wat" en `list_audit_log` tonen ze (B237, migratie
+  0039). Afwijking: per regel hoogstens 50 gegevens op het scherm en via MCP, de rest staat in de export. Van voor de migratie is niets terug te halen.
+- [x] **9. Een bon bij een memoriaalboeking of een directe bankboeking.** Daar kan geen stuk aan hangen, terwijl er wel btw mee wordt afgetrokken.
+  Gebouwd: stukken bij elke memoriaalboeking en elke banktransactie, in de app en via MCP, en in de export met de boeking erbij (B238, migratie
+  0040). Afwijking: de rol Klaarzetten mag geen stuk toevoegen, ook niet bij een eigen concept; daarvoor is het recht om te boeken nodig.
+
+**Aangescherpt na de bouw.** Drie punten, elk met een test in `src/core`:
+
+- Punt 1: een bestand dat begint op de laatste dag van een ander en opent met diens eindsaldo wordt niet vergeleken (B220). Het saldo van de bank
+  is daarom alleen bekend tot en met de laatste dag waarop een saldo van een bestand gelijk was aan de opgeslagen transacties, en de periode om
+  opnieuw te downloaden begint daarna (B230).
+- Punt 4 en 5: een creditfactuur voor diensten binnen de EU kan ook als de klant sinds de factuur in een ander land zit, omdat B233 dezelfde
+  btw-code eist. De landregel voor 3b geldt alleen voor een factuur (B234).
+- Punt 5: verlegging binnen Nederland vraagt een btw-id in de Nederlandse vorm, en een btw-id van alleen een streepje telt als geen btw-id (B234).
+
+`src/core/vat-id.ts` heeft een eigen test, en open vraag O33 is nieuw (een betaling voor de factuur uitgaat).
+
+**Wat de app hierna nog niet kan.** Wat bij deze negen punten bleek te ontbreken en nu alleen een melding kreeg.
+
+- [ ] **Suppletie.** Hoort de btw van een late factuur (punt 3) in een kwartaal dat al is ingediend, dan zet de app haar in het lopende kwartaal en
+  zegt dat erbij. Een correctie tot en met EUR 1.000 mag zo in de eerstvolgende aangifte; daarboven is een suppletie nodig, en die kan de app niet
+  maken (issue 59). Bron: belastingdienst.nl, "Btw-aangifte corrigeren".
+- [ ] **Een te laat concept bij het afsluiten.** Het afsluiten telt conceptfacturen op factuurdatum. Een concept van april waarvan de btw in het eerste
+  kwartaal hoort (B232), wordt bij het afsluiten van dat kwartaal niet genoemd. Daarna kan de btw er niet meer in.
+- [ ] **Een fout beginsaldo van een bankrekening** is in de app niet te verbeteren (B198). Punt 1 meldt het verschil, maar de gebruiker kan er daarna
+  niets mee.
+- [ ] **Het banksaldo na het laatste bestand.** Bevestigt iemand "geen transacties meer na ..." (B219), dan schuift het bekende saldo van de bank niet
+  mee. Eindigt het bestand op 28 maart, dan vraagt het afsluiten op 31 maart om zelf te vergelijken, tot het volgende bestand er is.
+- [ ] **Een particulier als klant.** Zonder factuurplicht is de btw verschuldigd op het moment van de prestatie, niet op de factuurdatum. De app
+  weet niet of een klant een particulier is. Hetzelfde voor een vrijwillige vooruitbetaling: de btw is dan verschuldigd bij ontvangst. Bron:
+  belastingdienst.nl, "Factuurstelsel". Naar de wet geldt dat voor elke betaling die binnenkomt voordat de factuur uitgaat (WOB art. 13 lid 2,
+  open vraag O33): de app kijkt niet naar het moment van betalen. Speelt vooral bij een webwinkel of een betaallink.
+- [ ] **Een dubbele kiezen zonder hint.** Het scherm biedt "Markeer als dubbel" alleen aan bij een hint (precies een van de twee heeft een
+  tegenrekening). Een ander paar met dezelfde rekening, datum en bedrag is alleen via MCP te markeren (B231). Het scherm mist een manier om de andere
+  transactie te kiezen.
+- [ ] **Twee keer geboekt.** Zijn beide exemplaren van een dubbele transactie al geboekt, dan is er geen hint en zegt het bankrondje nog "Er mist
+  iets". Pas na het tegenboeken van een van de twee verschijnt de hint.
+
+- [ ] **Btw-codes beheren.** De services om een btw-code te maken en te wijzigen bestaan, maar er is geen scherm en geen MCP-tool voor. Een eigen
+  code of een andere tekst op de factuur kan dus alleen via de database. Een oude eigen code voor verlegde btw zonder tekst wordt bij het definitief
+  maken geweigerd (B235), en de gebruiker kan die tekst in de app niet invullen. Bij een creditfactuur is er dan ook geen andere code mogelijk (B233).
+
+- [ ] **Het btw-id op een creditfactuur.** Een creditfactuur krijgt het btw-id dat nu bij het contact staat, niet dat van de factuur die ze
+  crediteert. Is het btw-id sindsdien gewijzigd, dan staat de correctie in de ICP-opgave onder het nieuwe nummer (B234).
+
+- [ ] **De stand van een gegeven op een datum.** De oude waarden (B237) staan per wijziging in "Wie deed wat". De lijst is niet te filteren op een
+  contact, product of rekening, en de app laat niet zien hoe een gegeven er op een bepaalde dag uitzag. Dat is nu uit de wijzigingen af te leiden.
+
+- [ ] **Een rekenblad of Word-bestand bij een boeking.** Een stuk (B238) is een pdf, foto of xml, net als een bon. Een berekening in Excel moet dus
+  eerst als pdf worden opgeslagen, en dan zijn de formules niet meer te zien.
 
 ### Overstappen zonder auditfile (issue 36)
 

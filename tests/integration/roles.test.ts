@@ -11,6 +11,7 @@ import * as closing from '../../src/services/closing';
 import * as contacts from '../../src/services/contacts';
 import { ServiceError } from '../../src/services/context';
 import { requestExport } from '../../src/services/export';
+import * as entryDocuments from '../../src/services/entry-documents';
 import * as mails from '../../src/services/invoice-mails';
 import * as journal from '../../src/services/journal';
 import * as accounts from '../../src/services/ledger-accounts';
@@ -100,7 +101,11 @@ const CALLS: Record<Action, (p: Person) => Promise<unknown>> = {
   'purchase_document.reverse': ({ ctx }) => purchases.reversePurchaseDocument(ctx, { id: id(), date: '2026-06-01' }),
   'bank_transaction.book': ({ ctx }) => bank.bookBankTransaction(ctx, { id: id(), booking: { type: 'private' } }),
   'bank_transaction.reverse': ({ ctx }) => bank.reverseBankBooking(ctx, { id: id() }),
+  'bank_transaction.mark_duplicate': ({ ctx }) => bank.markBankTransactionDuplicate(ctx, { id: id(), duplicateOfId: id() }),
+  'bank_transaction.unmark_duplicate': ({ ctx }) => bank.unmarkBankTransactionDuplicate(ctx, { id: id() }),
   'bank_transaction.confirm_proposals': ({ ctx }) => bank.confirmRuleProposals(ctx),
+  'entry_document.attach': ({ ctx }) => entryDocuments.attachEntryDocument(ctx, { target: { bankTransactionId: id() }, filename: 'brief.pdf', bytes: pdfBytes() }),
+  'entry_document.remove': ({ ctx }) => entryDocuments.removeEntryDocument(ctx, { id: id() }),
   'booking_rule.create': ({ ctx }) => bank.createBookingRule(ctx, { name: 'Regel', matchField: 'description', matchOperator: 'contains', matchValue: unique(), action: 'private' }),
   'booking_rule.update': ({ ctx }) => bank.updateBookingRule(ctx, { id: id(), name: 'x' }),
   'booking_rule.delete': ({ ctx }) => bank.deleteBookingRule(ctx, { id: id() }),

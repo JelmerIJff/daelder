@@ -1,6 +1,7 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { type LegalFormProfile } from '@/core/legal-form-profiles';
+import { LEDGER_VIEWS } from '@/core/reports';
 import { RUBRICS } from '@/core/vat';
 import { type Ctx, ServiceError } from '@/services/context';
 import { auditLogItemSchema, listAuditLog } from '@/services/audit-log';
@@ -43,6 +44,10 @@ const periodArgs = {
   year: z.number().int().min(1900).max(9999).optional().describe('Boekjaar; zonder quarter het hele jaar.'),
   quarter: z.number().int().min(1).max(4).optional().describe('Kwartaal 1-4, samen met year.'),
 };
+const view = z
+  .enum(LEDGER_VIEWS)
+  .default('before_closing')
+  .describe('before_closing (standaard): zonder de boeking van een jaarafsluiting in de periode, en omzet en kosten beginnen op 1 januari op 0. as_booked: elke boeking telt, zoals in de auditfile.');
 const limit = (max = 100, def = 100) => z.number().int().min(1).max(max).default(def).describe(`Maximaal aantal resultaten (1-${max}).`);
 const cursor = z.string().max(100).optional().describe('nextCursor van de vorige pagina.');
 
@@ -146,14 +151,14 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'get_ledger_account_statement',
     {
       title: 'Grootboekkaart',
-      description: 'Grootboekkaart van een rekening over een periode: beginsaldo, de regels in boekvolgorde met lopend saldo (debet positief), totalen en eindsaldo.',
+      description: 'Grootboekkaart van een rekening over een periode: beginsaldo, de regels in boekvolgorde met lopend saldo (debet positief), totalen en eindsaldo. Standaard voor afsluiting, zoals get_profit_and_loss, en gelijk aan de regel in get_trial_balance; closingEntries en earlierYearsResult zeggen wat niet is meegeteld. Met view as_booked telt alles mee.',
       inputSchema: z
-        .object({ ledger_account_id: z.uuid().describe('Rekening uit list_ledger_accounts.'), ...periodArgs, limit: limit(), cursor })
+        .object({ ledger_account_id: z.uuid().describe('Rekening uit list_ledger_accounts.'), ...periodArgs, view, limit: limit(), cursor })
         .strict(),
       outputSchema: ledgerStatementSchema,
       annotations: readOnly,
     },
-    (a) => run(() => getLedgerAccountStatement(ctx, { ledgerAccountId: a.ledger_account_id, from: a.from, to: a.to, year: a.year, quarter: a.quarter, limit: a.limit, cursor: a.cursor })),
+    (a) => run(() => getLedgerAccountStatement(ctx, { ledgerAccountId: a.ledger_account_id, from: a.from, to: a.to, year: a.year, quarter: a.quarter, view: a.view, limit: a.limit, cursor: a.cursor })),
   );
 
   server.registerTool(
@@ -182,7 +187,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'list_audit_log',
     {
       title: 'Wie deed wat',
-      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Met from en to beperk je de periode.',
+      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Bij stamgegevens (contacten, producten, rekeningen, bedrijfsgegevens) staan de oude en de nieuwe waarde. Met from en to beperk je de periode.',
       inputSchema: z.object({ from: date.optional(), to: date.optional().describe('Tot en met deze dag.'), limit: limit(100, 50), cursor: z.uuid().optional().describe('nextCursor van de vorige pagina.') }).strict(),
       outputSchema: page(auditLogItemSchema),
       annotations: readOnly,
@@ -206,7 +211,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'get_period_status',
     {
       title: 'Periodestatus',
-      description: 'Per kwartaal van een jaar: btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten; en welke afsluitingen zijn heropend. Afsluiten kan alleen in de app, heropenen alleen met een script.',
+      description: 'Per kwartaal van een jaar: btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten; per bankrekening of het saldo in het grootboek op de laatste dag gelijk is aan dat van de bank; en welke afsluitingen zijn heropend. Afsluiten kan alleen in de app, heropenen alleen met een script.',
       inputSchema: z.object({ year: z.number().int().min(1900).max(9999) }).strict(),
       outputSchema: advancesAccount ? periodStatusWithDocumentsSchema : periodStatusSchema,
       annotations: readOnly,
@@ -218,8 +223,8 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'get_trial_balance',
     {
       title: 'Kolommenbalans',
-      description: 'Per grootboekrekening het beginsaldo, debet, credit en eindsaldo over een periode (op boekdatum). Debet positief; de som van de eindsaldi is 0.',
-      inputSchema: z.object(periodArgs).strict(),
+      description: 'Per grootboekrekening het beginsaldo, debet, credit en eindsaldo over een periode (op boekdatum). Debet positief; de som van de eindsaldi, met earlierYearsResult erbij, is 0. Standaard voor afsluiting: een afgesloten jaar houdt zijn omzet en kosten per rekening, en het resultaat van eerdere jaren die nog open zijn staat apart in earlierYearsResult. closingEntries zegt welke afsluitboekingen niet zijn meegeteld. Met view as_booked telt alles mee.',
+      inputSchema: z.object({ ...periodArgs, view }).strict(),
       outputSchema: trialBalanceSchema,
       annotations: readOnly,
     },

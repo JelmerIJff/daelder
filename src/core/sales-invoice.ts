@@ -1,7 +1,9 @@
 import { type JournalLineDraft, assertValidJournalLines } from './journal';
 import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 import { type DocumentKind, buildSalesEntry } from './postings';
-import { type VatCodeDef, type VatTotal, documentVatTotals, vatOnBase } from './vat';
+import { normalizeVatId, quarterOf } from './reports';
+import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
+import { EU_COUNTRIES, isVatId, otherMemberState } from './vat-id';
 import { type VatPeriod, belongsInVatReturn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
@@ -142,8 +144,6 @@ export function formatInvoiceNumber(format: string, invoiceDate: string, value: 
 
 // ===== Finalization =====
 
-export const EU_COUNTRIES = ['AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK'] as const;
-
 export interface PartyForInvoice {
   name: string | null;
   addressLine1: string | null;
@@ -167,6 +167,7 @@ export interface FinalizationInput {
   credited?: {
     kind: DocumentKind;
     status: 'draft' | 'final';
+    number?: string | null;
     sameContact: boolean;
     totalCents: Cents;
     /** Total of the final credit notes that already credit this invoice. */
@@ -218,13 +219,21 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   const defs = usedCodes.filter((c): c is VatCodeDef => !!c);
   if (input.vatPeriod === 'none' && defs.some(belongsInVatReturn)) add('vat_code', 'Deze administratie doet geen btw-aangifte, dus de factuur kan geen btw hebben. Sla het concept opnieuw op.');
   if (defs.some((d) => d.direction !== 'sales')) add('vat_code', 'Gebruik op een verkoopfactuur alleen verkoopcodes.');
-  if (defs.some((d) => d.requiresCustomerVatId) && blank(buyer.vatId)) {
+  // An id of only spaces, dots or dashes is none.
+  if (defs.some((d) => d.requiresCustomerVatId) && !normalizeVatId(buyer.vatId)) {
     add('buyer_vat_id', 'Bij btw verlegd moet het btw-id van de klant op de factuur. Vul het in bij het contact.');
   }
-  if (defs.some((d) => d.baseRubric === '3b')) {
-    const cc = buyer.countryCode ?? '';
-    if (cc === 'NL' || !(EU_COUNTRIES as readonly string[]).includes(cc)) add('buyer_country', 'Diensten met btw verlegd naar de EU vereisen een klant in een ander EU-land.');
+  // A credit note keeps the code of its invoice (B233), also when the customer is somewhere else by now.
+  if (input.kind === 'invoice' && defs.some((d) => d.baseRubric === '3b')) {
+    if (!inOtherMemberState(buyer)) add('buyer_country', 'Diensten met btw verlegd naar de EU vereisen een klant in een ander EU-land.');
   }
+  // A code from before the rule in vat-validation.ts. Without VAT returns the code itself is refused above.
+  for (const d of input.vatPeriod === 'none' ? [] : defs) {
+    if (!isReverseChargedSale(d) || isReverseCharged(d.invoiceNote)) continue;
+    add('vat_note', `Bij btw-code ${d.code} is de btw verlegd, maar de tekst van die code zegt dat niet. De wet vraagt de woorden "btw verlegd" op de factuur. Zet ze in de tekst van de btw-code${input.kind === 'invoice' ? ', of gebruik een btw-code die ze heeft' : ''}.`);
+  }
+  const wrongVatId = customerVatIdError(input, defs);
+  if (wrongVatId && !errors.some((e) => e.code === 'buyer_vat_id' || e.code === 'buyer_country')) add('buyer_vat_id', wrongVatId);
 
   if (errors.some((e) => e.code === 'vat_code' || e.code === 'line_quantity')) return errors;
   if (input.lines.length > 0) {
@@ -238,12 +247,20 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
         if (c.kind !== 'invoice' || c.status !== 'final') add('credited', 'Alleen een definitieve factuur kan worden gecrediteerd.');
         if (!c.sameContact) add('credited', 'De creditfactuur moet aan dezelfde klant zijn als de oorspronkelijke factuur.');
         if (totals.totalCents + c.alreadyCreditedCents > c.totalCents) add('credited', 'Er wordt meer gecrediteerd dan de oorspronkelijke factuur.');
-        // The total alone would let VAT be credited that was never invoiced (B77).
+        // The total alone would let VAT be credited that was never invoiced (B77), or leave the rubric of the invoice as
+        // it was and make another one negative (B233). A code that reports nothing stays possible.
         const base = (rows: readonly Pick<CreditedVat, 'vatCode' | 'baseCents'>[], code: string) => rows.filter((r) => r.vatCode === code).reduce((a, r) => a + r.baseCents, 0);
         for (const t of c.invoiced ? totals.perCode : []) {
-          if (input.codes.get(t.vatCode)?.mechanism !== 'charged') continue;
+          if (!belongsInVatReturn(input.codes.get(t.vatCode)!)) continue;
           if (t.baseCents + base(c.creditedBefore ?? [], t.vatCode) > base(c.invoiced!, t.vatCode)) {
-            add('credited', `Met btw-code ${t.vatCode} wordt meer gecrediteerd dan er met die code is gefactureerd.`);
+            const invoice = c.number ? `factuur ${c.number}` : 'de factuur';
+            const invoicedCodes = [...new Set(c.invoiced!.map((r) => r.vatCode))];
+            add(
+              'credited',
+              invoicedCodes.includes(t.vatCode)
+                ? `Met btw-code ${t.vatCode} wordt meer gecrediteerd dan er met die code op ${invoice} staat. Crediteer elk bedrag met de btw-code die het op de factuur heeft.`
+                : `Op ${invoice} staat geen btw-code ${t.vatCode}. Crediteer met dezelfde btw-code als de factuur: ${invoicedCodes.join(', ')}. Had de factuur zelf de verkeerde btw-code, crediteer hem dan helemaal met dezelfde code en maak een nieuwe factuur.`,
+            );
           }
         }
       }
@@ -260,11 +277,52 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   return errors;
 }
 
+const inOtherMemberState = (buyer: Pick<PartyForInvoice, 'countryCode'>) => buyer.countryCode !== 'NL' && EU_COUNTRIES.has(buyer.countryCode ?? '');
+
 /**
- * The VAT date of the journal entry. Codes on delivery date (EU services, B6/O6) use the delivery
- * date, others the invoice date (B10). A credit note always uses its own date (O4).
+ * The VAT id decides where reverse charge is reported (B234): with a Dutch id in 1e, with one of another member state in
+ * 3b and the ICP return. A credit note keeps the code of its invoice, also a wrong one (B233).
  */
-export function invoiceVatDate(input: Pick<FinalizationInput, 'kind' | 'invoiceDate' | 'deliveryDate' | 'lines' | 'codes'>): string {
+function customerVatIdError({ kind, vatPeriod, buyer }: FinalizationInput, defs: readonly VatCodeDef[]): string | null {
+  if (kind !== 'invoice' || vatPeriod === 'none') return null;
+  const id = normalizeVatId(buyer.vatId);
+  // Without the customer's VAT id on the invoice, 1e is an ordinary 0% sale.
+  if (id && defs.some((d) => d.baseRubric === '1e' && d.requiresCustomerVatId)) {
+    if (!id.startsWith('NL')) {
+      const euCode = inOtherMemberState(buyer) ? ' Gebruik voor een dienst aan een ondernemer in een ander EU-land de btw-code voor diensten binnen de EU (rubriek 3b).' : '';
+      return `Btw verlegd binnen Nederland kan alleen als het btw-id van de klant met NL begint. Bij deze klant staat ${id}.${euCode}`;
+    }
+    if (!isVatId(id)) return `Btw verlegd binnen Nederland vraagt een geldig Nederlands btw-id van de klant, in de vorm NL123456789B01. Bij deze klant staat ${id}. Pas het aan bij het contact.`;
+  }
+  if (defs.some((d) => d.baseRubric === '3b') && !otherMemberState(id)) {
+    const needed = 'Voor diensten binnen de EU vraagt de ICP-opgave het btw-id van de klant in een ander EU-land.';
+    if (!id) return `${needed} Vul het in bij het contact.`;
+    return `${needed} ${id} is dat niet.${id.startsWith('GR') ? ' Een Grieks btw-id begint met EL.' : ''} Pas het aan bij het contact.`;
+  }
+  return null;
+}
+
+/**
+ * What the user has to check before an invoice for the ICP return is final: the VAT id is of another member state than
+ * the customer is in (B234). That can be right, because a business can use the VAT id of another country.
+ */
+export function icpVatIdNotice(input: Pick<VatDateInput, 'kind' | 'codes' | 'lines' | 'vatPeriod'> & { buyer: Pick<PartyForInvoice, 'countryCode' | 'vatId'> }): string | null {
+  const { kind, vatPeriod, buyer } = input;
+  if (kind !== 'invoice' || vatPeriod === 'none' || !inOtherMemberState(buyer) || !input.lines.some((l) => input.codes.get(l.vatCode)?.baseRubric === '3b')) return null;
+  const country = otherMemberState(buyer.vatId);
+  if (!country || country === buyer.countryCode) return null;
+  const id = normalizeVatId(buyer.vatId)!;
+  const customerCountry = new Intl.DisplayNames(['nl'], { type: 'region' }).of(buyer.countryCode!);
+  return `Het btw-id van de klant begint met ${id.slice(0, 2)}, maar de klant zit in ${customerCountry}. In de ICP-opgave komt het btw-id ${id}. Controleer of dat klopt.`;
+}
+
+type VatDateInput = Pick<FinalizationInput, 'kind' | 'invoiceDate' | 'deliveryDate' | 'codes' | 'vatPeriod'> & { lines: readonly Pick<InvoiceLineInput, 'vatCode'>[] };
+
+/**
+ * The VAT date of an invoice that is issued in time. Codes on delivery date (EU services, B6/O6) use the
+ * delivery date, others the invoice date (B10). A credit note always uses its own date (O4).
+ */
+function invoiceVatDate(input: VatDateInput): string {
   if (input.kind === 'credit_note') return input.invoiceDate;
   const bases = new Set(input.lines.map((l) => input.codes.get(l.vatCode)?.periodBasis ?? 'invoice_date'));
   const onDelivery = bases.has('delivery_date');
@@ -273,6 +331,61 @@ export function invoiceVatDate(input: Pick<FinalizationInput, 'kind' | 'invoiceD
     throw new Error('EU-diensten en andere btw-codes met een afwijkende leverdatum kunnen niet op een factuur; maak twee facturen.');
   }
   return onDelivery ? delivery : input.invoiceDate;
+}
+
+// ===== Issued too late (B232) =====
+
+/** An invoice that is issued so late that its VAT belongs in an earlier quarter than that of the invoice date. */
+export interface LateInvoice {
+  deliveryDate: string;
+  /** The last day on which the invoice could have been issued in time. */
+  latestInvoiceDate: string;
+  invoiceDate: string;
+  /** The quarter of `latestInvoiceDate`. */
+  belongsIn: { year: number; quarter: number };
+  /** Why that quarter takes no VAT any more, so that the VAT stays in the quarter of the invoice date. Null: the VAT goes to the quarter where it belongs. */
+  closedReason: string | null;
+}
+
+export interface InvoiceVatTiming {
+  /** The VAT date of the journal entry. The date of the entry itself is always the invoice date. */
+  vatDate: string;
+  late: LateInvoice | null;
+}
+
+/** The 15th of the month after the supply (Wet OB 1968 art. 34g). */
+export function latestInvoiceDate(deliveryDate: string): string {
+  return `${addDays(`${deliveryDate.slice(0, 7)}-01`, 31).slice(0, 7)}-15`;
+}
+
+/**
+ * The VAT date of the journal entry (B10, B232). The VAT of an invoice that is issued too late is due on the last
+ * day it could have been issued (Wet OB 1968 art. 13 lid 1 onder a), so in the quarter of that day. `closedOn`
+ * tells why a date takes no VAT entries any more, or null when it still does.
+ */
+export function invoiceVatTiming(input: VatDateInput, closedOn: (date: string) => string | null): InvoiceVatTiming {
+  const vatDate = invoiceVatDate(input);
+  const { kind, invoiceDate, deliveryDate } = input;
+  const defs = input.lines.flatMap((l) => input.codes.get(l.vatCode) ?? []);
+  if (kind === 'credit_note' || !deliveryDate || input.vatPeriod === 'none' || !defs.some(belongsInVatReturn) || defs.some((d) => d.periodBasis === 'delivery_date')) return { vatDate, late: null };
+  const latest = latestInvoiceDate(deliveryDate);
+  if (invoiceDate <= latest) return { vatDate, late: null };
+  const belongsIn = quarterOf(latest);
+  if (quarterName(belongsIn) === quarterName(quarterOf(invoiceDate))) return { vatDate, late: null };
+  const closedReason = closedOn(latest);
+  return { vatDate: closedReason === null ? latest : invoiceDate, late: { deliveryDate, latestInvoiceDate: latest, invoiceDate, belongsIn, closedReason } };
+}
+
+const quarterName = ({ year, quarter }: { year: number; quarter: number }) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
+
+/** What the user has to know about a late invoice: what making it final will do, or what it did. */
+export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): string {
+  const belongs = quarterName(late.belongsIn);
+  const invoiced = quarterName(quarterOf(late.invoiceDate));
+  const start = `Deze factuur is te laat: bij een levering op ${formatDateNl(late.deliveryDate)} moest hij uiterlijk op ${formatDateNl(late.latestInvoiceDate)} zijn verstuurd.`;
+  if (late.closedReason === null) return `${start} De btw ${status === 'draft' ? 'komt' : 'staat'} daarom in ${belongs}, niet in ${invoiced}.`;
+  const stays = status === 'draft' ? `maar ${late.closedReason}. Daarom komt de btw in ${invoiced}.` : `maar staat in ${invoiced}.`;
+  return `${start} De btw hoorde in ${belongs}, ${stays} Dat mag als de correctie over ${belongs} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.`;
 }
 
 // ===== Journal entry =====

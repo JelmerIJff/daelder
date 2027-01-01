@@ -2,8 +2,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { appropriatesResult, hasPrivateBooking } from '@/core/legal-form-profiles';
+import { formatEuro } from '@/core/money';
 import { formatSharePercentage } from '@/core/partners';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
+import { type PeriodBankBalance } from '@/services/bank-balance';
 import { type ClosingBlockers, getVatQuarter, listFiscalYearClosings } from '@/services/closing';
 import { getLegalFormProfile } from '@/services/legal-form';
 import { getPartnerCapital } from '@/services/partners';
@@ -90,6 +92,35 @@ function Blockers({ b, year, quarter }: { b: ClosingBlockers; year: number; quar
           <ul className="mt-1 list-disc pl-5 text-muted-foreground">{notes}</ul>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The balance of the bank against the ledger on the last day (B230): only what differs or has to be compared by hand. */
+function BankBalances({ items, testId }: { items: PeriodBankBalance[]; testId: string }) {
+  // An archived account that is empty in the books needs no statement every quarter.
+  const shown = items.filter((b) => (b.differenceCents === null ? !b.archived || b.ledgerCents !== 0 || b.unbookedCents !== 0 : b.differenceCents !== 0));
+  if (shown.length === 0) return null;
+  return (
+    <div className="text-sm" data-testid={testId}>
+      <p className="font-medium">Banksaldo op {formatDateNl(shown[0]!.date)}:</p>
+      <ul className="mt-1 list-disc pl-5 text-muted-foreground">
+        {shown.map((b) => {
+          const booked = `${formatEuro(b.ledgerCents)}${b.unbookedCents !== 0 ? `, met nog ${formatEuro(b.unbookedCents)} te verwerken` : ''}`;
+          return (
+            <li key={b.bankAccountId} className="wrap-anywhere">
+              {b.name} ({b.iban}):{' '}
+              {b.bankCents === null || b.differenceCents === null ? (
+                <>in je boekhouding {booked}. Het saldo bij de bank is niet bekend: vergelijk het zelf met je bankafschrift.</>
+              ) : (
+                <>
+                  <span className="font-semibold text-warning">verschil van {formatEuro(Math.abs(b.differenceCents))}.</span> Bij de bank {formatEuro(b.bankCents)}, in je boekhouding {booked}. {b.cause?.advice} Dit houdt het afsluiten niet tegen.
+                </>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -181,6 +212,8 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                   <>
                     <p className="text-sm text-muted-foreground">Uiterste aangiftedatum: {formatDateNl(q.returnDueDate)}.</p>
                     {d.blockers && <Blockers b={d.blockers} year={year} quarter={q.quarter} />}
+                    {/* Not while an earlier quarter comes first: that one shows it. */}
+                    {!d.blockers?.previousQuarterOpen && <BankBalances items={q.bankBalances} testId={`bank-balances-${q.quarter}`} />}
                     {canCloseQuarter && <CloseQuarterButton
                       year={year}
                       quarter={q.quarter}
@@ -235,6 +268,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
         {!status.yearClosed && (
           <>
             {!allVatLocked && <p className="text-sm text-muted-foreground">Het jaar sluit pas als alle kwartalen vanaf de start van de boekhouding zijn afgesloten.</p>}
+            <BankBalances items={status.bankBalances} testId="bank-balances-year" />
             {canCloseYear &&
               (division ? (
                 <CloseYearDivision

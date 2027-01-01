@@ -4,8 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePdfBrowser } from '../../src/lib/pdf/render';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { updateAdministration } from '../../src/services/administration';
+import { closeVatQuarter } from '../../src/services/closing';
 import { mailInvoice } from '../../src/services/invoice-mails';
-import { getSalesInvoicePdf } from '../../src/services/sales-invoices';
+import { getIcpList } from '../../src/services/reports';
+import { finalizeSalesInvoice, getSalesInvoicePdf } from '../../src/services/sales-invoices';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { mailToFolder } from '../helpers/mail';
@@ -101,6 +103,51 @@ describe('scopes', () => {
     const client = await connect(A, 'read');
     await expect(client.callTool({ name: 'create_contact', arguments: { company_name: 'x', idempotency_key: 'k2' } })).rejects.toThrow();
     expect((await client.callTool({ name: 'list_products', arguments: {} })).isError).toBeFalsy();
+    await client.close();
+  });
+});
+
+describe('a late invoice via MCP (B232)', () => {
+  it('a draft tells where the VAT will go, the final invoice where it went, and the tools ask to pass it on', async () => {
+    const t = await createTenant('MCP Te laat');
+    await completeSeller(t.ctx);
+    const contact = (await dutchCustomer(t.ctx)).id;
+    const client = await connect(t);
+    const { tools } = await client.listTools();
+    for (const name of ['get_sales_invoice', 'create_sales_invoice_draft', 'update_sales_invoice_draft']) expect(tools.find((x) => x.name === name)?.description, name).toContain('Geef elke tekst in notices');
+    type Late = { id: string; vatDate: string; lateInvoice: { moved: boolean; belongsIn: unknown } | null; notices: string[] };
+    const lines = [{ description: 'Advies', unit_price_cents: 10000, vat_code_id: await vatCodeId(t.administrationId, 'V21') }];
+    const make = (key: string) => call<Late>(client, 'create_sales_invoice_draft', { contact_id: contact, invoice_date: '2025-04-02', delivery_date: '2025-01-10', lines, idempotency_key: key });
+
+    const first = await make('late-1');
+    expect(first).toMatchObject({ vatDate: '2025-02-15', lateInvoice: { moved: true, belongsIn: { year: 2025, quarter: 1 } }, notices: [expect.stringContaining('De btw komt daarom in het eerste kwartaal van 2025')] });
+    // Making it final is only possible in the app.
+    await finalizeSalesInvoice(t.ctx, { id: first.id });
+    expect(await call<Late>(client, 'get_sales_invoice', { id: first.id })).toMatchObject({ status: 'final', vatDate: '2025-02-15', lateInvoice: { moved: true }, notices: [expect.stringContaining('De btw staat daarom')] });
+
+    await closeVatQuarter(t.ctx, { year: 2025, quarter: 1 });
+    const second = await make('late-2');
+    expect(second).toMatchObject({ vatDate: '2025-04-02', lateInvoice: { moved: false }, notices: [expect.stringContaining('suppletie')] });
+    await finalizeSalesInvoice(t.ctx, { id: second.id });
+    expect(await call<Late>(client, 'get_sales_invoice', { id: second.id })).toMatchObject({ status: 'final', vatDate: '2025-04-02', lateInvoice: { moved: false }, notices: [expect.stringContaining('suppletie')] });
+
+    const inTime = await call<Late>(client, 'update_sales_invoice_draft', { id: (await make('late-3')).id, delivery_date: '2025-03-20', idempotency_key: 'late-4' });
+    expect(inTime).toMatchObject({ vatDate: '2025-04-02', lateInvoice: null, notices: [] });
+    await client.close();
+  });
+
+  it('a draft with EU services says that the VAT id is of another country than the customer is in (B234)', async () => {
+    const t = await createTenant('MCP ander btw-id');
+    await completeSeller(t.ctx);
+    const contact = (await dutchCustomer(t.ctx, { countryCode: 'DE', vatId: 'FR12345678901' })).id;
+    const client = await connect(t);
+    const lines = [{ description: 'Advies', unit_price_cents: 10000, vat_code_id: await vatCodeId(t.administrationId, 'VEUD') }];
+    const d = await call<{ id: string; notices: string[] }>(client, 'create_sales_invoice_draft', { contact_id: contact, invoice_date: '2025-04-02', lines, idempotency_key: 'icp-1' });
+    expect(d.notices).toEqual(['Het btw-id van de klant begint met FR, maar de klant zit in Duitsland. In de ICP-opgave komt het btw-id FR12345678901. Controleer of dat klopt.']);
+    // Final: there is nothing left to check, and the ICP list carries the id.
+    await finalizeSalesInvoice(t.ctx, { id: d.id });
+    expect(await call<{ notices: string[] }>(client, 'get_sales_invoice', { id: d.id })).toMatchObject({ status: 'final', notices: [] });
+    expect((await getIcpList(t.ctx, { year: 2025, quarter: 2 })).items).toMatchObject([{ vatId: 'FR12345678901', servicesCents: 10000 }]);
     await client.close();
   });
 });

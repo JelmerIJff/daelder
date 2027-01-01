@@ -1,7 +1,7 @@
 import { and, asc, eq, gt, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { RUBRICS } from '@/core/vat';
-import { validateVatCodeDef } from '@/core/vat-validation';
+import { type VatCodeError, validateVatCodeDef, vatCodeErrorText } from '@/core/vat-validation';
 import { vatCodes } from '@/db/schema/public';
 import { type Ctx, ServiceError, notFound } from './context';
 import { type ListInput, type Page, listInput } from './pagination';
@@ -9,6 +9,10 @@ import { mutate, parseInput, read } from './run';
 import { requireVatReturns } from './vat-period';
 
 const rubric = z.enum(RUBRICS);
+
+function refuse(errors: VatCodeError[], mappingText: string): void {
+  if (errors.length > 0) throw new ServiceError('validation', vatCodeErrorText(errors, mappingText), errors);
+}
 
 export const vatCodeSchema = z.object({
   id: z.uuid(),
@@ -85,8 +89,7 @@ export const createVatCodeInput = z
 
 export async function createVatCode(ctx: Ctx, input: z.input<typeof createVatCodeInput>): Promise<VatCode> {
   const { idempotencyKey, ...data } = parseInput(createVatCodeInput, input);
-  const errors = validateVatCodeDef(data);
-  if (errors.length > 0) throw new ServiceError('validation', 'De rubrieken passen niet bij richting en mechanisme van de btw-code.', errors);
+  refuse(validateVatCodeDef(data), 'De rubrieken passen niet bij richting en mechanisme van de btw-code.');
   return mutate(ctx, { action: 'vat_code.create', entityType: 'vat_code', input: data, idempotencyKey }, async (tx) => {
     await requireVatReturns(tx, ctx.administrationId);
     const [row] = await tx.insert(vatCodes).values({ administrationId: ctx.administrationId, ...data }).returning(columns);
@@ -106,16 +109,18 @@ export const updateVatCodeInput = z
   })
   .strict();
 
-/** Rate and mapping can only change while the code is unused (database trigger). */
+/** Rate and mapping can only change while the code is unused (database trigger). What reverse charge needs on the invoice stays (B235). */
 export async function updateVatCode(ctx: Ctx, input: z.input<typeof updateVatCodeInput>): Promise<VatCode> {
   const { idempotencyKey, id, archived, ...data } = parseInput(updateVatCodeInput, input);
   return mutate(ctx, { action: 'vat_code.update', entityType: 'vat_code', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
     await requireVatReturns(tx, ctx.administrationId);
-    if (data.rateBps !== undefined) {
+    if (data.rateBps !== undefined || data.invoiceNote !== undefined) {
       const [current] = await tx.select().from(vatCodes).where(and(eq(vatCodes.administrationId, ctx.administrationId), eq(vatCodes.id, id)));
       if (!current) throw notFound('Btw-code');
-      const errors = validateVatCodeDef({ ...(current as unknown as Parameters<typeof validateVatCodeDef>[0]), rateBps: data.rateBps });
-      if (errors.length > 0) throw new ServiceError('validation', 'Dit tarief past niet bij het mechanisme van de btw-code.', errors);
+      const { rateBps = current.rateBps, invoiceNote = current.invoiceNote } = data;
+      const errors = validateVatCodeDef({ ...(current as unknown as Parameters<typeof validateVatCodeDef>[0]), rateBps, invoiceNote });
+      // An update cannot change whether the VAT id is asked for, so that must not keep an old code from getting its text.
+      refuse(errors.filter((e) => e !== 'sales_3b_needs_customer_vat_id'), 'Dit tarief past niet bij het mechanisme van de btw-code.');
     }
     const [row] = await tx
       .update(vatCodes)

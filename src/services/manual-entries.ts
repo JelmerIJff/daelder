@@ -8,6 +8,7 @@ import { bankAccounts, contacts, journalEntries, ledgerAccounts, manualEntries, 
 import { type Tx } from '@/db/types';
 import { checkAdvanceLines, refusePerson } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
+import { entryDocumentSchema, loadEntryDocuments } from './entry-documents';
 import { bookReversal } from './journal';
 import { loadProfile } from './legal-form';
 import { mutate, parseInput, read } from './run';
@@ -102,6 +103,8 @@ export const manualEntrySchema = z.object({
   createdAt: z.string(),
   /** Changes with every write; send it back as expectedVersion to refuse a save based on an older version. */
   version: z.string(),
+  /** The papers behind it (B238). */
+  documents: z.array(entryDocumentSchema),
   warnings: z.array(warningSchema),
 });
 export const manualEntryWithPersonSchema = manualEntrySchema.extend({ lines: z.array(lineWithPersonSchema) });
@@ -155,6 +158,7 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     createdVia: row.createdVia,
     createdAt: row.createdAt.toISOString(),
     version: versionOf(row),
+    documents: await loadEntryDocuments(tx, ctx, { manualEntryId: row.id }),
     warnings,
   };
 }

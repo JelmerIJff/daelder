@@ -111,16 +111,17 @@ export async function deleteDraft(id: string): Promise<ActionResult> {
 
 /**
  * Saves the draft first, then finalizes it. A refusal leaves the saved draft in place. `directReceipt` is
- * the question before a receipt counts twice; `confirmDirectReceipt` answers it with yes.
+ * the question before a receipt counts twice; `confirmDirectReceipt` answers it with yes. `confirmedVatDate` is
+ * the VAT date that followed from what the screen showed.
  */
-export async function saveAndFinalize(id: string, v: DraftValues, version: string, confirmDirectReceipt?: boolean): Promise<ActionResult & { savedVersion?: string; directReceipt?: boolean }> {
+export async function saveAndFinalize(id: string, v: DraftValues, version: string, { confirmDirectReceipt, confirmedVatDate }: { confirmDirectReceipt?: boolean; confirmedVatDate?: string } = {}): Promise<ActionResult & { savedVersion?: string; directReceipt?: boolean }> {
   const saved = await saveDraft(id, v, version);
   if (!saved.ok) return saved;
   const ctx = await requireActionCtx();
   let directReceipt = false;
   const result = await runAction(async () => {
     try {
-      await finalizeSalesInvoice(ctx, { id, expectedVersion: saved.data.version, confirmDirectReceipt });
+      await finalizeSalesInvoice(ctx, { id, expectedVersion: saved.data.version, confirmDirectReceipt, confirmedVatDate });
     } catch (e) {
       directReceipt = e instanceof DirectReceiptError;
       throw e;

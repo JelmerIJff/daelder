@@ -272,7 +272,7 @@ export const vatCodes = pgTable(
         and coalesce(${t.deductionRubric}, '5b') = '5b'`,
     ),
     check('vat_codes_period_basis_check', sql`${t.periodBasis} in ('invoice_date', 'delivery_date')`),
-    // Same rules as validateVatCodeDef in src/core/vat-validation.ts.
+    // Same rules as validateVatCodeDef in src/core/vat-validation.ts, except what reverse charge needs on the invoice (B235).
     check(
       'vat_codes_mapping_check',
       // coalesce: a NULL comparison must not let a row pass the check.
@@ -518,10 +518,43 @@ export const auditLog = pgTable(
     idempotencyKey: text('idempotency_key'),
     summary: jsonb('summary').notNull().default({}),
     requestId: text('request_id'),
+    /** With occurredAt it finds what changed in record_changes; null from before 0039. */
+    createdXact: bigint('created_xact', { mode: 'number' }).default(sql`(pg_current_xact_id()::text)::bigint`),
   },
   (t) => [
     unique('audit_log_administration_id_id_key').on(t.administrationId, t.id),
+    index('audit_log_transaction_idx').on(t.administrationId, t.createdXact),
     check('audit_log_source_check', sql`${t.source} in ('ui', 'mcp', 'system')`),
+  ],
+);
+
+/**
+ * The earlier values of master data (0039_record_changes.sql, B237), written by a trigger on the tables in
+ * src/db/record-history.ts. The app only reads it.
+ */
+export const recordChanges = pgTable(
+  'record_changes',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    /** With createdXact the transaction, as in the audit log. */
+    changedAt: timestamp('changed_at', { withTimezone: true }).notNull().defaultNow(),
+    createdXact: bigint('created_xact', { mode: 'number' }).notNull().default(sql`(pg_current_xact_id()::text)::bigint`),
+    changedByUserId: text('changed_by_user_id'),
+    tableName: text('table_name').notNull(),
+    /** The id, or the columns that name the row with a slash in between. */
+    recordId: text('record_id').notNull(),
+    operation: text('operation').$type<'update' | 'delete'>().notNull(),
+    /** Update: the changed columns. Delete: the whole row. */
+    oldValues: jsonb('old_values').$type<Record<string, unknown>>().notNull(),
+    newValues: jsonb('new_values').$type<Record<string, unknown>>(),
+  },
+  (t) => [
+    unique('record_changes_administration_id_id_key').on(t.administrationId, t.id),
+    index('record_changes_transaction_idx').on(t.administrationId, t.createdXact),
+    index('record_changes_record_idx').on(t.administrationId, t.tableName, t.recordId),
+    check('record_changes_operation_check', sql`${t.operation} in ('update', 'delete')`),
+    check('record_changes_values_check', sql`(${t.operation} = 'delete') = (${t.newValues} is null)`),
   ],
 );
 
@@ -567,7 +600,7 @@ export const documents = pgTable(
     unique('documents_administration_id_sha256_key').on(t.administrationId, t.sha256),
     unique('documents_storage_key_key').on(t.storageKey),
     foreignKey({ name: 'documents_derived_from_fk', columns: [t.administrationId, t.derivedFromDocumentId], foreignColumns: [t.administrationId, t.id] }),
-    check('documents_kind_check', sql`${t.kind} in ('purchase', 'sales_pdf', 'bank_file', 'ledger_file', 'logo', 'export')`),
+    check('documents_kind_check', sql`${t.kind} in ('purchase', 'sales_pdf', 'bank_file', 'ledger_file', 'logo', 'export', 'attachment')`),
     check('documents_uploaded_via_check', sql`${t.uploadedVia} in ('ui', 'mcp', 'system')`),
     check('documents_size_check', sql`${t.sizeBytes} >= 0`),
     check('documents_sha256_check', sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
@@ -894,6 +927,8 @@ export const bankTransactions = pgTable(
     dedupeKey: text('dedupe_key').notNull(),
     dedupeSeq: integer('dedupe_seq').notNull(),
     journalEntryId: uuid('journal_entry_id'),
+    /** The same payment, stored earlier or already booked: this one counts nowhere (B231). */
+    duplicateOfId: uuid('duplicate_of_id'),
     raw: jsonb('raw').notNull().default({}),
     createdAt: createdAt(),
   },
@@ -901,6 +936,8 @@ export const bankTransactions = pgTable(
     unique('bank_transactions_administration_id_id_key').on(t.administrationId, t.id),
     unique('bank_transactions_dedupe_key').on(t.administrationId, t.bankAccountId, t.dedupeKey, t.dedupeSeq),
     foreignKey({ name: 'bank_transactions_bank_account_fk', columns: [t.administrationId, t.bankAccountId], foreignColumns: [bankAccounts.administrationId, bankAccounts.id] }),
+    foreignKey({ name: 'bank_transactions_duplicate_of_fk', columns: [t.administrationId, t.duplicateOfId], foreignColumns: [t.administrationId, t.id] }),
+    check('bank_transactions_duplicate_check', sql`${t.duplicateOfId} is null or (${t.duplicateOfId} <> ${t.id} and ${t.journalEntryId} is null)`),
   ],
 );
 
@@ -1035,6 +1072,32 @@ export const manualEntries = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique('manual_entries_administration_id_id_key').on(t.administrationId, t.id)],
+);
+
+/** A document with a manual entry or a bank transaction (0040_entry_documents.sql, B238): exactly one of the two. */
+export const entryDocuments = pgTable(
+  'entry_documents',
+  {
+    id: id(),
+    administrationId: administrationId(),
+    documentId: uuid('document_id').notNull(),
+    manualEntryId: uuid('manual_entry_id'),
+    bankTransactionId: uuid('bank_transaction_id'),
+    attachedByUserId: text('attached_by_user_id'),
+    attachedVia: text('attached_via').notNull(),
+    attachedAt: timestamp('attached_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('entry_documents_administration_id_id_key').on(t.administrationId, t.id),
+    unique('entry_documents_manual_entry_key').on(t.administrationId, t.manualEntryId, t.documentId),
+    unique('entry_documents_bank_transaction_key').on(t.administrationId, t.bankTransactionId, t.documentId),
+    index('entry_documents_document_idx').on(t.administrationId, t.documentId),
+    foreignKey({ name: 'entry_documents_document_fk', columns: [t.administrationId, t.documentId], foreignColumns: [documents.administrationId, documents.id] }),
+    foreignKey({ name: 'entry_documents_manual_entry_fk', columns: [t.administrationId, t.manualEntryId], foreignColumns: [manualEntries.administrationId, manualEntries.id] }).onDelete('cascade'),
+    foreignKey({ name: 'entry_documents_bank_transaction_fk', columns: [t.administrationId, t.bankTransactionId], foreignColumns: [bankTransactions.administrationId, bankTransactions.id] }),
+    check('entry_documents_target_check', sql`num_nonnulls(${t.manualEntryId}, ${t.bankTransactionId}) = 1`),
+    check('entry_documents_attached_via_check', sql`${t.attachedVia} in ('ui', 'mcp', 'system')`),
+  ],
 );
 
 export const ledgerImports = pgTable(

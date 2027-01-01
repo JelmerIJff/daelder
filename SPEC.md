@@ -73,21 +73,25 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
 7. Bank: import van CAMT.053 (xml, ook in de zip die een bank geeft) en CSV (van ING, begin met
    de bestanden in fixtures/, en van bunq). Een vast scherm helpt bij het bijwerken: tot welke dag de bank bij is, hoe je
    het bestand bij je eigen bank downloadt, en of het saldo aansluit. De app herinnert eraan. Idempotent: hetzelfde of een overlappend bestand opnieuw importeren
-   geeft geen dubbele transacties. Per transactie: koppelen aan een openstaande
+   geeft geen dubbele transacties. Staat een betaling er door twee formaten toch dubbel in, dan markeert de gebruiker er een als dubbel:
+   die blijft bewaard en telt niet mee. Per transactie: koppelen aan een openstaande
    factuur of bon (suggesties op bedrag, naam, factuurnummer in omschrijving),
    direct boeken op een grootboekrekening, of markeren als prive (bij een vof of maatschap:
    van welke vennoot; bij een bv: rekening-courant aandeelhouder). Een stichting of vereniging
    heeft geen prive: wat een bestuurslid of vrijwilliger voorschiet is een schuld aan die persoon,
    en terugbetalen via de bank haalt die schuld eraf. Boekingsregels:
-   "tegenpartij bevat X > boek op rekening Y met btw-code Z".
+   "tegenpartij bevat X > boek op rekening Y met btw-code Z". Bij elke banktransactie en elke
+   memoriaalboeking kunnen stukken, zoals een contract, brief of berekening. Toevoegen kan altijd,
+   weghalen alleen zolang er niets mee is geboekt.
 8. Rapporten per periode: btw-overzicht per rubriek met drill-down naar de
    onderliggende boekingen, winst-en-verliesrekening, balans, openstaande posten,
-   grootboekkaart per rekening. Bij een vof of maatschap ook het kapitaal per vennoot: begin,
+   grootboekkaart per rekening en kolommenbalans (allebei voor afsluiting, of zoals
+   geboekt). Bij een vof of maatschap ook het kapitaal per vennoot: begin,
    stortingen, opnamen, winstaandeel en eind. Bij een stichting of vereniging heet de
    winst-en-verliesrekening staat van baten en lasten, en laten de openstaande posten per persoon
    zien wat nog terug te betalen is.
-9. Export: alle tabellen als CSV, alle documenten als zip, jaaroverzicht als pdf,
-   auditfile (XAF 4.0) per boekjaar.
+9. Export: alle tabellen als CSV, alle documenten als zip (met een lijst die zegt bij welke
+   boeking een stuk hoort), jaaroverzicht als pdf, auditfile (XAF 4.0) per boekjaar.
 10. Dashboard: te betalen/te ontvangen btw dit kwartaal, onverwerkte transacties,
     bonnen zonder transactie, openstaande facturen.
 11. Periode afsluiten (kwartaal na aangifte, jaar na jaarafsluiting). Bij een bv daarna de
@@ -101,11 +105,12 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     read en write). UI en MCP-tools roepen dezelfde functies in src/services aan;
     geen logica in de tools zelf. Lezen: transacties, documenten, facturen,
     btw-overzicht, rapporten, open posten, grootboekrekeningen. Schrijven:
-    factuurconcept, contact, bon uploaden, bankbestand importeren, transactie boeken,
-    boekingsregel. Niet via MCP: factuur definitief maken, factuur mailen
+    factuurconcept, contact, bon uploaden, bankbestand importeren, transactie boeken of als dubbel markeren,
+    boekingsregel, een stuk bij een memoriaalboeking of banktransactie doen of weer weghalen. Niet via MCP: factuur definitief maken, factuur mailen
     (wat er is gemaild is wel te lezen), periode afsluiten of heropenen, beginnen met een auditfile of
     beginbalans, verwijderen, instellingen, mensen en rollen beheren, je eigen passkeys, wachtwoord en herstel, een
-    administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp);
+    administratie op alleen-lezen zetten, en de beheerkoppeling. Elke mutatie komt in een audit log met bron (ui/mcp),
+    en bij stamgegevens (zoals contacten, producten, rekeningen en bedrijfsgegevens) met de oude en de nieuwe waarde;
     write-tools accepteren een idempotency key.
 13. Toegang voor anderen: de eigenaar nodigt per administratie iemand uit met een link (7 dagen
     geldig, een keer te gebruiken, in te trekken), wijzigt de rol en

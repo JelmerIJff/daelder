@@ -4,7 +4,7 @@ import { type ParsedExtraction, emptyExtraction, proposePurchase, purchaseLinesW
 import { type FinalizationInput, validateFinalization } from './sales-invoice';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { vatCodeMap } from './vat';
-import { belongsInVatReturn, codeWithoutVat } from './vat-period';
+import { type ClosedVatRange, belongsInVatReturn, codeWithoutVat, vatClosedOn } from './vat-period';
 
 // PLAN.md fase 10 (B82, B83): an administration that files no VAT returns.
 
@@ -132,4 +132,21 @@ describe('a sales invoice without VAT returns', () => {
   it('refuses every code with VAT', () => {
     for (const vatCode of ['V21', 'V9', 'VEUD']) expect(validateFinalization(input({ lines: [{ description: 'Les', quantityMilli: 1000, unitPriceCents: 5000, vatCode }] })).map((e) => e.code)).toContain('vat_code');
   });
+});
+
+describe('vatClosedOn (B232)', () => {
+  const ranges: ClosedVatRange[] = [
+    { from: '', to: '2025-09-30', reason: 'voor de start' },
+    { from: '2026-01-01', to: '2026-03-31', reason: 'dicht' },
+  ];
+
+  it('a range counts from its first through its last day', () => {
+    expect(['2025-12-31', '2026-01-01', '2026-03-31', '2026-04-01'].map((date) => vatClosedOn(ranges, date))).toEqual([null, 'dicht', 'dicht', null]);
+  });
+
+  it('an empty start is everything up to and including the last day', () => {
+    expect(['1999-01-01', '2025-09-30', '2025-10-01'].map((date) => vatClosedOn(ranges, date))).toEqual(['voor de start', 'voor de start', null]);
+  });
+
+  it('nothing is closed without ranges', () => expect(vatClosedOn([], '2026-02-01')).toBeNull());
 });
