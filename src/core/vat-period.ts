@@ -43,6 +43,8 @@ export interface ClosedVatRange {
   to: string;
   /** Dutch, to follow "maar". */
   reason: string;
+  /** A quarter whose return is closed in the app: its VAT can be corrected (B250). */
+  isReturn?: boolean;
 }
 
 /** Why this date takes no VAT entries any more, or null when it still does. */

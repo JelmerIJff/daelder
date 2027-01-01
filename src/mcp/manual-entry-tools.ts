@@ -46,6 +46,13 @@ const toLines = (ls: (z.infer<typeof lineInput> & { contact_id?: string | null }
     ...(l.contact_id ? { contactId: l.contact_id } : {}),
   }));
 
+const correctsQuarter = z
+  .object({ year: z.number().int().min(2000).max(2999), quarter: z.number().int().min(1).max(4) })
+  .strict()
+  .nullable()
+  .optional()
+  .describe('Alleen als de boeking een btw-aangifte verbetert die in Daelder al is afgesloten: het kwartaal van die aangifte. Dan zijn btw-codes nodig, en kiest de gebruiker bij het afsluiten van het volgende kwartaal of de correctie meegaat; boven EUR 1.000 per saldo is een suppletie nodig. Weglaten of null: de btw telt in het kwartaal van de boekdatum. Is de aangifte over dat kwartaal in Daelder al afgesloten, dan kan de gebruiker het concept zo niet definitief maken.');
+
 export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advancesAccount }: LegalFormProfile): void {
   const entrySchema = advancesAccount ? manualEntryWithPersonSchema : manualEntrySchema;
   const line = advancesAccount ? lineWithPersonInput : lineInput;
@@ -103,6 +110,7 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advances
           date: z.iso.date().optional().describe('Boekdatum (jjjj-mm-dd), in een open periode.'),
           description: z.string().min(1).max(500).optional(),
           lines: z.array(line).max(100).optional().describe('Vervangt alle regels.'),
+          corrects_quarter: correctsQuarter,
           expected_version: z.string().max(50).optional().describe('version uit get_manual_entry: weigert als het concept daarna is gewijzigd.'),
           idempotency_key: idempotencyKey,
         })
@@ -113,7 +121,7 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advances
     (a) =>
       run(() => {
         requireWrite(ctx);
-        return updateManualEntryDraft(ctx, { id: a.id, date: a.date, description: a.description, lines: a.lines ? toLines(a.lines) : undefined, expectedVersion: a.expected_version, idempotencyKey: a.idempotency_key });
+        return updateManualEntryDraft(ctx, { id: a.id, date: a.date, description: a.description, lines: a.lines ? toLines(a.lines) : undefined, correctsQuarter: a.corrects_quarter, expectedVersion: a.expected_version, idempotencyKey: a.idempotency_key });
       }),
   );
 
@@ -122,12 +130,13 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advances
     {
       title: 'Memoriaalboeking (concept)',
       description:
-        'Maakt een concept-memoriaalboeking, bijvoorbeeld een correctie van een bankboeking in een afgesloten periode: een andere rekening of btw-code, of een betaling naar een andere factuur of bon verplaatsen (Debiteuren- of Crediteurenregels met verwijzing naar het stuk). Er wordt niets geboekt: de gebruiker controleert het concept en maakt het definitief in de app. Datum in een open periode.',
+        'Maakt een concept-memoriaalboeking, bijvoorbeeld een correctie van een bankboeking in een afgesloten periode: een andere rekening of btw-code, of een betaling naar een andere factuur of bon verplaatsen (Debiteuren- of Crediteurenregels met verwijzing naar het stuk). Met corrects_quarter verbetert de boeking een btw-aangifte die al is afgesloten. Heeft een regel een btw-code of staat ze op een btw-rekening, en ligt de datum in een kwartaal waarvan de aangifte in Daelder al is afgesloten, dan is de boeking zonder corrects_quarter niet definitief te maken. Vraag de gebruiker dan eerst of ze die aangifte verbetert: zo ja, geef corrects_quarter mee; zo nee, neem een datum in een open kwartaal. Er wordt niets geboekt: de gebruiker controleert het concept en maakt het definitief in de app. Datum in een open periode.',
       inputSchema: z
         .object({
           date: z.iso.date().describe('Boekdatum (jjjj-mm-dd), in een open periode.'),
           description: z.string().min(1).max(500),
           lines: z.array(line).min(1).max(100).describe('Regels; debet en credit moeten bij het definitief maken gelijk zijn.'),
+          corrects_quarter: correctsQuarter,
           idempotency_key: idempotencyKey,
         })
         .strict(),
@@ -141,6 +150,7 @@ export function registerManualEntryTools(server: McpServer, ctx: Ctx, { advances
           date: a.date,
           description: a.description,
           lines: toLines(a.lines),
+          correctsQuarter: a.corrects_quarter,
           idempotencyKey: a.idempotency_key,
         });
       }),

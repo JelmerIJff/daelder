@@ -22,6 +22,7 @@ import {
   uploadPurchaseDocument,
 } from '@/services/purchases';
 import { MAX_UPLOAD_BYTES } from '@/services/upload-limit';
+import type { QuarterRef } from '@/services/vat-corrections';
 import { getVatPeriod } from '@/services/vat-period';
 
 export interface PurchaseLineValues {
@@ -55,7 +56,7 @@ export interface SavedInfo {
   contactName: string | null;
 }
 
-export type SaveResult = { ok: true; data: SavedInfo } | { ok: false; error: string; details?: ErrorDetail[]; saved?: SavedInfo; duplicates?: PurchaseDocument['warnings'] };
+export type SaveResult = { ok: true; data: SavedInfo } | { ok: false; error: string; details?: ErrorDetail[]; saved?: SavedInfo; duplicates?: PurchaseDocument['warnings']; vatCorrection?: QuarterRef };
 
 /** What became of one file: a new draft, or the document it already was. */
 export interface UploadedDocument {
@@ -181,15 +182,16 @@ export async function chooseSupplier(id: string, contactId: string): Promise<Act
 
 /**
  * Saves the draft first, then books it. A refusal leaves the saved draft in place. When the invoice
- * number or the payment is already booked, `duplicates` names them and booking needs confirmDuplicate.
+ * number or the payment is already booked, `duplicates` names them and booking needs confirmDuplicate. When it corrects
+ * a closed VAT return, `vatCorrection` names the quarter and booking needs that confirmation. Both can be needed.
  */
-export async function saveAndBook(id: string, v: PurchaseDraftValues, confirmDuplicate = false): Promise<SaveResult> {
+export async function saveAndBook(id: string, v: PurchaseDraftValues, confirmed: { confirmDuplicate?: boolean; vatCorrection?: boolean } = {}): Promise<SaveResult> {
   const saved = await saveDraft(id, v);
   if (!saved.ok) return saved;
   const ctx = await requireActionCtx();
   let duplicates: PurchaseDocument['warnings'] | undefined;
   const result = await runAction(async () => {
-    await bookPurchaseDocument(ctx, { id, confirmDuplicate }).catch((e: unknown) => {
+    await bookPurchaseDocument(ctx, { id, ...confirmed }).catch((e: unknown) => {
       if (e instanceof DuplicatePurchaseError) duplicates = e.duplicates;
       throw e;
     });
@@ -267,11 +269,12 @@ export async function undoPrivatePayment(id: string, date: string): Promise<Acti
   return result;
 }
 
-export async function reverseDocument(id: string, date: string): Promise<ActionResult<{ id: string }>> {
+/** `vatCorrection`: the user knows that the reversal corrects a closed VAT return (B254). */
+export async function reverseDocument(id: string, date: string, vatCorrection: boolean): Promise<ActionResult<{ id: string }>> {
   const ctx = await requireActionCtx();
   const result = await runAction(async () => {
     if (!date) throw new ServiceError('validation', 'Vul de datum van de tegenboeking in.');
-    const draft = await reversePurchaseDocument(ctx, { id, date });
+    const draft = await reversePurchaseDocument(ctx, { id, date, vatCorrection });
     return { id: draft.id };
   });
   if (result.ok) {

@@ -32,6 +32,7 @@ import { TWO_PARTNERS, bookPartnershipYear, closeQuartersOf, createPartnership, 
 import { pdfBytes } from '../helpers/purchases';
 import { switchReadOnly } from '../helpers/read-only';
 import { signAccessToken } from '../helpers/tokens';
+import { addCorrection, keep, purchase } from '../helpers/vat-corrections';
 import { callTool } from '../helpers/without-vat';
 import two from '../fixtures/verwacht/vof-twee-vennoten.json';
 
@@ -135,6 +136,7 @@ async function fullAdministration(name: string): Promise<Ctx> {
   // With a booked transaction, where the app may not take it away any more.
   const booked = await asOwner<{ id: string }>('select id from bank_transactions where administration_id = $1 and journal_entry_id is not null limit 1', [ctx.administrationId]);
   await attachEntryDocument(ctx, { target: { bankTransactionId: booked.rows[0]!.id }, filename: 'contract.pdf', bytes: pdfBytes() });
+  await keep(ctx, (c) => addCorrection(c, ctx, { lines: purchase(2100), on: 'q4', vatDate: '2025-01-15' }));
   await requestExport(ctx, { kind: 'documents_zip' });
   await mailSomething(ctx);
   return ctx;
@@ -283,7 +285,7 @@ describe('what may never be deleted', () => {
        where n.nspname = 'public' and not tg.tgisinternal and tg.tgname not in ('a_read_only', 'record_change') and tg.tgtype & 8 <> 0 order by 1, tg.tgname`);
     expect(r.rows.map((x) => x.t)).toEqual([
       'audit_log', 'documents', 'entry_documents', 'fiscal_year_closings', 'invoice_emails', 'journal_entries', 'journal_lines', 'ledger_accounts', 'ledger_accounts', 'ledger_imports', 'manual_entries', 'partners',
-      'period_locks', 'profit_distributions', 'purchase_document_lines', 'purchase_documents', 'record_changes', 'sales_invoice_lines', 'sales_invoices', 'vat_returns',
+      'period_locks', 'profit_distributions', 'purchase_document_lines', 'purchase_documents', 'record_changes', 'sales_invoice_lines', 'sales_invoices', 'vat_corrections', 'vat_returns',
     ]);
     for (const x of r.rows) expect(x.def).toMatch(/BEFORE DELETE ON public\.\w+ FOR EACH ROW WHEN \(\(NOT app\.is_being_deleted\(old\.administration_id\)\)\)/);
   });

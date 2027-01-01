@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { closedServiceDateText, movedReversalText } from './purchase-reversal';
+import { closedServiceDateText, correctedReversalText, movedReversalText, undoneCorrectionText } from './purchase-reversal';
 
-// B242: what a draft that replaces a reversed purchase says about its VAT.
+// B242, B254: what a draft that replaces a reversed purchase says about its VAT.
 
 const CLOSED = 'de btw van die periode is al afgesloten';
 
@@ -17,6 +17,25 @@ describe('what a draft that replaces a reversed document says', () => {
   it('nothing when both are in the same quarter', () => {
     expect(movedReversalText('2026-03-20', '2026-03-31')).toBeNull();
     expect(movedReversalText('2025-02-01', '2026-02-01')).not.toBeNull();
+  });
+
+  it('that the reversal is a correction, and this draft can be the other half of it (B254)', () => {
+    const text = correctedReversalText({ year: 2026, quarter: 1 }, { year: 2026, quarter: 1 });
+    expect(text).toMatch(/^Dit concept vervangt een stuk waarvan de tegenboeking een correctie is op de aangifte over het eerste kwartaal van 2026\. .*samen zijn ze het verschil\./);
+    expect(text).toMatch(/Boek je het stuk niet opnieuw, dan is de hele btw van het oude stuk een correctie\.$/);
+  });
+
+  it('that the reversal corrects the later return in which the document went along (B254)', () => {
+    const text = correctedReversalText({ year: 2026, quarter: 1 }, { year: 2026, quarter: 3 });
+    expect(text).toContain('een correctie is op de aangifte over het derde kwartaal van 2026. Daarin was de btw van dat stuk verwerkt.');
+    expect(text).toContain('Hoort de btw van dit concept in het eerste kwartaal van 2026, dan wordt het bij het boeken een correctie op die aangifte.');
+    expect(text).not.toContain('samen zijn ze het verschil');
+  });
+
+  it('that the document was itself a correction and the reversal undid it, also while the quarter is reopened (B254, B255)', () => {
+    const start = 'Dit concept vervangt een stuk dat een correctie was op de aangifte over het tweede kwartaal van 2026. De tegenboeking heeft die correctie opgeheven. ';
+    expect(undoneCorrectionText({ year: 2026, quarter: 2 }, false)).toBe(`${start}Hoort de btw van dit concept ook in dat kwartaal, dan wordt het bij het boeken weer een correctie op die aangifte.`);
+    expect(undoneCorrectionText({ year: 2026, quarter: 2 }, true)).toBe(`${start}Dat kwartaal is heropend. Hoort de btw van dit concept erin, dan komt ze bij het boeken in de aangifte over dat kwartaal zelf.`);
   });
 });
 

@@ -1,12 +1,46 @@
 import { quarterOf } from './reports';
 import { correctionLimit, formatDateNl, quarterName } from './sales-invoice';
 
-/** The texts about a purchase that replaces a reversed one (B242). What the reversal itself does is in reversal.ts. */
+/** The texts about a purchase that replaces a reversed one (B242, B254). What the reversal itself does is in reversal.ts. */
+
+interface Quarter {
+  year: number;
+  quarter: number;
+}
 
 const sameQuarter = (a: string, b: string) => quarterName(quarterOf(a)) === quarterName(quarterOf(b));
 
 /**
- * For a draft that replaces a reversed document: the reversal took the VAT out of another quarter than it was in, so
+ * For a draft that replaces a document whose reversal is a correction (B254). `belongs` is the quarter where the VAT of
+ * the document belongs, `corrected` the one that the reversal corrects: a later one when the document was itself a
+ * correction that went along in the return of that quarter.
+ */
+export function correctedReversalText(belongs: Quarter, corrected: Quarter): string {
+  const same = quarterName(belongs) === quarterName(corrected);
+  return (
+    `Dit concept vervangt een stuk waarvan de tegenboeking een correctie is op de aangifte over ${quarterName(corrected)}. ` +
+    (same
+      ? 'Hoort de btw van dit concept ook in dat kwartaal, dan wordt het bij het boeken een correctie op dezelfde aangifte: samen zijn ze het verschil. '
+      : `Daarin was de btw van dat stuk verwerkt. Hoort de btw van dit concept in ${quarterName(belongs)}, dan wordt het bij het boeken een correctie op die aangifte. `) +
+    'Boek je het stuk niet opnieuw, dan is de hele btw van het oude stuk een correctie.'
+  );
+}
+
+/**
+ * For a draft that replaces a document that was a correction on `corrected`, undone by its reversal before it was in a
+ * return (B254). `reopened`: the quarter was reopened since, so that it takes ordinary entries again (B255).
+ */
+export function undoneCorrectionText(corrected: Quarter, reopened: boolean): string {
+  return (
+    `Dit concept vervangt een stuk dat een correctie was op de aangifte over ${quarterName(corrected)}. De tegenboeking heeft die correctie opgeheven. ` +
+    (reopened
+      ? 'Dat kwartaal is heropend. Hoort de btw van dit concept erin, dan komt ze bij het boeken in de aangifte over dat kwartaal zelf.'
+      : 'Hoort de btw van dit concept ook in dat kwartaal, dan wordt het bij het boeken weer een correctie op die aangifte.')
+  );
+}
+
+/**
+ * For a draft that replaces a document whose reversal is an ordinary entry in another quarter than the VAT was in, so
  * this draft belongs there too (B78). Null when both are in the same quarter. Dates are VAT dates.
  */
 export function movedReversalText(vatDate: string, reversalVatDate: string): string | null {
@@ -22,7 +56,8 @@ export function movedReversalText(vatDate: string, reversalVatDate: string): str
 }
 
 /**
- * Why a service cannot be booked on a delivery date that takes no VAT any more (B166), and what to do. `replaced` are
+ * Why a service cannot be booked on a delivery date that takes no VAT any more (B166), and what to do. Only for a
+ * quarter without a return closed in the app; otherwise the document is a correction (B250). `replaced` are
  * the VAT dates of the document this draft replaces and of its reversal: that VAT is out of the return, so leaving it
  * out of this draft would lose it.
  */

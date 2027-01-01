@@ -23,7 +23,7 @@ import {
 } from '@/services/bank';
 import { bankRoundSchema, confirmBankUpToDate, confirmBankUpToDateSchema, getBankRound } from '@/services/bank-round';
 import { type Ctx, ServiceError } from '@/services/context';
-import { page, readOnly, run } from './server';
+import { page, readOnly, run, vatCorrectionArg } from './server';
 
 /**
  * Phase 5, 23 and 27 tools (PLAN.md 8): bank accounts, importing statements, processing transactions and
@@ -124,7 +124,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Banktransactie',
       description:
-        'Een banktransactie met match-suggesties (open facturen en bonnen, met redenen: number, amount, iban, name, date), het voorstel van een boekingsregel, de stukken erbij (documents; een bestand openen met get_document, een stuk toevoegen met request_document_upload) en, als ze geboekt is, de journaalpost. duplicateCandidates zijn de transacties waarvan deze een dubbele kan zijn, voor mark_bank_transaction_duplicate.',
+        'Een banktransactie met match-suggesties (open facturen en bonnen, met redenen: number, amount, iban, name, date), het voorstel van een boekingsregel, de stukken erbij (documents; een bestand openen met get_document, een stuk toevoegen met request_document_upload) en, als ze geboekt is, de journaalpost. booking.reversal zegt vooraf of tegenboeken een correctie wordt op een al afgesloten btw-aangifte, of waarom dat niet meer kan: leg een notice daar eerst voor aan de gebruiker. reversalCorrectsQuarter zegt op welke aangifte de laatste tegenboeking een correctie is. duplicateCandidates zijn de transacties waarvan deze een dubbele kan zijn, voor mark_bank_transaction_duplicate.',
       inputSchema: z.object({ id: uuid }).strict(),
       outputSchema: bankTransactionSchema,
       annotations: readOnly,
@@ -205,8 +205,8 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Banktransactie boeken',
       description:
-        `Boekt een onverwerkte transactie: koppelen aan facturen of bonnen (match), direct op een rekening met btw-code (direct), ${withPrivate ? words.privateInline : 'terugbetaling van een voorgeschoten bedrag (repay_advance)'}, tussen eigen rekeningen (transfer) of als btw-betaling (vat_payment). Geeft de transactie met journaalpost en eventuele waarschuwingen terug.`,
-      inputSchema: z.object({ id: uuid, booking: bookingInput(profile), idempotency_key: idempotencyKey }).strict(),
+        `Boekt een onverwerkte transactie: koppelen aan facturen of bonnen (match), direct op een rekening met btw-code (direct), ${withPrivate ? words.privateInline : 'terugbetaling van een voorgeschoten bedrag (repay_advance)'}, tussen eigen rekeningen (transfer) of als btw-betaling (vat_payment). Geeft de transactie met journaalpost en eventuele waarschuwingen terug. Met een btw-code in een kwartaal waarvan de aangifte al is afgesloten weigert de tool en vraagt ze vat_correction.`,
+      inputSchema: z.object({ id: uuid, booking: bookingInput(profile), vat_correction: vatCorrectionArg, idempotency_key: idempotencyKey }).strict(),
       outputSchema: bankTransactionSchema,
       annotations: write,
     },
@@ -224,7 +224,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
                 : b.type === 'repay_advance'
                   ? { type: 'repay_advance' as const, contactId: b.contact_id }
                   : { type: b.type };
-        return bookBankTransaction(ctx, { id: a.id, booking: mapped, idempotencyKey: a.idempotency_key });
+        return bookBankTransaction(ctx, { id: a.id, booking: mapped, vatCorrection: a.vat_correction, idempotencyKey: a.idempotency_key });
       }),
   );
 
@@ -232,15 +232,15 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     'reverse_bank_booking',
     {
       title: 'Bankboeking tegenboeken',
-      description: 'Boekt de huidige boeking van een transactie tegen, altijd op de datum van de transactie (die periode moet open zijn). De transactie is daarna weer onverwerkt en gekoppelde facturen staan weer open.',
-      inputSchema: z.object({ id: uuid, idempotency_key: idempotencyKey }).strict(),
+      description: 'Boekt de huidige boeking van een transactie tegen, altijd op de datum van de transactie (dat boekjaar moet open zijn). De transactie is daarna weer onverwerkt en gekoppelde facturen staan weer open. Staat de btw van de boeking in een aangifte die al is afgesloten, dan weigert de tool en vraagt ze vat_correction. get_bank_transaction zegt dat vooraf in booking.reversal.',
+      inputSchema: z.object({ id: uuid, vat_correction: vatCorrectionArg, idempotency_key: idempotencyKey }).strict(),
       outputSchema: bankTransactionSchema,
       annotations: write,
     },
     (a) =>
       run(() => {
         requireWrite(ctx);
-        return reverseBankBooking(ctx, { id: a.id, idempotencyKey: a.idempotency_key });
+        return reverseBankBooking(ctx, { id: a.id, vatCorrection: a.vat_correction, idempotencyKey: a.idempotency_key });
       }),
   );
 
@@ -373,7 +373,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Voorstellen van boekingsregels bevestigen',
       description:
-        'Boekt alle onverwerkte transacties waarvoor een boekingsregel een voorstel heeft (optioneel alleen ids of één rekening), elk als eigen boeking, met per boeking de waarschuwingen (bijvoorbeeld btw zonder factuur). Wat niet kan (bijvoorbeeld een afgesloten periode) komt terug in failed en blijft onverwerkt. Dat geldt ook voor een transactie die past bij een openstaande factuur of bon: koppel die met book_bank_transaction. En voor een transactie die mogelijk dubbel is ingelezen (possibleDuplicateOfId): markeer die met mark_bank_transaction_duplicate, of boek haar met book_bank_transaction als het een andere betaling is.',
+        'Boekt alle onverwerkte transacties waarvoor een boekingsregel een voorstel heeft (optioneel alleen ids of één rekening), elk als eigen boeking, met per boeking de waarschuwingen (bijvoorbeeld btw zonder factuur). Wat niet kan (bijvoorbeeld een afgesloten periode) komt terug in failed en blijft onverwerkt. Dat geldt ook voor een transactie die past bij een openstaande factuur of bon: koppel die met book_bank_transaction. En voor een transactie die mogelijk dubbel is ingelezen (possibleDuplicateOfId): markeer die met mark_bank_transaction_duplicate, of boek haar met book_bank_transaction als het een andere betaling is. En voor een transactie met btw in een kwartaal waarvan de aangifte al is afgesloten: vraag het de gebruiker en boek haar met book_bank_transaction en vat_correction.',
       inputSchema: z
         .object({
           bank_account_id: uuid.optional(),

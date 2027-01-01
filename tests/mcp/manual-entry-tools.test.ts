@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { createManualEntryDraft, getManualEntry, listManualEntries, postManualEntry } from '../../src/services/manual-entries';
+import { closeVatQuarter } from '../../src/services/closing';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { completeSeller, dutchCustomer, finalInvoice } from '../helpers/sales';
@@ -93,6 +94,35 @@ describe('manual entry tools with the real MCP client', () => {
     expect(audit.rows).toEqual([{ source: 'mcp', action: 'manual_entry.create_draft' }]);
     // The user posts it in the app.
     expect((await postManualEntry(A.ctx, { id: d.id })).status).toBe('posted');
+    await client.close();
+  });
+
+  it('keeps the closed VAT quarter that a draft corrects, for the user to post (B250)', async () => {
+    const C = await createTenant('MCP Memoriaal correctie');
+    await closeVatQuarter(C.ctx, { year: 2026, quarter: 1 });
+    const client = await connect(C);
+    const args = {
+      date: '2026-05-01',
+      description: 'Voorbelasting vergeten',
+      lines: [
+        { ledger_account_id: await accountId(C.administrationId, '1400'), amount_cents: 2100, vat_code_id: await vatCodeId(C.administrationId, 'I21') },
+        { ledger_account_id: await accountId(C.administrationId, '4200'), amount_cents: -2100 },
+      ],
+    };
+    type Corrects = { id: string; correctsQuarter: { year: number; quarter: number } | null };
+    const [q1, q2] = [{ year: 2026, quarter: 1 }, { year: 2026, quarter: 2 }];
+    expect(await callError(client, 'create_manual_entry_draft', { ...args, corrects_quarter: q2, idempotency_key: 'me-c0' })).toMatch(/Van Q2 2026 is in Daelder geen btw-aangifte afgesloten/);
+    const d = await call<Corrects>(client, 'create_manual_entry_draft', { ...args, corrects_quarter: q1, idempotency_key: 'me-c1' });
+    expect(d.correctsQuarter).toEqual(q1);
+    expect((await call<Corrects>(client, 'update_manual_entry_draft', { id: d.id, corrects_quarter: null, idempotency_key: 'me-c2' })).correctsQuarter).toBeNull();
+    expect((await call<Corrects>(client, 'update_manual_entry_draft', { id: d.id, corrects_quarter: q1, idempotency_key: 'me-c3' })).correctsQuarter).toEqual(q1);
+    expect((await call<Corrects>(client, 'update_manual_entry_draft', { id: d.id, description: 'Anders', idempotency_key: 'me-c4' })).correctsQuarter).toEqual(q1);
+    // Without the quarter an entry dated in it cannot be posted, and the tool says to ask the user first.
+    const unnamed = await call<Corrects>(client, 'create_manual_entry_draft', { ...args, date: '2026-02-01', idempotency_key: 'me-c5' });
+    await expect(postManualEntry(C.ctx, { id: unnamed.id })).rejects.toMatchObject({ message: expect.stringContaining("kies dan Q1 2026 bij 'Verbetert de btw-aangifte over'") });
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === 'create_manual_entry_draft')!.description).toMatch(/zonder corrects_quarter niet definitief te maken\. Vraag de gebruiker dan eerst/);
+    await postManualEntry(C.ctx, { id: d.id });
     await client.close();
   });
 

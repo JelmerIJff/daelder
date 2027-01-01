@@ -16,6 +16,7 @@ import { listPartners } from '@/services/partners';
 import type { PurchaseDocument } from '@/services/purchases';
 import { getVatPeriod } from '@/services/vat-period';
 import { ImportedBadge } from '@/components/imported-badge';
+import { CorrectionNote, ReversedAsCorrection } from '@/components/vat-correction';
 import { isImportedPurchase } from '@/lib/imported';
 import { TitleRow } from '../../verkoop/title-row';
 import { TotalRow, Totals } from '../../verkoop/totals';
@@ -46,8 +47,11 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
       {doc.status === 'reversed' && (
         <Alert data-testid="reversed-notice">
           <AlertDescription>
-            Dit stuk is tegengeboekt.{' '}
-            {doc.replacedById && <>Het vervangende concept staat <Link className="underline" href={`/inkoop/${doc.replacedById}`}>hier</Link>.</>}
+            <p>
+              Dit stuk is tegengeboekt.{' '}
+              {doc.replacedById && <>Het vervangende concept staat <Link className="underline" href={`/inkoop/${doc.replacedById}`}>hier</Link>.</>}
+            </p>
+            {doc.reversalCorrectsQuarter && <ReversedAsCorrection quarter={doc.reversalCorrectsQuarter} />}
           </AlertDescription>
         </Alert>
       )}
@@ -56,6 +60,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
           <AlertDescription>Dit stuk vervangt een tegengeboekt stuk: <Link className="underline" href={`/inkoop/${doc.replacesId}`}>bekijk het origineel</Link>.</AlertDescription>
         </Alert>
       )}
+      {doc.correctsQuarter && <CorrectionNote quarter={doc.correctsQuarter} />}
       <div className="grid gap-8 @4xl/main:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div>{preview}</div>
         <div className="flex min-w-0 flex-col gap-6">
@@ -105,7 +110,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
 
           <WarningList warnings={doc.warnings} />
 
-          <BookedActions id={doc.id} canPay={mayPay && (profile.advancesAccount !== null || hasPrivateBooking(profile)) && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} partners={partners.items.map((p) => ({ id: p.id, name: p.name }))} advance={people ? { people: people.map((p) => ({ id: p.id, name: p.name })), date: doc.invoiceDate ?? today(), hasVat: withVat && !!doc.vatCents } : null} canUndoPayment={mayUndoPayment && doc.privatePaymentEntryIds.length > 0} reversal={mayReverse && doc.reversal ? { date: doc.reversal.date, notice: doc.reversal.notice } : null} today={today()} />
+          <BookedActions id={doc.id} canPay={mayPay && (profile.advancesAccount !== null || hasPrivateBooking(profile)) && doc.status === 'booked' && (doc.openCents ?? 0) > 0} privatePaidLabel={profile.words.privatePaid} partners={partners.items.map((p) => ({ id: p.id, name: p.name }))} advance={people ? { people: people.map((p) => ({ id: p.id, name: p.name })), date: doc.invoiceDate ?? today(), hasVat: withVat && !!doc.vatCents } : null} canUndoPayment={mayUndoPayment && doc.privatePaymentEntryIds.length > 0} reversal={mayReverse && doc.reversal ? { date: doc.reversal.date, notice: doc.reversal.notice, correctsQuarter: doc.reversal.correctsQuarter } : null} today={today()} />
           <div><Link className="inline-flex min-h-10 items-center underline underline-offset-4" href="/inkoop">Terug naar inkoop</Link></div>
         </div>
       </div>

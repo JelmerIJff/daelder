@@ -293,11 +293,12 @@ test('reversing proposes the date of the booking, and today with an explanation 
   await page.getByRole('button', { name: 'Tegenboeken' }).click();
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
   await expect(form.getByLabel('Datum tegenboeking')).toHaveValue(today);
-  await expect(page.getByTestId('reverse-notice')).toContainText('hooguit EUR 1.000');
+  await expect(page.getByTestId('reverse-notice')).toContainText('De tegenboeking wordt een correctie op die aangifte.');
   await page.screenshot({ path: test.info().outputPath('reverse-notice.png'), fullPage: true });
   await form.getByRole('button', { name: 'Tegenboeking bevestigen' }).click();
-  await expect(page.getByTestId('warnings')).toContainText('Dit concept vervangt een stuk waarvan de btw in het eerste kwartaal van 2026 staat', { timeout: 20_000 });
-  expect(await dates(second)).toEqual([{ date: today, vat_date: today }]);
+  await expect(page.getByTestId('warnings')).toContainText('Dit concept vervangt een stuk waarvan de tegenboeking een correctie is op de aangifte over het eerste kwartaal van 2026.', { timeout: 20_000 });
+  // The VAT of a correction counts in the first quarter without a return (B250).
+  expect(await dates(second)).toEqual([{ date: today, vat_date: '2026-06-30' }]);
 });
 
 test('VAT rounded per line asks for the number of lines on the document, an ordinary line does not (B243)', async ({ page }) => {

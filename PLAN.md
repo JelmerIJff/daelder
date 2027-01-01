@@ -2396,6 +2396,22 @@ Acht punten waar de app iets fout deed of niets zei. Per punt staat wat er was, 
 - **De melding voor een stichting of vereniging.** Die noemt het oudste jaar dat openstaat, maar zegt nog "uiterlijk 30 juni" als die datum
   al voorbij is.
 
+### Fase 30: een aangegeven kwartaal corrigeren en de suppletie
+
+Was de btw-aangifte van een kwartaal afgesloten, dan weigerde de app een boeking met btw in dat kwartaal, of zette ze de btw in het
+lopende kwartaal met een melding over EUR 1.000. Wie meer dan EUR 1.000 moest verbeteren, rekende de suppletie zelf uit en boekte het
+verschil zonder btw-codes op Btw-afdracht (B78). Het ontwerp staat in [docs/voorstel-suppletie.md](docs/voorstel-suppletie.md) (issue 59).
+Per punt staat wat er is gebouwd en wat er afwijkt van dat ontwerp.
+
+- [x] **1. Een correctie boeken.** Een inkoopstuk, verkoopfactuur, bankboeking met btw-code, memoriaalboeking of tegenboeking waarvan de btw
+  in een kwartaal hoort waarvan de aangifte in Daelder is afgesloten, wordt na een bevestiging een correctie op die aangifte. De boekdatum
+  blijft de datum van het stuk; de btw-datum ligt in het eerste kwartaal zonder aangifte, zodat het slot op het afgesloten kwartaal blijft
+  (B250, B254). Bij een memoriaalboeking kies je het kwartaal op het concept. Waar het scherm het vooraf weet, staat het er voor je klikt.
+  Via MCP is de bevestiging een parameter: `vat_correction` bij `book_purchase_document`, `reverse_purchase_document`,
+  `book_bank_transaction` en `reverse_bank_booking`, en `corrects_quarter` op een memoriaalconcept.
+  Afwijking: een boekdatum in een afgesloten boekjaar wordt geweigerd met een verwijzing naar een memoriaalboeking die het kwartaal noemt.
+  Een factuur met een datum in een afgesloten kwartaal telt als een late factuur. Voorstellen van boekingsregels in een keer bevestigen
+  boekt nooit een correctie. Migraties 0042, 0043 en 0045.
 ### Overstappen zonder auditfile (issue 36)
 
 SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.

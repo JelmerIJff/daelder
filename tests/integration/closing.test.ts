@@ -117,8 +117,8 @@ describe('closing a VAT quarter', () => {
     expect(await inAppTransaction(app(), (c) => rawEntry(c, '2025-03-20', [[acc['4210']!, 100], [acc['4200']!, -100]]))).toBeUndefined();
   });
 
-  it('the bank booking with VAT cannot be reversed in the closed quarter (B28)', async () => {
-    await expect(reverseBankBooking(T.ctx, { id: ids.tx2 })).rejects.toThrow(/btw-periode/);
+  it('the bank booking with VAT is reversed only as a correction on the closed quarter (B28, B254)', async () => {
+    await expect(reverseBankBooking(T.ctx, { id: ids.tx2 })).rejects.toMatchObject({ code: 'validation', details: { vatCorrection: { year: 2025, quarter: 1 } } });
   });
 
   it('a closing entry or VAT lock cannot be added later to a closed return', async () => {

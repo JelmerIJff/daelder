@@ -127,9 +127,10 @@ describe('a late invoice via MCP (B232)', () => {
 
     await closeVatQuarter(t.ctx, { year: 2025, quarter: 1 });
     const second = await make('late-2');
-    expect(second).toMatchObject({ vatDate: '2025-04-02', lateInvoice: { moved: false }, notices: [expect.stringContaining('suppletie')] });
-    await finalizeSalesInvoice(t.ctx, { id: second.id });
-    expect(await call<Late>(client, 'get_sales_invoice', { id: second.id })).toMatchObject({ status: 'final', vatDate: '2025-04-02', lateInvoice: { moved: false }, notices: [expect.stringContaining('suppletie')] });
+    const correctsQuarter = { year: 2025, quarter: 1 };
+    expect(second).toMatchObject({ vatDate: '2025-04-02', correctsQuarter, lateInvoice: { moved: false }, notices: [expect.stringContaining('Definitief maken boekt daarom een correctie op die aangifte.')] });
+    await finalizeSalesInvoice(t.ctx, { id: second.id, vatCorrection: true });
+    expect(await call<Late>(client, 'get_sales_invoice', { id: second.id })).toMatchObject({ status: 'final', vatDate: '2025-04-02', correctsQuarter, lateInvoice: { moved: false }, notices: [expect.stringContaining('De factuur is een correctie op die aangifte.')] });
 
     const inTime = await call<Late>(client, 'update_sales_invoice_draft', { id: (await make('late-3')).id, delivery_date: '2025-03-20', idempotency_key: 'late-4' });
     expect(inTime).toMatchObject({ vatDate: '2025-04-02', lateInvoice: null, notices: [] });

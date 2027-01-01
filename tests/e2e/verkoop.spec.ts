@@ -400,7 +400,7 @@ test('an outdated draft screen does not overwrite a newer change', async ({ page
   expect(stored).toEqual([{ delivery_date: `${YEAR}-06-10`, reference: 'PO-1', notes: 'Nieuw scherm' }]);
 });
 
-test('before an invoice is final, it says in which quarter late VAT goes (B232) and that a VAT id is of another country (B234)', async ({ page, context }) => {
+test('before an invoice is final, it says in which quarter late VAT goes (B232, B250) and that a VAT id is of another country (B234)', async ({ page, context }) => {
   test.slow();
   const { administration, registrationPath } = createUserWithAdministration();
   await addVirtualAuthenticator(page);
@@ -437,11 +437,12 @@ test('before an invoice is final, it says in which quarter late VAT goes (B232) 
   await expect(page.getByLabel('Leverdatum')).toHaveValue(`${year}-01-10`);
   await page.getByRole('button', { name: 'Definitief maken' }).click();
   await expect(late).toHaveText(
-    `${start} De btw hoorde in het eerste kwartaal van ${year}, maar de btw van die periode is al afgesloten. Daarom komt de btw in het tweede kwartaal van ${year}. Dat mag als de correctie over het eerste kwartaal van ${year} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.`,
+    `${start} De btw hoort in het eerste kwartaal van ${year}, en die aangifte is al afgesloten. Definitief maken boekt daarom een correctie op die aangifte. Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.`,
   );
   await shot(page, 'late-factuur');
   await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
   await expect(page.getByTestId('invoice-number')).toHaveText(`${year}-0002`, { timeout: 20_000 });
+  await expect(page.getByTestId('vat-correction-note')).toHaveText(`Correctie op de btw-aangifte over Q1 ${year}`);
   await expect(page.getByTestId('vat-date')).toHaveCount(0);
 
   // A customer in Germany with a French VAT id.

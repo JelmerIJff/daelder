@@ -7,6 +7,8 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button, ButtonGroup } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
+import { CORRECTION_LIMIT_TEXT, CorrectionQuestion } from '@/components/vat-correction';
+import type { QuarterRef } from '@/services/vat-corrections';
 import { type AdvanceValues, privatePayment, reverseDocument, undoPrivatePayment } from '../actions';
 
 /** The choice of a new person in the list. */
@@ -20,8 +22,8 @@ interface Props {
   /** In a stichting or vereniging: who can have paid in advance, the date of the document and whether it has VAT. Null elsewhere. */
   advance: { people: { id: string; name: string }[]; date: string; hasVat: boolean } | null;
   canUndoPayment: boolean;
-  /** What reversing the document would do now (B242): the proposed date, and what to know first. Null when it cannot be reversed here. */
-  reversal: { date: string; notice: string | null } | null;
+  /** What reversing the document would do now (B242, B254): the proposed date, what to know first and the closed quarter it corrects. Null when it cannot be reversed here. */
+  reversal: { date: string; notice: string | null; correctsQuarter: QuarterRef | null } | null;
   today: string;
 }
 
@@ -32,6 +34,8 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
   const [date, setDate] = useState(today);
   /** Which reversal is being asked for: of the document, or of its private payment. */
   const [reversing, setReversing] = useState<'document' | 'payment' | null>(null);
+  /** The closed quarter that the reversal corrects, when the page did not say so before it was confirmed. */
+  const [correction, setCorrection] = useState<QuarterRef | null>(null);
   const [pending, start] = useTransition();
   /** In a vof or maatschap the partner who paid is asked first. */
   const [asking, setAsking] = useState(false);
@@ -45,6 +49,7 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
 
   function open(what: 'document' | 'payment') {
     setError(null);
+    setCorrection(null);
     setDate(what === 'document' && reversal ? reversal.date : today);
     setReversing(what);
   }
@@ -59,12 +64,18 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
     });
   }
 
-  function confirmReversal() {
+  /** What the page already says about a correction is confirmed with the button; anything else is asked first. */
+  function confirmReversal(vatCorrection = false) {
     setError(null);
+    setCorrection(null);
     start(async () => {
       if (reversing === 'document') {
-        const r = await reverseDocument(id, date);
-        if (r && !r.ok) setError(r.error);
+        const r = await reverseDocument(id, date, vatCorrection || !!reversal?.correctsQuarter);
+        if (!r || r.ok) return;
+        if (r.vatCorrection) return setCorrection(r.vatCorrection);
+        setError(r.error);
+        // A quarter can have been closed or reopened since the page was loaded.
+        router.refresh();
         return;
       }
       const r = await undoPrivatePayment(id, date);
@@ -161,7 +172,10 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
         <div className="flex max-w-xl flex-col gap-3" data-testid={reversing === 'document' ? 'reverse-form' : 'reverse-private-form'}>
           {reversing === 'document' && reversal?.notice && (
             <Alert data-testid="reverse-notice">
-              <AlertDescription>{reversal.notice}</AlertDescription>
+              <AlertDescription>
+                <p>{reversal.notice}</p>
+                {reversal.correctsQuarter && <p>{CORRECTION_LIMIT_TEXT}</p>}
+              </AlertDescription>
             </Alert>
           )}
           <FieldSheet className="max-w-xs">
@@ -169,17 +183,14 @@ export function BookedActions({ id, canPay, privatePaidLabel, partners, advance,
               <Input id="reverseDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>
           </FieldSheet>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={pending}
-              onClick={confirmReversal}
-            >
-              Tegenboeking bevestigen
-            </Button>
-            <Button type="button" variant="outline" onClick={() => setReversing(null)}>Annuleren</Button>
-          </div>
+          {correction ? (
+            <CorrectionQuestion quarter={correction} kind="reversal" pending={pending} onConfirm={() => confirmReversal(true)} onCancel={() => setCorrection(null)} />
+          ) : (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button type="button" variant="destructive" disabled={pending} onClick={() => confirmReversal()}>Tegenboeking bevestigen</Button>
+              <Button type="button" variant="outline" onClick={() => setReversing(null)}>Annuleren</Button>
+            </div>
+          )}
         </div>
       )}
       <FormError error={error} />

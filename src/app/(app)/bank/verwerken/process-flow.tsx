@@ -9,15 +9,19 @@ import { FormError, PageHeader } from '@/components/form-bits';
 import { RoleNotice } from '@/components/role-notice';
 import { CheckIcon, ChevronRightIcon, CloseIcon } from '@/components/icons';
 import { Money } from '@/components/money';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button, ButtonGroup } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { CORRECTION_LIMIT_TEXT, CorrectionNote, CorrectionQuestionBody, ReversedAsCorrection, vatQuarterLabel } from '@/components/vat-correction';
 import { formatEuro } from '@/core/money';
 import type { LegalFormWords } from '@/core/legal-form-profiles';
 import { formatDateNl } from '@/core/sales-invoice';
+import { quarterOf } from '@/core/vat-closing';
 import type { BankBookingInput, BankTransaction, BankTransactionSummary } from '@/services/bank';
+import type { QuarterRef } from '@/services/vat-corrections';
 import { EntryDocuments } from '../../stukken/entry-documents';
 import { bookTransaction, listTransactions, loadTransaction, reverseTransaction, setDuplicateOf } from '../actions';
 import { Combobox } from './combobox';
@@ -36,7 +40,9 @@ export interface FlowProps {
   /** The transaction that a link opened this page for. */
   linked: { id: string; tab: Tab } | null;
   ledgerAccounts: { id: string; code: string; name: string; defaultVatCodeId: string | null }[];
-  vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase' }[];
+  vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase'; /** It puts VAT or an amount in a return. */ inReturn: boolean }[];
+  /** The quarters with a closed VAT return that can be corrected: a booking with VAT in one is a correction (B250). */
+  closedQuarters: { from: string; to: string }[];
   words: LegalFormWords;
   canBookPrivate: boolean;
   /** The partners of a vof or maatschap, where a private booking names one; empty elsewhere. */
@@ -73,10 +79,12 @@ interface UiState {
   duplicateOf: string | null;
   /** Asking which partner a private booking is for, or which person is paid back. */
   choosing: boolean;
+  /** Asking whether it may become a correction on a closed VAT return: of this booking, or of the reversal. */
+  correction: { quarter: QuarterRef; booking: { input: BankBookingInput; label: string } | null } | null;
   error: string | null;
 }
 
-const blank = (id: string | null): UiState => ({ id, chosen: null, difference: 'leave_open', directOpen: false, reversing: false, marking: false, duplicateOf: null, choosing: false, error: null });
+const blank = (id: string | null): UiState => ({ id, chosen: null, difference: 'leave_open', directOpen: false, reversing: false, marking: false, duplicateOf: null, choosing: false, correction: null, error: null });
 
 function isEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -117,7 +125,7 @@ const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
 const DUPLICATE_BOX = 'flex focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground';
 const ACTION = 'max-md:h-12 max-md:px-2 max-md:whitespace-normal';
 
-export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat }: FlowProps) {
+export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat, closedQuarters }: FlowProps) {
   const may = useCan();
   // Without these the transactions can still be looked at, with nothing to click or press that books.
   const canBook = may('bank_transaction.book');
@@ -142,9 +150,9 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const selectedId = selected[tab];
   const detail = detailState && detailState.id === selectedId ? detailState : null;
   const ui = uiState.id === selectedId ? uiState : blank(selectedId);
-  const { chosen, difference, directOpen, reversing, marking, duplicateOf, choosing, error } = ui;
+  const { chosen, difference, directOpen, reversing, marking, duplicateOf, choosing, correction, error } = ui;
   const patch = (p: Partial<UiState>) => setUiState((u) => ({ ...(u.id === selectedId ? u : blank(selectedId)), ...p }));
-  const setChosen = (v: number | null) => patch({ chosen: v });
+  const setChosen = (v: number | null) => patch({ chosen: v, correction: null });
   const setDifference = (v: Difference) => patch({ difference: v });
   const setDirectOpen = (v: boolean) => patch({ directOpen: v });
   const setReversing = (v: boolean) => patch({ reversing: v });
@@ -152,6 +160,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const setChoosing = (v: boolean) => patch({ choosing: v });
   const choiceBox = useRef<HTMLDivElement>(null);
   const duplicateBox = useRef<HTMLDivElement>(null);
+  const correctionBox = useRef<HTMLDivElement>(null);
 
   const focusRoot = useCallback(() => {
     root.current?.focus({ preventScroll: true });
@@ -235,34 +244,41 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
     }
   }
 
-  async function book(booking: BankBookingInput, label: string) {
+  /** `vatCorrection`: the user confirmed that it corrects a closed VAT return (B250). */
+  async function book(booking: BankBookingInput, label: string, vatCorrection = false) {
     if (!detail || busy || !canBook) return;
     setBusy(true);
-    setError(null);
-    const r = await bookTransaction(detail.id, booking);
+    patch({ error: null, correction: null });
+    const r = await bookTransaction(detail.id, booking, vatCorrection);
     setBusy(false);
     if (!r.ok) {
+      if (r.vatCorrection) return patch({ correction: { quarter: r.vatCorrection, booking: { input: booking, label } } });
       setError(r.error);
       toast.error(r.error, toastPlace());
       focusRoot();
       return;
     }
-    toast.success(`${label}: boeking ${r.data.booking?.entryNo ?? ''} aangemaakt.`, toastPlace());
+    const corrected = r.data.booking?.correctsQuarter;
+    toast.success(`${label}: boeking ${r.data.booking?.entryNo ?? ''} aangemaakt${corrected ? `, als correctie op de btw-aangifte over ${vatQuarterLabel(corrected)}` : ''}.`, toastPlace());
     for (const w of r.data.warnings) toast.warning(w.message, toastPlace());
     await afterRemoval(detail.id);
   }
 
-  async function reverse() {
+  /** `confirmed`: the closed VAT return that the user agreed to correct (B254). */
+  async function reverse(confirmed: QuarterRef | null = null) {
     if (!detail || busy || !canReverse) return;
     setBusy(true);
-    setError(null);
-    const r = await reverseTransaction(detail.id);
+    patch({ error: null, correction: null });
+    const r = await reverseTransaction(detail.id, confirmed !== null);
     setBusy(false);
     if (!r.ok) {
+      if (r.vatCorrection) return patch({ correction: { quarter: r.vatCorrection, booking: null } });
       setError(r.error);
+      // A quarter can have been closed or reopened since the transaction was loaded.
+      await reloadDetail(detail.id);
       return;
     }
-    toast.success('Boeking tegengeboekt; de transactie staat weer bij onverwerkt.', toastPlace());
+    toast.success(`Boeking tegengeboekt${confirmed ? `, als correctie op de btw-aangifte over ${vatQuarterLabel(confirmed)}` : ''}; de transactie staat weer bij onverwerkt.`, toastPlace());
     await afterRemoval(detail.id);
     await refreshUnprocessed();
   }
@@ -316,6 +332,9 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const proposal = detail?.ruleProposal ?? null;
   // A rule with a VAT code that needs an invoice still says what fits, but cannot be booked (B245).
   const canBookProposal = proposal !== null && !proposal.refusal;
+  // The closed return that the booking of the rule corrects: said before it is asked (B250).
+  const proposalVat = canBookProposal && proposal.action === 'book' && vatCodes.find((v) => v.id === proposal.vatCodeId)?.inReturn;
+  const proposalCorrects = proposalVat && detail && closedQuarters.some((q) => q.from <= detail.bookingDate && detail.bookingDate <= q.to) ? quarterOf(detail.bookingDate) : null;
 
   /** An open amount as seen from this transaction: positive when it goes the same way. */
   const signed = (cents: number) => (detail && detail.amountCents < 0 ? -cents : cents);
@@ -339,7 +358,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   /** Books as private, or asks which partner first. */
   function bookPrivate() {
     if (partners.length === 0) return void book({ type: 'private' }, words.private);
-    patch({ choosing: true, directOpen: false, marking: false });
+    patch({ choosing: true, directOpen: false, marking: false, correction: null });
   }
 
   function bookForPartner(partner: FlowProps['partners'][number]) {
@@ -384,7 +403,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   }, [choosing]);
 
   function openDuplicate() {
-    patch({ marking: true, duplicateOf: null, choosing: false, directOpen: false });
+    patch({ marking: true, duplicateOf: null, choosing: false, directOpen: false, correction: null });
   }
 
   function closeDuplicate() {
@@ -397,6 +416,16 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
     if (marking) duplicateBox.current?.focus();
   }, [marking, duplicateOf]);
 
+  function closeCorrection() {
+    patch({ correction: null });
+    focusRoot();
+  }
+
+  // Focus goes to the question, not to a button in it: a second Enter must not confirm it.
+  useEffect(() => {
+    if (correction) correctionBox.current?.focus();
+  }, [correction]);
+
   function bookProposal() {
     if (!proposal || !canBookProposal) return;
     if (proposal.action === 'private') void book({ type: 'private', partnerId: proposal.partnerId }, `Regel ${proposal.ruleName}`);
@@ -406,7 +435,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   function openDirect() {
     setDirectAccount(proposal?.action === 'book' && proposal.ledgerAccountId ? proposal.ledgerAccountId : '');
     setDirectVat(proposal?.action === 'book' && canBookProposal ? (proposal.vatCodeId ?? '') : '');
-    patch({ directOpen: true, choosing: false, marking: false });
+    patch({ directOpen: true, choosing: false, marking: false, correction: null });
   }
 
   const vatOptions = useMemo(() => {
@@ -445,6 +474,11 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
         closeDuplicate();
         return;
       }
+      if (e.key === 'Escape' && correction) {
+        e.preventDefault();
+        closeCorrection();
+        return;
+      }
       if (isEditable(e.target) || directOpen || busy) return;
       const onButton = e.target instanceof HTMLElement && !!e.target.closest('button, a, [role="button"]');
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -463,8 +497,8 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
 
       if (key === 'ArrowDown' || key === 'j') return handled(), move(1);
       if (key === 'ArrowUp' || key === 'k') return handled(), move(-1);
-      // While asking whether it is a duplicate, no key books it.
-      if (!canBook || tab !== 'unprocessed' || !detail || marking) return;
+      // While asking whether it is a duplicate or may be a correction, no key books it.
+      if (!canBook || tab !== 'unprocessed' || !detail || marking || correction) return;
       // On a narrow screen the list hides the details; never book what is not on screen.
       if (!root.current?.querySelector('[data-testid="tx-detail"]')?.checkVisibility()) return;
       if (/^[1-5]$/.test(key)) {
@@ -486,7 +520,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
         return;
       }
       if (canBookPrivate && key === 'p') return handled(), bookPrivate();
-      if (canRepay && key === 's') return handled(), patch({ choosing: true, directOpen: false, marking: false });
+      if (canRepay && key === 's') return handled(), patch({ choosing: true, directOpen: false, marking: false, correction: null });
       if (key === 't') return handled(), void book({ type: 'transfer' }, 'Tussen eigen rekeningen');
       if (withVat && key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
       if (key === 'd') return handled(), openDirect();
@@ -547,6 +581,20 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
     )
   );
 
+  /** Asks whether the booking, or the reversal, may become a correction on a closed VAT return. */
+  const correctionQuestion = correction && (
+    <div ref={correctionBox} role="group" tabIndex={-1} aria-labelledby="correction-question" className={cn(DUPLICATE_BOX, 'max-w-3xl flex-col gap-3 text-sm')} data-testid="confirm-vat-correction">
+      <CorrectionQuestionBody
+        titleId="correction-question"
+        quarter={correction.quarter}
+        kind={correction.booking ? 'booking' : 'reversal'}
+        pending={busy}
+        onConfirm={() => void (correction.booking ? book(correction.booking.input, correction.booking.label, true) : reverse(correction.quarter))}
+        onCancel={closeCorrection}
+      />
+    </div>
+  );
+
   const details = (
     <section
       aria-label="Details"
@@ -574,6 +622,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
           {detail.booking ? (
             <section className="flex flex-col gap-3">
               <p className="text-sm text-muted-foreground">Boeking {detail.booking.entryNo} van {formatDateNl(detail.booking.date)}: {detail.booking.description}</p>
+              {detail.booking.correctsQuarter && <CorrectionNote quarter={detail.booking.correctsQuarter} />}
               <Table data-testid="journal-entry" className="max-w-2xl">
                 <TableHeader>
                   <TableRow>
@@ -607,10 +656,21 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
               )}
               {!canReverse ? null : !reversing ? (
                 <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => setReversing(true)}>Tegenboeken</Button></div>
-              ) : (
+              ) : correctionQuestion || (
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="reverse-form">
-                  <p className="w-full text-sm">De tegenboeking krijgt de datum van de transactie ({formatDateNl(detail.bookingDate)}); die periode moet open zijn.</p>
-                  <Button type="button" variant="destructive" disabled={busy} onClick={() => void reverse()}>Tegenboeking bevestigen</Button>
+                  <p className="w-full text-sm">
+                    De tegenboeking krijgt de datum van de transactie ({formatDateNl(detail.bookingDate)}). In een afgesloten boekjaar of een geïmporteerde periode kan dat niet.
+                  </p>
+                  {detail.booking.reversal.notice && (
+                    <Alert className="max-w-3xl" role="note" data-testid="reverse-notice">
+                      <AlertDescription>
+                        <p>{detail.booking.reversal.notice}</p>
+                        {detail.booking.reversal.correctsQuarter && <p>{CORRECTION_LIMIT_TEXT}</p>}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {/* What is said here about a correction is confirmed with the button; anything else is asked first. */}
+                  <Button type="button" variant="destructive" disabled={busy} onClick={() => void reverse(detail.booking?.reversal.correctsQuarter)}>Tegenboeking bevestigen</Button>
                   <Button type="button" variant="outline" onClick={() => setReversing(false)}>Annuleren</Button>
                 </div>
               )}
@@ -630,6 +690,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
             </section>
           ) : (
             <>
+              {detail.reversalCorrectsQuarter && <div className="text-sm"><ReversedAsCorrection quarter={detail.reversalCorrectsQuarter} /></div>}
               {detail.possibleDuplicateOfId && other && (
                 <section aria-label="Mogelijk dubbel" className="flex flex-col gap-3 text-sm" data-testid="possible-duplicate">
                   <p>
@@ -706,11 +767,16 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                   <span>
                     Regel &quot;{proposal.ruleName}&quot;:{' '}
                     {proposal.action === 'private' ? `${words.privateInline}${proposal.partnerId ? ` van ${partnerName(proposal.partnerId) ?? 'een vennoot'}` : ''}` : `boeken op ${ledgerAccounts.find((a) => a.id === proposal.ledgerAccountId)?.name ?? 'de gekozen rekening'}`}
-                    {suggestions.length === 0 && canBook && canBookProposal && <span className="max-md:hidden"> (Enter boekt dit voorstel)</span>}
+                    {suggestions.length === 0 && canBook && canBookProposal && <span className="max-md:hidden"> ({proposalCorrects ? 'Enter vraagt eerst om een bevestiging' : 'Enter boekt dit voorstel'})</span>}
                   </span>
                   {proposal.refusal && (
                     <p className="w-full" data-testid="proposal-refusal">
                       <span className="font-semibold text-warning">Dit voorstel kan niet worden geboekt.</span> {proposal.refusal}
+                    </p>
+                  )}
+                  {proposalCorrects && (
+                    <p className="w-full" data-testid="proposal-correction">
+                      De btw van {vatQuarterLabel(proposalCorrects)} is al afgesloten. Met dit voorstel wordt de boeking een correctie op die aangifte. Daarom boekt &quot;Bevestig alle voorstellen&quot; het niet; hier vraagt Daelder eerst een bevestiging.
                     </p>
                   )}
                 </section>
@@ -778,6 +844,8 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                 </div>
               )}
 
+              {canBook && correctionQuestion}
+
               {canMark && !detail.possibleDuplicateOfId && candidates.length > 0 && (
                 <div className="text-sm">
                   {duplicateQuestion || <Button type="button" variant="link" className="h-auto min-h-10 px-0 font-normal text-muted-foreground" disabled={busy} onClick={openDuplicate}>Dit is een dubbele</Button>}
@@ -802,7 +870,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     <p id="book-as" className="text-sm text-muted-foreground">{suggestions.length > 0 || canBookProposal ? 'Of boek als' : 'Boek als'}</p>
                     <ButtonGroup role="group" aria-labelledby="book-as" className="max-md:flex">
                       {canBookPrivate && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={partners.length > 0 ? choosing : undefined} onClick={bookPrivate}>{words.private} <Key>P</Key></Button>}
-                      {canRepay && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={choosing} onClick={() => patch({ choosing: true, directOpen: false, marking: false })}>Terugbetaling voorschot <Key>S</Key></Button>}
+                      {canRepay && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={choosing} onClick={() => patch({ choosing: true, directOpen: false, marking: false, correction: null })}>Terugbetaling voorschot <Key>S</Key></Button>}
                       <Button type="button" variant="outline" className={ACTION} disabled={busy} onClick={() => void book({ type: 'transfer' }, 'Tussen eigen rekeningen')}>Tussen eigen rekeningen <Key>T</Key></Button>
                       {withVat && <Button type="button" variant="outline" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}>Btw-betaling <Key>B</Key></Button>}
                       <Button type="button" variant="outline" className={ACTION} disabled={busy} onClick={openDirect}>Direct boeken <Key>D</Key></Button>

@@ -189,6 +189,7 @@ async function computeQuarter(tx: Tx, ctx: Ctx, y: number, q: number): Promise<Q
       join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
      where e.administration_id = ${ctx.administrationId} and e.vat_date between ${start}::date and ${end}::date
        and (l.vat_rubric is not null or a.system_role in ('vat_payable', 'vat_receivable'))
+       and not exists (select 1 from vat_corrections c where c.administration_id = e.administration_id and c.entry_id = e.id)
        and not app.is_vat_transfer(e.administration_id, e.id)`);
   let closing: QuarterComputation['closing'] = null;
   let mismatch = false;

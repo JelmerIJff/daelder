@@ -26,18 +26,19 @@ export function getVatPeriod(ctx: Ctx): Promise<VatPeriod> {
 
 /**
  * The dates that take no VAT entries any more: closed quarters, everything up to a closed fiscal year (B75), an
- * imported period (B39) and everything before the start of the books.
+ * imported period (B39) and everything before the start of the books. A quarter with a return closed here is marked:
+ * a booking on it can be a correction (B250).
  */
 export async function loadClosedVatRanges(tx: Tx, administrationId: string): Promise<ClosedVatRange[]> {
   const locks = await tx
-    .select({ kind: periodLocks.kind, from: periodLocks.startDate, to: periodLocks.endDate })
+    .select({ kind: periodLocks.kind, from: periodLocks.startDate, to: periodLocks.endDate, vatReturnId: periodLocks.vatReturnId })
     .from(periodLocks)
     .where(and(eq(periodLocks.administrationId, administrationId), isNull(periodLocks.releasedAt)));
   const imports = await tx.select({ format: ledgerImports.format, from: ledgerImports.periodStart, to: ledgerImports.periodEnd }).from(ledgerImports).where(eq(ledgerImports.administrationId, administrationId));
   const [adm] = await tx.select({ start: administrations.bookkeepingStartDate }).from(administrations).where(eq(administrations.id, administrationId));
   const beforeStart = 'die periode ligt voor de start van je boekhouding in Daelder';
   return [
-    ...locks.map((l) => ({ from: l.kind === 'full' ? '' : l.from, to: l.to, reason: 'de btw van die periode is al afgesloten' })),
+    ...locks.map((l) => ({ from: l.kind === 'full' ? '' : l.from, to: l.to, reason: 'de btw van die periode is al afgesloten', isReturn: l.vatReturnId !== null })),
     ...imports.map((i) => (i.format === 'opening_balance' ? { from: '', to: i.to, reason: beforeStart } : { from: i.from, to: i.to, reason: 'die periode is geïmporteerd uit een auditfile' })),
     ...(adm?.start ? [{ from: '', to: addDays(adm.start, -1), reason: beforeStart }] : []),
   ];

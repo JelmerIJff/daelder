@@ -16,7 +16,7 @@ import {
   invoiceTotals,
   invoiceVatTiming,
   lateDraftsAdvice,
-  lateInvoiceText,
+  vatTimingText,
   latestInvoiceDate,
   lineTotalCents,
   parseQuantityMilli,
@@ -25,7 +25,8 @@ import {
   validateNumberFormat,
 } from './sales-invoice';
 import { vatCodeMap } from './vat';
-import { type ClosedVatRange, vatClosedOn } from './vat-period';
+import { vatCalendar } from './vat-correction';
+import { type ClosedVatRange } from './vat-period';
 
 const codes = vatCodeMap(STANDARD_VAT_CODES);
 const accounts = { debtors: 'D', vatPayable: 'VP' };
@@ -385,7 +386,7 @@ describe('VAT date', () => {
     ['EU services: delivery date (B6, O6)', { lines: [line(100, 'VEUD')], deliveryDate: '2026-02-01' }, '2026-02-01'],
     ['EU services without delivery date: invoice date', { lines: [line(100, 'VEUD')] }, '2026-03-10'],
     ['credit note: its own date (O4)', { kind: 'credit_note', lines: [line(100, 'VEUD')], deliveryDate: '2026-02-01' }, '2026-03-10'],
-  ])('%s', (_, over, expected) => expect(invoiceVatTiming(base(over), () => null)).toEqual({ vatDate: expected, late: null }));
+  ])('%s', (_, over, expected) => expect(invoiceVatTiming(base(over), vatCalendar([]))).toEqual({ vatDate: expected, late: null, corrects: null }));
 });
 
 describe('an invoice that is issued too late (B232)', () => {
@@ -405,19 +406,21 @@ describe('an invoice that is issued too late (B232)', () => {
     { from: '', to: '2025-09-30', reason: 'voor de start' },
   ];
   const timing = (invoiceDate: string, deliveryDate: string | null, over: Partial<FinalizationInput> = {}, ranges: ClosedVatRange[] = []) =>
-    invoiceVatTiming(base({ invoiceDate, deliveryDate, ...over }), (date) => vatClosedOn(ranges, date));
+    invoiceVatTiming(base({ invoiceDate, deliveryDate, ...over }), vatCalendar(ranges));
 
   it('goes to the earlier quarter while that is open', () => {
     expect(timing('2026-04-02', '2026-01-10')).toEqual({
       vatDate: '2026-02-15',
       late: { deliveryDate: '2026-01-10', latestInvoiceDate: '2026-02-15', invoiceDate: '2026-04-02', belongsIn: { year: 2026, quarter: 1 }, closedReason: null },
+      corrects: null,
     });
   });
 
-  it('stays on the invoice date when that quarter is closed, and says where it belonged', () => {
+  it('stays on the invoice date when that quarter was closed elsewhere, and says where it belonged', () => {
     expect(timing('2026-04-02', '2026-01-10', {}, closed)).toEqual({
       vatDate: '2026-04-02',
       late: { deliveryDate: '2026-01-10', latestInvoiceDate: '2026-02-15', invoiceDate: '2026-04-02', belongsIn: { year: 2026, quarter: 1 }, closedReason: 'dicht' },
+      corrects: null,
     });
     expect(timing('2026-04-02', '2025-08-31', {}, closed)).toMatchObject({ vatDate: '2026-04-02', late: { belongsIn: { year: 2025, quarter: 3 }, closedReason: 'voor de start' } });
   });
@@ -441,8 +444,8 @@ describe('an invoice that is issued too late (B232)', () => {
     ['nothing on it belongs in a VAT return', '2026-04-02', '2026-01-10', { lines: [line(100, 'VVRIJ')] }, '2026-04-02'],
     ['EU services: the delivery date', '2026-04-02', '2026-01-10', { lines: [line(100, 'VEUD')], buyer: deBuyer }, '2026-01-10'],
   ])('unchanged: %s', (_, invoiceDate, deliveryDate, over, vatDate) => {
-    expect(timing(invoiceDate, deliveryDate, over)).toEqual({ vatDate, late: null });
-    expect(timing(invoiceDate, deliveryDate, over, [{ from: '', to: '2026-03-31', reason: 'dicht' }])).toEqual({ vatDate, late: null });
+    expect(timing(invoiceDate, deliveryDate, over)).toEqual({ vatDate, late: null, corrects: null });
+    expect(timing(invoiceDate, deliveryDate, over, [{ from: '', to: '2026-03-31', reason: 'dicht' }])).toEqual({ vatDate, late: null, corrects: null });
   });
 
   it('counts for zero rate and domestic reverse charge too, and for a mixed invoice', () => {
@@ -450,14 +453,67 @@ describe('an invoice that is issued too late (B232)', () => {
   });
 
   it('explains what happens before it is final, and what happened after', () => {
-    const moved = timing('2026-04-02', '2026-01-10').late!;
-    const stays = timing('2026-04-02', '2026-01-10', {}, [{ from: '2026-01-01', to: '2026-03-31', reason: 'de btw van die periode is al afgesloten' }]).late!;
+    const moved = timing('2026-04-02', '2026-01-10');
+    const stays = timing('2026-04-02', '2026-01-10', {}, [{ from: '2026-01-01', to: '2026-03-31', reason: 'de btw van die periode is al afgesloten' }]);
     const start = 'Deze factuur is te laat: bij een levering op 10-01-2026 moest hij uiterlijk op 15-02-2026 zijn verstuurd. ';
-    const correction = ' Dat mag als de correctie over het eerste kwartaal van 2026 in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.';
-    expect(lateInvoiceText(moved, 'draft')).toBe(`${start}De btw komt daarom in het eerste kwartaal van 2026, niet in het tweede kwartaal van 2026.`);
-    expect(lateInvoiceText(moved, 'final')).toBe(`${start}De btw staat daarom in het eerste kwartaal van 2026, niet in het tweede kwartaal van 2026.`);
-    expect(lateInvoiceText(stays, 'draft')).toBe(`${start}De btw hoorde in het eerste kwartaal van 2026, maar de btw van die periode is al afgesloten. Daarom komt de btw in het tweede kwartaal van 2026.${correction}`);
-    expect(lateInvoiceText(stays, 'final')).toBe(`${start}De btw hoorde in het eerste kwartaal van 2026, maar staat in het tweede kwartaal van 2026.${correction}`);
+    const correction = ' Dat mag als de correctie over het eerste kwartaal van 2026 in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Daelder maakt die alleen over een kwartaal waarvan de aangifte in Daelder is afgesloten.';
+    expect(vatTimingText(moved, 'draft')).toBe(`${start}De btw komt daarom in het eerste kwartaal van 2026, niet in het tweede kwartaal van 2026.`);
+    expect(vatTimingText(moved, 'final')).toBe(`${start}De btw staat daarom in het eerste kwartaal van 2026, niet in het tweede kwartaal van 2026.`);
+    expect(vatTimingText(stays, 'draft')).toBe(`${start}De btw hoorde in het eerste kwartaal van 2026, maar de btw van die periode is al afgesloten. Daarom komt de btw in het tweede kwartaal van 2026.${correction}`);
+    expect(vatTimingText(stays, 'final')).toBe(`${start}De btw hoorde in het eerste kwartaal van 2026, maar staat in het tweede kwartaal van 2026.${correction}`);
+  });
+
+  describe('of a quarter with a return closed in the app (B250)', () => {
+    const returned: ClosedVatRange[] = [{ from: '2026-01-01', to: '2026-03-31', reason: 'dicht', isReturn: true }];
+
+    it('makes a late invoice a correction, with a VAT date in the first quarter without a return', () => {
+      expect(timing('2026-04-02', '2026-01-10', {}, returned)).toEqual({
+        vatDate: '2026-04-02',
+        late: { deliveryDate: '2026-01-10', latestInvoiceDate: '2026-02-15', invoiceDate: '2026-04-02', belongsIn: { year: 2026, quarter: 1 }, closedReason: 'dicht' },
+        corrects: { year: 2026, quarter: 1 },
+      });
+      expect(timing('2026-07-02', '2026-01-10', {}, returned)).toMatchObject({ vatDate: '2026-06-30', corrects: { year: 2026, quarter: 1 } });
+    });
+
+    it('corrects the quarter of the invoice date when the quarter where the VAT belongs was closed elsewhere', () => {
+      const elsewhere: ClosedVatRange[] = [{ from: '2025-01-01', to: '2025-12-31', reason: 'dat boekjaar is geïmporteerd' }, ...returned];
+      const late = timing('2026-02-05', '2025-11-10', {}, elsewhere);
+      expect(late).toEqual({
+        vatDate: '2026-04-01',
+        late: { deliveryDate: '2025-11-10', latestInvoiceDate: '2025-12-15', invoiceDate: '2026-02-05', belongsIn: { year: 2025, quarter: 4 }, closedReason: 'dat boekjaar is geïmporteerd' },
+        corrects: { year: 2026, quarter: 1 },
+      });
+      const start = 'Deze factuur is te laat: bij een levering op 10-11-2025 moest hij uiterlijk op 15-12-2025 zijn verstuurd. De btw hoorde in het vierde kwartaal van 2025, maar ';
+      const limit = 'Dat mag als de correctie over het vierde kwartaal van 2025 in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Daelder maakt die alleen over een kwartaal waarvan de aangifte in Daelder is afgesloten.';
+      expect(vatTimingText(late, 'draft')).toBe(
+        `${start}dat boekjaar is geïmporteerd. Daarom telt de btw in het eerste kwartaal van 2026. ${limit} De aangifte over het eerste kwartaal van 2026 is al afgesloten, dus definitief maken boekt een correctie op die aangifte. Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.`,
+      );
+      expect(vatTimingText(late, 'final')).toBe(`${start}telt in het eerste kwartaal van 2026. ${limit} De aangifte over het eerste kwartaal van 2026 was al afgesloten, dus de factuur is een correctie op die aangifte.`);
+      // Dated in a quarter without a return the VAT stays there, as before.
+      expect(timing('2026-04-05', '2025-11-10', {}, elsewhere)).toMatchObject({ vatDate: '2026-04-05', corrects: null });
+    });
+
+    it('does the same for an EU service delivered in it, and for an invoice dated in it', () => {
+      expect(timing('2026-04-02', '2026-03-10', { lines: [line(100, 'VEUD')], buyer: deBuyer }, returned)).toEqual({ vatDate: '2026-04-02', late: null, corrects: { year: 2026, quarter: 1 } });
+      expect(timing('2026-03-20', null, {}, returned)).toEqual({ vatDate: '2026-04-01', late: null, corrects: { year: 2026, quarter: 1 } });
+    });
+
+    it('leaves a credit note, exempt lines and an invoice in time alone', () => {
+      expect(timing('2026-03-20', null, { kind: 'credit_note' }, returned)).toEqual({ vatDate: '2026-03-20', late: null, corrects: null });
+      expect(timing('2026-03-20', null, { lines: [line(100, 'VVRIJ')] }, returned)).toEqual({ vatDate: '2026-03-20', late: null, corrects: null });
+      expect(timing('2026-04-02', '2026-03-20', {}, returned)).toEqual({ vatDate: '2026-04-02', late: null, corrects: null });
+    });
+
+    it('says so, before and after', () => {
+      const start = 'Deze factuur is te laat: bij een levering op 10-01-2026 moest hij uiterlijk op 15-02-2026 zijn verstuurd. ';
+      const late = timing('2026-04-02', '2026-01-10', {}, returned);
+      expect(vatTimingText(late, 'draft')).toBe(
+        `${start}De btw hoort in het eerste kwartaal van 2026, en die aangifte is al afgesloten. Definitief maken boekt daarom een correctie op die aangifte. Of die mee kan in de volgende aangifte of dat er een suppletie nodig is, blijkt bij het afsluiten van het kwartaal.`,
+      );
+      expect(vatTimingText(late, 'final')).toBe(`${start}De btw hoort in het eerste kwartaal van 2026, maar die aangifte was al afgesloten. De factuur is een correctie op die aangifte.`);
+      expect(vatTimingText(timing('2026-03-20', null, {}, returned), 'final')).toBe('De btw van deze factuur hoort in het eerste kwartaal van 2026, maar die aangifte was al afgesloten. De factuur is een correctie op die aangifte.');
+      expect(vatTimingText(timing('2026-04-02', null), 'draft')).toBeNull();
+    });
   });
 });
 
@@ -472,7 +528,7 @@ describe('drafts to make final before a quarter is closed (B240)', () => {
     lines: vatCodes.map((vatCode) => ({ vatCode })),
   });
   const inQuarter = (quarter: { year: number; quarter: number }, draft: Draft, ranges: ClosedVatRange[] = [], vatPeriod: 'quarter' | 'none' = 'quarter') =>
-    draftsWithVatInQuarter(quarter, [draft], { codes, vatPeriod, closedOn: (date) => vatClosedOn(ranges, date) });
+    draftsWithVatInQuarter(quarter, [draft], { codes, vatPeriod, calendar: vatCalendar(ranges) });
 
   it('names a draft of the next quarter with the last day it could have been issued, and keeps what the caller put on it', () => {
     const draft = concept('2026-04-10', '2026-02-20');
@@ -512,15 +568,20 @@ describe('drafts to make final before a quarter is closed (B240)', () => {
     expect(inQuarter(Q1, concept('2026-04-10', '2026-02-20'), start)).toMatchObject([{ vatDate: '2026-03-15' }]);
   });
 
+  it('names nothing for a draft that becomes a correction on an earlier quarter (B250)', () => {
+    const returned: ClosedVatRange[] = [{ from: '2026-01-01', to: '2026-03-31', reason: 'dicht', isReturn: true }];
+    // Its VAT date is the last day of the second quarter, but it corrects the first.
+    expect(inQuarter({ year: 2026, quarter: 2 }, concept('2026-07-10', '2026-01-10'), returned)).toEqual([]);
+  });
+
   it('says what to do, and what happens otherwise', () => {
     const late = inQuarter(Q1, concept('2026-04-10', '2026-02-20'));
     const eu = inQuarter(Q1, concept('2026-04-10', '2026-03-31', ['VEUD']));
-    const moves = 'Anders komt de btw in het kwartaal van de factuurdatum. Dat mag als de correctie over dit kwartaal in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.';
-    const refused = 'Een factuur waarvan de btw op de leverdatum telt, zoals een dienst aan een bedrijf in een ander EU-land, kan na het afsluiten niet meer definitief worden met die leverdatum.';
     expect(lateDraftsAdvice([])).toBeNull();
-    expect(lateDraftsAdvice(late)).toBe(`Maak dit concept definitief voordat je dit kwartaal afsluit. ${moves}`);
-    expect(lateDraftsAdvice(eu)).toBe(`Maak dit concept definitief voordat je dit kwartaal afsluit. ${refused}`);
-    expect(lateDraftsAdvice([...eu, ...late])).toBe(`Maak deze concepten definitief voordat je dit kwartaal afsluit. ${moves} ${refused}`);
+    for (const one of [late, eu]) {
+      expect(lateDraftsAdvice(one)).toBe('Maak dit concept definitief voordat je dit kwartaal afsluit. Daarna kan het ook nog, maar dan wordt de factuur een correctie op dit kwartaal. Is dat samen meer dan EUR 1.000 aan btw, dan is een suppletie nodig.');
+    }
+    expect(lateDraftsAdvice([...eu, ...late])).toMatch(/^Maak deze concepten definitief voordat je dit kwartaal afsluit\. Daarna kan het ook nog, maar dan worden de facturen correcties op dit kwartaal\./);
   });
 });
 
