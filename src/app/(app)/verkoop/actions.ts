@@ -2,13 +2,14 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
+import { after } from 'next/server';
 import type { InvoiceLanguage } from '@/core/invoice-language';
 import { parseEuro } from '@/core/money';
 import { parseQuantityMilli } from '@/core/sales-invoice';
 import { type ActionResult, runAction } from '@/lib/action';
 import { requireActionCtx } from '@/lib/session';
 import { ServiceError } from '@/services/context';
-import { DirectReceiptError, createCreditNoteDraft, createSalesInvoiceDraft, deleteSalesInvoiceDraft, finalizeSalesInvoice, updateSalesInvoiceDraft } from '@/services/sales-invoices';
+import { DirectReceiptError, createCreditNoteDraft, createSalesInvoiceDraft, deleteSalesInvoiceDraft, finalizeSalesInvoice, keepSalesInvoicePdf, updateSalesInvoiceDraft } from '@/services/sales-invoices';
 import { getVatPeriod } from '@/services/vat-period';
 
 export interface LineValues {
@@ -130,6 +131,8 @@ export async function saveAndFinalize(id: string, v: DraftValues, version: strin
     return undefined;
   });
   if (result.ok) {
+    // After the answer, so nobody waits for it. When it fails, the export of documents makes it later.
+    after(() => keepSalesInvoicePdf(ctx, id));
     revalidatePath('/verkoop');
     revalidatePath(`/verkoop/${id}`);
   }

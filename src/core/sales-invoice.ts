@@ -226,15 +226,15 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   }
   // A credit note keeps the code of its invoice (B233), also when the customer is somewhere else by now.
   if (input.kind === 'invoice' && defs.some((d) => d.baseRubric === '3b')) {
-    if (!inOtherMemberState(buyer)) add('buyer_country', 'Diensten met btw verlegd naar de EU vereisen een klant in een ander EU-land.');
+    if (!inOtherMemberState(buyer)) add('buyer_country', EU_CUSTOMER_NEEDED);
   }
   // A code from before the rule in vat-validation.ts. Without VAT returns the code itself is refused above.
   for (const d of input.vatPeriod === 'none' ? [] : defs) {
     if (!isReverseChargedSale(d) || isReverseCharged(d.invoiceNote)) continue;
     add('vat_note', `Bij btw-code ${d.code} is de btw verlegd, maar de tekst van die code zegt dat niet. De wet vraagt de woorden "btw verlegd" op de factuur. Zet ze in de tekst van de btw-code${input.kind === 'invoice' ? ', of gebruik een btw-code die ze heeft' : ''}.`);
   }
-  const wrongVatId = customerVatIdError(input, defs);
-  if (wrongVatId && !errors.some((e) => e.code === 'buyer_vat_id' || e.code === 'buyer_country')) add('buyer_vat_id', wrongVatId);
+  const vatIdError = customerVatIdError(input, defs);
+  if (vatIdError && !errors.some((e) => e.code === 'buyer_vat_id' || e.code === 'buyer_country')) add('buyer_vat_id', vatIdError);
 
   if (errors.some((e) => e.code === 'vat_code' || e.code === 'line_quantity')) return errors;
   if (input.lines.length > 0) {
@@ -278,6 +278,8 @@ export function validateFinalization(input: FinalizationInput): FinalizationErro
   return errors;
 }
 
+const EU_CUSTOMER_NEEDED = 'Diensten met btw verlegd naar de EU vereisen een klant in een ander EU-land.';
+
 const inOtherMemberState = (buyer: Pick<PartyForInvoice, 'countryCode'>) => {
   const country = countryForVat(buyer.countryCode);
   return country !== 'NL' && EU_COUNTRIES.has(country ?? '');
@@ -288,7 +290,10 @@ const inOtherMemberState = (buyer: Pick<PartyForInvoice, 'countryCode'>) => {
  * 3b and the ICP return. A credit note keeps the code of its invoice, also a wrong one (B233).
  */
 function customerVatIdError({ kind, vatPeriod, buyer }: FinalizationInput, defs: readonly VatCodeDef[]): string | null {
-  if (kind !== 'invoice' || vatPeriod === 'none') return null;
+  return kind !== 'invoice' || vatPeriod === 'none' ? null : wrongVatId(buyer, defs);
+}
+
+function wrongVatId(buyer: Pick<PartyForInvoice, 'countryCode' | 'vatId'>, defs: readonly VatCodeDef[]): string | null {
   const id = normalizeVatId(buyer.vatId);
   // Without the customer's VAT id on the invoice, 1e is an ordinary 0% sale.
   if (id && defs.some((d) => d.baseRubric === '1e' && d.requiresCustomerVatId)) {
@@ -304,6 +309,16 @@ function customerVatIdError({ kind, vatPeriod, buyer }: FinalizationInput, defs:
     return `${needed} ${id} is dat niet.${id.startsWith('GR') ? ' Een Grieks btw-id begint met EL.' : ''} Pas het aan bij het contact.`;
   }
   return null;
+}
+
+/**
+ * Why a sale outside an invoice cannot name this customer, or null when it can: the same rules as for an invoice. For a
+ * code that needs the customer's VAT id (`needsCustomerVatId`).
+ */
+export function customerRefusal(def: VatCodeDef, customer: Pick<PartyForInvoice, 'name' | 'countryCode' | 'vatId'>): string | null {
+  if (!normalizeVatId(customer.vatId)) return `Btw-code ${def.code} vraagt het btw-id van de klant, en bij ${customer.name ?? 'dit contact'} staat er geen. Vul het in bij het contact.`;
+  if (def.baseRubric === '3b' && !inOtherMemberState(customer)) return EU_CUSTOMER_NEEDED;
+  return wrongVatId(customer, [def]);
 }
 
 /**

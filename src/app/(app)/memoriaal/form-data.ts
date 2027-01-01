@@ -1,4 +1,6 @@
-import { allBookedPurchases, allFinalInvoices, allLedgerAccounts, allVatCodes } from '@/lib/lookups';
+import { needsCustomerVatId } from '@/core/vat';
+import { allBookedPurchases, allContacts, allFinalInvoices, allLedgerAccounts, allVatCodes } from '@/lib/lookups';
+import { customerLabel } from '@/lib/customer-label';
 import { requireSessionCtx } from '@/lib/session';
 import { codeLabel } from '@/lib/vat-code-form';
 import { listPeople } from '@/services/advances';
@@ -10,7 +12,9 @@ export interface FormOptions {
   /** False without VAT returns: no VAT code per line. */
   withVat: boolean;
   accounts: { id: string; label: string; role: string | null }[];
-  vatCodes: { id: string; label: string; archived: boolean }[];
+  /** `needsCustomer`: a line with this code names the customer, whose VAT id it needs. */
+  vatCodes: { id: string; label: string; archived: boolean; needsCustomer: boolean }[];
+  customers: { id: string; label: string }[];
   salesInvoices: { id: string; label: string }[];
   purchaseDocuments: { id: string; label: string }[];
   /** In a stichting or vereniging: who a line on the account for advances can name. Null elsewhere. */
@@ -21,7 +25,7 @@ export interface FormOptions {
 
 export async function loadFormOptions(): Promise<FormOptions> {
   const ctx = await requireSessionCtx();
-  const [accounts, codes, sales, purchases, vatPeriod, people, correctableQuarters] = await Promise.all([
+  const [accounts, codes, sales, purchases, vatPeriod, people, correctableQuarters, customers] = await Promise.all([
     allLedgerAccounts(ctx),
     allVatCodes(ctx, true),
     allFinalInvoices(ctx),
@@ -29,13 +33,15 @@ export async function loadFormOptions(): Promise<FormOptions> {
     getVatPeriod(ctx),
     listPeople(ctx),
     listCorrectableQuarters(ctx),
+    allContacts(ctx, 'customer'),
   ]);
   return {
     correctableQuarters,
     withVat: vatPeriod !== 'none',
     people: people?.map((p) => ({ id: p.id, label: p.name })) ?? null,
     accounts: accounts.map((a) => ({ id: a.id, label: `${a.code} - ${a.name}`, role: a.systemRole })),
-    vatCodes: codes.map((c) => ({ id: c.id, label: codeLabel(c), archived: c.archived })),
+    vatCodes: codes.map((c) => ({ id: c.id, label: codeLabel(c), archived: c.archived, needsCustomer: needsCustomerVatId(c) })),
+    customers: customers.map((c) => ({ id: c.id, label: customerLabel(c) })),
     salesInvoices: sales.map((s) => ({ id: s.id, label: `${s.number ?? 'Factuur'} - ${s.contactName}` })),
     purchaseDocuments: purchases.map((p) => ({ id: p.id, label: `${p.invoiceNumber ?? 'Bon'} - ${p.contactName ?? 'onbekend'}` })),
   };
