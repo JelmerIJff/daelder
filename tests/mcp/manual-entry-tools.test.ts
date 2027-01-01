@@ -123,6 +123,7 @@ describe('manual entry tools with the real MCP client', () => {
     const { tools } = await client.listTools();
     expect(tools.find((t) => t.name === 'create_manual_entry_draft')!.description).toMatch(/zonder corrects_quarter niet definitief te maken\. Vraag de gebruiker dan eerst/);
     await postManualEntry(C.ctx, { id: d.id });
+    expect(await call(client, 'get_vat_quarter', q2)).toMatchObject({ payableCents: 0, waitingCorrections: [{ ...q1, entries: [{ manualEntryId: d.id }], choiceNeeded: true }] });
     await client.close();
   });
 

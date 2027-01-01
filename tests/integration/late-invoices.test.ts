@@ -52,16 +52,18 @@ describe('a late invoice (B232)', () => {
     expect(await getSalesInvoice(T.ctx, moved.id)).toEqual(moved);
   });
 
-  it('stays in the quarter of the invoice date when the earlier one is closed, with what to do', async () => {
+  it('is a correction on that quarter once its return is closed, after the confirmation (B250)', async () => {
     const d = await draft(T.ctx, T.customer, LATE);
-    expect(d.notices).toEqual([expect.stringContaining('maar de btw van die periode is al afgesloten. Daarom komt de btw in het tweede kwartaal van 2025.')]);
-    const inv = await finalizeSalesInvoice(T.ctx, { id: d.id });
-    expect(inv).toMatchObject({ vatDate: '2025-04-02', lateInvoice: { ...FACTS, moved: false } });
-    expect(inv.notices).toEqual([expect.stringMatching(/EUR 1\.000.*suppletie bij de Belastingdienst/)]);
+    expect(d).toMatchObject({ correctsQuarter: FACTS.belongsIn, notices: [expect.stringContaining('De btw hoort in het eerste kwartaal van 2025, en die aangifte is al afgesloten. Definitief maken boekt daarom een correctie op die aangifte.')] });
+    await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toMatchObject({ code: 'validation', details: { vatCorrection: FACTS.belongsIn } });
+    expect((await getSalesInvoice(T.ctx, d.id)).status).toBe('draft');
+    const inv = await finalizeSalesInvoice(T.ctx, { id: d.id, vatCorrection: true });
+    expect(inv).toMatchObject({ invoiceDate: '2025-04-02', vatDate: '2025-04-02', correctsQuarter: FACTS.belongsIn, lateInvoice: { ...FACTS, moved: false } });
+    expect(inv.notices).toEqual([expect.stringContaining('De factuur is een correctie op die aangifte.')]);
     expect(await dates(T, inv)).toEqual({ date: '2025-04-02', vatDate: '2025-04-02' });
-    expect(await rubric1a(T, 1)).toEqual({ baseCents: 10000, vatCents: 2100 });
-    expect(await rubric1a(T, 2)).toEqual({ baseCents: 10000, vatCents: 2100 });
-    expect(await auditSummary(inv.id)).toMatchObject({ vatDate: '2025-04-02', lateInvoice: { ...FACTS, moved: false } });
+    expect((await getVatQuarter(T.ctx, FACTS.belongsIn)).openCorrections).toMatchObject({ netVatCents: 2100, verdict: 'may_join', entries: [{ salesInvoiceId: inv.id }] });
+    expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 2 })).toMatchObject({ payableCents: 0 });
+    expect(await auditSummary(inv.id)).toMatchObject({ vatDate: '2025-04-02', correctsQuarter: FACTS.belongsIn, lateInvoice: { ...FACTS, moved: false } });
   });
 
   it('is refused when a quarter was closed after the user saw where the VAT would go', async () => {
@@ -120,7 +122,7 @@ describe('closing a quarter names the later drafts whose VAT belongs in it (B240
     await draft(T.ctx, T.customer, { invoiceDate: '2025-04-10' });
     await draft(T.ctx, T.customer, { invoiceDate: '2025-03-20', deliveryDate: '2025-01-10' });
     const item = { id: d.id, contactName: 'Klant BV', invoiceDate: '2025-04-10', deliveryDate: '2025-02-20', latestInvoiceDate: '2025-03-15', vatDate: '2025-03-15', totalCents: 12100 };
-    expect(await lateDrafts(T)).toEqual([{ count: 1, items: [item], advice: expect.stringMatching(/^Maak dit concept definitief voordat je dit kwartaal afsluit\..*EUR 1\.000.*suppletie/) }, NONE, NONE, NONE]);
+    expect(await lateDrafts(T)).toEqual([{ count: 1, items: [item], advice: expect.stringMatching(/^Maak dit concept definitief voordat je dit kwartaal afsluit\..*een correctie op dit kwartaal.*EUR 1\.000.*suppletie/) }, NONE, NONE, NONE]);
     expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 1 })).toMatchObject({ canClose: true, blockers: { draftSalesInvoices: 1 } });
 
     expect(await finalizeSalesInvoice(T.ctx, { id: d.id })).toMatchObject({ vatDate: '2025-03-15' });
@@ -130,22 +132,23 @@ describe('closing a quarter names the later drafts whose VAT belongs in it (B240
     expect(await rubric1a(T, 2)).toEqual({ baseCents: 0, vatCents: 0 });
   });
 
-  it('does not stop closing; a closed quarter names nothing, and the draft says where its VAT goes', async () => {
+  it('does not stop closing; a closed quarter names nothing, and the draft says that it becomes a correction', async () => {
     const T = await tenant('Laat concept, toch afgesloten');
     const d = await draft(T.ctx, T.customer, { invoiceDate: '2025-04-10', deliveryDate: '2025-02-20' });
     expect((await lateDrafts(T))[0]).toMatchObject({ count: 1 });
     expect(await closeVatQuarter(T.ctx, { year: 2025, quarter: 1 })).toMatchObject({ closed: true, payableCents: 0 });
     expect(await lateDrafts(T)).toEqual([NONE, NONE, NONE, NONE]);
-    expect((await getSalesInvoice(T.ctx, d.id)).notices).toEqual([expect.stringContaining('Daarom komt de btw in het tweede kwartaal van 2025.')]);
+    expect(await getSalesInvoice(T.ctx, d.id)).toMatchObject({ correctsQuarter: { year: 2025, quarter: 1 }, notices: [expect.stringContaining('een correctie op die aangifte')] });
   });
 
-  it('EU services in the quarter of the delivery date, also when the invoice is in time: afterwards they are refused', async () => {
+  it('EU services in the quarter of the delivery date, also when the invoice is in time: afterwards they are a correction (B253)', async () => {
     const T = await tenant('Laat concept EU');
     const d = await draft(T.ctx, (await germanCustomer(T.ctx)).id, { code: 'VEUD', invoiceDate: '2025-04-10', deliveryDate: '2025-03-31' });
-    expect((await lateDrafts(T))[0]).toMatchObject({ count: 1, items: [{ id: d.id, vatDate: '2025-03-31', latestInvoiceDate: '2025-04-15' }], advice: expect.stringContaining('kan na het afsluiten niet meer definitief worden met die leverdatum') });
+    expect((await lateDrafts(T))[0]).toMatchObject({ count: 1, items: [{ id: d.id, vatDate: '2025-03-31', latestInvoiceDate: '2025-04-15' }], advice: expect.stringContaining('een correctie op dit kwartaal') });
     await closeVatQuarter(T.ctx, { year: 2025, quarter: 1 });
     expect((await lateDrafts(T))[0]).toEqual(NONE);
-    await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toMatchObject({ message: expect.stringContaining('afgesloten') });
+    await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toMatchObject({ code: 'validation', details: { vatCorrection: { year: 2025, quarter: 1 } } });
+    expect(await finalizeSalesInvoice(T.ctx, { id: d.id, vatCorrection: true })).toMatchObject({ vatDate: '2025-04-10', correctsQuarter: { year: 2025, quarter: 1 }, lateInvoice: null });
   });
 
   it('over the turn of the year, the first 20 with the full count, and only of this administration', async () => {

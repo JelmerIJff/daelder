@@ -213,6 +213,43 @@ describe('buildVatClosing (PLAN.md 7, last row; B9)', () => {
   });
 });
 
+describe('buildVatClosing with corrections that go along (B251)', () => {
+  const eu = (base: number) => [{ amountCents: -base, vatRubric: '3b', vatComponent: 'base', account: 'other' }] as const;
+
+  it('the return is the quarter plus the corrections, and both parts are given per rubric', () => {
+    const r = buildVatClosing({ lines: [...sale(100000, 21000), ...purchase(4250)], corrections: [...sale(5000, 1050), ...purchase(8400)], accounts: ACCOUNTS });
+    expect(r.vatReturn.rubrics['1a']).toEqual({ exact: { baseCents: 105000, vatCents: 22050 }, rounded: { baseCents: 105000, vatCents: 22000 } });
+    expect(r.vatReturn.rubrics['5b'].exact.vatCents).toBe(12650);
+    expect(r.parts?.['1a']).toEqual({ quarter: { baseCents: 100000, vatCents: 21000 }, corrections: { baseCents: 5000, vatCents: 1050 } });
+    expect(r.parts?.['5b']).toEqual({ quarter: { baseCents: 0, vatCents: 4250 }, corrections: { baseCents: 0, vatCents: 8400 } });
+    expect(r.parts?.['4b']).toEqual({ quarter: { baseCents: 0, vatCents: 0 }, corrections: { baseCents: 0, vatCents: 0 } });
+    // 220 - 127 = 93, exact 94.00.
+    expect(r.payableCents).toBe(9300);
+    expect(r.lines.map((l) => [l.accountId, l.amountCents])).toEqual([['P1500', 22050], ['R1400', -12650], ['S1550', -9300], ['X4930', -100]]);
+    expect(isBalanced(r.lines)).toBe(true);
+  });
+
+  it('3b of a correction stays out of the return, 3b of the quarter does not (B253)', () => {
+    const r = buildVatClosing({ lines: [...sale(10000, 2100), ...eu(30000)], corrections: [...eu(50000), ...purchase(1000)], accounts: ACCOUNTS });
+    expect(r.vatReturn.rubrics['3b'].exact.baseCents).toBe(30000);
+    expect(r.parts?.['3b']).toEqual({ quarter: { baseCents: 30000, vatCents: 0 }, corrections: { baseCents: 0, vatCents: 0 } });
+    expect(r.payableCents).toBe(1100);
+  });
+
+  it('without corrections the result is that of the quarter alone', () => {
+    const lines = [...sale(100099, 21021), ...purchase(4201)];
+    const alone = buildVatClosing({ lines, accounts: ACCOUNTS });
+    expect(alone).not.toHaveProperty('parts');
+    expect(buildVatClosing({ lines, corrections: [], accounts: ACCOUNTS })).toMatchObject(alone);
+  });
+
+  it('a mismatch in the corrections is refused, also when one in the quarter cancels it', () => {
+    const stray = (amountCents: number) => ({ amountCents, vatRubric: null, vatComponent: null, account: 'vat_payable' }) as const;
+    expect(() => buildVatClosing({ lines: [...sale(10000, 2100)], corrections: [stray(-500)], accounts: ACCOUNTS })).toThrow(VatClosingError);
+    expect(() => buildVatClosing({ lines: [stray(500)], corrections: [stray(-500)], accounts: ACCOUNTS })).toThrow(VatClosingError);
+  });
+});
+
 describe('quarters', () => {
   it.each([
     ['2026-01-01', 2026, 1, '2026-01-01', '2026-03-31'],

@@ -1,12 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { reverseLines } from './journal';
 import { quarterRange } from './vat-closing';
 import {
   correctableThrough,
   correctionTerm,
   correctionVatDate,
+  correctionVerdict,
   isCorrectable,
+  supplementDueDate,
   vatCalendar,
 } from './vat-correction';
+import { type RubricLine } from './vat-report';
+
+/** Lines as the journal holds them: positive is debit. */
+const sale = (vat: number, base = 0): RubricLine[] => [
+  { amountCents: -base, vatRubric: '1a', vatComponent: 'base' },
+  { amountCents: -vat, vatRubric: '1a', vatComponent: 'vat' },
+];
+const purchase = (vat: number): RubricLine[] => [{ amountCents: vat, vatRubric: '5b', vatComponent: 'vat' }];
+const euService = (base: number): RubricLine[] => [{ amountCents: -base, vatRubric: '3b', vatComponent: 'base' }];
+const reverseCharge = (base: number, vat: number): RubricLine[] => [
+  { amountCents: base, vatRubric: '4b', vatComponent: 'base' },
+  { amountCents: -vat, vatRubric: '4b', vatComponent: 'vat' },
+  { amountCents: vat, vatRubric: '5b', vatComponent: 'vat' },
+];
 
 describe('correctionVatDate (B250: always in the first quarter without a return)', () => {
   it.each([
@@ -27,6 +44,47 @@ describe('time limits (B250, B252)', () => {
     expect(correctableThrough('2024-12-31')).toBe('2029-12-31');
     expect(isCorrectable('2024-03-31', '2029-12-31')).toBe(true);
     expect(isCorrectable('2024-03-31', '2030-01-01')).toBe(false);
+  });
+
+  it('a supplement is due eight weeks after the first open correction was booked', () => {
+    expect(supplementDueDate('2027-01-15')).toBe('2027-03-12');
+    expect(supplementDueDate('2026-12-31')).toBe('2027-02-25');
+    expect(supplementDueDate('2028-01-31')).toBe('2028-03-27');
+  });
+});
+
+describe('correctionVerdict (B251: EUR 1,000 per corrected quarter, net)', () => {
+  it.each([
+    { name: 'EUR 999.99 to pay', lines: sale(99999, 476186), net: 99999, verdict: 'may_join' },
+    { name: 'EUR 1,000.00 to pay', lines: sale(100000, 476190), net: 100000, verdict: 'may_join' },
+    { name: 'EUR 1,000.01 to pay', lines: sale(100001, 476195), net: 100001, verdict: 'supplement' },
+    { name: 'EUR 999.99 back', lines: purchase(99999), net: -99999, verdict: 'may_join' },
+    { name: 'EUR 1,000.00 back', lines: purchase(100000), net: -100000, verdict: 'may_join' },
+    { name: 'EUR 1,000.01 back', lines: purchase(100001), net: -100001, verdict: 'supplement' },
+    { name: 'EUR 1,500 more due and EUR 800 more input VAT is EUR 700', lines: [...sale(150000, 714286), ...purchase(80000)], net: 70000, verdict: 'may_join' },
+    { name: 'due and input VAT that net to EUR 1,000.00', lines: [...sale(150000, 714286), ...purchase(50000)], net: 100000, verdict: 'may_join' },
+    { name: 'due and input VAT that net to EUR 1,000.01', lines: [...sale(150000, 714286), ...purchase(49999)], net: 100001, verdict: 'supplement' },
+    { name: 'due and input VAT that net to EUR 1,000.01 back', lines: [...sale(50000, 238095), ...purchase(150001)], net: -100001, verdict: 'supplement' },
+    { name: 'two corrections of EUR 900 count together', lines: [...sale(90000, 428571), ...sale(90000, 428571)], net: 180000, verdict: 'supplement' },
+    { name: 'a large one brought under the limit by a later one', lines: [...sale(180000, 857143), ...sale(-90000, -428571)], net: 90000, verdict: 'may_join' },
+    { name: 'a reverse-charge purchase nets to zero but has amounts', lines: reverseCharge(1000000, 210000), net: 0, verdict: 'may_join' },
+    { name: 'a base without VAT has an amount', lines: [{ amountCents: -5000, vatRubric: '1e', vatComponent: 'base' }], net: 0, verdict: 'may_join' },
+    { name: 'only 3b', lines: euService(500000), net: 0, verdict: 'nothing_to_declare' },
+    { name: '3b next to VAT', lines: [...euService(500000), ...purchase(8400)], net: -8400, verdict: 'may_join' },
+    { name: 'a correction with its reversal', lines: [...sale(210000, 1000000), ...sale(-210000, -1000000)], net: 0, verdict: 'nothing_to_declare' },
+    { name: 'no lines', lines: [], net: 0, verdict: 'nothing_to_declare' },
+  ] as { name: string; lines: RubricLine[]; net: number; verdict: string }[])('$name: $verdict', ({ lines, net, verdict }) => {
+    expect(correctionVerdict(lines)).toEqual({ netVatCents: net, verdict });
+  });
+
+  it('a reversal made from the journal lines cancels the correction', () => {
+    const lines = [
+      { accountId: 'other', amountCents: 40000 },
+      { accountId: 'R1400', amountCents: 8400, vatCode: 'I21', vatRubric: '5b', vatComponent: 'vat' },
+      { accountId: 'bank', amountCents: -48400 },
+    ] as const;
+    expect(correctionVerdict(lines)).toEqual({ netVatCents: -8400, verdict: 'may_join' });
+    expect(correctionVerdict([...lines, ...reverseLines(lines)])).toEqual({ netVatCents: 0, verdict: 'nothing_to_declare' });
   });
 });
 

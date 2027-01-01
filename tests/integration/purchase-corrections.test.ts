@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { today } from '../../src/core/today';
 import { setExtractor } from '../../src/lib/extraction';
 import { updateAdministration } from '../../src/services/administration';
-import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
+import { closeFiscalYear, closeVatQuarter, getVatQuarter } from '../../src/services/closing';
 import { getJournalEntry } from '../../src/services/journal';
 import { type PurchaseDocument, bookPurchaseDocument, getPurchaseDocument, reversePurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { getVatReport } from '../../src/services/reports';
@@ -32,6 +32,9 @@ async function reversalDates(id: string) {
   const r = await asOwner<{ date: string; vat_date: string }>('select date::text, vat_date::text from journal_entries where purchase_document_id = $1 and reverses_entry_id is not null', [id]);
   return r.rows[0];
 }
+const Q1 = { year: 2026, quarter: 1 };
+/** What is still open to correct on the first quarter. */
+const onQ1 = async (t: Tenant) => (await getVatQuarter(t.ctx, Q1)).openCorrections!.netVatCents;
 const warning = (doc: PurchaseDocument, code: string) => doc.warnings.find((w) => w.code === code)?.message;
 const service = { vat_lines: [], total_amount: '100.00', amount_due: null, vat_treatment: 'reverse_charge' as const, supply_type: 'services' as const };
 
@@ -39,7 +42,7 @@ describe('reversing a purchase (B242)', () => {
   it('an invoice of 20 March, reversed on 5 April and booked again: every return is right', async () => {
     const t = await createTenant('Tegenboeken open kwartaal');
     const doc = await book(t, '2026-03-20');
-    expect(doc.reversal).toEqual({ date: '2026-03-20', vatDate: '2026-03-20', notice: null });
+    expect(doc.reversal).toEqual({ date: '2026-03-20', vatDate: '2026-03-20', correctsQuarter: null, notice: null });
     const again = await reversePurchaseDocument(t.ctx, { id: doc.id, date: '2026-04-05' });
     expect(await reversalDates(doc.id)).toEqual({ date: '2026-04-05', vat_date: '2026-03-20' });
     expect(await inputVat(t, 1)).toBe(0);
@@ -58,26 +61,29 @@ describe('reversing a purchase (B242)', () => {
     const doc = await book(t, '2026-03-20');
     await reversePurchaseDocument(t.ctx, { id: doc.id });
     expect(await reversalDates(doc.id)).toEqual({ date: '2026-03-20', vat_date: '2026-03-20' });
+    expect(await getPurchaseDocument(t.ctx, doc.id)).toMatchObject({ status: 'reversed', reversalCorrectsQuarter: null });
   });
 
-  it('with the quarter closed the correction lands in the quarter of the reversal, and that is said before and after', async () => {
+  it('with the return of the quarter closed the reversal is a correction on it, said before and asked for (B254)', async () => {
     const t = await createTenant('Tegenboeken gesloten kwartaal');
     const doc = await book(t, '2026-03-20');
     const other = await book(t, '2026-03-21', { invoice_number: 'VH-2' });
     await closeVatQuarter(t.ctx, { year: 2026, quarter: 1, filedOn: '2026-04-20' });
     const { reversal } = await getPurchaseDocument(t.ctx, doc.id);
-    expect(reversal).toMatchObject({ date: today(), vatDate: null });
-    expect(reversal!.notice).toMatch(/hoort bij het eerste kwartaal van 2026, maar de btw van die periode is al afgesloten.*kwartaal waarin je tegenboekt.*hooguit EUR 1\.000.*suppletie/);
-    const again = await reversePurchaseDocument(t.ctx, { id: doc.id, date: '2026-04-21' });
+    expect(reversal).toEqual({ date: today(), vatDate: '2026-06-30', correctsQuarter: Q1, notice: expect.stringMatching(/^De btw van dit stuk zit in de afgesloten aangifte over het eerste kwartaal van 2026\. De tegenboeking wordt een correctie op die aangifte\./) });
+    await expect(reversePurchaseDocument(t.ctx, { id: doc.id, date: '2026-04-21' })).rejects.toMatchObject({ code: 'validation', details: { vatCorrection: Q1 } });
+    const again = await reversePurchaseDocument(t.ctx, { id: doc.id, date: '2026-04-21', vatCorrection: true });
     expect(await reversalDates(doc.id)).toEqual({ date: '2026-04-21', vat_date: '2026-04-21' });
-    expect(warning(again, 'replaces_filed_document')).toMatch(/in het eerste kwartaal van 2026 staat.*uit de aangifte over het tweede kwartaal van 2026/);
-    expect([await inputVat(t, 1), await inputVat(t, 2)]).toEqual([4200, -2100]);
-    await updatePurchaseDocumentDraft(t.ctx, { id: again.id, invoiceDate: '2026-04-21' });
-    await bookPurchaseDocument(t.ctx, { id: again.id });
-    expect(await inputVat(t, 2)).toBe(0);
-    // Without a date it is the proposed one: today, in an open period.
-    await reversePurchaseDocument(t.ctx, { id: other.id });
-    expect(await reversalDates(other.id)).toEqual({ date: today(), vat_date: today() });
+    expect(warning(again, 'replaces_filed_document')).toMatch(/eerste kwartaal van 2026/);
+    expect(await getPurchaseDocument(t.ctx, doc.id)).toMatchObject({ status: 'reversed', correctsQuarter: null, reversalCorrectsQuarter: Q1 });
+    expect(again).toMatchObject({ status: 'draft', correctsQuarter: Q1, reversalCorrectsQuarter: null });
+    expect(await onQ1(t)).toBe(2100);
+    // Booked again with its own date it is a correction on the same quarter, and nothing is left to declare.
+    expect(await bookPurchaseDocument(t.ctx, { id: again.id, vatCorrection: true })).toMatchObject({ invoiceDate: '2026-03-20', correctsQuarter: Q1 });
+    expect(await onQ1(t)).toBe(0);
+    // Without a date it is the proposed one: today, with the VAT date on the last day of the first quarter without a return.
+    await reversePurchaseDocument(t.ctx, { id: other.id, vatCorrection: true });
+    expect(await reversalDates(other.id)).toEqual({ date: today(), vat_date: '2026-06-30' });
   });
 
   it('a quarter that was closed after the reversal gives no warning: the VAT went out of that same quarter', async () => {
@@ -94,7 +100,7 @@ describe('reversing a purchase (B242)', () => {
     const t = await createTenant('Tegenboeken leverdatum');
     const doc = await book(t, '2026-04-02', { ...service, delivery_date: '2026-03-31' }, GERMAN);
     expect(doc.lines[0]!.vatCode).toBe('IEUD');
-    expect(doc.reversal).toEqual({ date: '2026-04-02', vatDate: '2026-03-31', notice: null });
+    expect(doc.reversal).toEqual({ date: '2026-04-02', vatDate: '2026-03-31', correctsQuarter: null, notice: null });
     await reversePurchaseDocument(t.ctx, { id: doc.id, date: '2026-04-10' });
     for (const quarter of [1, 2]) {
       const { rubrics } = await getVatReport(t.ctx, { year: 2026, quarter });
@@ -102,20 +108,18 @@ describe('reversing a purchase (B242)', () => {
     }
   });
 
-  it('that service with its quarter closed: the refusal of the new draft says to book in the quarter of the reversal', async () => {
+  it('that service with its quarter closed: the reversal and the new booking are corrections on it (B254)', async () => {
     const t = await createTenant('Tegenboeken leverdatum gesloten');
     const doc = await book(t, '2026-04-02', { ...service, delivery_date: '2026-03-31' }, GERMAN);
     await closeVatQuarter(t.ctx, { year: 2026, quarter: 1, filedOn: '2026-04-20' });
     const { reversal } = await getPurchaseDocument(t.ctx, doc.id);
-    expect(reversal).toMatchObject({ date: '2026-04-02', vatDate: null, notice: expect.stringContaining('het eerste kwartaal van 2026') });
-    const again = await reversePurchaseDocument(t.ctx, { id: doc.id });
+    expect(reversal).toMatchObject({ date: '2026-04-02', vatDate: '2026-04-02', correctsQuarter: Q1, notice: expect.stringContaining('het eerste kwartaal van 2026') });
+    const again = await reversePurchaseDocument(t.ctx, { id: doc.id, vatCorrection: true });
     const refusal = bookPurchaseDocument(t.ctx, { id: again.id });
-    await expect(refusal).rejects.toMatchObject({ code: 'conflict', message: expect.stringMatching(/uit het tweede kwartaal van 2026 gehaald\. Maak de leverdatum leeg.*Kies geen code zonder btw/) });
-    // The advice, followed: nothing is left of the correction in the second quarter.
-    await updatePurchaseDocumentDraft(t.ctx, { id: again.id, deliveryDate: null });
-    await bookPurchaseDocument(t.ctx, { id: again.id });
-    const { rubrics } = await getVatReport(t.ctx, { year: 2026, quarter: 2 });
-    expect([rubrics['4b'], rubrics['5b']!.vatCents]).toEqual([{ baseCents: 0, vatCents: 0 }, 0]);
+    await expect(refusal).rejects.toMatchObject({ code: 'validation', details: { vatCorrection: { year: 2026, quarter: 1 } } });
+    await bookPurchaseDocument(t.ctx, { id: again.id, vatCorrection: true });
+    expect((await getVatQuarter(t.ctx, Q1)).openCorrections).toMatchObject({ rubrics: [], verdict: 'nothing_to_declare' });
+    expect(await getVatQuarter(t.ctx, { year: 2026, quarter: 2 })).toMatchObject({ payableCents: 0, waitingCorrections: [{ ...Q1, choiceNeeded: false }] });
   });
 
   it('reversed in the quarter itself, which was closed after that: the VAT is in no return, so it is a correction', async () => {
@@ -125,14 +129,17 @@ describe('reversing a purchase (B242)', () => {
     await updatePurchaseDocumentDraft(t.ctx, { id: again.id, deliveryDate: null });
     await closeVatQuarter(t.ctx, { year: 2026, quarter: 1 });
     await updatePurchaseDocumentDraft(t.ctx, { id: again.id, deliveryDate: '2026-03-31' });
-    await expect(bookPurchaseDocument(t.ctx, { id: again.id })).rejects.toMatchObject({ message: expect.stringMatching(/heeft de btw uit de aangifte gehaald\. Maak de leverdatum leeg.*hooguit EUR 1\.000.*Kies geen code zonder btw/) });
+    expect(await bookPurchaseDocument(t.ctx, { id: again.id, vatCorrection: true })).toMatchObject({ status: 'booked', correctsQuarter: { year: 2026, quarter: 1 } });
   });
 
-  it('a new document with that delivery date is refused as before', async () => {
+  it('a new document with that delivery date is a correction on its quarter, once confirmed (B250)', async () => {
     const t = await createTenant('Leverdatum nieuw stuk');
     await closeVatQuarter(t.ctx, { year: 2026, quarter: 1 });
     const doc = await upload(t, '2026-04-02', { ...service, delivery_date: '2026-03-31' }, GERMAN);
-    await expect(bookPurchaseDocument(t.ctx, { id: doc.id })).rejects.toMatchObject({ message: expect.stringContaining('Is die btw al aangegeven, kies dan de code zonder btw.') });
+    await expect(bookPurchaseDocument(t.ctx, { id: doc.id })).rejects.toMatchObject({ message: expect.stringMatching(/^De btw van Q1 2026 is al afgesloten\. Deze boeking wordt een correctie op die aangifte\./) });
+    const booked = await bookPurchaseDocument(t.ctx, { id: doc.id, vatCorrection: true });
+    expect(booked.correctsQuarter).toEqual({ year: 2026, quarter: 1 });
+    expect(await getJournalEntry(t.ctx, booked.journalEntryId!)).toMatchObject({ date: '2026-04-02', vatDate: '2026-04-02' });
   });
 
   it('with a VAT date before the start of the books, which was moved later: the correction is in the quarter of the reversal', async () => {
@@ -156,11 +163,11 @@ describe('reversing a purchase (B242)', () => {
   it('without VAT there is nothing to correct; a closed year only moves the date', async () => {
     const t = await createTenant('Tegenboeken zonder btw');
     const doc = await book(t, '2025-11-10', { total_amount: '100.00', amount_due: null, vat_lines: [], vat_treatment: 'none' });
-    expect(doc.reversal).toEqual({ date: '2025-11-10', vatDate: null, notice: null });
+    expect(doc.reversal).toEqual({ date: '2025-11-10', vatDate: null, correctsQuarter: null, notice: null });
     await closeVatQuarter(t.ctx, { year: 2025, quarter: 4 });
-    expect((await getPurchaseDocument(t.ctx, doc.id)).reversal).toEqual({ date: '2025-11-10', vatDate: null, notice: null });
+    expect((await getPurchaseDocument(t.ctx, doc.id)).reversal).toEqual({ date: '2025-11-10', vatDate: null, correctsQuarter: null, notice: null });
     await closeFiscalYear(t.ctx, { year: 2025 });
-    expect((await getPurchaseDocument(t.ctx, doc.id)).reversal).toEqual({ date: today(), vatDate: null, notice: null });
+    expect((await getPurchaseDocument(t.ctx, doc.id)).reversal).toEqual({ date: today(), vatDate: null, correctsQuarter: null, notice: null });
     await reversePurchaseDocument(t.ctx, { id: doc.id });
     expect((await reversalDates(doc.id))!.date).toBe(today());
   });

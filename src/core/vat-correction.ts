@@ -1,6 +1,9 @@
+import { type Cents } from './money';
 import { formatDateNl } from './sales-invoice';
+import { RUBRICS } from './vat';
 import { quarterOf, shiftDate } from './vat-closing';
 import { type ClosedVatRange, vatClosedOn } from './vat-period';
+import { type RubricLine, sumByRubric } from './vat-report';
 
 /**
  * Corrections on a VAT quarter whose return is closed (B250-B253). Pure functions: the services gather the
@@ -69,4 +72,38 @@ export function vatCalendar(ranges: readonly ClosedVatRange[]): VatCalendar {
     closedOn: (date) => vatClosedOn(ranges, date),
     correctionOn: (date, bookingDate) => (last && returns.some((r) => r.from <= date && date <= r.to) ? correctionVatDate(bookingDate, quarterOf(shiftDate(last, 1))) : null),
   };
+}
+
+/** The last day for the supplement: eight weeks after the first open correction was booked (B252). */
+export function supplementDueDate(firstBookedOn: string): string {
+  return shiftDate(firstBookedOn, 56);
+}
+
+// ===== The limit =====
+
+/** Up to and including this net amount, to pay or to get back, corrections may go along in the next return (B251). */
+export const CORRECTION_LIMIT_CENTS: Cents = 100_000;
+
+/**
+ * - `nothing_to_declare`: no amount would enter a return, for example only 3b (B253).
+ * - `may_join`: may go along in the next return; the user chooses.
+ * - `supplement`: above the limit, never along in a return.
+ */
+export type CorrectionVerdict = 'nothing_to_declare' | 'may_join' | 'supplement';
+
+export interface CorrectionBalance {
+  /** VAT due minus input VAT, exact: positive is to pay. */
+  netVatCents: Cents;
+  verdict: CorrectionVerdict;
+}
+
+/**
+ * What can happen with the corrections on one quarter (B251). `lines` are the journal lines of all corrections
+ * that are open on that quarter; lines without a rubric do not count.
+ */
+export function correctionVerdict(lines: readonly RubricLine[]): CorrectionBalance {
+  const { rubrics, totalCents: netVatCents } = sumByRubric(lines);
+  if (Math.abs(netVatCents) > CORRECTION_LIMIT_CENTS) return { netVatCents, verdict: 'supplement' };
+  const hasAmount = RUBRICS.some((r) => r !== '3b' && (rubrics[r].baseCents !== 0 || rubrics[r].vatCents !== 0));
+  return { netVatCents, verdict: hasAmount ? 'may_join' : 'nothing_to_declare' };
 }

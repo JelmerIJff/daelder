@@ -2412,6 +2412,10 @@ Per punt staat wat er is gebouwd en wat er afwijkt van dat ontwerp.
   Afwijking: een boekdatum in een afgesloten boekjaar wordt geweigerd met een verwijzing naar een memoriaalboeking die het kwartaal noemt.
   Een factuur met een datum in een afgesloten kwartaal telt als een late factuur. Voorstellen van boekingsregels in een keer bevestigen
   boekt nooit een correctie. Migraties 0042, 0043 en 0045.
+- [x] **2. Meenemen bij het afsluiten.** Bij het afsluiten van een kwartaal vraagt de app per eerder kwartaal of de correcties die daarop
+  open staan meegaan, als ze samen hooguit EUR 1.000 btw zijn. Er is geen voorkeuze en geen instelling. Meenemen kan alleen voor alle
+  correcties op dat kwartaal tegelijk; boven de grens gaat er geen mee en gaat het afsluiten door (B251). De database weigert een aangifte
+  die een deel meeneemt of boven de grens komt.
 ### Overstappen zonder auditfile (issue 36)
 
 SPEC.md, punt 17. Buiten scope: betaalde facturen, eerdere jaren, halverwege een jaar overstappen, creditfacturen en contactlijsten.

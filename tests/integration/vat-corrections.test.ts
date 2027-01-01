@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { closeFiscalYear, closeVatQuarter, getVatQuarter } from '../../src/services/closing';
+import { closeFiscalYear, closeVatQuarter, getVatQuarter, listVatReturns } from '../../src/services/closing';
+import { getPeriodStatus } from '../../src/services/reports';
 import { appClient, asOwner, createTenant } from '../helpers/db';
 import {
   type Books, QUARTERS, type Quarter, type RawLine, type SupplementSpec,
@@ -383,6 +384,13 @@ describe('several supplements over one quarter', () => {
   it('are numbered in the order of closing, whatever the insert says', async () => {
     const rows = await asOwner(`select id, supplement_no, prior_payable_cents::int as prior from vat_returns where administration_id = $1 and kind = 'supplement' order by supplement_no`, [T.administrationId]);
     expect(rows.rows).toEqual([{ id: first, supplement_no: 1, prior: 160000 }, { id: second, supplement_no: 2, prior: 265000 }]);
+  });
+
+  it('leave the return of the quarter what it is, in every place that looks for it', async () => {
+    expect(await getVatQuarter(T.ctx, { year: 2024, quarter: 1 })).toMatchObject({ closed: true, payableCents: PAID_Q1 });
+    expect((await listVatReturns(T.ctx)).items.map((r) => [r.quarter, r.payableCents])).toEqual([[2, 0], [1, PAID_Q1]]);
+    expect((await getPeriodStatus(T.ctx, { year: 2024 })).quarters[0]!.vatReturn).toMatchObject({ payableCents: PAID_Q1 });
+    await expect(closeVatQuarter(T.ctx, { year: 2024, quarter: 1 })).rejects.toThrow(/al afgesloten/);
   });
 
   it('keep a second return over the quarter impossible', async () => {

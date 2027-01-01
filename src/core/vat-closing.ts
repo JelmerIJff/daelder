@@ -1,7 +1,7 @@
 import { type JournalLineDraft, assertValidJournalLines, mergeLines } from './journal';
 import { type AccountType } from './ledger-chart';
 import { DEFAULT_LEGAL_FORM, closesAtYearEnd, legalFormProfile } from './legal-form-profiles';
-import { type Cents, assertCents } from './money';
+import { type Cents, assertCents, sumCents } from './money';
 import { RUBRICS, type Rubric, type VatComponent } from './vat';
 import { type RubricTotals, sumByRubric } from './vat-report';
 
@@ -106,23 +106,16 @@ export interface VatClosing {
   roundingCents: Cents;
   /** The closing entry; empty when there is nothing to close. */
   lines: JournalLineDraft[];
+  /** Exact, per rubric: what the quarter itself and what the corrections add. Only when `corrections` was given. */
+  parts?: Record<Rubric, { quarter: VatReturnAmounts; corrections: VatReturnAmounts }>;
 }
 
-/**
- * The VAT closing of a quarter (PLAN.md 7, last row). `lines` are all journal lines with a VAT date in
- * the quarter that have a rubric or are on a VAT account. The entry clears Te betalen btw and Te
- * vorderen btw for those postings, puts the rounded payable on Btw-afdracht and the rounding
- * difference on Afrondingsverschillen btw-aangifte.
- *
- * The VAT accounts must hold exactly the VAT of the rubrics; otherwise the return and the ledger
- * disagree and closing is refused.
- */
-export function buildVatClosing(input: { lines: readonly VatClosingLineInput[]; accounts: VatClosingAccounts }): VatClosing {
-  const totals = sumByRubric(input.lines);
-  const vatReturn = roundVatReturn(totals);
+/** The totals per rubric; refused when the VAT accounts hold something else than the VAT of the rubrics. */
+function totalsOnVatAccounts(lines: readonly VatClosingLineInput[]): RubricTotals {
+  const totals = sumByRubric(lines);
   let payableBalance = 0n;
   let receivableBalance = 0n;
-  for (const l of input.lines) {
+  for (const l of lines) {
     assertCents(l.amountCents);
     if (l.account === 'vat_payable') payableBalance += BigInt(l.amountCents);
     if (l.account === 'vat_receivable') receivableBalance += BigInt(l.amountCents);
@@ -135,17 +128,61 @@ export function buildVatClosing(input: { lines: readonly VatClosingLineInput[]; 
       `The VAT accounts do not match the VAT return: payable ${-payableBalance} vs 5a ${due}, receivable ${receivableBalance} vs 5b ${deductible}`,
     );
   }
-  const payableCents = vatReturn.total.roundedCents;
+  return totals;
+}
+
+/** 3b of a correction belongs to the quarter that was wrong, never to a later return (B253). */
+const withoutRubric3b = (lines: readonly VatClosingLineInput[]) => lines.filter((l) => l.vatRubric !== '3b');
+
+/** Clears the VAT accounts, puts `payableCents` on Btw-afdracht and what is left on the rounding account. */
+function settlementEntry(totals: Pick<RubricTotals, 'due5aCents' | 'input5bCents'>, payableCents: Cents, a: VatClosingAccounts, label: string): Pick<VatClosing, 'roundingCents' | 'lines'> {
+  const due = BigInt(totals.due5aCents);
+  const deductible = BigInt(totals.input5bCents);
   const roundingCents = Number(BigInt(payableCents) - (due - deductible));
-  const a = input.accounts;
   const lines = mergeLines([
-    { accountId: a.vatPayable, amountCents: Number(due), description: 'Btw-afsluiting: te betalen btw' },
-    { accountId: a.vatReceivable, amountCents: Number(-deductible), description: 'Btw-afsluiting: te vorderen btw' },
-    { accountId: a.vatSettlement, amountCents: -payableCents, description: 'Btw-afsluiting: af te dragen of terug te vragen' },
-    { accountId: a.vatRounding, amountCents: roundingCents, description: 'Btw-afsluiting: afrondingsverschil' },
-  ]).map((l) => ({ ...l, amountCents: l.amountCents === 0 ? 0 : l.amountCents }));
+    { accountId: a.vatPayable, amountCents: Number(due), description: `${label}: te betalen btw` },
+    { accountId: a.vatReceivable, amountCents: Number(-deductible), description: `${label}: te vorderen btw` },
+    { accountId: a.vatSettlement, amountCents: -payableCents, description: `${label}: af te dragen of terug te vragen` },
+    { accountId: a.vatRounding, amountCents: roundingCents, description: `${label}: afrondingsverschil` },
+  ]);
   if (lines.length > 0) assertValidJournalLines(lines);
-  return { vatReturn, payableCents, roundingCents: roundingCents === 0 ? 0 : roundingCents, lines };
+  return { roundingCents, lines };
+}
+
+/**
+ * The VAT closing of a quarter (PLAN.md 7, last row). `lines` are all journal lines with a VAT date in
+ * the quarter that have a rubric or are on a VAT account. The entry clears Te betalen btw and Te
+ * vorderen btw for those postings, puts the rounded payable on Btw-afdracht and the rounding
+ * difference on Afrondingsverschillen btw-aangifte.
+ *
+ * `corrections` are the same kind of lines of the corrections on earlier quarters that go along (B251).
+ * They are not in `lines`. The return and the entry are over both; their 3b amounts stay out (B253).
+ *
+ * The VAT accounts must hold exactly the VAT of the rubrics; otherwise the return and the ledger
+ * disagree and closing is refused.
+ */
+export function buildVatClosing(input: { lines: readonly VatClosingLineInput[]; corrections?: readonly VatClosingLineInput[]; accounts: VatClosingAccounts }): VatClosing {
+  const quarter = totalsOnVatAccounts(input.lines);
+  const corrections = input.corrections && totalsOnVatAccounts(withoutRubric3b(input.corrections));
+  const totals = corrections ? addTotals(quarter.rubrics, corrections.rubrics) : quarter;
+  const vatReturn = roundVatReturn(totals);
+  const payableCents = vatReturn.total.roundedCents;
+  const closing: VatClosing = { vatReturn, payableCents, ...settlementEntry(totals, payableCents, input.accounts, 'Btw-afsluiting') };
+  if (corrections) {
+    closing.parts = perRubric((r) => ({ quarter: quarter.rubrics[r], corrections: corrections.rubrics[r] }));
+  }
+  return closing;
+}
+
+function perRubric<T>(value: (rubric: Rubric) => T): Record<Rubric, T> {
+  return Object.fromEntries(RUBRICS.map((r) => [r, value(r)])) as Record<Rubric, T>;
+}
+
+function addTotals(a: RubricTotals['rubrics'], b: RubricTotals['rubrics']): RubricTotals {
+  const rubrics = perRubric((r) => ({ baseCents: sumCents([a[r].baseCents, b[r].baseCents]), vatCents: sumCents([a[r].vatCents, b[r].vatCents]) }));
+  const due5aCents = sumCents(DUE_RUBRICS.map((r) => rubrics[r].vatCents));
+  const input5bCents = rubrics['5b'].vatCents;
+  return { rubrics, due5aCents, input5bCents, totalCents: sumCents([due5aCents, -input5bCents]) };
 }
 
 // ===== Dates and quarters =====

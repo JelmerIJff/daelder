@@ -3,8 +3,11 @@ import { z } from 'zod';
 import { FIRST_ENTRY_YEAR } from '@/core/journal';
 import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
-import { quarterOf, quarterRange, shiftDate } from '@/core/vat-closing';
-import { correctableThrough, correctionVatDate, isCorrectable } from '@/core/vat-correction';
+import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
+import { type VatClosingLineInput, quarterOf, quarterRange, shiftDate } from '@/core/vat-closing';
+import { type CorrectionVerdict, correctableThrough, correctionTerm, correctionVatDate, correctionVerdict, isCorrectable, supplementDueDate } from '@/core/vat-correction';
+import { type RubricLine, sumByRubric } from '@/core/vat-report';
+import { type JournalSourceType } from '@/db/journal-store';
 import { vatCorrections, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError } from './context';
@@ -271,4 +274,241 @@ export async function undoneCorrection(tx: Tx, administrationId: string, entryId
   const [a, b] = rows;
   if (!a || !b || a.start !== b.start || a.declaredIn !== b.declaredIn) return null;
   return { reopened: !(await hasReturn(tx, administrationId, quarterOf(a.start))) };
+}
+
+// ===== Reading corrections =====
+
+const rubricEffects = z
+  .array(z.object({ rubric: z.enum(RUBRICS), baseCents: z.number().int(), vatCents: z.number().int() }))
+  .describe('Effect per rubriek in centen, positief zoals op de aangifte; alleen rubrieken die veranderen.');
+
+export const correctionEntrySchema = z.object({
+  journalEntryId: z.uuid(),
+  entryNo: z.number().int(),
+  date: z.string(),
+  vatDate: z.string(),
+  description: z.string(),
+  /** What it belongs to: the kind of booking and its document, transaction or manual entry. */
+  sourceType: z.string(),
+  purchaseDocumentId: z.uuid().nullable(),
+  salesInvoiceId: z.uuid().nullable(),
+  bankTransactionId: z.uuid().nullable(),
+  manualEntryId: z.uuid().nullable(),
+  /** The day it was booked. */
+  bookedOn: z.string(),
+  rubrics: rubricEffects,
+  netVatCents: z.number().int(),
+});
+
+export const correctionGroupSchema = z.object({
+  /** The quarter that is corrected. */
+  ...quarterSchema.shape,
+  periodStart: z.string(),
+  periodEnd: z.string(),
+  entries: z.array(correctionEntrySchema),
+  rubrics: rubricEffects,
+  netVatCents: z.number().int().describe('Per saldo: verschil in verschuldigde btw min verschil in voorbelasting, in centen. Positief is te betalen.'),
+});
+export type CorrectionGroup = z.infer<typeof correctionGroupSchema>;
+
+/** Until when the corrections can go in a return or a supplement, for every place that shows them (B250). */
+export const correctionTermFields = {
+  correctableThrough: z.string().describe('Laatste dag waarop dit kwartaal te corrigeren is: vijf jaar na het jaar van het kwartaal.'),
+  termPassed: z.boolean().describe('True als die dag voorbij is. Daelder weigert dan niets, maar geef termNotice door voordat er iets wordt aangegeven.'),
+  termNotice: z.string().nullable().describe('Wat de gebruiker na die dag eerst moet vragen, en wat er kan als aangeven niet meer kan. Null zolang het op tijd is, en als er niets aan te geven is.'),
+};
+
+export const openCorrectionGroupSchema = correctionGroupSchema.extend({
+  verdict: z
+    .enum(['nothing_to_declare', 'may_join', 'supplement'] satisfies CorrectionVerdict[])
+    .describe('may_join: per saldo hooguit EUR 1.000, mag mee in de volgende aangifte als de gebruiker dat bij het afsluiten kiest. supplement: meer dan EUR 1.000, gaat nooit mee en vraagt een suppletie. nothing_to_declare: er komt niets van in een aangifte, bijvoorbeeld alleen rubriek 3b.'),
+  supplementDueDate: z.string().nullable().describe('Uiterste dag voor een suppletie: acht weken na de dag waarop de eerste open correctie is geboekt, of eerder als de fout eerder is gezien. Verplicht is een suppletie alleen bij verdict supplement. Null bij nothing_to_declare.'),
+  joinsQuarter: quarterSchema.nullable().describe('Het kwartaal van de aangifte waarin ze mee kunnen. Null bij verdict supplement.'),
+  ...correctionTermFields,
+});
+export type OpenCorrectionGroup = z.infer<typeof openCorrectionGroupSchema>;
+
+/** A group with the journal lines behind it, as closing needs them. */
+export interface LoadedCorrections<T extends CorrectionGroup = CorrectionGroup> {
+  group: T;
+  lines: VatClosingLineInput[];
+}
+
+/** One journal line for `buildVatClosing`, as the queries here and in closing.ts select it. */
+export interface VatLineRow extends Record<string, unknown> {
+  amount_cents: string;
+  vat_rubric: string | null;
+  vat_component: string | null;
+  system_role: string | null;
+}
+export const toClosingLine = (l: VatLineRow): VatClosingLineInput => ({
+  amountCents: Number(l.amount_cents),
+  vatRubric: l.vat_rubric as Rubric | null,
+  vatComponent: l.vat_component as VatComponent | null,
+  account: l.system_role === 'vat_payable' || l.system_role === 'vat_receivable' ? l.system_role : 'other',
+});
+
+interface CorrectionLineRow extends VatLineRow {
+  entry_id: string;
+  period_start: string;
+  entry_no: string;
+  date: string;
+  vat_date: string;
+  description: string;
+  source_type: JournalSourceType;
+  purchase_document_id: string | null;
+  sales_invoice_id: string | null;
+  bank_transaction_id: string | null;
+  manual_entry_id: string | null;
+  booked_on: string;
+}
+
+function effects(lines: readonly RubricLine[]): Pick<CorrectionGroup, 'rubrics' | 'netVatCents'> {
+  const totals = sumByRubric(lines);
+  return {
+    rubrics: RUBRICS.map((rubric) => ({ rubric, ...totals.rubrics[rubric] })).filter((r) => r.baseCents !== 0 || r.vatCents !== 0),
+    netVatCents: totals.totalCents,
+  };
+}
+
+function groupBy<T>(rows: readonly T[], key: (row: T) => string): [string, T[]][] {
+  const groups = new Map<string, T[]>();
+  for (const r of rows) groups.set(key(r), [...(groups.get(key(r)) ?? []), r]);
+  return [...groups];
+}
+
+/**
+ * The last day for a supplement with these corrections: eight weeks after the first was booked (B252), but not after the
+ * last day on which the quarter can be corrected (B250).
+ */
+export function dueDateOf(group: { entries: readonly Pick<CorrectionGroup['entries'][number], 'bookedOn'>[]; periodEnd: string }): string {
+  const due = supplementDueDate(group.entries.map((e) => e.bookedOn).sort()[0]!);
+  const last = correctableThrough(group.periodEnd);
+  return due < last ? due : last;
+}
+
+/** The corrections that meet `where` (on `vat_corrections c`), per corrected quarter, oldest first. */
+async function loadGroups(tx: Tx, administrationId: string, where: ReturnType<typeof sql>): Promise<LoadedCorrections[]> {
+  const { rows } = await tx.execute<CorrectionLineRow>(sql`
+    select c.entry_id, c.period_start::text, e.entry_no::text, e.date::text, e.vat_date::text, e.description, e.source_type,
+           e.purchase_document_id, e.sales_invoice_id, e.bank_transaction_id, e.manual_entry_id,
+           (e.created_at at time zone 'Europe/Amsterdam')::date::text as booked_on,
+           l.amount_cents::text, l.vat_rubric, l.vat_component, a.system_role
+      from vat_corrections c
+      join journal_entries e on e.administration_id = c.administration_id and e.id = c.entry_id
+      join journal_lines l on l.administration_id = e.administration_id and l.entry_id = e.id
+      join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
+     where c.administration_id = ${administrationId}::uuid and ${where}
+       and (l.vat_rubric is not null or a.system_role in ('vat_payable', 'vat_receivable'))
+     order by c.period_start, e.entry_no, l.line_no`);
+  return groupBy(rows, (r) => r.period_start).map(([start, ofQuarter]) => {
+    const q = quarterOf(start);
+    const lines = ofQuarter.map(toClosingLine);
+    const entries = groupBy(ofQuarter, (r) => r.entry_id).map(([journalEntryId, ofEntry]) => {
+      const e = ofEntry[0]!;
+      return {
+        journalEntryId,
+        entryNo: Number(e.entry_no),
+        date: e.date,
+        vatDate: e.vat_date,
+        description: e.description,
+        sourceType: e.source_type,
+        purchaseDocumentId: e.purchase_document_id,
+        salesInvoiceId: e.sales_invoice_id,
+        bankTransactionId: e.bank_transaction_id,
+        manualEntryId: e.manual_entry_id,
+        bookedOn: e.booked_on,
+        ...effects(ofEntry.map(toClosingLine)),
+      };
+    });
+    return { group: { ...quarterRef(q), periodStart: q.start, periodEnd: q.end, entries, ...effects(lines) }, lines };
+  });
+}
+
+/**
+ * The corrections that are in no return or supplement yet, per corrected quarter, with what can happen to them (B251).
+ * A quarter that was reopened has none: its corrections count again once it is closed.
+ */
+export async function loadOpenCorrections(tx: Tx, administrationId: string, only: { periodStart?: string } = {}): Promise<LoadedCorrections<OpenCorrectionGroup>[]> {
+  const first = await firstQuarterWithoutReturn(tx, administrationId);
+  if (!first) return [];
+  const groups = await loadGroups(
+    tx,
+    administrationId,
+    sql`c.declared_in_vat_return_id is null
+        and exists (select 1 from vat_returns r where r.administration_id = c.administration_id and r.period_start = c.period_start and r.kind = 'return' and r.reopened_at is null)
+        ${only.periodStart ? sql`and c.period_start = ${only.periodStart}::date` : sql``}`,
+  );
+  return groups.map(({ group, lines }) => {
+    const { verdict } = correctionVerdict(lines);
+    return {
+      lines,
+      group: {
+        ...group,
+        verdict,
+        supplementDueDate: verdict === 'nothing_to_declare' ? null : dueDateOf(group),
+        joinsQuarter: verdict === 'supplement' ? null : quarterRef(first),
+        ...correctionTerm(group.periodEnd, today(), verdict === 'nothing_to_declare' ? 'nothing' : 'open'),
+      },
+    };
+  });
+}
+
+/** The corrections that went into this return or supplement, per corrected quarter. */
+export async function loadDeclaredCorrections(tx: Tx, administrationId: string, vatReturnId: string): Promise<CorrectionGroup[]> {
+  return (await loadGroups(tx, administrationId, sql`c.declared_in_vat_return_id = ${vatReturnId}::uuid`)).map((g) => g.group);
+}
+
+/** These corrections, per corrected quarter. */
+export async function loadCorrectionsOf(tx: Tx, administrationId: string, entryIds: readonly string[]): Promise<CorrectionGroup[]> {
+  if (entryIds.length === 0) return [];
+  const ids = sql.join(entryIds.map((id) => sql`${id}::uuid`), sql`, `);
+  return (await loadGroups(tx, administrationId, sql`c.entry_id in (${ids})`)).map((g) => g.group);
+}
+
+// ===== Declaring corrections =====
+
+/** The choice at closing: whether the corrections on this quarter go along (B251). */
+export const correctionChoicesInput = z.array(quarterInput.extend({ include: z.boolean() })).max(100);
+export type CorrectionChoice = z.output<typeof correctionChoicesInput>[number];
+
+export interface ChosenCorrections {
+  /** What goes into the return. */
+  along: LoadedCorrections<OpenCorrectionGroup>[];
+  /** The quarters that still need a choice. */
+  undecided: QuarterRef[];
+}
+
+/**
+ * Which of the waiting corrections go into the return that is being closed (B251). What declares nothing goes along by
+ * itself, what needs a supplement never does, and for the rest the user chooses. A choice for any other quarter is refused.
+ */
+export function chooseCorrections(waiting: readonly LoadedCorrections<OpenCorrectionGroup>[], choices: readonly CorrectionChoice[]): ChosenCorrections {
+  const same = (a: QuarterRef) => (b: QuarterRef) => a.year === b.year && a.quarter === b.quarter;
+  for (const [i, c] of choices.entries()) {
+    const group = waiting.find((w) => same(c)(w.group))?.group;
+    if (group?.verdict === 'supplement') {
+      throw new ServiceError('validation', `De correcties op ${quarterLabel(c)} zijn per saldo meer dan EUR 1.000. Die gaan niet mee in deze aangifte: daarvoor is een suppletie nodig.`);
+    }
+    if (group?.verdict !== 'may_join') throw new ServiceError('validation', `Er staan geen correcties op ${quarterLabel(c)} open die mee kunnen in deze aangifte.`);
+    if (choices.findIndex(same(c)) !== i) throw new ServiceError('validation', `Geef voor ${quarterLabel(c)} één keer op of de correcties meegaan.`);
+  }
+  const include = (g: OpenCorrectionGroup) => g.verdict === 'nothing_to_declare' || (g.verdict === 'may_join' && choices.some((c) => same(g)(c) && c.include));
+  return {
+    along: waiting.filter((w) => include(w.group)),
+    undecided: waiting.filter((w) => w.group.verdict === 'may_join' && !choices.some(same(w.group))).map((w) => quarterRef(w.group)),
+  };
+}
+
+/**
+ * Links corrections to the return that was just made. In its own top-level transaction, never in a savepoint: the
+ * database compares the transaction, and checks at commit that a quarter goes along as a whole or not at all.
+ */
+export async function declareCorrections(tx: Tx, administrationId: string, vatReturnId: string, groups: readonly CorrectionGroup[]): Promise<void> {
+  const ids = groups.flatMap((g) => g.entries.map((e) => e.journalEntryId));
+  if (ids.length === 0) return;
+  await tx
+    .update(vatCorrections)
+    .set({ declaredInVatReturnId: vatReturnId })
+    .where(and(eq(vatCorrections.administrationId, administrationId), inArray(vatCorrections.entryId, ids)));
 }

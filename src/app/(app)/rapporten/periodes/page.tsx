@@ -14,8 +14,11 @@ import { type Reopening, getPeriodStatus } from '@/services/reports';
 import { type LateDraftSalesInvoices } from '@/services/sales-invoices';
 import { getVatPeriod } from '@/services/vat-period';
 import { FilterForm, Money, ReportHeader, YearSelect, formatDateNl, parseYear, qs } from '../shared';
-import { CloseQuarterButton, CloseYearButton, SetFiledOnButton } from './close-buttons';
+import { CloseYearButton, SetFiledOnButton } from './close-buttons';
 import { CloseYearDivision } from './close-year-division';
+import { ClosedQuarter } from './closed-quarter';
+import { OpenQuarter } from './open-quarter';
+import { type QuarterFigures, ReturnFigures } from './return-figures';
 
 export const metadata: Metadata = { title: 'Periodes' };
 
@@ -219,9 +222,11 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
         <div className="grid gap-x-10 @3xl/main:grid-cols-2" data-testid="period-quarters">
           {status.quarters.map((q) => {
             const d = details[q.quarter - 1]!;
+            const open = !d.closed && !q.vatLocked;
+            const figures: QuarterFigures = { vatReturn: d.vatReturn, payableCents: d.payableCents, roundingCents: d.roundingCents, parts: d.parts };
             const label = q.fullLocked ? 'Jaar afgesloten' : q.vatLocked ? 'Btw afgesloten' : 'Open';
             return (
-              <section key={q.quarter} className="flex flex-col gap-3 border-t border-rule pt-4 pb-8" data-testid={`quarter-${q.quarter}`} aria-label={`Kwartaal ${q.quarter}`}>
+              <section key={q.quarter} id={`kwartaal-${q.quarter}`} className="flex scroll-mt-20 flex-col md:scroll-mt-4 gap-3 border-t border-rule pt-4 pb-8" data-testid={`quarter-${q.quarter}`} aria-label={`Kwartaal ${q.quarter}`}>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-lg">
                     Kwartaal {q.quarter} <span className="text-sm font-normal text-muted-foreground">({formatDateNl(q.from)} - {formatDateNl(q.to)})</span>
@@ -230,22 +235,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                     {label}
                   </Badge>
                 </div>
-                {d.vatReturn && (
-                  <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm">
-                    <dt>Verschuldigd (5a)</dt>
-                    <dd className="text-right"><Money cents={d.vatReturn.due5a.roundedCents} /></dd>
-                    <dt>Voorbelasting (5b)</dt>
-                    <dd className="text-right"><Money cents={d.vatReturn.input5b.roundedCents} /></dd>
-                    <dt className="font-medium">{(d.payableCents ?? 0) < 0 ? 'Terug te vragen' : 'Te betalen'} (afgerond)</dt>
-                    <dd className="text-right font-medium" data-testid={`quarter-payable-${q.quarter}`}><Money cents={Math.abs(d.payableCents ?? 0)} /></dd>
-                    {d.roundingCents !== null && d.roundingCents !== 0 && (
-                      <>
-                        <dt className="text-muted-foreground">Afrondingsverschil</dt>
-                        <dd className="text-right"><Money cents={d.roundingCents} /></dd>
-                      </>
-                    )}
-                  </dl>
-                )}
+                {!open && <ReturnFigures quarter={q.quarter} figures={figures} />}
                 {d.closed && d.closedAt && (
                   <p className="text-sm text-muted-foreground">
                     Afgesloten op {formatDateNl(d.closedAt.slice(0, 10))}
@@ -253,8 +243,18 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                   </p>
                 )}
                 {d.closed && !d.filedOn && d.vatReturnId && canSetFiledOn && <SetFiledOnButton vatReturnId={d.vatReturnId} quarter={q.quarter} />}
-                {!d.closed && !q.vatLocked && (
-                  <>
+                {d.closed && <ClosedQuarter d={d} />}
+                {open && (
+                  <OpenQuarter
+                    key={`${year}-${q.quarter}`}
+                    year={year}
+                    quarter={q.quarter}
+                    figures={figures}
+                    waiting={d.waitingCorrections}
+                    canClose={d.canClose}
+                    mayClose={canCloseQuarter}
+                    warnings={[...(q.lateDraftSalesInvoices.count > 0 ? [`${lateDraftsTitle(q.lateDraftSalesInvoices.count)} ${q.lateDraftSalesInvoices.advice}`] : []), ...q.clearingBalances.map((c) => c.message)]}
+                  >
                     <p className="text-sm text-muted-foreground">Uiterste aangiftedatum: {formatDateNl(q.returnDueDate)}.</p>
                     {d.blockers && <Blockers b={d.blockers} year={year} quarter={q.quarter} />}
                     <LateDrafts drafts={q.lateDraftSalesInvoices} quarter={q.quarter} />
@@ -265,14 +265,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                         <ClearingBalances items={q.clearingBalances} year={year} testId={`clearing-balances-${q.quarter}`} />
                       </>
                     )}
-                    {canCloseQuarter && <CloseQuarterButton
-                      year={year}
-                      quarter={q.quarter}
-                      canClose={d.canClose}
-                      warnings={[...(q.lateDraftSalesInvoices.count > 0 ? [`${lateDraftsTitle(q.lateDraftSalesInvoices.count)} ${q.lateDraftSalesInvoices.advice}`] : []), ...q.clearingBalances.map((c) => c.message)]}
-                      payableLabel={`${(d.payableCents ?? 0) < 0 ? 'terug te vragen' : 'te betalen'}: ${new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' }).format(Math.abs(d.payableCents ?? 0) / 100)}`}
-                    />}
-                  </>
+                  </OpenQuarter>
                 )}
                 <Reopenings items={status.reopenings.filter((r) => r.quarter === q.quarter)} />
                 <Link className="inline-flex min-h-10 items-center self-start text-sm underline underline-offset-4" href={`/rapporten/btw${qs({ jaar: year, kwartaal: q.quarter })}`}>
