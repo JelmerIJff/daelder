@@ -3,14 +3,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { today } from '../../src/core/today';
 import { shiftDate } from '../../src/core/vat-closing';
 import { supplementDueDate } from '../../src/core/vat-correction';
+import { ownerDb } from '../../src/db/admin';
 import { updateAdministration } from '../../src/services/administration';
 import { closeVatQuarter, getVatQuarter, listVatReturns, setVatReturnFiledOn } from '../../src/services/closing';
 import { getJournalEntry } from '../../src/services/journal';
 import { createManualEntryDraft, getManualEntry, postManualEntry, reverseManualEntry } from '../../src/services/manual-entries';
+import { type ReopenTarget, reopenPeriod } from '../../src/services/reopen';
 import { mapDbError } from '../../src/services/run';
 import { dueDateOf } from '../../src/services/vat-corrections';
 import { closeVatSupplement } from '../../src/services/vat-supplement';
-import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
+import { accountId, asOwner, createTenant, ownerUrl, vatCodeId } from '../helpers/db';
 import { declaredIn } from '../helpers/vat-corrections';
 
 // docs/voorstel-suppletie.md, points 4, 5 and 7: the supplement over a closed quarter through the services: what it
@@ -26,6 +28,7 @@ const [Q1, Q2, Q3] = [Q(1), Q(2), Q(3)];
 const due = (vat: number, base = Math.round(vat / 0.21)): Line[] => [['0510', base + vat], ['8000', -base, 'V21'], ['1500', -vat, 'V21']];
 const input = (vat: number): Line[] => [['1400', vat, 'I21'], ['4200', -vat]];
 const euService = (base: number): Line[] => [['0510', base], ['8000', -base, 'VEUD']];
+const zeroRated = (base: number): Line[] => [['0510', base], ['8000', -base, 'V0']];
 
 async function memo(t: Tenant, date: string, lines: Line[], correctsQuarter?: Quarter) {
   const draft = await createManualEntryDraft(t.ctx, {
@@ -75,6 +78,17 @@ async function balances(t: Tenant): Promise<Record<string, number>> {
   );
   return Object.fromEntries(rows.map((r) => [r.code, Number(r.cents)]));
 }
+
+async function reopen(t: Tenant, target: ReopenTarget, opts: { confirm?: boolean; notFiled?: boolean } = {}) {
+  const { db, close } = ownerDb(ownerUrl());
+  try {
+    return await reopenPeriod(db, { administrationId: t.administrationId, email: `${t.userId}@example.test`, reason: 'Vergissing', target, notFiled: opts.notFiled ?? true }, { confirm: opts.confirm ?? true });
+  } finally {
+    await close();
+  }
+}
+const theSupplement = (q: Quarter = Q1): ReopenTarget => ({ kind: 'supplement', ...q });
+const theQuarter = (q: Quarter): ReopenTarget => ({ kind: 'quarter', ...q });
 
 describe('a forgotten invoice of EUR 5,000 (the example of the design)', () => {
   it('shows every rubric as it should have been, the earlier return and the difference', async () => {
@@ -168,6 +182,19 @@ describe('the figures of a supplement (B252)', () => {
     const booked = (await entry(t, s.journalEntryId)).lines;
     expect(booked).toEqual(lines);
     expect(booked.reduce((sum, l) => sum + l[1], 0)).toBe(0);
+  });
+
+  it('without VAT to move it has no entry, and a change of it is a new supplement, not an objection', async () => {
+    const t = await books('Suppletie zonder bedrag', EXAMPLE);
+    await memo(t, '2026-09-10', zeroRated(300000), Q1);
+    const s = await supplement(t);
+    expect(s).toMatchObject({ payableCents: 0, journalEntryId: null, vatReturn: { rubrics: { '1e': { rounded: { baseCents: 300000 } } } } });
+    expect(await reopen(t, theSupplement())).toMatchObject({ reversal: null, accounts: [], settlementEntries: [] });
+    const again = await supplement(t);
+    await setVatReturnFiledOn(t.ctx, { vatReturnId: again.vatReturnId, filedOn: '2026-10-20' });
+    await memo(t, '2026-09-12', zeroRated(-100000), Q1);
+    expect((await quarter(t, Q1)).supplement).toMatchObject({ filedBefore: { supplementNo: 2, byObjection: false } });
+    expect((await refusal(reopen(t, theSupplement())))!.message).toMatch(/leverde geen bedrag op.*nieuwe suppletie/);
   });
 
   it('is due within eight weeks, but not after the last day on which the quarter can be corrected', async () => {
@@ -326,11 +353,115 @@ describe('the filing date', () => {
   });
 });
 
+describe('reopening (B255)', () => {
+  it('reverses the entry on its own date and opens the corrections again, also after a later quarter was closed', async () => {
+    const t = await example('Suppletie heropenen');
+    const first = await closeVatSupplement(t.ctx, { ...Q1, idempotencyKey: 'een' });
+    await closeVatQuarter(t.ctx, Q3);
+
+    const shown = await reopen(t, theSupplement(), { confirm: false, notFiled: false });
+    expect(shown).toMatchObject({ confirmed: false, kind: 'supplement', label: 'Suppletie 1 over Q1 2026', corrections: [{ date: '2026-09-10', description: 'Correctie', netVatCents: 105000 }] });
+    expect(shown.notes[0]).toMatch(/deze suppletie niet is ingediend.*--not-filed/);
+    expect(shown.accounts.map((a) => [a.code, a.beforeCents, a.afterCents])).toEqual([['1500', 0, -105000], ['1550', -265000, -160000]]);
+    expect((await quarter(t, Q1)).supplements).toHaveLength(1);
+    expect((await refusal(reopen(t, theSupplement(), { notFiled: false })))!.message).toMatch(/--not-filed/);
+
+    const done = await reopen(t, theSupplement());
+    expect(done).toMatchObject({ confirmed: true, reversal: { date: today() } });
+    expect(done.notes.join(' ')).toMatch(/staan weer open op Q1 2026/);
+    expect(await balances(t)).toEqual({ '1500': -105000, '1550': -160000 });
+    expect(await quarter(t, Q1)).toMatchObject({ supplements: [], openCorrections: { netVatCents: 105000 }, supplement: { priorPayableCents: 160000, payableCents: 105000 } });
+    const { rows } = await asOwner(`select v.reopen_reason, a.action, a.summary from vat_returns v join audit_log a on a.entity_id::text = v.id::text and a.action = 'vat_supplement.reopen' where v.id = $1`, [first.vatReturnId]);
+    expect(rows).toEqual([{ reopen_reason: 'Vergissing', action: 'vat_supplement.reopen', summary: expect.objectContaining({ ...Q1, reason: 'Vergissing' }) }]);
+    // The old answer and its filing date do not hold any more.
+    expect((await refusal(closeVatSupplement(t.ctx, { ...Q1, idempotencyKey: 'een' })))!.message).toMatch(/nieuwe sleutel/);
+    expect(await refusal(setVatReturnFiledOn(t.ctx, { vatReturnId: first.vatReturnId, filedOn: '2026-10-20' }))).toMatchObject({ code: 'not_found' });
+
+    const again = await supplement(t);
+    expect(again).toMatchObject({ supplementNo: 2, priorPayableCents: 160000, payableCents: 105000 });
+    expect(await balances(t)).toEqual({ '1550': -265000 });
+    // The entry, its reversal and the new one are no part of a later quarter.
+    expect(await quarter(t, Q(4))).toMatchObject({ payableCents: 0, waitingCorrections: [], blockers: { vatAccountsMismatch: false } });
+  });
+
+  it('its entry can lie in a quarter that was closed after it: the reversal goes there too, and that return stays as it is', async () => {
+    setClock('2026-08-12');
+    const t = await books('Suppletie heropenen in dicht kwartaal', EXAMPLE);
+    await memo(t, '2026-08-10', due(105000, 500000), Q1);
+    await memo(t, '2026-08-11', due(30000));
+    const s = await supplement(t);
+    expect(await entry(t, s.journalEntryId)).toMatchObject({ date: '2026-08-12', vatDate: '2026-03-31' });
+    setClock('2026-10-15');
+    const third = await closeVatQuarter(t.ctx, Q3);
+    expect(third).toMatchObject({ payableCents: 30000, includedCorrections: [] });
+
+    expect((await reopen(t, theSupplement())).reversal).toMatchObject({ date: '2026-08-12' });
+    expect(await quarter(t, Q3)).toEqual(third);
+    expect(await quarter(t, Q1)).toMatchObject({ payableCents: 160000, supplements: [], openCorrections: { netVatCents: 105000, verdict: 'supplement' }, supplement: { priorPayableCents: 160000, payableCents: 105000, blockedBy: null } });
+    expect(await balances(t)).toEqual({ '1500': -105000, '1550': -190000 });
+
+    const again = await supplement(t);
+    expect(again).toMatchObject({ supplementNo: 2, priorPayableCents: 160000, payableCents: 105000 });
+    expect(await entry(t, again.journalEntryId)).toMatchObject({ date: '2026-10-15', vatDate: '2026-03-31' });
+    expect(await balances(t)).toEqual({ '1550': -295000 });
+    expect(await quarter(t, Q3)).toEqual(third);
+    setClock('2027-01-05');
+    expect(await closeVatQuarter(t.ctx, Q(4))).toMatchObject({ payableCents: 0, includedCorrections: [] });
+  });
+
+  it('refuses a filed one, also when it is the last of two', async () => {
+    const t = await example('Suppletie ingediend');
+    expect((await refusal(reopen(t, theSupplement())))!.message).toBe('Over Q1 2026 is geen suppletie afgesloten in Daelder.');
+    const first = await supplement(t);
+    await setVatReturnFiledOn(t.ctx, { vatReturnId: first.vatReturnId, filedOn: '2026-10-10' });
+    await memo(t, '2026-09-12', due(120000), Q1);
+    const second = await supplement(t);
+    expect((await reopen(t, theSupplement(), { confirm: false })).label).toBe('Suppletie 2 over Q1 2026');
+    await setVatReturnFiledOn(t.ctx, { vatReturnId: second.vatReturnId, filedOn: '2026-10-20' });
+    expect((await refusal(reopen(t, theSupplement())))!.message).toMatch(/^Suppletie 2 over Q1 2026 is ingediend op 20-10-2026 en blijft staan\. Een wijziging gaat met een bezwaar/);
+    expect((await quarter(t, Q1)).supplements).toHaveLength(2);
+  });
+
+  it('refuses while the year of its entry is closed, and shows a payment since the closing', async () => {
+    const t = await example('Suppletie jaar dicht');
+    await supplement(t);
+    await memo(t, today(), [['1550', 105000], ['0510', -105000]]);
+    expect((await reopen(t, theSupplement(), { confirm: false })).settlementEntries).toEqual([expect.objectContaining({ date: today(), amountCents: 105000 })]);
+    const year = today().slice(0, 4);
+    await asOwner(`insert into period_locks (administration_id, kind, start_date, end_date) values ($1, 'full', $2, $3)`, [t.administrationId, `${year}-01-01`, `${year}-12-31`]);
+    expect((await refusal(reopen(t, theSupplement())))!.message).toMatch(new RegExp(`^Heropen eerst boekjaar ${year}`));
+  });
+
+  it('a quarter with a supplement stays closed, also after that is reopened: its return was filed', async () => {
+    const t = await books('Kwartaal met suppletie');
+    await setVatReturnFiledOn(t.ctx, { vatReturnId: (await quarter(t, Q2)).vatReturnId!, filedOn: '2026-07-20' });
+    await memo(t, '2026-08-01', due(110000), Q2);
+    await supplement(t, Q2);
+    const filed = /^De aangifte over Q2 2026 is ingediend op 20-07-2026; dit kwartaal blijft dicht/;
+    expect((await refusal(reopen(t, theQuarter(Q2))))!.message).toMatch(filed);
+    await reopen(t, theSupplement(Q2));
+    expect((await refusal(reopen(t, theQuarter(Q2))))!.message).toMatch(filed);
+  });
+
+  it('a quarter with open corrections: they are named, count nowhere, and wait for the new return', async () => {
+    const t = await books('Kwartaal met correctie');
+    await memo(t, '2026-08-01', due(110000), Q2);
+    const shown = await reopen(t, theQuarter(Q2), { confirm: false });
+    expect(shown.corrections).toEqual([{ entryNo: expect.any(Number), date: '2026-08-01', description: 'Correctie', netVatCents: 110000 }]);
+    expect(shown.notes.join(' ')).toMatch(/Op Q2 2026 staat 1 correctie open\. Zolang het kwartaal open is, telt die in geen enkele aangifte mee\. Na het opnieuw afsluiten staat ze open op de nieuwe aangifte\. Heropenen zet ze dus niet in de aangifte over Q2 2026 zelf\./);
+    expect(shown.notes.at(-1)).toMatch(/^Horen ze wel in de aangifte over Q2 2026 zelf, houd dan deze volgorde aan: boek ze in de app tegen terwijl het kwartaal nog is afgesloten, heropen het kwartaal, boek ze opnieuw als gewone boeking met een datum in Q2 2026, en sluit het kwartaal weer af\./);
+    await reopen(t, theQuarter(Q2));
+    expect(await quarter(t, Q2)).toMatchObject({ closed: false, payableCents: 0, supplement: null, supplements: [], rubric3b: null });
+    expect(await closeVatQuarter(t.ctx, Q2)).toMatchObject({ payableCents: 0, openCorrections: { netVatCents: 110000 }, supplement: { priorPayableCents: 0, payableCents: 110000 } });
+  });
+});
+
 it('another administration sees none of it, and cannot set its filing date', async () => {
   const [a, b] = [await example('Suppletie A'), await books('Suppletie B')];
   const s = await supplement(a);
   expect(await quarter(b, Q1)).toMatchObject({ openCorrections: null, supplement: null, supplements: [], rubric3b: null });
   expect(await refusal(supplement(b))).toMatchObject({ code: 'validation' });
   expect(await refusal(setVatReturnFiledOn(b.ctx, { vatReturnId: s.vatReturnId, filedOn: '2026-10-20' }))).toMatchObject({ code: 'not_found' });
+  expect(await refusal(reopen(b, theSupplement()))).toMatchObject({ message: expect.stringMatching(/geen suppletie afgesloten/) });
   expect((await quarter(a, Q1)).supplements).toEqual([s]);
 });

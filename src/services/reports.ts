@@ -901,8 +901,9 @@ export const periodStatusSchema = z.object({
   reopenings: z
     .array(
       z.object({
-        kind: z.enum(['year', 'quarter']),
+        kind: z.enum(['year', 'quarter', 'supplement']),
         quarter: z.number().int().nullable(),
+        supplementNo: z.number().int().nullable().describe('Het nummer van de heropende suppletie; null bij een jaar of kwartaal.'),
         closedAt: z.string(),
         reopenedAt: z.string(),
         reopenedBy: z.string().nullable(),
@@ -930,8 +931,9 @@ export const periodStatusWithDocumentsSchema = periodStatusSchema.omit({ annualA
 });
 
 export interface Reopening {
-  kind: 'year' | 'quarter';
+  kind: 'year' | 'quarter' | 'supplement';
   quarter: number | null;
+  supplementNo: number | null;
   closedAt: string;
   reopenedAt: string;
   reopenedBy: string | null;
@@ -957,13 +959,13 @@ export interface PeriodStatusWithWarnings extends PeriodStatusView {
 
 /** Closings of the year that were reopened (reopen.ts), oldest first. */
 async function loadReopenings(tx: Tx, ctx: Ctx, year: number): Promise<Reopening[]> {
-  const r = await tx.execute<{ kind: 'year' | 'quarter'; quarter: number | null; closed_at: string; reopened_at: string; name: string | null; reason: string }>(sql`
-    select x.kind, x.quarter, to_json(x.closed_at) #>> '{}' as closed_at, to_json(x.reopened_at) #>> '{}' as reopened_at, u.name, x.reason
-      from (select 'year' as kind, null::int as quarter, closed_at, reopened_at, reopened_by_user_id as user_id, reopen_reason as reason
+  const r = await tx.execute<{ kind: Reopening['kind']; quarter: number | null; supplement_no: number | null; closed_at: string; reopened_at: string; name: string | null; reason: string }>(sql`
+    select x.kind, x.quarter, x.supplement_no, to_json(x.closed_at) #>> '{}' as closed_at, to_json(x.reopened_at) #>> '{}' as reopened_at, u.name, x.reason
+      from (select 'year' as kind, null::int as quarter, null::int as supplement_no, closed_at, reopened_at, reopened_by_user_id as user_id, reopen_reason as reason
               from fiscal_year_closings
              where administration_id = ${ctx.administrationId} and year = ${year} and reopened_at is not null
             union all
-            select 'quarter', extract(quarter from period_start)::int, created_at, reopened_at, reopened_by_user_id, reopen_reason
+            select case kind when 'supplement' then 'supplement' else 'quarter' end, extract(quarter from period_start)::int, supplement_no, created_at, reopened_at, reopened_by_user_id, reopen_reason
               from vat_returns
              where administration_id = ${ctx.administrationId} and extract(year from period_start) = ${year} and reopened_at is not null) x
       left join auth.users u on u.id = x.user_id
@@ -971,6 +973,7 @@ async function loadReopenings(tx: Tx, ctx: Ctx, year: number): Promise<Reopening
   return r.rows.map((x) => ({
     kind: x.kind,
     quarter: x.quarter,
+    supplementNo: x.supplement_no,
     closedAt: new Date(x.closed_at).toISOString(),
     reopenedAt: new Date(x.reopened_at).toISOString(),
     reopenedBy: x.name,

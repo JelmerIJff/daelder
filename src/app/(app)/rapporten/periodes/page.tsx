@@ -172,14 +172,14 @@ function ClearingBalances({ items, year, testId }: { items: ClearingBalance[]; y
   );
 }
 
-/** Earlier closings that were reopened; they stay visible after closing again. */
+/** Earlier closings that were reopened, also of supplements; they stay visible after closing again. */
 function Reopenings({ items }: { items: Reopening[] }) {
   if (items.length === 0) return null;
   return (
     <ul className="flex flex-col gap-1 text-sm text-muted-foreground" data-testid="reopenings">
       {items.map((r) => (
         <li key={r.reopenedAt}>
-          Heropend op {formatDateNl(r.reopenedAt.slice(0, 10))}
+          {r.kind === 'supplement' ? `Suppletie ${r.supplementNo} heropend` : 'Heropend'} op {formatDateNl(r.reopenedAt.slice(0, 10))}
           {r.reopenedBy ? ` door ${r.reopenedBy}` : ''} (was afgesloten op {formatDateNl(r.closedAt.slice(0, 10))}). Reden: {r.reason}
         </li>
       ))}
@@ -268,7 +268,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                     )}
                   </OpenQuarter>
                 )}
-                <Reopenings items={status.reopenings.filter((r) => r.quarter === q.quarter)} />
+                <Reopenings items={status.reopenings.filter((r) => r.kind !== 'year' && r.quarter === q.quarter)} />
                 <Link className="inline-flex min-h-10 items-center self-start text-sm underline underline-offset-4" href={`/rapporten/btw${qs({ jaar: year, kwartaal: q.quarter })}`}>
                   Btw-overzicht bekijken
                 </Link>

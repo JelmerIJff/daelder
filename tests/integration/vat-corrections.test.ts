@@ -468,6 +468,18 @@ describe('reopening (B255)', () => {
     const again = await keep(R, (c) => closeQuarter(c, R, { over: 'q3', corrections: [c1], payableCents: 2100 }));
     expect(await declaredIn(R)).toEqual({ [c1]: again });
   });
+
+  it('a reopened supplement counts nowhere: a new one starts from the return again, and a later quarter closes without its entries', async () => {
+    const Q = await closedBooks('Opnieuw suppletie BV');
+    const c1 = await keep(Q, (c) => addCorrection(c, Q, onQ1(sale(150000))));
+    const s = await keep(Q, (c) => closeSupplement(c, Q, supplement([c1], 150000, { date: '2024-09-20' })));
+    await keep(Q, (c) => reopenReturn(c, Q, s), 'owner');
+    // The reopened one was never filed, and that does not matter any more.
+    expect(await attempt(Q, (c) => closeSupplement(c, Q, supplement([c1], 150000)))).toBe('allowed');
+    expect(await closeVatQuarter(Q.ctx, { year: 2024, quarter: 3 })).toMatchObject({ payableCents: 0 });
+    // The history names it as a supplement, not as a reopened quarter (B256).
+    expect((await getPeriodStatus(Q.ctx, { year: 2024 })).reopenings).toMatchObject([{ kind: 'supplement', quarter: 1, supplementNo: 1 }]);
+  });
 });
 
 describe('another administration', () => {

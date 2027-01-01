@@ -554,3 +554,16 @@ export async function declareCorrections(tx: Tx, administrationId: string, vatRe
     .set({ declaredInVatReturnId: vatReturnId })
     .where(and(eq(vatCorrections.administrationId, administrationId), inArray(vatCorrections.entryId, ids)));
 }
+
+/**
+ * Makes the corrections of a reopened return open again (B255), after the return is marked as reopened and in the same
+ * transaction. Owner role only. Returns how many there were.
+ */
+export async function reopenCorrections(tx: Tx, administrationId: string, vatReturnId: string): Promise<number> {
+  const rows = await tx
+    .update(vatCorrections)
+    .set({ declaredInVatReturnId: null })
+    .where(and(eq(vatCorrections.administrationId, administrationId), eq(vatCorrections.declaredInVatReturnId, vatReturnId)))
+    .returning({ id: vatCorrections.entryId });
+  return rows.length;
+}

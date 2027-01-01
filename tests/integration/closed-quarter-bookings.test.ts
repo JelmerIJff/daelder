@@ -212,6 +212,55 @@ describe('the reversal of a correction (B254)', () => {
   });
 });
 
+describe('a correction that belongs in the return of its quarter after all (B255)', () => {
+  it('is reversed while the quarter is closed, and booked again after reopening: the new return has it', async () => {
+    const t = await books('Volgorde heropenen', 2);
+    const reopen = async (confirm: boolean) => {
+      const { db, close } = ownerDb(ownerUrl());
+      try {
+        return await reopenPeriod(db, { administrationId: t.administrationId, email: `${t.userId}@example.test`, reason: 'Vergeten factuur', target: { kind: 'quarter', ...Q2 }, notFiled: true }, { confirm });
+      } finally {
+        await close();
+      }
+    };
+    extractorAnswers(answer({ invoice_date: '2026-06-20', due_date: '2026-06-20' }));
+    const doc = await uploadPurchaseDocument(t.ctx, { filename: 'bon.pdf', bytes: pdfBytes() });
+    await updatePurchaseDocumentDraft(t.ctx, {
+      id: doc.id,
+      newSupplier: { companyName: 'Voorbeeld Hosting B.V.', vatId: 'NL000099998B57', countryCode: 'NL' },
+      lines: [{ description: 'Server', ledgerAccountId: await accountId(t.administrationId, '4220'), vatCodeId: await vatCodeId(t.administrationId, 'I21'), amountCents: 600000, vatCents: 126000 }],
+    });
+    const booked = await bookPurchaseDocument(t.ctx, { id: doc.id, vatCorrection: true });
+    expect(booked.correctsQuarter).toEqual(Q2);
+    expect(await open(t, Q2)).toMatchObject({ netVatCents: -126000, verdict: 'supplement' });
+    expect((await reopen(false)).notes.join(' ')).toContain('houd dan deze volgorde aan');
+
+    const again = await reversePurchaseDocument(t.ctx, { id: doc.id, date: '2026-08-15', vatCorrection: true });
+    const undone = 'Dit concept vervangt een stuk dat een correctie was op de aangifte over het tweede kwartaal van 2026. De tegenboeking heeft die correctie opgeheven.';
+    expect(again.warnings.find((w) => w.code === 'replaces_filed_document')?.message).toBe(`${undone} Hoort de btw van dit concept ook in dat kwartaal, dan wordt het bij het boeken weer een correctie op die aangifte.`);
+    expect(await open(t, Q2)).toMatchObject({ netVatCents: 0, verdict: 'nothing_to_declare' });
+    // The pair leaves nothing to move, so the order is not named any more.
+    expect((await reopen(true)).notes.join(' ')).not.toContain('volgorde');
+
+    const draftNow = await getPurchaseDocument(t.ctx, again.id);
+    expect(draftNow.correctsQuarter).toBeNull();
+    expect(draftNow.warnings.find((w) => w.code === 'replaces_filed_document')?.message).toBe(`${undone} Dat kwartaal is heropend. Hoort de btw van dit concept erin, dan komt ze bij het boeken in de aangifte over dat kwartaal zelf.`);
+    const ordinary = await bookPurchaseDocument(t.ctx, { id: again.id });
+    expect(ordinary.correctsQuarter).toBeNull();
+    expect(await dates(t, ordinary.journalEntryId)).toEqual({ date: '2026-06-20', vatDate: '2026-06-20' });
+
+    const second = await closeVatQuarter(t.ctx, Q2);
+    expect(second).toMatchObject({ payableCents: -126000, vatReturn: { input5b: { exactCents: 126000 } }, openCorrections: { netVatCents: 0, verdict: 'nothing_to_declare' }, supplement: null });
+    expect((await quarter(t, Q3)).waitingCorrections).toMatchObject([{ ...Q2, choiceNeeded: false }]);
+    const third = await closeVatQuarter(t.ctx, Q3);
+    expect(third).toMatchObject({ payableCents: 0, vatReturn: { input5b: { exactCents: 0 } } });
+    const pair = await rows(t);
+    expect(pair.map((r) => r.on)).toEqual(['2026-04-01', '2026-04-01']);
+    expect(await declaredIn(t)).toEqual(Object.fromEntries(pair.map((r) => [r.entry, third.vatReturnId])));
+    expect(await quarter(t, Q2)).toMatchObject({ payableCents: -126000, openCorrections: null });
+  });
+});
+
 describe('the reversal of an entry in a return that is too long ago to correct (B250)', () => {
   const old = { year: 2020, quarter: 1 };
   const notice =

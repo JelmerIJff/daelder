@@ -436,6 +436,33 @@ describe('a memoriaal that corrects a quarter (B250)', () => {
   });
 });
 
+describe('reopening (B255)', () => {
+  it('the return that took corrections along: they are open again, and closing asks again', async () => {
+    const t = await closedBooks('Heropenen met correcties');
+    const m = await memo(t, '2026-08-01', due(10000), Q1);
+    const choice = { ...Q3, corrections: [{ ...Q1, include: true }] };
+    const first = await closeVatQuarter(t.ctx, { ...choice, idempotencyKey: 'een' });
+    const report = await reopen(t, Q3);
+    expect(report.notes.join(' ')).toMatch(/was 1 correctie op een eerder kwartaal meegenomen\. Die staat weer open/);
+    expect(await declaredIn(t)).toEqual({ [m.journalEntryId!]: null });
+    expect((await quarter(t, Q1)).openCorrections).toMatchObject({ netVatCents: 10000, joinsQuarter: Q3 });
+    expect(await refusal(closeVatQuarter(t.ctx, Q3))).toMatchObject({ details: { correctionChoices: [Q1] } });
+    const again = await closeVatQuarter(t.ctx, choice);
+    expect(again.vatReturnId).not.toBe(first.vatReturnId);
+    expect(again.payableCents).toBe(10000);
+    expect(await onVatAccounts(t)).toEqual([['1500', 0]]);
+  });
+
+  it('the corrected quarter: its correction counts nowhere until it is closed again', async () => {
+    const t = await closedBooks('Heropenen gecorrigeerd');
+    await memo(t, '2026-08-01', due(10000), Q2);
+    await reopen(t, Q2);
+    expect(await quarter(t, Q2)).toMatchObject({ closed: false, payableCents: 0, waitingCorrections: [], openCorrections: null });
+    expect(await closeVatQuarter(t.ctx, Q2)).toMatchObject({ payableCents: 0, openCorrections: { netVatCents: 10000 } });
+    expect((await quarter(t, Q3)).waitingCorrections).toMatchObject([Q2]);
+  });
+});
+
 it('another administration sees none of it', async () => {
   const [a, b] = [await closedBooks('Correcties A'), await closedBooks('Correcties B')];
   const m = await memo(a, '2026-08-01', due(10000), Q1);
