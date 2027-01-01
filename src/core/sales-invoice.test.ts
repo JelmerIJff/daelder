@@ -7,6 +7,7 @@ import {
   type InvoiceLineInput,
   addDays,
   buildSalesInvoiceEntry,
+  draftsWithVatInQuarter,
   formatDateNl,
   formatInvoiceNumber,
   formatQuantity,
@@ -14,6 +15,7 @@ import {
   invoiceSeriesKey,
   invoiceTotals,
   invoiceVatTiming,
+  lateDraftsAdvice,
   lateInvoiceText,
   latestInvoiceDate,
   lineTotalCents,
@@ -445,6 +447,69 @@ describe('an invoice that is issued too late (B232)', () => {
     expect(lateInvoiceText(moved, 'final')).toBe(`${start}De btw staat daarom in het eerste kwartaal van 2026, niet in het tweede kwartaal van 2026.`);
     expect(lateInvoiceText(stays, 'draft')).toBe(`${start}De btw hoorde in het eerste kwartaal van 2026, maar de btw van die periode is al afgesloten. Daarom komt de btw in het tweede kwartaal van 2026.${correction}`);
     expect(lateInvoiceText(stays, 'final')).toBe(`${start}De btw hoorde in het eerste kwartaal van 2026, maar staat in het tweede kwartaal van 2026.${correction}`);
+  });
+});
+
+describe('drafts to make final before a quarter is closed (B240)', () => {
+  type Draft = Parameters<typeof draftsWithVatInQuarter>[1][number] & { id: string };
+  const Q1 = { year: 2026, quarter: 1 };
+  const concept = (invoiceDate: string, deliveryDate: string | null, vatCodes: string[] = ['V21'], kind: Draft['kind'] = 'invoice'): Draft => ({
+    id: 'concept',
+    kind,
+    invoiceDate,
+    deliveryDate,
+    lines: vatCodes.map((vatCode) => ({ vatCode })),
+  });
+  const inQuarter = (quarter: { year: number; quarter: number }, draft: Draft, ranges: ClosedVatRange[] = [], vatPeriod: 'quarter' | 'none' = 'quarter') =>
+    draftsWithVatInQuarter(quarter, [draft], { codes, vatPeriod, closedOn: (date) => vatClosedOn(ranges, date) });
+
+  it('names a draft of the next quarter with the last day it could have been issued, and keeps what the caller put on it', () => {
+    const draft = concept('2026-04-10', '2026-02-20');
+    expect(inQuarter(Q1, draft)).toEqual([{ ...draft, vatDate: '2026-03-15', latestInvoiceDate: '2026-03-15' }]);
+    expect(inQuarter({ year: 2026, quarter: 2 }, draft)).toEqual([]);
+  });
+
+  it.each<[string, { year: number; quarter: number }, Draft, string]>([
+    ['two quarters later', Q1, concept('2026-07-03', '2026-01-10'), '2026-02-15'],
+    ['over the turn of the year', { year: 2025, quarter: 4 }, concept('2026-01-20', '2025-11-12'), '2025-12-15'],
+    ['the same quarter of the next year', Q1, concept('2027-02-20', '2026-01-10'), '2026-02-15'],
+    ['a zero rate and exempt on one invoice', Q1, concept('2026-04-10', '2026-02-20', ['V0', 'VVRIJ']), '2026-03-15'],
+    ['EU services follow the delivery date (B6), too late', Q1, concept('2026-04-20', '2026-02-20', ['VEUD']), '2026-02-20'],
+    ['EU services follow the delivery date (B6), invoiced in time', Q1, concept('2026-04-10', '2026-03-31', ['VEUD']), '2026-03-31'],
+  ])('named: %s', (_, quarter, draft, vatDate) => expect(inQuarter(quarter, draft)).toMatchObject([{ vatDate }]));
+
+  it.each<[string, Draft]>([
+    ['the last day lies in the quarter of the invoice date', concept('2026-04-20', '2026-03-10')],
+    ['in time', concept('2026-04-10', '2026-03-31')],
+    ['late in the quarter itself: that draft is dated in it', concept('2026-03-20', '2026-01-10')],
+    ['its VAT belongs in an earlier quarter', concept('2026-04-10', '2025-11-12')],
+    ['no delivery date', concept('2026-04-10', null)],
+    ['a credit note', concept('2026-04-10', '2026-02-20', ['V21'], 'credit_note')],
+    ['only exempt', concept('2026-04-10', '2026-02-20', ['VVRIJ'])],
+    ['no lines yet', concept('2026-04-10', '2026-02-20', [])],
+    ['codes that cannot be on one invoice, which cannot be made final', concept('2026-04-10', '2026-02-20', ['V21', 'VEUD'])],
+  ])('not named: %s', (_, draft) => expect(inQuarter(Q1, draft)).toEqual([]));
+
+  it('names nothing without VAT returns', () => expect(inQuarter(Q1, concept('2026-04-10', '2026-02-20', ['VGEEN']), [], 'none')).toEqual([]));
+
+  it('names nothing when the VAT can no longer go there: it is too late to do something about it', () => {
+    const closed: ClosedVatRange[] = [{ from: '2026-01-01', to: '2026-03-31', reason: 'dicht' }];
+    for (const code of ['V21', 'VEUD']) expect(inQuarter(Q1, concept('2026-04-10', '2026-02-20', [code]), closed), code).toEqual([]);
+    // The books start halfway the quarter: a day before that takes no VAT, a day after it does.
+    const start: ClosedVatRange[] = [{ from: '', to: '2026-02-28', reason: 'voor de start' }];
+    expect(inQuarter(Q1, concept('2026-04-10', '2026-01-10'), start)).toEqual([]);
+    expect(inQuarter(Q1, concept('2026-04-10', '2026-02-20'), start)).toMatchObject([{ vatDate: '2026-03-15' }]);
+  });
+
+  it('says what to do, and what happens otherwise', () => {
+    const late = inQuarter(Q1, concept('2026-04-10', '2026-02-20'));
+    const eu = inQuarter(Q1, concept('2026-04-10', '2026-03-31', ['VEUD']));
+    const moves = 'Anders komt de btw in het kwartaal van de factuurdatum. Dat mag als de correctie over dit kwartaal in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.';
+    const refused = 'Een factuur waarvan de btw op de leverdatum telt, zoals een dienst aan een bedrijf in een ander EU-land, kan na het afsluiten niet meer definitief worden met die leverdatum.';
+    expect(lateDraftsAdvice([])).toBeNull();
+    expect(lateDraftsAdvice(late)).toBe(`Maak dit concept definitief voordat je dit kwartaal afsluit. ${moves}`);
+    expect(lateDraftsAdvice(eu)).toBe(`Maak dit concept definitief voordat je dit kwartaal afsluit. ${refused}`);
+    expect(lateDraftsAdvice([...eu, ...late])).toBe(`Maak deze concepten definitief voordat je dit kwartaal afsluit. ${moves} ${refused}`);
   });
 });
 

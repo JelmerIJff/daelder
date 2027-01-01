@@ -173,6 +173,100 @@ describe('a payment that is stored twice (B231)', () => {
   });
 });
 
+describe('choosing the other transaction by hand (B241)', () => {
+  const candidates = async (ctx: Ctx, id: string) => (await getBankTransaction(ctx, id)).duplicateCandidates;
+
+  /** Three payments of one day and amount: one from a first file, two more from a second one. No IBAN, so no hint. */
+  async function threeEqual(name: string) {
+    const T = await createTenant(name);
+    await importBankFile(T.ctx, { filename: 'ochtend.xml', bytes: camtBytes({ account: A, from: SHOP.date, openingCents: 0, txs: [{ ...SHOP, description: 'Order 1' }] }) });
+    await importBankFile(T.ctx, { filename: 'dag.xml', bytes: camtBytes({ account: A, from: SHOP.date, openingCents: 0, txs: [SHOP, SHOP, SHOP, { ...SHOP, amountCents: -2600 }, { ...SHOP, amountCents: 2500 }] }) });
+    await importBankFile(T.ctx, { filename: 'later.xml', bytes: camtBytes({ account: A, from: '2025-02-04', openingCents: 0, txs: [{ ...SHOP, date: '2025-02-04' }] }) });
+    await importBankFile(T.ctx, { filename: 'sparen.xml', bytes: camtBytes({ account: 'NL13TEST0123456789', from: SHOP.date, openingCents: 0, txs: [SHOP] }) });
+    const bankAccountId = (await listBankAccounts(T.ctx)).items.find((a) => a.iban === A)!.id;
+    const [one, two, three] = (await all(T.ctx)).filter((t) => t.bankAccountId === bankAccountId && t.bookingDate === SHOP.date && t.amountCents === SHOP.amountCents);
+    return { ...T, one: one!, two: two!, three: three! };
+  }
+
+  it('gives the others of the same account, day and amount, those of another file first', async () => {
+    const { ctx, one, two, three } = await threeEqual('Kiezen');
+    expect([one, two, three].map((t) => t.possibleDuplicateOfId)).toEqual([null, null, null]);
+    const other = { counterpartyName: 'Cloudhost Noord', counterpartyIban: null, booked: false };
+    expect(await candidates(ctx, three.id)).toEqual([
+      { ...other, id: one.id, description: 'Order 1', filename: 'ochtend.xml', sameFile: false },
+      { ...other, id: two.id, description: 'Betaling', filename: 'dag.xml', sameFile: true },
+    ]);
+    await bookBankTransaction(ctx, { id: one.id, booking: { type: 'private' } });
+    expect((await candidates(ctx, three.id)).map((c) => c.booked)).toEqual([true, false]);
+
+    expect(await markBankTransactionDuplicate(ctx, { id: three.id, duplicateOfId: (await candidates(ctx, three.id))[0]!.id })).toMatchObject({ duplicateOfId: one.id, duplicateCandidates: [] });
+    // What is marked is no candidate, and the first one has nothing to choose: it is booked.
+    expect((await candidates(ctx, two.id)).map((c) => c.id)).toEqual([one.id]);
+    expect(await candidates(ctx, one.id)).toEqual([]);
+    // Not booked any more, but another one points to it, so it cannot be marked.
+    await reverseBankBooking(ctx, { id: one.id });
+    expect(await candidates(ctx, one.id)).toEqual([]);
+    await unmarkBankTransactionDuplicate(ctx, { id: three.id });
+    expect((await candidates(ctx, one.id)).map((c) => c.id)).toEqual([two.id, three.id]);
+  });
+
+  it('gives at most 20', async () => {
+    const { ctx } = await createTenant('Kiezen veel');
+    await importBankFile(ctx, { filename: 'dag.xml', bytes: camtBytes({ account: A, from: SHOP.date, openingCents: 0, txs: Array.from({ length: 23 }, () => SHOP) }) });
+    expect(await candidates(ctx, (await all(ctx))[0]!.id)).toHaveLength(20);
+  });
+
+  it('gives nothing of another administration', async () => {
+    const [mine, theirs] = [await storedTwice('Kiezen A'), await storedTwice('Kiezen B')];
+    expect((await candidates(mine.ctx, mine.first.id)).map((c) => c.id)).toEqual([mine.second.id]);
+    expect((await candidates(mine.ctx, mine.client.id))).toEqual([]);
+    await expect(getBankTransaction(mine.ctx, theirs.first.id)).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
+describe('a payment that is booked twice (B241)', () => {
+  async function bookedTwice(name: string, order?: ('csv' | 'camt')[]) {
+    const T = await storedTwice(name, order);
+    for (const id of [T.first.id, T.second.id]) await bookBankTransaction(T.ctx, { id, booking: { type: 'private' } });
+    return T;
+  }
+
+  it.each([[['csv', 'camt']], [['camt', 'csv']]] as ('csv' | 'camt')[][][])('%j: points from the later one to the earlier one, and the round names the pair', async (order) => {
+    const { ctx, first, second, client } = await bookedTwice(`Twee keer ${order.join()}`, order);
+    expect((await all(ctx)).map((t) => [t.id, t.possibleDuplicateOfId])).toEqual([first, second, client].map((t) => [t.id, t.id === second.id ? first.id : null]).sort((a, b) => (a[0]! < b[0]! ? -1 : 1)));
+    expect((await listBankTransactions(ctx, { status: 'processed' })).items.find((t) => t.id === second.id)).toMatchObject({ possibleDuplicateOfId: first.id });
+    expect(await getBankTransaction(ctx, second.id)).toMatchObject({ status: 'processed', possibleDuplicateOfId: first.id, otherTransaction: { id: first.id, booked: true }, duplicateCandidates: [] });
+    expect(await getBankTransaction(ctx, first.id)).toMatchObject({ possibleDuplicateOfId: null, otherTransaction: null });
+    // Nothing of it is waiting to be processed, so that count stays 0.
+    expect(await round(ctx)).toMatchObject({ balance: { status: 'mismatch' }, unprocessedCount: 1, possibleDuplicateCount: 0, firstPossibleDuplicateId: null, bookedTwiceCount: 1, firstBookedTwiceId: second.id });
+    // A booked one is reversed first (B231).
+    await expect(markBankTransactionDuplicate(ctx, { id: second.id, duplicateOfId: first.id })).rejects.toThrow(/Boek eerst tegen/);
+  });
+
+  it.each(['first', 'second'] as const)('after reversing the %s one it gets the hint, and marking it makes the balance right', async (which) => {
+    const T = await bookedTwice(`Twee keer tegen ${which}`);
+    const [reversed, kept] = which === 'first' ? [T.first, T.second] : [T.second, T.first];
+    expect(await reverseBankBooking(T.ctx, { id: reversed.id })).toMatchObject({ status: 'unprocessed', possibleDuplicateOfId: kept.id, otherTransaction: { booked: true }, duplicateCandidates: [{ id: kept.id, booked: true }] });
+    expect((await getBankTransaction(T.ctx, kept.id)).possibleDuplicateOfId).toBeNull();
+    expect(await round(T.ctx)).toMatchObject({ possibleDuplicateCount: 1, firstPossibleDuplicateId: reversed.id, bookedTwiceCount: 0, firstBookedTwiceId: null });
+    await markBankTransactionDuplicate(T.ctx, { id: reversed.id, duplicateOfId: kept.id });
+    expect(await round(T.ctx)).toMatchObject({ balance: { status: 'ok' }, ledger: { status: 'ok' }, possibleDuplicateCount: 0, bookedTwiceCount: 0 });
+  });
+
+  it('gives no hint when the import told them apart, and confirming all proposals does not name a booked pair', async () => {
+    const { ctx } = await createTenant('Twee keer zonder hint');
+    await importBankFile(ctx, { filename: 'ochtend.xml', bytes: camtBytes({ account: A, from: SHOP.date, openingCents: 0, txs: [SHOP] }) });
+    await importBankFile(ctx, { filename: 'dag.xml', bytes: camtBytes({ account: A, from: SHOP.date, openingCents: 0, txs: [SHOP, SHOP] }) });
+    for (const t of await all(ctx)) await bookBankTransaction(ctx, { id: t.id, booking: { type: 'private' } });
+    expect((await all(ctx)).map((t) => t.possibleDuplicateOfId)).toEqual([null, null]);
+    expect(await round(ctx)).toMatchObject({ bookedTwiceCount: 0, firstBookedTwiceId: null });
+
+    const pair = await bookedTwice('Twee keer bevestigen');
+    await createBookingRule(pair.ctx, { name: 'Alles', matchField: 'counterparty_name', matchValue: 'a', action: 'private' });
+    expect(await confirmRuleProposals(pair.ctx)).toMatchObject({ booked: [{ id: pair.client.id }], failed: [] });
+  });
+});
+
 describe('the database keeps the same rules (0037_bank_duplicates.sql)', () => {
   const asApp = (t: { userId: string; administrationId: string }, id: string, change: string) =>
     inAppTransaction({ userId: t.userId, administrationId: t.administrationId }, async (c) => {

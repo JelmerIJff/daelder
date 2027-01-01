@@ -53,6 +53,8 @@ export const bankRoundAccountSchema = z.object({
   proposalCount: z.number().int().nullable().describe('Onverwerkte transacties met een voorstel (boekingsregel of open factuur of bon); null als het er te veel zijn om te tellen.'),
   possibleDuplicateCount: z.number().int().describe('Onverwerkte transacties die misschien dubbel zijn ingelezen (possibleDuplicateOfId in list_bank_transactions). Kijk daar bij een mismatch eerst naar.'),
   firstPossibleDuplicateId: z.uuid().nullable().describe('De oudste daarvan.'),
+  bookedTwiceCount: z.number().int().describe('Geboekte transacties die misschien dubbel zijn ingelezen, terwijl de andere ook is geboekt: de betaling staat dan twee keer in de boekhouding. Kijk ook daar bij een mismatch eerst naar.'),
+  firstBookedTwiceId: z.uuid().nullable().describe('De oudste daarvan; get_bank_transaction geeft de andere in otherTransaction.'),
   guide: z.object({ name: z.string(), steps: z.array(z.string()), note: z.string().nullable(), url: z.string().nullable() }).describe('Hoe je het bestand bij deze bank downloadt.'),
 });
 export type BankRoundAccount = z.infer<typeof bankRoundAccountSchema>;
@@ -133,7 +135,7 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
     books: await loadBankBooks(tx, ctx),
     hints: await loadPossibleDuplicates(tx, ctx),
   }));
-  const duplicatesOf = groupBy([...hints].map(([id, other]) => ({ id, bankAccountId: other.bankAccountId })), (h) => h.bankAccountId);
+  const duplicatesOf = groupBy([...hints].map(([id, { other, bookedTwice }]) => ({ id, bookedTwice, bankAccountId: other.bankAccountId })), (h) => h.bankAccountId);
   const proposals = await countProposals(ctx);
   const yesterday = addDays(todayInNl(), -1);
   return {
@@ -142,6 +144,9 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
       const through = updatedThrough(files, a.confirmedThrough);
       const fileThrough = updatedThrough(files, null);
       const balance: BalanceCheck = checkBalance(files, books.daysOf(a.id));
+      const duplicates = duplicatesOf.get(a.id) ?? [];
+      const unprocessed = duplicates.filter((d) => !d.bookedTwice);
+      const bookedTwice = duplicates.filter((d) => d.bookedTwice);
       return {
         id: a.id,
         iban: a.iban,
@@ -155,8 +160,10 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
         ledger: ledgerCheck(books, a.id, files, balance),
         unprocessedCount: books.daysOf(a.id).reduce((n, d) => n + d.unbookedCount, 0),
         proposalCount: proposals ? (proposals.get(a.id) ?? 0) : null,
-        possibleDuplicateCount: duplicatesOf.get(a.id)?.length ?? 0,
-        firstPossibleDuplicateId: duplicatesOf.get(a.id)?.[0]?.id ?? null,
+        possibleDuplicateCount: unprocessed.length,
+        firstPossibleDuplicateId: unprocessed[0]?.id ?? null,
+        bookedTwiceCount: bookedTwice.length,
+        firstBookedTwiceId: bookedTwice[0]?.id ?? null,
         // From the last day of the files: that day may not have been over, and too much does no harm. When something is
         // missing before that, from there.
         guide: guideFor(bankOfIban(a.iban), balance.status === 'mismatch' ? balance.from : (fileThrough ?? a.importStartDate)),

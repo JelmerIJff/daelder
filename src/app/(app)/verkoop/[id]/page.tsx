@@ -25,7 +25,7 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
     throw e;
   });
   if (invoice.status === 'final') return <FinalView ctx={ctx} invoice={invoice} />;
-  const [vatCodes, accounts, products, vatPeriod, { words }, administration, contact, closedVatRanges] = await Promise.all([allVatCodes(ctx), allLedgerAccounts(ctx), allProducts(ctx), getVatPeriod(ctx), getLegalFormProfile(ctx), getAdministration(ctx), getContact(ctx, invoice.contactId), getClosedVatRanges(ctx)]);
+  const [vatCodes, accounts, products, vatPeriod, { words }, administration, contact, closedVatRanges] = await Promise.all([allVatCodes(ctx, true), allLedgerAccounts(ctx), allProducts(ctx), getVatPeriod(ctx), getLegalFormProfile(ctx), getAdministration(ctx), getContact(ctx, invoice.contactId), getClosedVatRanges(ctx)]);
   const sellerDetails = await missingSellerDetails(administration, invoice.invoiceDate, vatPeriod);
   // Not required, but without it the customer cannot see where to pay. A credit note asks for no payment, and
   // somebody can have put the IBAN in the footer.

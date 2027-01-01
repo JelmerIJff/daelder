@@ -1,6 +1,7 @@
 import { and, asc, eq, gt, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { RUBRICS } from '@/core/vat';
+import { isStandardCodeWithoutVat } from '@/core/vat-period';
 import { type VatCodeError, validateVatCodeDef, vatCodeErrorText } from '@/core/vat-validation';
 import { vatCodes } from '@/db/schema/public';
 import { type Ctx, ServiceError, notFound } from './context';
@@ -70,25 +71,47 @@ export async function listVatCodes(ctx: Ctx, input: ListInput = {}): Promise<Pag
   });
 }
 
+/** What a person types, with what to say when it is wrong. */
+const TYPED = {
+  code: 'Een code heeft 1 tot 12 tekens: hoofdletters, cijfers, - en _.',
+  name: 'Vul een naam in, van hoogstens 200 tekens.',
+  rateBps: 'Het tarief ligt tussen 0% en 100%.',
+  invoiceNote: 'De tekst op de factuur heeft hoogstens 200 tekens.',
+};
+const nameInput = z.string().trim().min(1, TYPED.name).max(200, TYPED.name);
+const rateInput = z.number().int().min(0, TYPED.rateBps).max(10000, TYPED.rateBps);
+const noteInput = z.string().max(200, TYPED.invoiceNote).nullable();
+
+/** parseInput, where the message itself says which typed field is wrong. */
+function parseTyped<T>(schema: Parameters<typeof parseInput<T>>[0], input: unknown): T {
+  try {
+    return parseInput(schema, input);
+  } catch (e) {
+    const issues = e instanceof ServiceError && Array.isArray(e.details) ? (e.details as { message: string }[]) : [];
+    const said = Object.values(TYPED).filter((text) => issues.some((i) => i.message === text));
+    throw said.length > 0 && said.length === issues.length ? new ServiceError('validation', said.join(' ')) : e;
+  }
+}
+
 export const createVatCodeInput = z
   .object({
-    code: z.string().regex(/^[A-Z0-9_-]{1,12}$/),
-    name: z.string().trim().min(1).max(200),
+    code: z.string().regex(/^[A-Z0-9_-]{1,12}$/, TYPED.code),
+    name: nameInput,
     direction: z.enum(['sales', 'purchase']),
-    rateBps: z.number().int().min(0).max(10000),
+    rateBps: rateInput,
     mechanism: z.enum(['charged', 'reverse_charge', 'none']),
     baseRubric: rubric.nullable().default(null),
     vatRubric: rubric.nullable().default(null),
     deductionRubric: rubric.nullable().default(null),
     periodBasis: z.enum(['invoice_date', 'delivery_date']).default('invoice_date'),
     requiresCustomerVatId: z.boolean().default(false),
-    invoiceNote: z.string().max(200).nullable().default(null),
+    invoiceNote: noteInput.default(null),
     idempotencyKey: z.string().min(1).max(200).optional(),
   })
   .strict();
 
 export async function createVatCode(ctx: Ctx, input: z.input<typeof createVatCodeInput>): Promise<VatCode> {
-  const { idempotencyKey, ...data } = parseInput(createVatCodeInput, input);
+  const { idempotencyKey, ...data } = parseTyped(createVatCodeInput, input);
   refuse(validateVatCodeDef(data), 'De rubrieken passen niet bij richting en mechanisme van de btw-code.');
   return mutate(ctx, { action: 'vat_code.create', entityType: 'vat_code', input: data, idempotencyKey }, async (tx) => {
     await requireVatReturns(tx, ctx.administrationId);
@@ -101,9 +124,9 @@ export async function createVatCode(ctx: Ctx, input: z.input<typeof createVatCod
 export const updateVatCodeInput = z
   .object({
     id: z.uuid(),
-    name: z.string().trim().min(1).max(200).optional(),
-    invoiceNote: z.string().max(200).nullable().optional(),
-    rateBps: z.number().int().min(0).max(10000).optional(),
+    name: nameInput.optional(),
+    invoiceNote: noteInput.optional(),
+    rateBps: rateInput.optional(),
     archived: z.boolean().optional(),
     idempotencyKey: z.string().min(1).max(200).optional(),
   })
@@ -111,9 +134,13 @@ export const updateVatCodeInput = z
 
 /** Rate and mapping can only change while the code is unused (database trigger). What reverse charge needs on the invoice stays (B235). */
 export async function updateVatCode(ctx: Ctx, input: z.input<typeof updateVatCodeInput>): Promise<VatCode> {
-  const { idempotencyKey, id, archived, ...data } = parseInput(updateVatCodeInput, input);
+  const { idempotencyKey, id, archived, ...data } = parseTyped(updateVatCodeInput, input);
   return mutate(ctx, { action: 'vat_code.update', entityType: 'vat_code', input: { id, archived, ...data }, idempotencyKey }, async (tx) => {
     await requireVatReturns(tx, ctx.administrationId);
+    if (archived) {
+      const [current] = await tx.select({ code: vatCodes.code }).from(vatCodes).where(and(eq(vatCodes.administrationId, ctx.administrationId), eq(vatCodes.id, id)));
+      if (current && isStandardCodeWithoutVat(current.code)) throw new ServiceError('validation', `Btw-code ${current.code} is niet te archiveren: de app zet hem zelf op regels zonder btw.`);
+    }
     if (data.rateBps !== undefined || data.invoiceNote !== undefined) {
       const [current] = await tx.select().from(vatCodes).where(and(eq(vatCodes.administrationId, ctx.administrationId), eq(vatCodes.id, id)));
       if (!current) throw notFound('Btw-code');

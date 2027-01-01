@@ -4,7 +4,7 @@ import { type ParsedExtraction, emptyExtraction, proposePurchase, purchaseLinesW
 import { type FinalizationInput, validateFinalization } from './sales-invoice';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { vatCodeMap } from './vat';
-import { type ClosedVatRange, belongsInVatReturn, codeWithoutVat, vatClosedOn } from './vat-period';
+import { type ClosedVatRange, belongsInVatReturn, codeWithoutVat, isStandardCodeWithoutVat, vatClosedOn } from './vat-period';
 
 // PLAN.md fase 10 (B82, B83): an administration that files no VAT returns.
 
@@ -24,6 +24,10 @@ describe('VAT codes without VAT returns', () => {
     expect(codeWithoutVat(STANDARD_VAT_CODES, 'sales')?.code).toBe('VGEEN');
     expect(codeWithoutVat(STANDARD_VAT_CODES.filter((c) => c.code !== 'VGEEN'), 'sales')?.code).toBe('VVRIJ');
     expect(codeWithoutVat([], 'sales')).toBeNull();
+  });
+
+  it('knows the two codes the app puts on a line itself', () => {
+    expect(STANDARD_VAT_CODES.filter((c) => isStandardCodeWithoutVat(c.code)).map((c) => c.code).sort()).toEqual(['IGEEN', 'VGEEN']);
   });
 });
 

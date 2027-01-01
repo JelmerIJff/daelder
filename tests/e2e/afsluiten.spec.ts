@@ -114,6 +114,43 @@ test('a bank balance that differs from the books is shown before closing, and do
   await expect(page.getByTestId('bank-balances-2')).toContainText('vergelijk het zelf met je bankafschrift');
 });
 
+test('closing a quarter names a later draft whose VAT belongs in it, with a link, and does not stop (B240)', async ({ page }) => {
+  test.slow();
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  await prepareInvoicing(page);
+  const id = await draftInvoice(page, `${YEAR}-04-10`);
+  await page.getByLabel('Leverdatum').fill(`${YEAR}-02-20`);
+  await page.getByRole('button', { name: 'Opslaan', exact: true }).click();
+  await expect(async () => {
+    const [row] = await ownerQuery<{ delivery: string }>('select delivery_date::text as delivery from sales_invoices where id = $1', [id]);
+    expect(row?.delivery).toBe(`${YEAR}-02-20`);
+  }).toPass({ timeout: 20_000 });
+
+  const periods = `/rapporten/periodes?jaar=${YEAR}`;
+  await page.goto(periods);
+  const notice = page.getByTestId('late-drafts-1');
+  await expect(notice).toContainText('1 conceptfactuur met een latere datum hoort met de btw in dit kwartaal.');
+  await expect(notice).toContainText(`geleverd op 20-02-${YEAR}, factuurdatum 10-04-${YEAR}, uiterlijk te versturen op 15-03-${YEAR}.`);
+  await expect(notice).toContainText('Maak dit concept definitief voordat je dit kwartaal afsluit.');
+  await expect(notice).toContainText('Dit houdt het afsluiten niet tegen.');
+  await expect(page.getByTestId('late-drafts-2')).toHaveCount(0);
+  await notice.getByRole('link', { name: 'Klant BV, EUR 242,00' }).click();
+  await expect(page).toHaveURL(new RegExp(`/verkoop/${id}$`), { timeout: 20_000 });
+
+  await page.goto(periods);
+  await page.getByTestId('close-quarter-1').click();
+  await expect(page.getByTestId('close-quarter-warning-1')).toContainText('Let op. 1 conceptfactuur met een latere datum hoort met de btw in dit kwartaal. Maak dit concept definitief');
+  await page.getByRole('button', { name: 'Ja, kwartaal afsluiten' }).click();
+  await expect(page.getByTestId('quarter-status-1')).toHaveText('Btw afgesloten', { timeout: 20_000 });
+  await expect(notice).toHaveCount(0);
+  // Without such a draft the confirmation has no warning.
+  await page.getByTestId('close-quarter-2').click();
+  await expect(page.getByTestId('close-quarter-confirm-2')).toBeVisible();
+  await expect(page.getByTestId('close-quarter-warning-2')).toHaveCount(0);
+});
+
 test('a memoriaal line without an account is refused, not left out', async ({ page }) => {
   const { administration, registrationPath } = createUserWithAdministration();
   await addVirtualAuthenticator(page);

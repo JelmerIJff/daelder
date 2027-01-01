@@ -124,4 +124,36 @@ describe('the bank round with the real MCP client', () => {
     expect(refused.isError).toBe(true);
     await other.close();
   });
+
+  it('choosing the other transaction from the candidates, and a payment that is booked twice (B241)', async () => {
+    const T = await createTenant('MCP kiezen');
+    const payment = { date: '2025-02-03', amountCents: -2500, name: 'Cloudhost Noord', description: 'Hosting februari' };
+    // Both have an IBAN, and another one: no hint.
+    const csv = (iban: string) => ingCsv(A, [{ ...payment, iban }], 0);
+    await importBankFile(T.ctx, { filename: 'een.csv', bytes: csv('NL02XBNK0000000001') });
+    await importBankFile(T.ctx, { filename: 'twee.csv', bytes: csv('NL02XBNK0000000002') });
+    const client = await connect(T);
+    await client.listTools();
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const res = await client.callTool({ name, arguments: args });
+      expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
+      return res.structuredContent as Record<string, unknown>;
+    };
+    const [first, second] = (await call('list_bank_transactions', { status: 'unprocessed' })).items as { id: string; possibleDuplicateOfId: string | null }[];
+    expect(second!.possibleDuplicateOfId).toBeNull();
+    const { duplicateCandidates } = (await call('get_bank_transaction', { id: second!.id })) as { duplicateCandidates: { id: string }[] };
+    expect(duplicateCandidates).toEqual([{ id: first!.id, counterpartyName: 'Cloudhost Noord', counterpartyIban: 'NL02XBNK0000000001', description: 'Hosting februari', booked: false, filename: 'een.csv', sameFile: false }]);
+    expect(await call('mark_bank_transaction_duplicate', { id: second!.id, duplicate_of_id: duplicateCandidates[0]!.id, idempotency_key: 'k-1' })).toMatchObject({ duplicateOfId: first!.id, duplicateCandidates: [] });
+
+    // The same payment once more, now without an IBAN, and both booked.
+    await importBankFile(T.ctx, { filename: 'feb.xml', bytes: camtBytes({ account: A, from: '2025-02-01', to: '2025-02-28', openingCents: 0, txs: [payment] }) });
+    const [, third] = (await call('list_bank_transactions', { status: 'unprocessed' })).items as { id: string }[];
+    for (const t of [first!, third!]) await call('book_bank_transaction', { id: t.id, booking: { type: 'private' }, idempotency_key: `b-${t.id}` });
+    expect(await call('get_bank_round', {})).toMatchObject({ items: [{ balance: { status: 'mismatch' }, possibleDuplicateCount: 0, bookedTwiceCount: 1, firstBookedTwiceId: third!.id }] });
+    expect(await call('get_bank_transaction', { id: third!.id })).toMatchObject({ possibleDuplicateOfId: first!.id, otherTransaction: { id: first!.id, booked: true }, duplicateCandidates: [] });
+    expect(await call('reverse_bank_booking', { id: third!.id, idempotency_key: 'r-1' })).toMatchObject({ possibleDuplicateOfId: first!.id, duplicateCandidates: [{ id: first!.id, booked: true }] });
+    await call('mark_bank_transaction_duplicate', { id: third!.id, duplicate_of_id: first!.id, idempotency_key: 'k-2' });
+    expect(await call('get_bank_round', {})).toMatchObject({ items: [{ balance: { status: 'ok' }, bookedTwiceCount: 0, firstBookedTwiceId: null }] });
+    await client.close();
+  });
 });

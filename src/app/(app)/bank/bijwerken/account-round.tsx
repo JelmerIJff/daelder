@@ -55,6 +55,10 @@ function Disclosure({ panel, open, onToggle, children }: { panel: string; open: 
   );
 }
 
+function TransactionLink({ id, children }: { id: string; children: React.ReactNode }) {
+  return <Link className="underline underline-offset-4 hover:decoration-2" href={`/bank/verwerken?transactie=${id}`}>{children}</Link>;
+}
+
 export function AccountRound({ account }: { account: BankRoundAccount }) {
   const router = useRouter();
   const may = useCan();
@@ -89,13 +93,26 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
       {balance.status === 'mismatch' && (
         <Alert className="border-warning sm:ml-13 sm:w-auto" data-testid="round-mismatch">
           <AlertDescription>
-            {account.firstPossibleDuplicateId ? (
+            {account.firstPossibleDuplicateId || account.firstBookedTwiceId ? (
               <>
                 <span className="font-semibold text-warning">Het saldo klopt niet {gap(balance.from, balance.to)}.</span>{' '}
-                <Link className="underline underline-offset-4 hover:decoration-2" href={`/bank/verwerken?transactie=${account.firstPossibleDuplicateId}`}>
-                  {account.possibleDuplicateCount === 1 ? 'Er staat misschien 1 transactie dubbel in' : `Er staan misschien ${account.possibleDuplicateCount} transacties dubbel in`}
-                </Link>
-                . Kijk daar eerst naar. Klopt het dan nog niet, download de periode opnieuw.
+                {account.firstPossibleDuplicateId && (
+                  <>
+                    <TransactionLink id={account.firstPossibleDuplicateId}>
+                      {account.possibleDuplicateCount === 1 ? 'Er staat misschien 1 transactie dubbel in' : `Er staan misschien ${account.possibleDuplicateCount} transacties dubbel in`}
+                    </TransactionLink>
+                    .{' '}
+                  </>
+                )}
+                {account.firstBookedTwiceId && (
+                  <>
+                    <TransactionLink id={account.firstBookedTwiceId}>
+                      {account.bookedTwiceCount === 1 ? 'Er is misschien 1 betaling twee keer geboekt' : `Er zijn misschien ${account.bookedTwiceCount} betalingen twee keer geboekt`}
+                    </TransactionLink>
+                    .{' '}
+                  </>
+                )}
+                Kijk daar eerst naar. Klopt het dan nog niet, download de periode opnieuw.
               </>
             ) : (
               <span className="font-semibold text-warning">Er mist iets {gap(balance.from, balance.to)}. Download die periode opnieuw.</span>

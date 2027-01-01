@@ -62,7 +62,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
   [/Period of .* is closed/, 'De periode van deze boeking is afgesloten.'],
   [/not balanced|at least two lines/, 'De journaalpost is niet in balans.'],
   [/does not belong to the VAT code/, 'De rubriek hoort niet bij de btw-code van de regel.'],
-  [/is in use: a new rate/, 'Deze btw-code is al gebruikt; maak voor een ander tarief of andere rubrieken een nieuwe code.'],
+  [/is in use: a new rate/, 'Deze btw-code staat al in een boeking, dus het tarief en de rubrieken liggen vast. Maak een nieuwe btw-code met het andere tarief en archiveer deze.'],
   [/cannot change/, 'Type en systeemrol van deze rekening kunnen niet meer veranderen.'],
   [/system role and cannot be deleted/, 'Een rekening met een systeemrol kan niet worden verwijderd.'],
   [/period_locks_no_overlap/, 'Deze periode overlapt met een al afgesloten periode.'],
@@ -76,6 +76,7 @@ const TRIGGER_MESSAGES: [RegExp, string][] = [
 const UNIQUE_MESSAGES: [RegExp, string][] = [
   [/contacts_customer_number_key/, 'Dit klantnummer is al in gebruik.'],
   [/products_product_number_key/, 'Dit productnummer is al in gebruik.'],
+  [/vat_codes_administration_id_code_key/, 'Er is al een btw-code met deze code, misschien een gearchiveerde. Kies een andere code.'],
   // Our own numbering came to a number that was imported (B204).
   [/sales_invoices_administration_id_number_key/, 'Dit factuurnummer bestaat al. Kies bij Instellingen een hoger volgend nummer of een ander nummerformaat.'],
 ];

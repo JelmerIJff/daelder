@@ -45,6 +45,11 @@ export default async function InstellingenPage() {
             <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/grootboekschema" />}>
               Grootboekschema
             </Button>
+            {administration.vatPeriod !== 'none' && (
+              <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/btw-codes" />}>
+                Btw-codes
+              </Button>
+            )}
             {mayChange && invoiceMailAvailable() && (
               <Button variant="outline" nativeButton={false} render={<Link href="/instellingen/mailteksten" />}>
                 Mailteksten

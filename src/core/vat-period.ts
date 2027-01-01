@@ -28,6 +28,9 @@ export const VAT_ACCOUNT_ROLES: ReadonlySet<string | null> = new Set(['vat_payab
 
 const STANDARD_CODE: Record<VatDirection, string> = { purchase: 'IGEEN', sales: 'VGEEN' };
 
+/** The code the app itself puts on a line without VAT. It stays in use, so it cannot be archived (B239). */
+export const isStandardCodeWithoutVat = (code: string): boolean => Object.values(STANDARD_CODE).includes(code);
+
 /** The code for amounts without VAT in the books (IGEEN or VGEEN), or another one that does the same. */
 export function codeWithoutVat<T extends CodeLike>(codes: Iterable<T>, direction: VatDirection): T | null {
   const fitting = [...codes].filter((c) => c.direction === direction && !belongsInVatReturn(c));

@@ -25,6 +25,7 @@ import { addDays, formatQuantity, icpVatIdNotice, invoiceTotals, invoiceVatTimin
 import { vatCodeMap } from '@/core/vat';
 import { type ClosedVatRange, vatClosedOn } from '@/core/vat-period';
 import type { ErrorDetail } from '@/lib/action';
+import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
 import type { LedgerAccount } from '@/services/ledger-accounts';
 import type { Product } from '@/services/products';
 import type { SalesInvoice } from '@/services/sales-invoices';
@@ -185,7 +186,8 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
 
   function addLine() {
     const last = lines.at(-1);
-    setLines((p) => [...p, { productId: '', description: '', quantity: '1', price: '', vatCodeId: last?.vatCodeId ?? salesCodes[0]?.id ?? '', revenueAccountId: last?.revenueAccountId ?? accounts[0]?.id ?? '' }]);
+    const active = selectableCodes(salesCodes, null);
+    setLines((p) => [...p, { productId: '', description: '', quantity: '1', price: '', vatCodeId: (active.find((c) => c.id === last?.vatCodeId) ?? active[0])?.id ?? last?.vatCodeId ?? '', revenueAccountId: last?.revenueAccountId ?? accounts[0]?.id ?? '' }]);
   }
 
   function fail(r: { error: string; code?: string; details?: ErrorDetail[] }) {
@@ -316,7 +318,7 @@ export function DraftEditor({ textSource, buyer, languages, invoice, vatCodes, w
                       <Label htmlFor={`line-${i}-vat`} className={lineLabel}>Btw-code<span className="sr-only"> regel {n}</span></Label>
                       <NativeSelect id={`line-${i}-vat`} className={control} value={l.vatCodeId} onChange={(e) => setLine(i, { vatCodeId: e.target.value })}>
                         {!salesCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>{codeById.get(l.vatCodeId)?.code ?? 'Kies een btw-code'}</option>}
-                        {salesCodes.map((c) => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+                        {selectableCodes(salesCodes, l.vatCodeId).map((c) => <option key={c.id} value={c.id}>{codeLabel(c)}</option>)}
                       </NativeSelect>
                     </TableCell>
                   )}

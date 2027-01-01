@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { closeQuarterAction, closeYearAction, setFiledOnAction } from './actions';
 
-export function CloseQuarterButton({ year, quarter, canClose, payableLabel }: { year: number; quarter: number; canClose: boolean; payableLabel: string }) {
+/** `warning`: what the user has to know before closing, repeated in the confirmation. */
+export function CloseQuarterButton({ year, quarter, canClose, warning, payableLabel }: { year: number; quarter: number; canClose: boolean; warning: string | null; payableLabel: string }) {
   const router = useRouter();
   const [asking, setAsking] = useState(false);
   const [filedOn, setFiledOn] = useState('');
@@ -28,6 +29,11 @@ export function CloseQuarterButton({ year, quarter, canClose, payableLabel }: { 
           <p className="text-sm">
             Kwartaal {quarter} {year} afsluiten? De aangifte ({payableLabel}) wordt vastgelegd, de afsluitpost wordt geboekt en het kwartaal gaat op slot voor boekingen met btw. Dit kan in de app niet ongedaan worden gemaakt.
           </p>
+          {warning && (
+            <p className="text-sm" data-testid={`close-quarter-warning-${quarter}`}>
+              <span className="font-semibold text-warning">Let op.</span> {warning}
+            </p>
+          )}
           <Field label="Aangifte gedaan op (optioneel)" htmlFor={`filed-${quarter}`} className="w-full max-w-64">
             <Input id={`filed-${quarter}`} type="date" value={filedOn} onChange={(e) => setFiledOn(e.target.value)} />
           </Field>

@@ -20,7 +20,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
       if (e instanceof ServiceError && (e.code === 'not_found' || e.code === 'validation')) notFound();
       throw e;
     }),
-    allVatCodes(ctx),
+    allVatCodes(ctx, true),
     getVatPeriod(ctx),
     getRecordNumbering(ctx),
     getAdministration(ctx),

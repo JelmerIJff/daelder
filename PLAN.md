@@ -67,6 +67,10 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   de bank, de kolommenbalans, oude stamgegevens en stukken bij een boeking. Migraties 0037-0040, B230-B238, O33. Afwijkingen staan per punt
   onder "Fase 27" in paragraaf 9, met wat de app daarna nog niet kan. Fase 26 (bezittingen met afschrijving) is ontworpen en wacht op akkoord;
   de nummers van haar besluiten botsen met deze fase.
+- [x] Fase 28: btw-codes beheren in de app, een te laat concept melden bij het afsluiten, en een dubbele banktransactie zelf kiezen
+  (31-12-2026). Afwijkingen: btw-codes zijn via MCP alleen te lezen (SPEC.md punt 12), het afsluiten noemt ook concepten voor diensten binnen
+  de EU met een leverdatum in het kwartaal, en een paar dat twee keer is geboekt krijgt een aanwijzing maar is pas na tegenboeken te markeren.
+  B239-B241. Zie "Fase 28" in paragraaf 9.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2221,8 +2225,8 @@ Wat er daarna nog ontbreekt staat onder "Later".
 - [ ] **Suppletie.** Hoort de btw van een late factuur (punt 3) in een kwartaal dat al is ingediend, dan zet de app haar in het lopende kwartaal en
   zegt dat erbij. Een correctie tot en met EUR 1.000 mag zo in de eerstvolgende aangifte; daarboven is een suppletie nodig, en die kan de app niet
   maken (issue 59). Bron: belastingdienst.nl, "Btw-aangifte corrigeren".
-- [ ] **Een te laat concept bij het afsluiten.** Het afsluiten telt conceptfacturen op factuurdatum. Een concept van april waarvan de btw in het eerste
-  kwartaal hoort (B232), wordt bij het afsluiten van dat kwartaal niet genoemd. Daarna kan de btw er niet meer in.
+- [x] **Een te laat concept bij het afsluiten.** Het afsluiten telde conceptfacturen alleen op factuurdatum. Een concept van april waarvan de btw in
+  het eerste kwartaal hoort (B232), wordt nu ook genoemd. Gebouwd in fase 28, punt 2 (B240).
 - [ ] **Een fout beginsaldo van een bankrekening** is in de app niet te verbeteren (B198). Punt 1 meldt het verschil, maar de gebruiker kan er daarna
   niets mee.
 - [ ] **Het banksaldo na het laatste bestand.** Bevestigt iemand "geen transacties meer na ..." (B219), dan schuift het bekende saldo van de bank niet
@@ -2231,15 +2235,13 @@ Wat er daarna nog ontbreekt staat onder "Later".
   weet niet of een klant een particulier is. Hetzelfde voor een vrijwillige vooruitbetaling: de btw is dan verschuldigd bij ontvangst. Bron:
   belastingdienst.nl, "Factuurstelsel". Naar de wet geldt dat voor elke betaling die binnenkomt voordat de factuur uitgaat (WOB art. 13 lid 2,
   open vraag O33): de app kijkt niet naar het moment van betalen. Speelt vooral bij een webwinkel of een betaallink.
-- [ ] **Een dubbele kiezen zonder hint.** Het scherm biedt "Markeer als dubbel" alleen aan bij een hint (precies een van de twee heeft een
-  tegenrekening). Een ander paar met dezelfde rekening, datum en bedrag is alleen via MCP te markeren (B231). Het scherm mist een manier om de andere
-  transactie te kiezen.
-- [ ] **Twee keer geboekt.** Zijn beide exemplaren van een dubbele transactie al geboekt, dan is er geen hint en zegt het bankrondje nog "Er mist
-  iets". Pas na het tegenboeken van een van de twee verschijnt de hint.
+- [x] **Een dubbele kiezen zonder hint.** Een paar zonder hint was alleen via MCP te markeren. De gebruiker kiest nu zelf de andere transactie.
+  Gebouwd in fase 28, punt 3 (B241).
+- [x] **Twee keer geboekt.** Een dubbele transactie waarvan beide exemplaren al zijn geboekt, kreeg geen hint. De transactie en het bankrondje
+  noemen haar nu. Gebouwd in fase 28, punt 3 (B241).
 
-- [ ] **Btw-codes beheren.** De services om een btw-code te maken en te wijzigen bestaan, maar er is geen scherm en geen MCP-tool voor. Een eigen
-  code of een andere tekst op de factuur kan dus alleen via de database. Een oude eigen code voor verlegde btw zonder tekst wordt bij het definitief
-  maken geweigerd (B235), en de gebruiker kan die tekst in de app niet invullen. Bij een creditfactuur is er dan ook geen andere code mogelijk (B233).
+- [x] **Btw-codes beheren.** Er was geen scherm om een btw-code te maken of te wijzigen, dus een oude eigen code voor verlegde btw kon haar
+  verplichte tekst (B235) niet krijgen. Gebouwd in fase 28, punt 1 (B239).
 
 - [ ] **Het btw-id op een creditfactuur.** Een creditfactuur krijgt het btw-id dat nu bij het contact staat, niet dat van de factuur die ze
   crediteert. Is het btw-id sindsdien gewijzigd, dan staat de correctie in de ICP-opgave onder het nieuwe nummer (B234).
@@ -2249,6 +2251,59 @@ Wat er daarna nog ontbreekt staat onder "Later".
 
 - [ ] **Een rekenblad of Word-bestand bij een boeking.** Een stuk (B238) is een pdf, foto of xml, net als een bon. Een berekening in Excel moet dus
   eerst als pdf worden opgeslagen, en dan zijn de formules niet meer te zien.
+
+### Fase 28: btw-codes, een laat concept en een dubbele banktransactie
+
+Drie punten uit "Wat de app hierna nog niet kan" van fase 27. Per punt staat wat er is gebouwd en wat er afwijkt.
+
+- [x] **1. Btw-codes beheren.** Een scherm onder Instellingen om een btw-code te maken, te wijzigen en te archiveren, voor wie mag boeken. De
+  services bestonden al. Via MCP blijft het bij lezen (`list_vat_codes`): SPEC.md punt 12 sluit instellingen uit.
+  Gebouwd: `/instellingen/btw-codes`, met een formulier dat alleen geldige combinaties aanbiedt en Nederlandse meldingen uit de service (B239).
+  Afwijking: de rubrieken 1c, 1d, 3a en 3c zijn niet te kiezen (B1), en een gearchiveerde code blijft zichtbaar in een concept, product, contact of
+  boekingsregel die hem al had. Een verkoopregel zonder code valt niet meer terug op een gearchiveerde V21. VGEEN en IGEEN zijn niet te
+  archiveren, want die zet de app zelf op regels zonder btw.
+- [x] **2. Een te laat concept bij het afsluiten.** Het afsluiten van een kwartaal noemt ook een conceptfactuur met een latere factuurdatum
+  waarvan de btw in dat kwartaal hoort (B232).
+  Gebouwd: een waarschuwing met een link per concept op het scherm Periodes en in de bevestiging, en dezelfde lijst in `get_period_status` (B240).
+  Afwijking: ook een concept voor diensten binnen de EU wordt genoemd als de leverdatum in het kwartaal ligt, want dat kan na het afsluiten niet
+  meer definitief worden.
+- [x] **3. Een dubbele banktransactie zelf kiezen.** Het scherm laat de gebruiker de andere transactie kiezen, ook zonder hint, en wijst een
+  paar aan dat allebei al is geboekt.
+  Gebouwd: "Dit is een dubbele" bij een niet-geboekte transactie, een melding bij een paar dat twee keer is geboekt, en beide via MCP in
+  `get_bank_transaction` en `get_bank_round` (B241).
+  Afwijking: een link naar een transactie opent haar nu ook als ze al is verwerkt, en zolang de vraag "is dit een dubbele" openstaat, boekt geen toets.
+
+**Wat de app hierna nog niet kan.**
+
+- **Een boekingsregel met een gearchiveerde btw-code.** Een banktransactie boeken met een gearchiveerde code wordt geweigerd, dus zo'n regel moet
+  met de hand een andere code krijgen. Archiveren zegt niet welke producten, contacten en regels de code nog gebruiken.
+- **Tarief en rubriek vergelijken.** Een eigen code met 9% in rubriek 1a wordt geaccepteerd. Het formulier biedt de rubrieken aan die bij de
+  berekening horen, maar vergelijkt het tarief niet met hoog of laag.
+- **Een btw-code verbeteren of verwijderen.** Richting, berekening, rubrieken en de datum voor het kwartaal liggen na het maken vast, ook als de
+  code nog nergens is gebruikt, en verwijderen kan niet. Een tikfout daarin betekent archiveren en een nieuwe code maken.
+- **De eerste keuze op een nieuwe regel.** Een nieuwe factuurregel en een nieuw product beginnen met de verkoopcode die in het alfabet vooraan
+  staat. Dat was V0; een eigen code kan daar nu voor komen.
+- **Een concept met een eerdere factuurdatum en een latere leverdatum.** Bij een btw-code die de leverdatum volgt (diensten binnen de EU) hoort
+  de btw in het kwartaal van de levering. Een concept met factuurdatum in het eerste en levering in het tweede kwartaal wordt bij het afsluiten
+  van het tweede kwartaal niet genoemd (B240 noemt alleen concepten met een latere factuurdatum).
+- **Een concept met btw-codes die niet samen kunnen.** Een concept met een code op leverdatum en een gewone code, en een afwijkende leverdatum,
+  wordt bij het afsluiten niet genoemd: het moet eerst worden gesplitst voor het definitief kan worden.
+- **Een melding "twee keer geboekt" wegklikken.** Zijn het twee echte betalingen, dan blijft "Mogelijk dubbel geboekt" bij de laatste staan, en
+  noemt het bankrondje haar bij elk saldo dat niet aansluit, ook in een andere periode. Bij meer paren verwijst het bankrondje alleen naar het
+  oudste.
+- **Twee keer geboekt in een afgesloten periode.** In een afgesloten boekjaar of een geïmporteerde periode kan tegenboeken niet, en de melding
+  zegt dat. In een afgesloten btw-kwartaal raadt de melding tegenboeken nog aan, terwijl de app dat weigert als de boeking btw heeft. Herstellen
+  kan dan alleen na heropenen: de grootboekrekening van een bank neemt geen memoriaalboeking aan (B198).
+- **Een gearchiveerde code in het voorstel voor een inkoop.** Het voorstel kan een gearchiveerde code kiezen, met "(gearchiveerd)" erbij. Een
+  waarschuwing die de code noemt en een passende actieve code voorstelt, ontbreekt.
+- **Standaardcodes die gearchiveerd zijn.** De gearchiveerde standaardcode van een product, contact of grootboekrekening komt nog op een nieuwe
+  verkoopregel.
+- **Boeken die halverwege een kwartaal beginnen.** Een te late factuur voor een levering van voor de startdatum krijgt de btw in het kwartaal
+  van de factuurdatum, met de tekst over de correctie tot EUR 1.000 (B232), ook als het kwartaal van de levering nog open is. Een concept met een
+  btw-code op leverdatum en een levering voor de startdatum wordt bij het afsluiten niet genoemd, terwijl het definitief maken de btw wel in dat
+  kwartaal boekt.
+- **De tekst over de correctie tot EUR 1.000.** De grens gaat over het bedrag aan btw en over de eerstvolgende aangifte. De tekst zegt dat niet,
+  en bij een concept van twee kwartalen later komt de btw niet in de eerstvolgende aangifte.
 
 ### Overstappen zonder auditfile (issue 36)
 

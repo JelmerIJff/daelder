@@ -49,7 +49,7 @@ import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { entryDocumentSchema, loadEntryDocuments } from './entry-documents';
 import { loadProfile, missingAccount } from './legal-form';
-import { loadPossibleDuplicates } from './bank-duplicates';
+import { loadDuplicateCandidates, loadPossibleDuplicates } from './bank-duplicates';
 import { ownerAccounts, requirePartner } from './partners';
 import { checkAccountFits, checkCodeFits, loadVatPeriod } from './vat-period';
 import { can, refusal } from './permissions';
@@ -123,7 +123,7 @@ export const bankTransactionSummarySchema = z.object({
   status: z.enum(['unprocessed', 'processed']).describe('processed: geboekt, of als dubbel gemarkeerd.'),
   journalEntryId: z.uuid().nullable(),
   duplicateOfId: z.uuid().nullable().describe('Gevuld als de transactie als dubbel is gemarkeerd: de transactie die wel telt. Deze telt dan nergens mee.'),
-  possibleDuplicateOfId: z.uuid().nullable().describe('Een aanwijzing, geen besluit: een andere transactie van dezelfde rekening, dag en bedrag uit een ander bestand, waarbij maar een van de twee een IBAN van de tegenpartij heeft. Het kunnen ook twee echte betalingen zijn.'),
+  possibleDuplicateOfId: z.uuid().nullable().describe('Een aanwijzing, geen besluit: een andere transactie van dezelfde rekening, dag en bedrag uit een ander bestand, waarbij maar een van de twee een IBAN van de tegenpartij heeft. Het kunnen ook twee echte betalingen zijn. Is deze transactie zelf geboekt (journalEntryId gevuld), dan is de andere dat ook: de betaling is misschien twee keer geboekt.'),
   ruleProposal: ruleProposalSchema.nullable(),
 });
 export type BankTransactionSummary = z.infer<typeof bankTransactionSummarySchema>;
@@ -177,6 +177,19 @@ export const bankTransactionSchema = bankTransactionSummarySchema.extend({
     .object({ id: z.uuid(), counterpartyName: z.string().nullable(), counterpartyIban: z.string().nullable(), description: z.string().nullable(), bookingDate: z.string(), amountCents: z.number().int(), booked: z.boolean() })
     .nullable()
     .describe('De transactie van duplicateOfId of possibleDuplicateOfId.'),
+  duplicateCandidates: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        counterpartyName: z.string().nullable(),
+        counterpartyIban: z.string().nullable(),
+        description: z.string().nullable(),
+        booked: z.boolean(),
+        filename: z.string().nullable().describe('Het bankbestand waar ze uit komt.'),
+        sameFile: z.boolean().describe('Of ze uit hetzelfde bestand komt als deze transactie. Dan zijn het waarschijnlijk twee echte betalingen.'),
+      }),
+    )
+    .describe('De transacties waarvan deze als dubbele te markeren is: dezelfde rekening, boekdatum en hetzelfde bedrag. Hooguit 20, die uit een ander bestand eerst. Leeg als deze transactie niet te markeren is, bijvoorbeeld omdat ze is geboekt.'),
   duplicateMarkIsFinal: z.boolean().describe('Of een markering als dubbel hier niet meer weg kan, omdat de transactie in een afgesloten boekjaar of een geïmporteerde periode valt.'),
   reversedBookings: z.number().int(),
   documents: z.array(entryDocumentSchema).describe('Stukken bij deze transactie, zoals een contract of brief.'),
@@ -342,7 +355,7 @@ function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeo
     status: t.journalEntryId || t.duplicateOfId ? 'processed' : 'unprocessed',
     journalEntryId: t.journalEntryId,
     duplicateOfId: t.duplicateOfId,
-    possibleDuplicateOfId: hints.get(t.id)?.id ?? null,
+    possibleDuplicateOfId: hints.get(t.id)?.other.id ?? null,
     ruleProposal: proposalFor(t, ruleOf),
   };
 }
@@ -396,7 +409,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
   const t = row.t;
   const ruleOf = await activeRules(tx, ctx.administrationId);
   const hints = await loadPossibleDuplicates(tx, ctx, [t.id]);
-  const otherId = t.duplicateOfId ?? hints.get(t.id)?.id;
+  const otherId = t.duplicateOfId ?? hints.get(t.id)?.other.id;
   const [other] = otherId ? await tx.select().from(bankTransactions).where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.id, otherId))) : [];
   let suggestions: BankTransaction['suggestions'] = [];
   if (!t.journalEntryId && !t.duplicateOfId) {
@@ -454,6 +467,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
     otherTransaction: other
       ? { id: other.id, counterpartyName: cut(other.counterpartyName), counterpartyIban: cut(other.counterpartyIban), description: other.description?.slice(0, 2000) ?? null, bookingDate: other.bookingDate, amountCents: other.amountCents, booked: other.journalEntryId !== null }
       : null,
+    duplicateCandidates: (await loadDuplicateCandidates(tx, ctx, t)).map((c) => ({ ...c, counterpartyName: cut(c.counterpartyName), counterpartyIban: cut(c.counterpartyIban), description: cut(c.description) })),
     duplicateMarkIsFinal: lockedThrough !== null && t.bookingDate <= lockedThrough,
     reversedBookings: n,
     documents: await loadEntryDocuments(tx, ctx, { bankTransactionId: t.id }),
@@ -921,7 +935,7 @@ export async function listBankTransactions(ctx: Ctx, input: z.input<typeof listB
     const ruleOf = await activeRules(tx, ctx.administrationId);
     const pageRows = rows.slice(0, q.limit);
     const last = pageRows.at(-1);
-    const hints = await loadPossibleDuplicates(tx, ctx, pageRows.filter((t) => !t.journalEntryId && !t.duplicateOfId).map((t) => t.id));
+    const hints = await loadPossibleDuplicates(tx, ctx, pageRows.filter((t) => !t.duplicateOfId).map((t) => t.id));
     return { items: pageRows.map((t) => summaryOf(t, ruleOf, hints)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
   });
 }
@@ -1324,7 +1338,7 @@ async function confirmProposals(ctx: Ctx, input: { bankAccountId?: string; ids?:
   for (const t of rows) {
     const proposal = proposalFor(t, ruleOf);
     if (proposal) {
-      const duplicate = hints.get(t.id);
+      const duplicate = hints.get(t.id)?.other;
       const [best] = duplicate ? [] : match(t, 1);
       candidates.push({ id: t.id, proposal, skip: duplicate ? possibleDuplicateMessage(t, duplicate) : best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : null });
     }

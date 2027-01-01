@@ -1,7 +1,7 @@
 import { type JournalLineDraft, assertValidJournalLines } from './journal';
 import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 import { type DocumentKind, buildSalesEntry } from './postings';
-import { normalizeVatId, quarterOf } from './reports';
+import { normalizeVatId, quarterOf, quarterPeriod } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
 import { EU_COUNTRIES, isVatId, otherMemberState } from './vat-id';
 import { type VatPeriod, belongsInVatReturn } from './vat-period';
@@ -385,7 +385,59 @@ export function lateInvoiceText(late: LateInvoice, status: 'draft' | 'final'): s
   const start = `Deze factuur is te laat: bij een levering op ${formatDateNl(late.deliveryDate)} moest hij uiterlijk op ${formatDateNl(late.latestInvoiceDate)} zijn verstuurd.`;
   if (late.closedReason === null) return `${start} De btw ${status === 'draft' ? 'komt' : 'staat'} daarom in ${belongs}, niet in ${invoiced}.`;
   const stays = status === 'draft' ? `maar ${late.closedReason}. Daarom komt de btw in ${invoiced}.` : `maar staat in ${invoiced}.`;
-  return `${start} De btw hoorde in ${belongs}, ${stays} Dat mag als de correctie over ${belongs} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.`;
+  return `${start} De btw hoorde in ${belongs}, ${stays} ${correctionLimit(belongs)}`;
+}
+
+/** What is allowed when VAT is not in the return where it belongs. `quarter`: how the text names that quarter. */
+const correctionLimit = (quarter: string) =>
+  `Dat mag als de correctie over ${quarter} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Die kan Daelder nog niet maken.`;
+
+// ===== Drafts to make final before a quarter is closed (B240) =====
+
+type DraftVatInput = Omit<VatDateInput, 'codes' | 'vatPeriod'>;
+
+export interface DraftVatInQuarter {
+  /** The VAT date the draft gets when it is made final now. The delivery date for a code that follows it (B6). */
+  vatDate: string;
+  /** The last day on which the invoice could have been issued in time. */
+  latestInvoiceDate: string;
+}
+
+/**
+ * The drafts dated after the quarter whose VAT goes in it when they are made final now, so before it is closed. The
+ * VAT date is that of finalizing (`invoiceVatTiming` with the same `closedOn`), so this never names another quarter.
+ * A quarter that takes no VAT any more has none: making the draft final no longer puts the VAT there.
+ */
+export function draftsWithVatInQuarter<T extends DraftVatInput>(
+  quarter: { year: number; quarter: number },
+  drafts: readonly T[],
+  { closedOn, ...administration }: Pick<VatDateInput, 'codes' | 'vatPeriod'> & { closedOn: (date: string) => string | null },
+): (T & DraftVatInQuarter)[] {
+  return drafts.flatMap((draft) => {
+    if (draft.kind === 'credit_note' || !draft.deliveryDate) return [];
+    let vatDate: string;
+    try {
+      ({ vatDate } = invoiceVatTiming({ ...draft, ...administration }, closedOn));
+    } catch {
+      // VAT codes that cannot be on one invoice: making it final refuses that.
+      return [];
+    }
+    const { year, quarter: q } = quarterOf(vatDate);
+    if (year !== quarter.year || q !== quarter.quarter || closedOn(vatDate) !== null) return [];
+    if (draft.invoiceDate <= quarterPeriod(year, q).to) return [];
+    return [{ ...draft, vatDate, latestInvoiceDate: latestInvoiceDate(draft.deliveryDate) }];
+  });
+}
+
+/** What to do about these drafts, and what happens otherwise. Null when there are none. */
+export function lateDraftsAdvice(drafts: readonly (DraftVatInQuarter & Pick<VatDateInput, 'deliveryDate'>)[]): string | null {
+  if (drafts.length === 0) return null;
+  const onDelivery = (d: (typeof drafts)[number]) => d.vatDate === d.deliveryDate;
+  return [
+    `Maak ${drafts.length === 1 ? 'dit concept' : 'deze concepten'} definitief voordat je dit kwartaal afsluit.`,
+    ...(drafts.every(onDelivery) ? [] : [`Anders komt de btw in het kwartaal van de factuurdatum. ${correctionLimit('dit kwartaal')}`]),
+    ...(drafts.some(onDelivery) ? ['Een factuur waarvan de btw op de leverdatum telt, zoals een dienst aan een bedrijf in een ander EU-land, kan na het afsluiten niet meer definitief worden met die leverdatum.'] : []),
+  ].join(' ');
 }
 
 // ===== Journal entry =====
