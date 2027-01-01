@@ -30,7 +30,8 @@ export function SupplementFigures({ quarter, figures: f, asOf }: { quarter: Quar
   const { vatReturn, filedBefore } = f;
   const label = vatQuarterLabel(quarter);
   const cell = 'px-1.5 text-right';
-  const text = 'pl-0 whitespace-normal hyphens-auto';
+  // A label may break inside a word when nothing else fits: not every browser hyphenates Dutch.
+  const text = 'pl-0 whitespace-normal hyphens-auto wrap-anywhere';
   const amount = (rubric: (typeof RUBRICS)[number], of: 'baseCents' | 'vatCents') => <FormAmount rounded={vatReturn.rubrics[rubric].rounded[of]} exact={vatReturn.rubrics[rubric].exact[of]} />;
   return (
     <div className="flex flex-col gap-3 text-sm">
