@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type RoundImport, bankBalanceOn, bankRoundCalendar, checkBalance, compareWithLedger, ledgerAdvice, reminderDue, updatedThrough } from './bank-round';
+import { type RoundImport, bankBalanceOn, bankRoundCalendar, checkBalance, importConnection, compareWithLedger, ledgerAdvice, reminderDue, updatedThrough } from './bank-round';
 import { BANK_GUIDES, bankOfIban, guideFor } from './bank-guides';
 
 const file = (periodStart: string, periodEnd: string, openingBalanceCents: number | null, closingBalanceCents: number | null): RoundImport => ({ periodStart, periodEnd, openingBalanceCents, closingBalanceCents });
@@ -82,14 +82,6 @@ describe('checkBalance', () => {
     expect(checkBalance([january, february], [{ date: '2026-01-05', cents: 8000 }, { date: '2026-02-03', cents: 5000 }])).toEqual({ status: 'mismatch', from: '2026-01-01', to: '2026-01-31', differenceCents: 2000 });
   });
 
-  it('files of the first day that all go on from each other: the first of them starts the day', () => {
-    const [morning, evening] = [file('2026-11-02', '2026-11-02', 1000, 1050), file('2026-11-02', '2026-11-02', 1050, 1000)];
-    const later = file('2026-11-03', '2026-11-30', 1000, 1000);
-    expect(checkBalance([morning, evening, later], [{ date: '2026-11-02', cents: 0 }])).toEqual({ status: 'ok', date: '2026-11-30', balanceCents: 1000 });
-    // The 50 that came in that morning is not stored. Starting the day at the evening file would hide it.
-    expect(checkBalance([morning, evening, later], [{ date: '2026-11-02', cents: -50 }])).toMatchObject({ status: 'mismatch', differenceCents: 50 });
-  });
-
   it('a copy of a file does not vouch for it: what is missing before it is named', () => {
     const quiet = file('2026-11-10', '2026-11-10', 2000, 2000);
     const expected = { status: 'mismatch', from: '2026-10-31', to: '2026-11-09', differenceCents: 500 };
@@ -101,6 +93,136 @@ describe('checkBalance', () => {
     expect(checkBalance([], days)).toEqual({ status: 'unknown' });
     expect(checkBalance([file('2026-10-01', '2026-10-31', null, null)], days)).toEqual({ status: 'unknown' });
     expect(checkBalance([file('2026-09-01', '2026-09-30', null, null), october], [{ date: '2026-09-04', cents: 7 }, ...days])).toMatchObject({ status: 'ok', balanceCents: 1500 });
+  });
+});
+
+// The balance came back to an earlier value that day, so every file goes on from another one and each of their opening
+// balances may be the start of the day (B281).
+describe('files of the first day that all go on from each other (B281)', () => {
+  const DAY = '2026-11-02';
+  const part = (opening: number, closing: number, day = DAY) => file(day, day, opening, closing);
+  const on = (...list: [string, number][]) => list.map(([date, cents]) => ({ date, cents }));
+  const inAnyOrder = <T,>(list: readonly T[]): T[][] => (list.length < 2 ? [[...list]] : list.flatMap((x, i) => inAnyOrder([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest])));
+  const [A, B] = [part(1000, 1050), part(1050, 1000)];
+  const unclear = { status: 'unclear', date: DAY };
+  const startUnclear = { code: 'day_start_unclear', message: expect.stringMatching(/2 november 2026.*niet te zien.*Vergelijk het saldo van de dag erna met je bank/) };
+  type Days = ReturnType<typeof on>;
+  const rounds = (files: RoundImport[], days: Days) => inAnyOrder(files).map((list) => checkBalance(list, days));
+  const imports = (added: RoundImport, others: RoundImport[], days: Days) => inAnyOrder(others).map((list) => importConnection(added, list, days));
+
+  it('a later file connects from one start and not from the other: it cannot be read, also over a csv without balances', () => {
+    const csv = file('2026-11-03', '2026-11-05', null, null);
+    const later = file('2026-11-06', '2026-11-30', 1050, 1050);
+    // Everything is stored, or the 50 that came in on the first day is not: the files look the same from one of the starts.
+    for (const first of [0, -50]) {
+      const days = on([DAY, first], ['2026-11-04', 50]);
+      for (const check of rounds([A, B, csv, later], days)) expect(check).toEqual(unclear);
+      for (const w of imports(later, [A, B, csv], days)) expect(w).toEqual(startUnclear);
+    }
+  });
+
+  it('a file that goes on from one of them on the day itself: it cannot be read', () => {
+    const long = file(DAY, '2026-11-30', 1050, 1050);
+    for (const check of rounds([A, B, long], on([DAY, 0]))) expect(check).toEqual(unclear);
+    for (const w of imports(long, [A, B], on([DAY, 0]))) expect(w).toEqual(startUnclear);
+    // The file that completes the ring, after the later one.
+    for (const w of imports(B, [A, long], on([DAY, 0]))) expect(w).toEqual(startUnclear);
+  });
+
+  it('a file that overlaps another one of the ring: it cannot be read, and is no mismatch with an amount', () => {
+    const later = file('2026-11-03', '2026-11-30', 970, 970);
+    for (const check of rounds([A, B, part(1050, 970), later], on([DAY, -30]))) expect(check).toEqual(unclear);
+    for (const w of imports(later, [A, B, part(1050, 970)], on([DAY, -30]))) expect(w).toEqual(startUnclear);
+  });
+
+  it('a ring on the next day too: it cannot be read', () => {
+    const [C, D] = [part(1000, 1050, '2026-11-03'), part(1050, 1000, '2026-11-03')];
+    const later = file('2026-11-04', '2026-11-30', 1000, 1000);
+    for (const check of rounds([A, B, C, D, later], on([DAY, -50]))) expect(check).toEqual(unclear);
+    for (const w of imports(later, [A, B, C, D], on([DAY, -50]))) expect(w).toEqual(startUnclear);
+  });
+
+  it.each([['two', [A, B]], ['three', [A, part(1050, 1020), part(1020, 1000)]]])('a ring of %s with a later file that opens at a balance of it: it cannot be read, also when only what went out is stored', (_n, ring) => {
+    const later = file('2026-11-03', '2026-11-30', 1000, 1000);
+    for (const cents of [0, -50, 50]) {
+      for (const check of rounds([...ring, later], on([DAY, cents]))) expect(check).toEqual(unclear);
+      for (const w of imports(later, ring, on([DAY, cents]))) expect(w).toEqual(startUnclear);
+    }
+  });
+
+  it('without a later file and with everything stored every start connects, and the balance itself is not known', () => {
+    for (const check of rounds([A, B], on([DAY, 0]))) expect(check).toEqual({ status: 'ok', date: DAY, balanceCents: null });
+    for (const w of imports(B, [A], on([DAY, 0]))) expect(w).toBeNull();
+    expect(bankBalanceOn([A, B], on([DAY, 0]), DAY)).toBeNull();
+    for (const check of rounds([A, B], on([DAY, -50]))) expect(check).toEqual(unclear);
+  });
+
+  it('a third file that goes on from the ring, without a later file and with everything stored: one start connects and the other does not, so it cannot be read', () => {
+    const files = [A, B, part(1000, 980)];
+    for (const check of rounds(files, on([DAY, -20]))) expect(check).toEqual(unclear);
+    for (const added of files) for (const w of imports(added, files.filter((f) => f !== added), on([DAY, -20]))) expect(w).toEqual(startUnclear);
+  });
+
+  it('with an earlier file there is one start, and what is missing has an amount again', () => {
+    const before = file('2026-10-30', '2026-11-01', 1000, 1000);
+    const later = file('2026-11-03', '2026-11-30', 1000, 1000);
+    for (const check of rounds([before, A, B, later], on([DAY, 0]))) expect(check).toEqual({ status: 'ok', date: '2026-11-30', balanceCents: 1000 });
+    for (const check of rounds([before, A, B, later], on([DAY, -50]))) expect(check).toMatchObject({ status: 'mismatch', differenceCents: 50 });
+    for (const w of imports(later, [before, A, B], on([DAY, -50]))) expect(w).toMatchObject({ code: 'continuity_mismatch', differenceCents: 50 });
+    expect(bankBalanceOn([A, B, before], on([DAY, 0]), DAY)).toBe(1000);
+  });
+
+  it('the oldest file next to two files of its last day: the one that goes on from nothing is named, in any order', () => {
+    const days = on(['2026-11-03', 150]);
+    const others = [part(1050, 1100, '2026-11-03'), file('2026-11-03', '2026-11-04', 1150, 1150)];
+    for (const w of imports(file(DAY, '2026-11-03', 1000, 1050), others, days)) expect(w).toMatchObject({ code: 'continuity_mismatch', differenceCents: 150 });
+    for (const w of imports(file(DAY, '2026-11-03', 1000, 1050), others, on([DAY, 50]))) expect(w).toMatchObject({ code: 'continuity_mismatch', differenceCents: 100 });
+  });
+
+  it('gives the same outcome in any order, and never says ok or an amount that is not right', () => {
+    // A fixed seed (mulberry32), so every run has the same files.
+    let seed = 11;
+    const random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % n;
+    };
+    const shuffle = <T,>(list: readonly T[]) => list.map((x) => ({ x, at: random(1e6) })).sort((a, b) => a.at - b.at).map(({ x }) => x);
+    let rings = 0;
+    for (let run = 0; run < 1500; run++) {
+      let balance = 1000;
+      const files: RoundImport[] = [];
+      const days: Days = [];
+      for (const day of ['2026-11-02', '2026-11-03', '2026-11-04'].slice(0, 1 + random(3))) {
+        const start = balance;
+        for (let n = 1 + random(4); n > 0; n--) {
+          const next = n === 1 && random(3) > 0 ? start : balance + (random(5) - 2) * 10;
+          files.push(part(balance, next, day));
+          // A copy, or a file that overlaps.
+          if (random(6) === 0) files.push(part(balance, next, day));
+          if (random(6) === 0) files.push(part(files.at(-1)!.openingBalanceCents!, balance, day));
+          balance = next;
+        }
+        days.push({ date: day, cents: balance - start });
+      }
+      // One that goes on from a file of the first day.
+      if (random(4) === 0) files.push(file(DAY, '2026-11-30', files[0]!.closingBalanceCents!, balance));
+      const last = file('2026-11-05', '2026-11-30', balance, balance);
+      files.push(last);
+      const missing = (random(3) - 1) * 10;
+      days[random(days.length)]!.cents -= missing;
+      const check = checkBalance(files, days);
+      const warning = importConnection(last, files.slice(0, -1), days);
+      if (check.status === 'unclear') rings++;
+      if (missing !== 0) expect(check.status).not.toBe('ok');
+      else expect(check.status).not.toBe('mismatch');
+      for (let order = 0; order < 4; order++) {
+        expect(checkBalance(shuffle(files), days)).toEqual(check);
+        expect(importConnection(last, shuffle(files.slice(0, -1)), days)).toEqual(warning);
+      }
+    }
+    expect(rings).toBeGreaterThan(200);
   });
 });
 

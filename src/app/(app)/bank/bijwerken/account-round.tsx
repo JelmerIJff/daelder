@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { bankOfIban, longDate } from '@/core/bank-guides';
+import { dayStartUnclear } from '@/core/bank-statement';
 import type { UpdateReminder } from '@/core/bank-round';
 import { formatEuro } from '@/core/money';
 import type { BankRoundAccount } from '@/services/bank-round';
@@ -22,12 +23,12 @@ import { GuideSteps } from './guide';
 /** Until which day, and how far behind that is. With a balance that does not connect the files are only read, not complete. */
 function Standing({ account: a }: { account: BankRoundAccount }) {
   if (a.updatedThrough === null || a.missingDays === null) return <p className="text-muted-foreground" data-testid="round-standing">Nog niets ingelezen</p>;
-  const mismatch = a.balance.status === 'mismatch';
+  const open = a.balance.status === 'mismatch' || a.balance.status === 'unclear';
   return (
     <p className="flex flex-wrap items-center gap-x-1.5 sm:justify-end" data-testid="round-standing">
-      {!mismatch && a.missingDays === 0 && <CheckIcon className="size-4 text-success" />}
+      {!open && a.missingDays === 0 && <CheckIcon className="size-4 text-success" />}
       <span>
-        {mismatch ? 'Ingelezen' : 'Bij'} t/m {a.missingDays === 0 ? 'gisteren' : longDate(a.updatedThrough)}
+        {open ? 'Ingelezen' : 'Bij'} t/m {a.missingDays === 0 ? 'gisteren' : longDate(a.updatedThrough)}
       </span>
       {a.missingDays > 0 && <Badge variant="outline" className="border-mark bg-mark text-mark-foreground">{a.missingDays === 1 ? '1 dag' : `${a.missingDays} dagen`} achter</Badge>}
     </p>
@@ -120,6 +121,13 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
               </>
             )}{' '}
             <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">(verschil {formatEuro(Math.abs(balance.differenceCents))})</span>
+          </AlertDescription>
+        </Alert>
+      )}
+      {balance.status === 'unclear' && (
+        <Alert className="border-warning sm:ml-13 sm:w-auto" data-testid="round-unclear">
+          <AlertDescription className="min-w-0 wrap-anywhere">
+            <span className="font-semibold text-warning">Of het saldo klopt, is niet te zien.</span> {dayStartUnclear(balance.date)}
           </AlertDescription>
         </Alert>
       )}

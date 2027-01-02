@@ -9,20 +9,22 @@ import {
   type ParsedStatement,
   type ParsedTransaction,
   type StatementWarning,
-  connectionWarning,
   dedupeKeyMaterial,
+  heldDays,
+  isStartOfDay,
   normalizeIban,
   pairWithStored,
   partDayWarnings,
+  partDaysWithoutBalance,
   partialDays,
-  sameFile,
+  readBefore,
   sharedDays,
   statementWarnings,
   storedCheckWindow,
   storedPeriodWarning,
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
-import { UPDATE_REMINDERS } from '@/core/bank-round';
+import { UPDATE_REMINDERS, importConnection } from '@/core/bank-round';
 import { type BookingRuleDef, type RuleDirection, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
 import { type LegalFormProfile, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
@@ -917,28 +919,32 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       });
     }
     const others = await tx
-      .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents })
+      .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents, held: bankImports.days })
       .from(bankImports)
       .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id)))
       .orderBy(asc(bankImports.createdAt), asc(bankImports.id));
     const perDay = await tx
-      .select({ date: bankTransactions.bookingDate, cents: sql<string>`sum(${bankTransactions.amountCents})::text` })
+      .select({ date: bankTransactions.bookingDate, cents: sql<string>`sum(${bankTransactions.amountCents})::text`, count: sql<number>`count(*)::int` })
       .from(bankTransactions)
       .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), isNull(bankTransactions.duplicateOfId)))
       .groupBy(bankTransactions.bookingDate);
-    const connection = connectionWarning(s, others, (from, before) => perDay.reduce((sum, d) => (d.date >= from && d.date < before ? sum + Number(d.cents) : sum), 0));
+    const connection = importConnection(s, others, perDay.map((d) => ({ date: d.date, cents: Number(d.cents) })));
     if (connection) warnings.push(connection);
 
-    // Which import stored a transaction on the first or the last day of this file.
+    // What each import has on the first and the last day of this file: what its file held, or for an import of which that
+    // was not kept, what it stored (B282).
+    const held = heldDays(rows.map((r) => r.t));
     const storedOn = await tx
-      .selectDistinct({ importId: bankTransactions.importId, bookingDate: bankTransactions.bookingDate })
+      .select({ importId: bankTransactions.importId, date: bankTransactions.bookingDate, count: sql<number>`count(*)::int` })
       .from(bankTransactions)
-      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.bookingDate, [s.periodStart, s.periodEnd])));
-    const file = { ...s, days: rows.map((r) => r.t.bookingDate) };
-    const parts = others.map((o) => ({ ...o, days: storedOn.filter((r) => r.importId === o.id).map((r) => r.bookingDate) }));
+      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.bookingDate, [s.periodStart, s.periodEnd])))
+      .groupBy(bankTransactions.importId, bankTransactions.bookingDate);
+    const dayOfEach = (list: readonly { date: string; count: number }[]) => list.flatMap(({ date, count }) => (date === s.periodStart || date === s.periodEnd ? Array.from({ length: count }, () => date) : []));
+    const file = { ...s, held, days: dayOfEach(held) };
+    const parts = others.map((o) => ({ ...o, days: dayOfEach(o.held ?? storedOn.filter((r) => r.importId === o.id)) }));
     // Everything now stored in the whole days of the file must add up to what the file says. About a day of which it
     // holds a part it says nothing (B246, B277).
-    const window = warnings.length === 0 ? storedCheckWindow(s, partialDays(file, parts)) : null;
+    const window = warnings.every((w) => w.code === 'day_start_unclear') ? storedCheckWindow(s, partialDays(file, parts)) : null;
     if (window) {
       const [{ total }] = (await tx
         .select({ total: sql<string>`coalesce(sum(${bankTransactions.amountCents}), 0)::text` })
@@ -955,9 +961,24 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       const w = storedPeriodWarning({ window, storedSumCents: Number(total) });
       if (w) warnings.push(w);
     }
-    // What an earlier import of this same file stored is no other payment.
-    const again = new Set(others.filter((o) => sameFile(o, s)).map((o) => o.id));
-    warnings.push(...partDayWarnings(sharedDays(file, parts), rows.filter((r) => r.isStored && !(r.storedByImportId && again.has(r.storedByImportId))).map((r) => r.t)));
+    // What an earlier import of this same file stored is no other payment. Nothing is when a file without balances has
+    // the first rows of a day that an earlier import stored (B282).
+    const again = new Set(others.filter((o) => readBefore(file, o)).map((o) => o.id));
+    const withBalance = s.openingBalanceCents !== null;
+    const shared = withBalance ? sharedDays(file, parts) : partDaysWithoutBalance(file, (day) => perDay.find((d) => d.date === day)?.count ?? 0);
+    for (const day of shared) {
+      const ofDay = rows.filter((r) => r.t.bookingDate === day);
+      if (!withBalance && ofDay.every((r) => r.isStored)) {
+        // The ids go up in the order of the file that stored them.
+        const stored = await tx
+          .select({ importId: bankTransactions.importId, amountCents: bankTransactions.amountCents, counterpartyIban: bankTransactions.counterpartyIban, counterpartyName: bankTransactions.counterpartyName, description: bankTransactions.description })
+          .from(bankTransactions)
+          .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), eq(bankTransactions.bookingDate, day)))
+          .orderBy(asc(bankTransactions.id));
+        if (others.some((o) => isStartOfDay(ofDay.map((r) => r.t), stored.filter((r) => r.importId === o.id)))) continue;
+      }
+      warnings.push(...partDayWarnings([day], ofDay.filter((r) => r.isStored && !(r.storedByImportId && again.has(r.storedByImportId))).map((r) => r.t), withBalance));
+    }
 
     const document = await storeDocument(tx, ctx, {
       kind: 'bank_file',
@@ -994,6 +1015,7 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       duplicateCount: result.duplicateCount,
       skippedCount: result.skippedCount,
       warnings: result.warnings,
+      days: held,
       createdByUserId: ctx.userId,
       createdVia: ctx.source,
     });

@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { HeldDay } from '../../core/bank-statement';
 import type { ExtraLanguage, InvoiceLanguage } from '../../core/invoice-language';
 import type { MailFailure, MailKind, MailStatus } from '../../core/invoice-mail';
 import type { LegalForm } from '../../core/legal-forms';
@@ -905,6 +906,8 @@ export const bankImports = pgTable(
     duplicateCount: integer('duplicate_count').notNull(),
     skippedCount: integer('skipped_count').notNull(),
     warnings: jsonb('warnings').notNull().default([]),
+    /** What the file held per day, stored or already known (B282). Null for an import from before this was kept. */
+    days: jsonb('days').$type<HeldDay[]>(),
     createdByUserId: text('created_by_user_id'),
     createdVia: text('created_via').notNull(),
     createdAt: createdAt(),

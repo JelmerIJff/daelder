@@ -379,6 +379,13 @@
       "when": 1798556400000,
       "tag": "0053_kor_note_on_invoice",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1798560000000,
+      "tag": "0054_bank_import_days",
+      "breakpoints": true
     }
   ]
 }

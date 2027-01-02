@@ -108,7 +108,8 @@ export async function loadPeriodBankBalances(tx: Tx, ctx: Ctx): Promise<(periodE
     await tx
       .select({ id: bankImports.bankAccountId, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents })
       .from(bankImports)
-      .where(eq(bankImports.administrationId, ctx.administrationId)),
+      .where(eq(bankImports.administrationId, ctx.administrationId))
+      .orderBy(asc(bankImports.createdAt), asc(bankImports.id)),
   );
   const books = await loadBankBooks(tx, ctx);
   const now = today();

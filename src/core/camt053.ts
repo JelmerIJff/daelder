@@ -5,6 +5,7 @@ import {
   assertBankDate,
   bankAmountToCents,
   cleanText,
+  counterIban,
   normalizeIban,
 } from './bank-statement';
 import { type Cents } from './money';
@@ -24,13 +25,16 @@ import { XmlError, type XmlElement, child, children, parseXml, textAt } from './
 
 const CAMT053_NS = /^urn:iso:std:iso:20022:tech:xsd:camt\.053\.001\.\d\d$/;
 
+/** An amount or a sum. Banks write more than two decimals in both; those must be zeros (Rabobank: up to 5 and 17). */
+const centsOf = (text: string, label: string): Cents => bankAmountToCents(text.trim().replace(/(\.\d\d)0+$/, '$1'), '.', label);
+
 function amountOf(el: XmlElement | undefined, label: string): Cents {
   if (!el) throw new BankFileError(`Ontbrekend ${label}.`);
   const ccy = el.attributes.Ccy;
   if (ccy && ccy !== 'EUR') throw new BankFileError(`Alleen rekeningen in EUR worden ondersteund (gevonden: ${ccy}).`);
   // CAMT amounts are unsigned; the direction is in CdtDbtInd.
   if (el.text.trim().startsWith('-')) throw new BankFileError(`Ongeldig ${label}: een negatief bedrag hoort niet in CAMT.053.`);
-  return bankAmountToCents(el.text, '.', label);
+  return centsOf(el.text, label);
 }
 
 function signed(amount: Cents, indicator: string | null, label: string): Cents {
@@ -65,6 +69,39 @@ function partyName(party: XmlElement | undefined): string | null {
 
 function accountIban(acct: XmlElement | undefined): string | null {
   return normalizeIban(textAt(acct, 'Id', 'IBAN'));
+}
+
+/** The number of an account that is not given as an IBAN, as of a savings account. */
+function otherAccount(acct: XmlElement | undefined): string | null {
+  const id = accountIban(acct) ? null : normalizeIban(textAt(acct, 'Id', 'Othr', 'Id'));
+  return id === 'NOTPROVIDED' ? null : id;
+}
+
+/**
+ * The account of a counterparty to show. Another number that looks like an IBAN is left out: an IBAN is part of the key
+ * that recognises a transaction (`dedupeKeyMaterial`), and one that was read before has none there.
+ */
+function counterAccount(acct: XmlElement | undefined): string | null {
+  const other = otherAccount(acct);
+  return accountIban(acct) ?? (counterIban(other) === '' ? other : null);
+}
+
+/**
+ * The identifier of the creditor of a direct debit: the SEPA one, or that of an organisation that does not say what it is.
+ * An id with another scheme, as a customer number, is not it.
+ */
+function creditorIdOf(details: XmlElement | undefined): string | null {
+  const parties = child(details, 'RltdPties');
+  const idOf = (party: XmlElement | undefined, kind: 'OrgId' | 'PrvtId', schemes: readonly (string | null)[]) => {
+    const of = child(party, 'Id', kind) ?? child(party, 'Pty', 'Id', kind);
+    return textAt(children(of, 'Othr').find((id) => schemes.includes(textAt(id, 'SchmeNm', 'Prtry') ?? textAt(id, 'SchmeNm', 'Cd'))), 'Id');
+  };
+  // A private id can also be the number of a person: only one that says it is this identifier.
+  const sepaId = (party: XmlElement | undefined) => idOf(party, 'PrvtId', ['SEPA']);
+  const creditor = child(parties, 'Cdtr');
+  // Rabobank gives it as a party of its own.
+  const own = children(parties, 'Prtry').find((p) => textAt(p, 'Tp') === 'CreditorSchemeIdentification');
+  return idOf(creditor, 'OrgId', ['SEPA', null]) ?? sepaId(creditor) ?? sepaId(own);
 }
 
 /** Unstructured remittance lines; a line of the maximum length (140) was cut and continues without a space. */
@@ -113,17 +150,37 @@ function checkSummary(stmt: XmlElement, entries: readonly XmlElement[], amounts:
   const total = textAt(summary, 'Sum');
   if (total !== null) {
     const abs = amounts.reduce((a, v) => a + BigInt(Math.abs(v)), 0n);
-    if (BigInt(bankAmountToCents(total, '.', 'totaal')) !== abs) {
+    if (BigInt(centsOf(total, 'totaal')) !== abs) {
       throw new BankFileError('De som van de boekingen klopt niet met de kop van het bestand. Het bestand is onvolledig of beschadigd.');
     }
   }
-  const net = child(summary, 'TtlNetNtry');
-  if (net) {
-    const netAmount = signed(bankAmountToCents(textAt(net, 'Amt') ?? '', '.', 'nettototaal'), textAt(net, 'CdtDbtInd'), 'nettototaal');
-    if (BigInt(netAmount) !== amounts.reduce((a, v) => a + BigInt(v), 0n)) {
-      throw new BankFileError('Het netto totaal van de boekingen klopt niet met de kop van het bestand.');
-    }
+  if (!netTotalFits(summary, amounts.reduce((a, v) => a + BigInt(v), 0n))) {
+    throw new BankFileError('Het netto totaal van de boekingen klopt niet met de kop van het bestand.');
   }
+}
+
+/**
+ * Whether the net total of a summary fits the sum of the entries. 001.02 has the amount and its direction straight under
+ * TtlNtries; later versions have them in TtlNetNtry. The size must be the same. The direction must fit when the amount has
+ * no minus sign: a bank that writes one gives the direction twice. Straight under TtlNtries the direction is a field of
+ * its own and can be missing. What is not there or is no number says nothing.
+ */
+function netTotalFits(summary: XmlElement, net: bigint): boolean {
+  const nested = child(summary, 'TtlNetNtry');
+  const text = (nested ? textAt(nested, 'Amt') : textAt(summary, 'TtlNetNtryAmt'))?.trim() ?? '';
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(text)) return true;
+  let size: bigint;
+  try {
+    size = BigInt(centsOf(text.replace(/^[+-]/, ''), 'nettototaal'));
+  } catch (e) {
+    if (e instanceof BankFileError) return false;
+    throw e;
+  }
+  if (size !== (net < 0n ? -net : net)) return false;
+  if (text.startsWith('-')) return true;
+  const direction = textAt(nested ?? summary, 'CdtDbtInd');
+  if (direction === null) return nested === undefined;
+  return (direction === 'CRDT' && net >= 0n) || (direction === 'DBIT' && net <= 0n);
 }
 
 function transactionOf(entry: XmlElement, amount: Cents, ownIban: string): ParsedTransaction {
@@ -150,8 +207,8 @@ function transactionOf(entry: XmlElement, amount: Cents, ownIban: string): Parse
   const party = (d: XmlElement | undefined) => sideFor(d).party;
   const acct = (d: XmlElement | undefined) => sideFor(d).acct;
   // A batch (several TxDtls) only keeps a counterparty when all details share the same account.
-  const ibans = new Set(details.map((d) => accountIban(acct(d))));
-  const single = details.length <= 1 || ibans.size === 1;
+  const accounts = new Set(details.map((d) => counterAccount(acct(d))));
+  const single = details.length <= 1 || accounts.size === 1;
   const refs = child(first, 'Refs');
   const e2e = single ? cleanText(textAt(refs, 'EndToEndId')) : null;
   const domain = child(entry, 'BkTxCd', 'Domn');
@@ -169,14 +226,20 @@ function transactionOf(entry: XmlElement, amount: Cents, ownIban: string): Parse
   put('proprietaryCode', textAt(entry, 'BkTxCd', 'Prtry', 'Cd'));
   put('additionalInfo', textAt(first, 'AddtlTxInf') ?? textAt(entry, 'AddtlNtryInf'));
   put('transactionDateTime', textAt(first, 'RltdDts', 'TxDtTm'));
-  put('creditorId', textAt(party(first), 'Id', 'OrgId', 'Othr', 'Id') ?? textAt(party(first), 'Pty', 'Id', 'OrgId', 'Othr', 'Id'));
+  if (single) put('counterAccount', otherAccount(acct(first)));
+  // Of the party that collected a direct debit, so only when money went out.
+  if (amount < 0) put('creditorId', creditorIdOf(first));
+  // A batch of which the bank gives the total only.
+  const batch = children(entry, 'NtryDtls').map((block) => child(block, 'Btch')).find((b) => b !== undefined);
+  put('batchReference', textAt(batch, 'PmtInfId') ?? textAt(batch, 'MsgId'));
+  put('batchCount', textAt(batch, 'NbOfTxs'));
   if (details.length > 1) raw.details = String(details.length);
   return {
     bookingDate,
     valueDate,
     amountCents: amount,
     counterpartyName: single ? partyName(party(first)) : null,
-    counterpartyIban: single ? accountIban(acct(first)) : null,
+    counterpartyIban: single ? counterAccount(acct(first)) : null,
     description,
     paymentReference: single ? cleanText(textAt(first, 'RmtInf', 'Strd', 'CdtrRefInf', 'Ref')) : null,
     endToEndId: e2e === 'NOTPROVIDED' ? null : e2e,

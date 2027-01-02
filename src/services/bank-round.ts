@@ -38,11 +38,12 @@ export const bankRoundAccountSchema = z.object({
   due: dueSchema.nullable().describe('Gevuld als het tijd is om bij te werken.'),
   balance: z
     .discriminatedUnion('status', [
-      z.object({ status: z.literal('ok'), date, balanceCents: z.number().int() }),
+      z.object({ status: z.literal('ok'), date, balanceCents: z.number().int().nullable().describe('null als de bestanden van de eerste dag niet laten zien met welk saldo die dag begon.') }),
       z.object({ status: z.literal('mismatch'), from: date, to: date, differenceCents: z.number().int() }),
+      z.object({ status: z.literal('unclear'), date }),
       z.object({ status: z.literal('unknown') }),
     ])
-    .describe('Of alles aansluit op de saldi van de bank. Bij mismatch is from t/m to de periode die opnieuw gedownload moet worden, in één bestand met hele dagen of als zip van de bank.'),
+    .describe('Of alles aansluit op de saldi van de bank. Bij mismatch is from t/m to de periode die opnieuw gedownload moet worden, in één bestand met hele dagen of als zip van de bank. Bij unclear gaan alle bestanden van de eerste dag (date) verder waar een ander bestand van die dag eindigt: met welk saldo die dag begon is niet te zien, en ook niet of er op die dag of vlak erna een transactie ontbreekt. De gebruiker vergelijkt dan het saldo van de dag erna met de bank; een bestand dat eerder begint kan het ook duidelijk maken.'),
   ledger: z
     .discriminatedUnion('status', [
       z.object({ status: z.literal('ok'), date, ledgerCents: z.number().int(), unbookedCents: z.number().int() }),
@@ -99,7 +100,8 @@ async function loadRound(tx: Tx, ctx: Ctx): Promise<{ accounts: AccountRow[]; im
       closingBalanceCents: bankImports.closingBalanceCents,
     })
     .from(bankImports)
-    .where(eq(bankImports.administrationId, ctx.administrationId));
+    .where(eq(bankImports.administrationId, ctx.administrationId))
+    .orderBy(asc(bankImports.createdAt), asc(bankImports.id));
   const byAccount = groupBy(imports, (i) => i.bankAccountId);
   const importsOf = (id: string) => byAccount.get(id) ?? [];
 

@@ -1,4 +1,5 @@
 import { longDate } from './bank-guides';
+import { type StatementWarning, byPeriod, connectionWarning, dayStartUnclear, endsWhereItOpens, possibleStarts } from './bank-statement';
 import { type Cents } from './money';
 import { quarterOf, quarterPeriod } from './reports';
 import { addDays } from './sales-invoice';
@@ -35,9 +36,12 @@ export function updatedThrough(imports: readonly ImportedDays[], confirmedThroug
 }
 
 export type BalanceCheck =
-  | { status: 'ok'; date: string; balanceCents: Cents }
+  /** The balance is null when the first day can start with more than one (B281). */
+  | { status: 'ok'; date: string; balanceCents: Cents | null }
   /** `from` and `to`: the period to download again. The difference is what the bank has more than Daelder. */
   | { status: 'mismatch'; from: string; to: string; differenceCents: Cents }
+  /** The files of `date`, the first day, all go on from each other: whether something is missing cannot be read from them (B281). */
+  | { status: 'unclear'; date: string }
   | { status: 'unknown' };
 
 type DayTotals = readonly { date: string; cents: Cents }[];
@@ -53,28 +57,31 @@ interface Walk {
 }
 
 /** A file of which both balances are known. */
-interface BalancedFile {
-  periodStart: string;
-  periodEnd: string;
-  opening: Cents;
-  closing: Cents;
+type BalancedFile = RoundImport & { openingBalanceCents: Cents; closingBalanceCents: Cents };
+
+const isBalanced = (i: RoundImport): i is BalancedFile => i.openingBalanceCents !== null && i.closingBalanceCents !== null;
+
+/**
+ * Goes through the files from old to new (see `checkBalance`), once for each file that may start the first day. Empty
+ * without a file with balances.
+ */
+function walks(imports: readonly RoundImport[], days: DayTotals): Walk[] {
+  const files = imports.filter(isBalanced);
+  if (files.length === 0) return [];
+  // The shortest first, and of the same period the one that was read first.
+  const read = [...files].sort((a, b) => byPeriod({ ...a, openingBalanceCents: 0, closingBalanceCents: 0 }, { ...b, openingBalanceCents: 0, closingBalanceCents: 0 }));
+  files.sort(byPeriod);
+  return possibleStarts(read).map((first) => walkFrom(first, files, days));
 }
 
-/** Goes through the files from old to new (see `checkBalance`); null without a file with balances. */
-function walk(imports: readonly RoundImport[], days: DayTotals): Walk | null {
-  const files = imports
-    .flatMap(({ openingBalanceCents: opening, closingBalanceCents: closing, ...i }) => (opening === null || closing === null ? [] : [{ ...i, opening, closing }]))
-    .sort((a, b) => (a.periodStart < b.periodStart ? -1 : a.periodStart > b.periodStart ? 1 : a.periodEnd < b.periodEnd ? -1 : a.periodEnd > b.periodEnd ? 1 : 0));
-  if (files.length === 0) return null;
-  /** Opens in the middle of its first day, where another statement of that day ends. A copy of the file is not another one. */
-  const goesOn = (f: BalancedFile) => files.some((g) => g.periodEnd === f.periodStart && g.closing === f.opening && !(g.periodStart === f.periodStart && g.periodEnd === f.periodEnd && g.opening === f.opening));
-  // When they all go on from each other, the day starts with the first of them: trying each and keeping the one that
-  // fits would let a missing transaction of that day pass.
-  const first = files.find((f) => f.periodStart === files[0]!.periodStart && !goesOn(f)) ?? files[0]!;
+/** `files` from old to new, and `first` the one that starts the first day. */
+function walkFrom(first: BalancedFile, files: readonly BalancedFile[], days: DayTotals): Walk {
+  /** Opens in the middle of its first day, where another statement of that day ends. One of the same period that opens the same does not vouch for it. */
+  const goesOn = (f: BalancedFile) => endsWhereItOpens(f, files).some((g) => g.periodStart !== f.periodStart || g.periodEnd !== f.periodEnd || g.openingBalanceCents !== f.openingBalanceCents);
 
   // The balance before the first day, and after each day with transactions since.
   const dates: string[] = [];
-  const balances: Cents[] = [first.opening];
+  const balances: Cents[] = [first.openingBalanceCents];
   for (const d of [...days].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))) {
     if (d.date < first.periodStart) continue;
     dates.push(d.date);
@@ -91,11 +98,18 @@ function walk(imports: readonly RoundImport[], days: DayTotals): Walk | null {
     return balances[low]!;
   };
 
-  // Files of the same last day: one of them may have been downloaded before the day was over.
-  const shortAt = (end: string) => {
+  // Files of the same last day: one of them may have been downloaded before the day was over. When none of them ends
+  // with what is stored, the last one counts: the one that started last, that no other one goes on from, or that the
+  // next file goes on from. Of those that are left the one that is nearest.
+  const shortAt = (end: string, next?: BalancedFile) => {
     const stored = before(addDays(end, 1));
-    const closings = files.filter((f) => f.periodEnd === end).map((f) => f.closing - stored);
-    return closings.includes(0) ? 0 : closings.at(-1)!;
+    const ending = files.filter((f) => f.periodEnd === end);
+    if (ending.some((f) => f.closingBalanceCents === stored)) return 0;
+    const narrow = (list: BalancedFile[], keep: (f: BalancedFile) => boolean) => (list.some(keep) ? list.filter(keep) : list);
+    let last = ending.filter((f) => f.periodStart === ending.at(-1)!.periodStart);
+    last = narrow(last, (f) => !ending.some((g) => endsWhereItOpens(g, [f]).length > 0));
+    last = narrow(last, (f) => f.closingBalanceCents === next?.openingBalanceCents);
+    return last.map((f) => f.closingBalanceCents - stored).sort((a, b) => Math.abs(a) - Math.abs(b) || a - b)[0]!;
   };
 
   const done = (check: BalanceCheck, connectedThrough: string): Walk => ({ check, firstDay: first.periodStart, connectedThrough, balanceAt: (date) => before(addDays(date, 1)) });
@@ -105,9 +119,9 @@ function walk(imports: readonly RoundImport[], days: DayTotals): Walk | null {
   // through without that, so the first day of the file that is `known` is not enough: what is wrong can be before it.
   let proven = addDays(first.periodStart, -1);
   for (const f of files) {
-    const difference = f.opening - before(f.periodStart);
+    const difference = f.openingBalanceCents - before(f.periodStart);
     if (difference !== 0 && !goesOn(f)) {
-      const short = f.periodStart > known.periodEnd ? shortAt(known.periodEnd) : 0;
+      const short = f.periodStart > known.periodEnd ? shortAt(known.periodEnd, f) : 0;
       if (short !== 0) return done({ status: 'mismatch', from: addDays(proven, 1), to: known.periodEnd, differenceCents: short }, proven);
       // Missing in between, or, when this file starts inside an earlier one, before this file in that one.
       const between = f.periodStart > known.periodEnd;
@@ -128,20 +142,44 @@ function walk(imports: readonly RoundImport[], days: DayTotals): Walk | null {
  * Whether everything that is stored connects with the balances of all files (B220): the opening balance of the
  * oldest file plus the stored transactions must give the opening balance of every later file, and the closing
  * balance of the last one. Of several statements of one day, one may also open where another one ends. The first
- * file that does not fit shows where something is missing. `days` has the total of the stored transactions per day.
+ * file that does not fit shows where something is missing. When the first day can start with more than one balance, the
+ * outcome is that of every start, or `unclear` when they differ (B281). `days` has the total of the stored transactions per day.
  */
 export function checkBalance(imports: readonly RoundImport[], days: DayTotals): BalanceCheck {
-  return walk(imports, days)?.check ?? { status: 'unknown' };
+  const [walk, ...more] = walks(imports, days);
+  if (!walk) return { status: 'unknown' };
+  if (more.length === 0) return walk.check;
+  // Every start gives another balance, so that is not known even when they all connect.
+  const outcome = ({ check }: Walk): BalanceCheck => (check.status === 'ok' ? { ...check, balanceCents: null } : check);
+  const same = more.every((w) => JSON.stringify(outcome(w)) === JSON.stringify(outcome(walk)));
+  return same ? outcome(walk) : { status: 'unclear', date: walk.firstDay };
 }
+
+/**
+ * The warning about how a file that is being imported connects to the others of its account, which were read before it.
+ * It says that the first day is unclear whenever the round does (B281), also for a file of that day itself.
+ */
+export function importConnection(file: RoundImport, others: readonly RoundImport[], days: DayTotals): StatementWarning | null {
+  const warning = connectionWarning(file, others, (from, before) => days.reduce((sum, d) => (d.date >= from && d.date < before ? sum + d.cents : sum), 0));
+  if (warning || file.openingBalanceCents === null) return warning;
+  const check = checkBalance([...others, file], days);
+  return check.status === 'unclear' ? { code: 'day_start_unclear', message: dayStartUnclear(check.date) } : null;
+}
+
+/** Only with one possible start: each start gives another balance. */
+const onlyWalk = (imports: readonly RoundImport[], days: DayTotals): Walk | null => {
+  const all = walks(imports, days);
+  return all.length === 1 ? all[0]! : null;
+};
 
 const balanceOn = (w: Walk | null, date: string): Cents | null => (w && date >= addDays(w.firstDay, -1) && date <= w.connectedThrough ? w.balanceAt(date) : null);
 
 /**
  * The balance according to the bank at the end of a day (B230). Null when that is not known: no file with a balance,
- * the files do not connect up to that day, or the day is not in them. The day before the first file is: it opens with it.
+ * the files do not connect up to that day, they do not show how the first day starts (B281), or the day is not in them. The day before the first file is: it opens with it.
  */
 export function bankBalanceOn(imports: readonly RoundImport[], days: DayTotals, date: string): Cents | null {
-  return balanceOn(walk(imports, days), date);
+  return balanceOn(onlyWalk(imports, days), date);
 }
 
 export interface LedgerComparison {
@@ -171,7 +209,7 @@ export function compareWithLedger(input: {
   startedOn: string | null;
 }): LedgerComparison {
   const { imports, days, ledger, date, startedOn } = input;
-  const files = walk(imports, days);
+  const files = onlyWalk(imports, days);
   const on = (day: string) => {
     const bankCents = balanceOn(files, day);
     const ledgerCents = ledger.reduce((sum, l) => (l.date <= day ? sum + l.cents : sum), 0);

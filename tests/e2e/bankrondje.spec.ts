@@ -144,6 +144,26 @@ test('two files that share a day: the import warns, a later file shows what is m
   await expect(page.getByTestId('round-balance')).toHaveText('Bestanden sluiten aan');
 });
 
+test('files of the first day that all go on from each other: the round says what to compare, until a file begins earlier (B281)', async ({ page }) => {
+  await signUp(page);
+  const part = (name: string, openingCents: number, amountCents: number) => ({ ...camtFile({ account: IBAN, from: ago(3), openingCents, txs: [tx(3, amountCents)] }), name });
+  await upload(page, [part('a-ochtend.xml', 100_000, 5_000), part('b-avond.xml', 105_000, -5_000), camtFile({ account: IBAN, from: ago(2), to: ago(1), openingCents: 100_000, txs: [] })]);
+  const unclear = page.getByTestId('round-unclear');
+  await expect(unclear).toContainText(`Alle bestanden van ${longDate(ago(3))} gaan verder waar een ander bestand van die dag eindigt.`);
+  await expect(unclear).toContainText('Vergelijk het saldo van de dag erna met je bank.');
+  await expect(page.getByTestId('round-standing')).toHaveText('Ingelezen t/m gisteren');
+  await expect(page.getByTestId('round-balance')).toHaveCount(0);
+  await expect(page.getByTestId('round-mismatch')).toHaveCount(0);
+  // The balance block says it, so the warning of the file itself is left out here.
+  await expect(page.getByTestId('import-results').locator('[data-code="day_start_unclear"]')).toHaveCount(0);
+  await expectNoSidewaysScroll(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await upload(page, [camtFile({ account: IBAN, from: ago(4), openingCents: 100_000, txs: [] })]);
+  await expect(unclear).toHaveCount(0);
+  await expect(page.getByTestId('round-balance')).toHaveText('Bestanden sluiten aan');
+});
+
 test('more than five files are summed up, and the broken one is named', async ({ page }) => {
   await signUp(page);
   const files = dailyFiles(IBAN, 0, [7, 6, 5, 4, 3, 2].map((d) => tx(d, 100))).map((f) => ({ name: f.name, mimeType: 'application/xml', buffer: Buffer.from(f.data) }));
