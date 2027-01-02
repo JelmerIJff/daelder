@@ -4,15 +4,18 @@ import { bookBankTransaction, getBankTransaction, importBankFile, listBankAccoun
 import { closeFiscalYear, listFiscalYearClosings } from '../../src/services/closing';
 import { vatOnBase } from '../../src/core/vat';
 import { ServiceError } from '../../src/services/context';
+import { readDocument } from '../../src/services/documents';
+import { requestExport } from '../../src/services/export';
 import { postJournalEntry } from '../../src/services/journal';
 import { confirmLedgerImport, listLedgerImports, previewLedgerImport, uploadLedgerFile } from '../../src/services/ledger-import';
 import { getAdministration } from '../../src/services/administration';
 import { createManualEntryDraft, postManualEntry } from '../../src/services/manual-entries';
-import { getBalanceSheet, getProfitAndLoss, getTrialBalance, getVatReport, todayInNetherlands } from '../../src/services/reports';
+import { getBalanceSheet, getProfitAndLoss, getTrialBalance, getVatReport, searchJournalEntries, todayInNetherlands } from '../../src/services/reports';
 import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, inAppTransaction } from '../helpers/db';
 import { VERWACHT, XAF_32, XAF_40, importAuditfile, suggestedMapping } from '../helpers/ledger-import';
 import { miniXaf } from '../helpers/mini-xaf';
+import { parseCsv, readZip } from '../helpers/zip';
 
 // PLAN.md fase 6: after importing the anonymised Moneybird auditfile into a fresh administration, the
 // kolommenbalans, balance sheet, profit and loss and VAT overview equal the Moneybird reports
@@ -433,6 +436,72 @@ describe('result of an earlier year and a year that was already closed (B79)', (
       expect((await getProfitAndLoss(T.ctx, { year: 2025 })).resultCents).toBe(shown);
       expect(await getBalanceSheet(T.ctx, { date: '2025-12-31' })).toMatchObject({ assetsCents: 150000, balanced: true });
     }
+  });
+});
+
+describe('what the previous package called an entry (B288)', () => {
+  let T: Tenant;
+  const all = async () => (await searchJournalEntries(T.ctx, { limit: 100 })).items;
+  const numbers = async (search: string) => (await searchJournalEntries(T.ctx, { search })).items.map((e) => e.previousTransactionNr);
+
+  beforeAll(async () => {
+    T = await createTenant('Vorig pakket');
+    await importAuditfile(T.ctx, XAF_40);
+    await postJournalEntry(T.ctx, { date: '2026-01-05', description: 'Eigen boeking', lines: [{ ledgerAccountId: await accountId(T.administrationId, '4200'), amountCents: 100 }, { ledgerAccountId: await accountId(T.administrationId, '0510'), amountCents: -100 }] });
+  });
+
+  it('is kept on the entry and its lines; the opening balance and an own entry have none', async () => {
+    const entry = (await searchJournalEntries(T.ctx, { search: 'Testboeking-0001' })).items[0]!;
+    expect(entry).toMatchObject({ previousJournalId: 'Bank', previousJournalDescription: 'Bank', previousTransactionNr: 'T0001' });
+    expect(entry.lines.map((l) => l.previousDocRef)).toEqual(['KENMERK-0001', 'KENMERK-0001']);
+    const without = [(await all())[0]!, ...(await searchJournalEntries(T.ctx, { sourceType: 'opening_balance' })).items];
+    expect(without.map((e) => e.sourceType)).toEqual(['manual', 'opening_balance']);
+    for (const e of without) {
+      expect(e).toMatchObject({ previousJournalId: null, previousJournalDescription: null, previousTransactionNr: null });
+      expect(e.lines.every((l) => l.previousDocRef === null)).toBe(true);
+    }
+  });
+
+  it('finds an entry by that number and by the reference of its document', async () => {
+    expect(await numbers('T0042')).toEqual(['T0042']);
+    expect(await numbers('t0042')).toEqual(['T0042']);
+    expect(await numbers('KENMERK-0001')).toEqual(['T0001']);
+    expect(await numbers('T9999')).toEqual([]);
+  });
+
+  it('is in the export of the tables', async () => {
+    const files = readZip((await readDocument(T.ctx, (await requestExport(T.ctx, { kind: 'tables_csv' })).id)).bytes);
+    const columns = (file: string, names: string[]) => {
+      const { header, rows } = parseCsv(files.get(file)!.toString('utf8'));
+      return rows.map((r) => names.map((n) => r[header.indexOf(n)]));
+    };
+    const entries = columns('journal_entries.csv', ['previous_journal_id', 'previous_journal_description', 'previous_transaction_nr']);
+    expect(entries).toContainEqual(['Bank', 'Bank', 'T0001']);
+    expect(entries.filter((r) => r.every((v) => v === ''))).toHaveLength(2);
+    expect(columns('journal_lines.csv', ['previous_doc_ref']).filter(([v]) => v === 'KENMERK-0001')).toHaveLength(2);
+  });
+
+  it.each([
+    ['journal_entries', 'previous_journal_id'],
+    ['journal_entries', 'previous_journal_description'],
+    ['journal_entries', 'previous_transaction_nr'],
+    ['journal_lines', 'previous_doc_ref'],
+  ])('%s.%s of a booked entry never changes', async (table, column) => {
+    const change = `update ${table} set ${column} = 'x' where administration_id = $1`;
+    await expect(asOwner(change, [T.administrationId])).rejects.toThrow(/immutable/);
+    const err = await inAppTransaction(T.ctx, async (c) => void (await c.query(change, [T.administrationId])));
+    expect(err?.message).toMatch(/permission denied/);
+  });
+
+  it('the database refuses them on an entry that is not imported', async () => {
+    const err = await inAppTransaction(T.ctx, async (c) => {
+      await c.query(
+        `insert into journal_entries (administration_id, entry_no, date, vat_date, description, source_type, created_via, previous_transaction_nr)
+         values ($1, 9999, '2026-02-01', '2026-02-01', 'x', 'manual', 'ui', 'T1')`,
+        [T.administrationId],
+      );
+    });
+    expect(err?.message).toMatch(/journal_entries_previous_package_check/);
   });
 });
 

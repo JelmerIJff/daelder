@@ -393,6 +393,13 @@
       "when": 1798563600000,
       "tag": "0056_low_rate_and_import_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1798567200000,
+      "tag": "0057_previous_package_numbers",
+      "breakpoints": true
     }
   ]
 }

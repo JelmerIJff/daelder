@@ -28,6 +28,8 @@ export interface StoredLineInput {
   purchaseDocumentId?: string | null;
   /** The VAT id of `contactId` at the moment of booking, for a manual entry whose VAT code needs it. */
   customerVatId?: string | null;
+  /** The reference of the document in the auditfile, for a line of an imported entry (B288). */
+  previousDocRef?: string | null;
 }
 
 /** Next number of a gapless sequence, row-locked in the caller's transaction. */
@@ -59,6 +61,10 @@ export async function insertJournalEntry(
     vatReturnId?: string | null;
     fiscalYearClosingId?: string | null;
     ledgerImportId?: string | null;
+    /** What the auditfile says about an imported entry (B288). */
+    previousJournalId?: string | null;
+    previousJournalDescription?: string | null;
+    previousTransactionNr?: string | null;
     createdByUserId?: string | null;
     createdVia: 'ui' | 'mcp' | 'system';
     lines: readonly StoredLineInput[];
@@ -92,6 +98,9 @@ export async function insertJournalEntry(
       vatReturnId: input.vatReturnId ?? null,
       fiscalYearClosingId: input.fiscalYearClosingId ?? null,
       ledgerImportId: input.ledgerImportId ?? null,
+      previousJournalId: input.previousJournalId ?? null,
+      previousJournalDescription: input.previousJournalDescription ?? null,
+      previousTransactionNr: input.previousTransactionNr ?? null,
       createdByUserId: input.createdByUserId ?? null,
       createdVia: input.createdVia,
     })
@@ -111,6 +120,7 @@ export async function insertJournalEntry(
     salesInvoiceId: l.salesInvoiceId ?? null,
     purchaseDocumentId: l.purchaseDocumentId ?? null,
     customerVatId: l.customerVatId ?? null,
+    previousDocRef: l.previousDocRef ?? null,
   }));
   if (rows.length === 0) throw new Error('journal entry without lines');
   // Postgres takes 65,535 values in one statement; the balance is checked at the end of the transaction.

@@ -65,6 +65,15 @@ const USERS_NOTE = 'De naam bij elk gebruikers-id in de andere bestanden. Een le
 /** A column with the id of a user, in any table. */
 const isUserColumn = (field: string) => field === 'user_id' || field.endsWith('_user_id');
 
+/** The ids of users inside a json value: under a key such as `userId` or `created_by_user_id`, at any depth. */
+function* userIdsIn(value: unknown): Generator<string> {
+  if (value === null || typeof value !== 'object' || value instanceof Date) return;
+  for (const [key, v] of Object.entries(value)) {
+    if (typeof v === 'string' && v && (isUserColumn(key) || /(^u|U)serId$/.test(key))) yield v;
+    else yield* userIdsIn(v);
+  }
+}
+
 /** One CSV per table, rows of the active administration only (RLS plus an explicit filter), and the names of the users in them. */
 async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
   const counts: [string, number][] = [];
@@ -77,6 +86,7 @@ async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
     files.push({ name: `${table}.csv`, data: Buffer.from(toCsv(fields, r.rows.map((row) => fields.map((f) => (row as Record<string, unknown>)[f]))), 'utf8') });
     counts.push([table, r.rows.length]);
     for (const f of fields.filter(isUserColumn)) for (const row of r.rows) if (row[f]) userIds.add(String(row[f]));
+    for (const row of r.rows) for (const f of fields) for (const id of userIdsIn(row[f])) userIds.add(id);
   }
   const ids = [...userIds].sort();
   const names = await userNames(tx, ids);

@@ -157,7 +157,9 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     er tijd is om alles te downloaden. Wie de server beheert kan het ook met een script, na bevestiging. Niet in
     de app en niet via MCP. In oude backups blijven de gegevens staan tot die zijn opgeruimd.
 17. Overstappen van een ander pakket, een keer per administratie: met een auditfile (XAF), of zonder
-    auditfile aan het begin van een boekjaar. Dan vult de gebruiker de balans van 31 december in, en de
+    auditfile aan het begin van een boekjaar. Een boeking uit een auditfile houdt het dagboek en het nummer
+    dat het vorige pakket haar gaf, en is daarop terug te vinden. Zonder auditfile vult de gebruiker de
+    balans van 31 december in, en de
     verkoop- en inkoopfacturen die nog openstaan. Die tellen niet mee in het resultaat en niet in een
     btw-aangifte. Het is een boeking die daarna vastligt, en voor de start kan niets meer worden geboekt.
     Een fout in een saldo is met een memoriaalboeking te verbeteren, behalve bij een bankrekening.

@@ -53,9 +53,10 @@ describe.each(versions)('an installation of %s', (version) => {
     balances: await query(`select a.code, y.year, sum(l.amount_cents)::text as cents from (values (2025), (2026)) y(year), journal_lines l join journal_entries e on e.id = l.entry_id join ledger_accounts a on a.id = l.ledger_account_id where e.date <= make_date(y.year, 12, 31) group by 1, 2 order by 1, 2`),
     result: await query(`select a.code, extract(year from e.date)::int as year, sum(l.amount_cents)::text as cents from journal_lines l join journal_entries e on e.id = l.entry_id join ledger_accounts a on a.id = l.ledger_account_id where a.type in ('revenue', 'expense') and e.source_type <> 'year_close' group by 1, 2 order by 1, 2`),
     vat: await query(`select date_trunc('quarter', e.vat_date)::date::text as quarter, l.vat_rubric, l.vat_component, sum(l.amount_cents)::text as cents from journal_lines l join journal_entries e on e.id = l.entry_id where l.vat_rubric is not null group by 1, 2, 3 order by 1, 2, 3`),
-    entries: await query('select to_jsonb(e) as row from journal_entries e order by id'),
-    // Without the column of 0049, which is empty for every line from before it.
-    lines: await query(`select to_jsonb(l) - 'customer_vat_id' as row from journal_lines l order by id`),
+    // Without the columns of 0057, which are empty for every entry and line from before it.
+    entries: await query(`select to_jsonb(e) - '{previous_journal_id,previous_journal_description,previous_transaction_nr}'::text[] as row from journal_entries e order by id`),
+    // Nor the one of 0049.
+    lines: await query(`select to_jsonb(l) - '{customer_vat_id,previous_doc_ref}'::text[] as row from journal_lines l order by id`),
     closings: await query('select to_jsonb(c) as row from fiscal_year_closings c order by id'),
     // Without the columns of 0042, which say of every return that it is not a supplement.
     returns: await query(`select to_jsonb(r) - '{kind,prior_payable_cents,supplement_no}'::text[] as row from vat_returns r order by id`),
@@ -133,6 +134,7 @@ describe.each(versions)('an installation of %s', (version) => {
   it('has exactly the same balance, result, VAT, closed periods and accounts', async () => {
     expect(await figures()).toEqual(before.figures);
     expect(await query(`select 1 from vat_returns where kind <> 'return' or prior_payable_cents is not null`)).toEqual([]);
+    expect(await query(`select 1 from journal_entries e join journal_lines l on l.entry_id = e.id where num_nonnulls(e.previous_journal_id, e.previous_journal_description, e.previous_transaction_nr, l.previous_doc_ref) > 0`)).toEqual([]);
     const { closings, ...view } = (await releaseView(ctx(), services)) as Record<string, object>;
     const { closings: closingsBefore, ...viewBefore } = before.view as Record<string, object>;
     expect(view).toEqual(viewBefore);

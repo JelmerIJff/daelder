@@ -105,6 +105,14 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   gaat door bij een beschadigd bestand en noemt het; en wat zonder factuur op Debiteuren of Crediteuren staat, kan worden verrekend of
   afgeboekt. Afwijkingen: een tijd met een tijdzone in een CAMT-bestand wordt niet omgerekend, en de volgorde van bestanden van de
   eerste dag is niet opgelost. Geen migratie. B275-B280. Zie "Fase 33" in paragraaf 9, met wat de app daarna nog niet kan.
+- [x] Fase 34: wat na fase 33 nog niet kon (02-01-2027). Een banktransactie is over meer grootboekrekeningen te verdelen; een te
+  hoge betaling kan als tegoed op het stuk blijven staan, ook bij een dubbele betaling; sluiten de bankbestanden van de eerste dag
+  allemaal op elkaar aan, dan kiest de app geen begin meer en zegt ze wat te vergelijken; een import bewaart wat het bestand per dag
+  bevatte; CAMT.053 zoals Rabobank het beschrijft wordt gelezen; er zijn standaardcodes voor verlegde btw tegen 9% en voor invoer
+  met een vergunning artikel 23; en een geïmporteerde boeking bewaart haar nummer uit het vorige pakket. Afwijkingen: de dag laten
+  beginnen bij het saldo van het volgende bestand is niet gebouwd, omdat het een ontbrekende transactie kon verbergen; een regel met
+  alleen btw kan nog niet. Migraties 0054, 0056 en 0057 (0055 is niet gebruikt). B281-B288, O42. Zie "Fase 34" in paragraaf 9, met
+  wat de app daarna nog niet kan.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2784,6 +2792,89 @@ e2e `inkoop`, `geen-aangifte-meer`, `memoriaal-klant`, `bank`, `afsluiten`, `btw
   json-kolom zoals de samenvatting in het wijzigingslogboek.
 - **De correctie voor privégebruik in het jaar waarin de aangifte stopt**, de incidentele aangifte en de omzetgrens van de KOR, en de
   opgaaf ICP bij een creditfactuur na die dag (O41): zie fase 32.
+
+### Fase 34: wat na fase 33 nog niet kon
+
+Tien punten bij de bank, de btw bij inkoop, en bewaren en exporteren. Per punt staat wat er was, wat er nu is en wat er afwijkt.
+
+- [x] **1. Een banktransactie verdelen over meer grootboekrekeningen.** Rente en aflossing in één afschrijving, of een uitbetaling van
+  omzet min kosten, ging via Vraagposten en een memoriaalboeking. Met "Verdelen over meer rekeningen" verdeel je een transactie over
+  2 tot 20 regels, elk met een rekening, een bedrag en zo nodig een btw-code (B283). Een bedrag tegen de richting van de transactie in
+  is negatief. Het scherm toont wat er nog te verdelen is; boeken kan als dat nul is. Elke regel volgt de regels van een boeking op
+  één rekening, het is één journaalpost, en terugdraaien werkt als altijd. Via MCP: `book_bank_transaction` met type `split`.
+  Afwijking: boekingsregels boeken nog op één rekening.
+- [x] **2. Een te hoge betaling als tegoed laten staan.** Het meerdere werd geweigerd of ging zonder btw naar Betalingsverschillen.
+  Met "Laat staan als tegoed" komt de hele betaling op Debiteuren of Crediteuren en staat het meerdere als negatief open bedrag op
+  een van de gekozen stukken (B284). Het tegoed staat bij de openstaande posten, bij het kiezen en in de voorstellen, en op de pagina
+  van het stuk. Terugbetalen of verrekenen met een volgende factuur is een gewone koppeling; blijft er niets te betalen over, dan een
+  memoriaalboeking. Een dubbele betaling boek je door het betaalde stuk erbij te kiezen ("Ook betaalde stukken"); bij een ontvangst
+  met hetzelfde bedrag en dezelfde klant als een betaalde factuur stelt de app "Dubbel betaald?" voor. Ook via MCP
+  (`book_bank_transaction` met `keep_credit`; `get_bank_transaction` geeft `paidTwice`). Geen migratie: geen regel in de database
+  weigerde meer betaling dan het totaal. Afwijkingen: "Restant open laten" wordt bij een te hoge betaling niet meer aangeboden; meer
+  terugbetalen dan het tegoed wordt geweigerd; voorstellen van boekingsregels in een keer bevestigen kijkt niet naar "Dubbel
+  betaald?".
+- [x] **3. Bankbestanden van de eerste dag die allemaal op elkaar aansluiten.** Welke de dag begon, hing af van de volgorde van
+  inlezen; dat kon een onterechte melding geven of een ontbrekende transactie verbergen. De app kiest nu niet meer: ze rekent de
+  controle door voor elk mogelijk beginsaldo. Is de uitkomst steeds dezelfde, dan geldt die; anders zegt het bankrondje "Of het saldo
+  klopt, is niet te zien" en geeft het inlezen een melding met wat te doen (B281). Afwijking van het plan: het plan was de dag te
+  laten beginnen bij het saldo waarmee het volgende bestand opent. Dat verborg in sommige gevallen een ontbrekende transactie en is
+  niet gebouwd.
+- [x] **4. Wat een bestand per dag bevatte, en bestanden zonder saldo.** Een import bewaart per dag het aantal transacties en hun
+  som, ook van wat als dubbel is overgeslagen (migratie 0054). Daardoor telt een dag als gedeeld ook als de import er niets van
+  opsloeg, en krijgt een later bestand geen onterechte melding over het saldo. Een csv zonder saldo meldt nu een mogelijk andere
+  betaling op een dag die een eerdere import deels heeft (B282). Afwijking: imports van voor deze fase houden het oude gedrag.
+- [x] **5. CAMT.053 van andere banken.** Naar de formaatbeschrijving van Rabobank leest de app nu ook een tegenrekening die geen
+  IBAN is, bedragen met extra nullen, een nettototaal direct onder `TtlNtries`, het incassant-id onder `PrvtId`, en de referentie en
+  het aantal van een batch (B282). Een eerder ingelezen bestand wordt niet opnieuw opgeslagen. Afwijking: getest met verzonnen
+  bestanden; voor ABN AMRO, Knab en bunq is geen beschrijving gevonden.
+- [x] **6. Verlegde btw bij inkoop tegen 9%.** Er zijn vier standaardcodes met 9% bij gekomen (2a, twee keer 4b, 4a), ook voor
+  bestaande administraties (migratie 0056). Het voorstel blijft 21%, en het scherm zegt dat er een code met 9% is (B285). Afwijking:
+  een administratie die zelf al zo'n code heeft, krijgt er geen bij.
+- [x] **7. Invoer van goederen van buiten de EU.** Het voorstel gaf geen code en een melding die niet zei wat te doen. De melding
+  noemt nu beide wegen: de btw die aan de Douane is betaald, boek je van de factuur van de vervoerder met twee regels; met een
+  vergunning artikel 23 gebruik je de nieuwe codes voor rubriek 4a, die tellen op de dag van invoer (B286). De melding zegt ook dat
+  de btw dan over de douanewaarde gaat, en hoe je een verschil met de factuur boekt. Een ander land kiezen op het scherm past de code
+  meteen aan. Afwijking: een regel met alleen btw kan nog niet, vandaar de twee regels.
+- [x] **8. Privégebruik in het jaar waarin de aangifte stopt.** Het btw-rapport noemt nu het kwartaal van de laatste aangifte van
+  dat jaar (B287). Voor wie in de loop van het jaar met de KOR begint, is het een open vraag (O42).
+- [x] **9. Het nummer van een geïmporteerde boeking in het vorige pakket.** Het dagboek en het boekingsnummer stonden alleen in de
+  omschrijving, en alleen als de boeking zelf geen omschrijving had. Een geïmporteerde boeking bewaart ze nu in eigen velden, met per
+  regel het documentnummer (B288, migratie 0057). Journaal toont ze en zoekt erop, ook via MCP (`list_journal_entries`), en ze staan
+  in de CSV-export. Afwijkingen: er is geen pagina per boeking, dus de tekst staat bij elke boeking in Journaal; boekingen die eerder
+  zijn geïmporteerd, blijven zoals ze zijn.
+- [x] **10. Drie kleinere punten bij bewaren en exporteren, en tests die ontbraken.** `gebruikers.csv` noemt nu ook een gebruiker
+  van wie het id alleen binnen een json-kolom staat, zoals in een samenvatting in het wijzigingslogboek. Een eerdere export die
+  ontbreekt of beschadigd is, zegt dat je hem opnieuw maakt in plaats van naar een backup te verwijzen. Tests erbij voor wat al
+  werkte: in de browser een beschadigd bestand bij de export van stukken, een pdf van een pagina die echt niet klaar komt, opslag op
+  S3 met verkeerde inhoud die door dezelfde upload wordt hersteld, "Zelf kiezen" met een inkoopfactuur van de betaaldienst, en meer
+  dan 50 openstaande stukken. Afwijking: een id binnen json telt alleen onder een sleutel die een gebruiker noemt, zoals `userId`;
+  anders zou een naam die toevallig een id is, de naam van een ander in de export zetten.
+
+Getest in `src/core/bank-statement.test.ts`, `bank-round.test.ts`, `bank-booking.test.ts`, `bank-matching.test.ts`, `bank-pick.test.ts`,
+`document-credit.test.ts`, `purchase.test.ts`, `purchase-reversal.test.ts`, `vat.test.ts`, `vat-period.test.ts`, `xaf.test.ts` en
+`previous-package.test.ts`; `tests/integration/bank-round.test.ts`, `bank-split-and-credit.test.ts`, `purchase-rate-and-import.test.ts`,
+`low-rate-codes-migration.test.ts`, `ledger-import.test.ts`, `tables-export.test.ts`, `damaged-documents.test.ts`, `pdf-limit.test.ts`,
+`no-vat-return-from.test.ts`, `seed.test.ts` en `releases.test.ts`; de MCP-tests `bank-tools`, `bank-round-tools`, `purchase-tools` en
+`imported-periods`; en e2e `bank`, `bankrondje`, `inkoop`, `btw-codes`, `geen-aangifte-meer`, `xaf-import` en `auditfile-export`.
+
+**Wat de app hierna nog niet kan.**
+
+- **Zien waar een eerste dag begon als de bestanden van die dag allemaal op elkaar aansluiten.** De app zegt dan dat het niet te
+  zien is, en dat blijft zo tot er een bestand is ingelezen dat eerder begint (B281).
+- **Een tweede deel van een dag onderscheiden van een kopie.** Hebben twee bestanden dezelfde periode, dezelfde saldi en per dag
+  hetzelfde aantal en dezelfde som, dan gelden ze als hetzelfde bestand (B282).
+- **Zien dat een deel van een dag niets nieuws brengt als een ander bestand de hele dag al had.** Zo'n deel geeft een melding over
+  een mogelijk andere betaling of over het saldo, terwijl er niets ontbreekt (B282).
+- **Een regel met alleen btw op een inkoopstuk.** De btw van de factuur van de vervoerder bij invoer boek je met twee regels (B286).
+- **Een tijd in UTC in een CAMT-bestand omrekenen.** De datum blijft zoals de bank hem schrijft (B278). Van andere banken dan ING is
+  geen echt bestand getest.
+- **De pdf van een verkoopfactuur herstellen die in de opslag beschadigd is.** Die komt alleen terug uit een backup: de pdf is één
+  keer gemaakt en een nieuwe zou een andere factuur kunnen zijn (B264, B279).
+- **Boekingsregels die een transactie verdelen of een tegoed laten staan.** Ze boeken op één rekening (B283), en in een keer
+  bevestigen kijkt niet naar "Dubbel betaald?".
+- **De incidentele aangifte, de herziening en de omzetgrens van de KOR**, en de opgaaf ICP bij een creditfactuur na de dag zonder
+  aangifte (O41): zie fase 32. In welke aangifte de correctie voor privégebruik hoort als de KOR in de loop van het jaar begint, is een
+  open vraag (O42).
 
 ### Overstappen zonder auditfile (issue 36)
 

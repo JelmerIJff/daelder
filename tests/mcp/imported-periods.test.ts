@@ -59,6 +59,11 @@ it('list_bank_transactions keeps a transaction from before the start apart (B271
   await bookBankTransaction(ctx, { id: open!.id, booking: { type: 'private' } });
 });
 
+it('list_journal_entries has what the previous package called an entry, and finds it by that number (B288)', async () => {
+  const found = await callTool<{ items: unknown[] }>(client, 'list_journal_entries', { search: '2', source_type: 'ledger_import' });
+  expect(found.items).toMatchObject([{ date: '2025-10-11', previousJournalId: 'M', previousJournalDescription: 'Memo', previousTransactionNr: '2', lines: [{ previousDocRef: null }, { previousDocRef: null }] }]);
+});
+
 it('a draft with a date in the imported period says that it cannot become final (B267)', async () => {
   const text = (what: string) => `Deze datum ligt in de periode die uit je vorige pakket komt, tot en met 30-11-2025. Met deze datum kan ${what} niet definitief worden. Kies een datum vanaf 01-12-2025.`;
   const warning = (what: string) => ({ warnings: expect.arrayContaining([{ code: 'imported_date', message: text(what) }]) });

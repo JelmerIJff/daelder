@@ -826,6 +826,9 @@ export const journalEntryViewSchema = z.object({
   vatReturnId: z.uuid().nullable(),
   fiscalYearClosingId: z.uuid().nullable(),
   ledgerImportId: z.uuid().nullable(),
+  previousJournalId: z.string().nullable().describe('Dagboek in het vorige pakket, van een boeking uit een auditfile. null bij elke andere boeking, en bij een die is geïmporteerd voordat dit werd bewaard.'),
+  previousJournalDescription: z.string().nullable(),
+  previousTransactionNr: z.string().nullable().describe('Boekingsnummer in het vorige pakket.'),
   createdVia: z.string(),
   /** Who booked it; null for a booking without a user, such as one of a script. */
   createdByName: z.string().nullable().optional(),
@@ -845,12 +848,13 @@ export const journalEntryViewSchema = z.object({
       contactId: z.uuid().nullable(),
       salesInvoiceId: z.uuid().nullable(),
       purchaseDocumentId: z.uuid().nullable(),
+      previousDocRef: z.string().nullable().describe('Documentnummer van de regel in het vorige pakket.'),
     }),
   ),
 });
 export type JournalEntryView = z.infer<typeof journalEntryViewSchema>;
 
-/** Journaalposten newest first, filtered by date, source, ledger account and text; `cursor` is the entry number of the last item. */
+/** Journaalposten newest first, filtered by date, source, ledger account and text, or the number of the entry or document in the previous package (B288); `cursor` is the entry number of the last item. */
 export async function searchJournalEntries(ctx: Ctx, input: z.input<typeof searchJournalEntriesInput> = {}): Promise<{ items: JournalEntryView[]; nextCursor: string | null }> {
   const q = parseInput(searchJournalEntriesInput, input);
   if (q.from && q.to && q.from > q.to) throw new ServiceError('validation', 'De begindatum ligt na de einddatum.');
@@ -871,7 +875,7 @@ export async function searchJournalEntries(ctx: Ctx, input: z.input<typeof searc
             ? sql`exists (select 1 from journal_lines x where x.administration_id = ${journalEntries.administrationId} and x.entry_id = ${journalEntries.id} and x.ledger_account_id = ${q.ledgerAccountId})`
             : undefined,
           pattern
-            ? sql`(${journalEntries.description} ilike ${pattern} or exists (select 1 from journal_lines x where x.administration_id = ${journalEntries.administrationId} and x.entry_id = ${journalEntries.id} and x.description ilike ${pattern}))`
+            ? sql`(${journalEntries.description} ilike ${pattern} or ${journalEntries.previousTransactionNr} ilike ${pattern} or exists (select 1 from journal_lines x where x.administration_id = ${journalEntries.administrationId} and x.entry_id = ${journalEntries.id} and (x.description ilike ${pattern} or x.previous_doc_ref ilike ${pattern})))`
             : undefined,
         ),
       )
@@ -905,6 +909,9 @@ export async function searchJournalEntries(ctx: Ctx, input: z.input<typeof searc
       vatReturnId: e.vatReturnId,
       fiscalYearClosingId: e.fiscalYearClosingId,
       ledgerImportId: e.ledgerImportId,
+      previousJournalId: e.previousJournalId,
+      previousJournalDescription: e.previousJournalDescription,
+      previousTransactionNr: e.previousTransactionNr,
       createdVia: e.createdVia,
       createdByName: e.createdByUserId ? (names.get(e.createdByUserId) ?? null) : null,
       createdAt: e.createdAt.toISOString(),
@@ -924,6 +931,7 @@ export async function searchJournalEntries(ctx: Ctx, input: z.input<typeof searc
           contactId: l.contactId,
           salesInvoiceId: l.salesInvoiceId,
           purchaseDocumentId: l.purchaseDocumentId,
+          previousDocRef: l.previousDocRef,
         })),
     }));
     return { items, nextCursor: entries.length > q.limit ? String(page.at(-1)?.entryNo) : null };
