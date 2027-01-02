@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { appropriatesResult, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { formatSharePercentage } from '@/core/partners';
+import { DRAFT_TO_SPLIT, draftInQuarterText } from '@/core/sales-invoice';
 import { shiftDate } from '@/core/vat-closing';
 import { noReturnText, vatPeriodOn } from '@/core/vat-period';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
@@ -105,27 +106,50 @@ function Blockers({ b, year, quarter }: { b: ClosingBlockers; year: number; quar
   );
 }
 
-const lateDraftsTitle = (count: number) => `${count} conceptfactu${count === 1 ? 'ur' : 'ren'} met een latere datum ${count === 1 ? 'hoort' : 'horen'} met de btw in dit kwartaal.`;
+const lateDraftsTitle = (count: number) => `${count} conceptfactu${count === 1 ? 'ur' : 'ren'} met een datum buiten dit kwartaal ${count === 1 ? 'hoort' : 'horen'} met de btw in dit kwartaal.`;
+const toSplitTitle = (count: number) => `${count} conceptfactu${count === 1 ? 'ur moet' : 'ren moeten'} eerst worden gesplitst.`;
 
-/** Drafts dated after the quarter whose VAT belongs in it (B240): only possible before the quarter is closed. */
-function LateDrafts({ drafts, quarter }: { drafts: LateDraftSalesInvoices; quarter: number }) {
-  if (drafts.count === 0) return null;
-  const more = drafts.count - drafts.items.length;
+/** What the confirmation of closing says about these drafts. */
+const draftWarnings = ({ count, advice, toSplit }: LateDraftSalesInvoices) => [
+  ...(count > 0 ? [`${lateDraftsTitle(count)} ${advice}`] : []),
+  ...(toSplit.count > 0 ? [`${toSplitTitle(toSplit.count)} Een deel van de btw kan in dit kwartaal horen.`] : []),
+];
+
+/** Drafts dated outside the quarter whose VAT belongs in it, and drafts to split of which a part can (B240, B300): only before the quarter is closed. */
+function LateDrafts({ drafts: { toSplit, ...late }, quarter }: { drafts: LateDraftSalesInvoices; quarter: number }) {
   return (
-    <div className="text-sm" data-testid={`late-drafts-${quarter}`}>
-      <p className="font-semibold text-warning">{lateDraftsTitle(drafts.count)}</p>
+    <>
+      {late.count > 0 && (
+        <NamedDrafts testId={`late-drafts-${quarter}`} title={lateDraftsTitle(late.count)} count={late.count} items={late.items.map((d) => ({ ...d, text: draftInQuarterText(d) }))}>
+          {late.advice} Dit houdt het afsluiten niet tegen.
+        </NamedDrafts>
+      )}
+      {toSplit.count > 0 && (
+        <NamedDrafts testId={`split-drafts-${quarter}`} title={toSplitTitle(toSplit.count)} count={toSplit.count} items={toSplit.items.map((d) => ({ ...d, text: DRAFT_TO_SPLIT }))}>
+          Dit houdt het afsluiten niet tegen.
+        </NamedDrafts>
+      )}
+    </>
+  );
+}
+
+function NamedDrafts({ testId, title, count, items, children }: { testId: string; title: string; count: number; items: { id: string; contactName: string; totalCents: number; text: string }[]; children: React.ReactNode }) {
+  const more = count - items.length;
+  return (
+    <div className="text-sm" data-testid={testId}>
+      <p className="font-semibold text-warning">{title}</p>
       <ul className="mt-1 list-disc pl-5 text-muted-foreground">
-        {drafts.items.map((d) => (
-          <li key={d.id} className="wrap-anywhere">
+        {items.map((d) => (
+          <li key={d.id} className="wrap-anywhere hyphens-auto">
             <Link className="underline underline-offset-4" href={`/verkoop/${d.id}`}>
               {d.contactName}, {formatEuro(d.totalCents)}
             </Link>
-            : geleverd op {formatDateNl(d.deliveryDate)}, factuurdatum {formatDateNl(d.invoiceDate)}, uiterlijk te versturen op {formatDateNl(d.latestInvoiceDate)}.
+            : {d.text}
           </li>
         ))}
         {more > 0 && <li>En nog {more}.</li>}
       </ul>
-      <p className="mt-1 text-muted-foreground">{drafts.advice} Dit houdt het afsluiten niet tegen.</p>
+      <p className="mt-1 text-muted-foreground">{children}</p>
     </div>
   );
 }
@@ -275,7 +299,7 @@ export default async function PeriodesPage({ searchParams }: { searchParams: Pro
                     canClose={d.canClose}
                     mayClose={canCloseQuarter}
                     lastReturn={vatPeriodOn(vatSetting, shiftDate(q.to, 1)) === 'none'}
-                    warnings={[...(q.lateDraftSalesInvoices.count > 0 ? [`${lateDraftsTitle(q.lateDraftSalesInvoices.count)} ${q.lateDraftSalesInvoices.advice}`] : []), ...q.clearingBalances.map((c) => c.message)]}
+                    warnings={[...draftWarnings(q.lateDraftSalesInvoices), ...q.clearingBalances.map((c) => c.message)]}
                   >
                     <p className="text-sm text-muted-foreground">Uiterste aangiftedatum: {formatDateNl(q.returnDueDate)}.</p>
                     {d.blockers && <Blockers b={d.blockers} year={year} quarter={q.quarter} />}

@@ -278,7 +278,8 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
     }
     const corrected = r.data.booking?.correctsQuarter;
     toast.success(`${label}: boeking ${r.data.booking?.entryNo ?? ''} aangemaakt${corrected ? `, als correctie op de btw-aangifte over ${vatQuarterLabel(corrected)}` : ''}.`, toastPlace());
-    for (const w of r.data.warnings) toast.warning(w.message, toastPlace());
+    // The one about a prepayment stays until it is closed: it is long, and nothing shows it again.
+    for (const w of r.data.warnings) toast.warning(w.message, { ...toastPlace(), ...(w.code === 'payment_before_invoice' ? { duration: Infinity, closeButton: true } : {}) });
     await afterRemoval(detail.id);
   }
 

@@ -414,6 +414,26 @@ test('a payment that is too high stays as a credit on the invoice, and is paid b
   await expect(page.getByTestId('document-credit')).toHaveCount(0);
 });
 
+test('a payment in an earlier quarter than the VAT of its invoice says when the VAT on a prepayment is due (B284)', async ({ page }) => {
+  await signUp(page);
+  await prepareInvoicing(page);
+  await bookInvoice(page, `${YEAR - 1}-07-02`);
+  const number = (await page.getByTestId('invoice-number').textContent())!;
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999999', [{ date: `${YEAR - 1}-06-28`, amountCents: 24_200, name: 'Klant BV', description: `Factuur ${number}` }], 0));
+  await page.goto('/bank/verwerken');
+  await expect(page.getByTestId('suggestion')).toHaveCount(1);
+  await page.keyboard.press('1');
+  await page.keyboard.press('Enter');
+  const warning = page.getByText(`Deze betaling is van 28-06-${YEAR - 1}, in het tweede kwartaal van ${YEAR - 1}. De btw van factuur ${number} staat in het derde kwartaal van ${YEAR - 1}.`);
+  await expect(warning).toBeVisible();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+  // It is long, so it stays until it is closed.
+  await page.waitForTimeout(6000);
+  await expect(warning).toBeVisible();
+  await page.getByRole('button', { name: 'Close toast' }).click();
+  await expect(warning).toHaveCount(0);
+});
+
 test('an invoice and a purchase invoice that are paid twice: the second payment is a credit on them (B284)', async ({ page }) => {
   test.setTimeout(60_000);
   await signUp(page);

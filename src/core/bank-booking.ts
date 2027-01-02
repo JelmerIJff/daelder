@@ -3,7 +3,10 @@ import { type RuleDirection } from './booking-rules';
 import { type Cents, assertCents, formatEuro, sumCents } from './money';
 import { countsOnDeliveryDate, countsOnImportDay } from './purchase';
 import { bankDirectLines, buildBankDirectEntry, buildPrivateBankEntry, buildSettlementEntry } from './postings';
+import { quarterOf } from './reports';
+import { formatDateNl, quarterName } from './sales-invoice';
 import { type VatCodeDef, needsCustomerVatId } from './vat';
+import { type VatSetting, vatPeriodOn } from './vat-period';
 
 /**
  * Booking a bank transaction (PLAN.md fase 5): against one or more open invoices or purchase
@@ -243,7 +246,7 @@ export function buildBankBookingEntry(input: {
 }
 
 export interface BankBookingWarning {
-  code: 'vat_without_document' | 'revenue_without_invoice' | 'sales_underpaid' | 'sales_overpaid' | 'purchase_underpaid' | 'sales_credit' | 'purchase_credit';
+  code: 'vat_without_document' | 'revenue_without_invoice' | 'sales_underpaid' | 'sales_overpaid' | 'purchase_underpaid' | 'sales_credit' | 'purchase_credit' | 'payment_before_invoice';
   message: string;
 }
 
@@ -257,11 +260,39 @@ const INVOICE_FOR: Record<RuleDirection, string> = {
  * Why a VAT code cannot be used in a direct booking, or null when it can. A sale with the customer's VAT id is reported
  * per customer: rubric 3b in the EC sales list, 1e on an invoice with that VAT id. A bank transaction has no customer,
  * and an invoice is required, also for a prepayment (B245). Money that goes back to the customer needs a credit invoice.
- * `money` is the direction of the transaction, or of the booking rule.
+ * `money` is the direction of the transaction, or of the booking rule. For money that comes in it also names the way for an
+ * invoice that was made outside the app: a manual entry that names the customer (B263).
  */
-export function directCodeRefusal(def: Pick<VatCodeDef, 'code' | 'direction' | 'baseRubric' | 'requiresCustomerVatId'>, money: RuleDirection): string | null {
+export function directCodeRefusal(def: Pick<VatCodeDef, 'code' | 'direction' | 'baseRubric' | 'requiresCustomerVatId' | 'periodBasis'>, money: RuleDirection): string | null {
   if (!needsCustomerVatId(def)) return null;
-  return `Btw-code ${def.code} vraagt het btw-id van de klant, en een banktransactie heeft geen klant. Maak een ${INVOICE_FOR[money]} en koppel de transactie daaraan.`;
+  const refusal = `Btw-code ${def.code} vraagt het btw-id van de klant, en een banktransactie heeft geen klant. Maak een ${INVOICE_FOR[money]} en koppel de transactie daaraan.`;
+  if (money === 'out') return refusal;
+  const date = def.periodBasis === 'delivery_date' ? 'de datum van de levering of dienst' : 'de factuurdatum';
+  return `${refusal} Is de factuur buiten Daelder gemaakt, boek de ontvangst dan op Vraagposten en maak een memoriaalboeking van Vraagposten naar de omzetrekening, met deze btw-code, de klant en ${date}.`;
+}
+
+/**
+ * For a receipt that is matched to invoices with VAT: those with their VAT in a later quarter than that of the payment.
+ * VAT on a prepayment is due on the day it is received (Wet OB 1968 art. 13 lid 2), and the app does not look at that day.
+ * Whether it was a prepayment only the user knows (O33). `vatDate`: the VAT date of the invoice, or for a
+ * correction a day in the quarter it corrects.
+ */
+export function earlyPaymentWarnings(bookingDate: string, invoices: readonly { number: string; vatDate: string }[], setting: VatSetting): BankBookingWarning[] {
+  const paidIn = quarterOf(bookingDate);
+  return invoices.flatMap(({ number, vatDate }): BankBookingWarning[] => {
+    const vatIn = quarterOf(vatDate);
+    const earlier = bookingDate < vatDate && quarterName(paidIn) !== quarterName(vatIn);
+    if (!earlier || [bookingDate, vatDate].some((date) => vatPeriodOn(setting, date) === 'none')) return [];
+    return [
+      {
+        code: 'payment_before_invoice',
+        message:
+          `Deze betaling is van ${formatDateNl(bookingDate)}, in ${quarterName(paidIn)}. De btw van factuur ${number} staat in ${quarterName(vatIn)}. ` +
+          `Was het een vooruitbetaling, dan ben je de btw verschuldigd zodra je haar ontvangt (Wet OB artikel 13 lid 2), dus in ${quarterName(paidIn)}. ` +
+          'Daelder kijkt voor de btw niet naar de dag van betalen. Kijk in welke aangifte deze btw hoort.',
+      },
+    ];
+  });
 }
 
 /**

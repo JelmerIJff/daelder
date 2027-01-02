@@ -5,6 +5,7 @@ import { closePdfBrowser } from '../../src/lib/pdf/render';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { updateAdministration } from '../../src/services/administration';
 import { closeVatQuarter } from '../../src/services/closing';
+import { updateContact } from '../../src/services/contacts';
 import { mailInvoice } from '../../src/services/invoice-mails';
 import { getIcpList } from '../../src/services/reports';
 import { finalizeSalesInvoice, getSalesInvoicePdf } from '../../src/services/sales-invoices';
@@ -12,7 +13,7 @@ import { updateVatCode } from '../../src/services/vat-codes';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { mailToFolder } from '../helpers/mail';
-import { completeSeller, dutchCustomer, finalInvoice } from '../helpers/sales';
+import { completeSeller, dutchCustomer, finalInvoice, germanCustomer } from '../helpers/sales';
 import { signAccessToken } from '../helpers/tokens';
 
 // PLAN.md 8, fase 3: the sales tools with the real MCP client; a token of A never reads or changes B.
@@ -145,15 +146,45 @@ describe('a late invoice via MCP (B232)', () => {
     const client = await connect(t);
     // The client checks the answer against the output schema that listTools gave it.
     const { tools } = await client.listTools();
-    expect(tools.find((x) => x.name === 'get_period_status')?.description).toContain('conceptfacturen met een latere factuurdatum');
+    expect(tools.find((x) => x.name === 'get_period_status')?.description).toContain('conceptfacturen met een factuurdatum buiten het kwartaal');
     const lines = [{ description: 'Advies', unit_price_cents: 10000, vat_code_id: await vatCodeId(t.administrationId, 'V21') }];
     const { id } = await call<{ id: string }>(client, 'create_sales_invoice_draft', { contact_id: contact, invoice_date: '2025-04-10', delivery_date: '2025-02-20', lines, idempotency_key: 'status-1' });
     const lateDrafts = async () => (await call<{ quarters: { lateDraftSalesInvoices: unknown }[] }>(client, 'get_period_status', { year: 2025 })).quarters.map((q) => q.lateDraftSalesInvoices);
-    const none = { count: 0, items: [], advice: null };
-    const item = { id, contactName: 'Klant BV', invoiceDate: '2025-04-10', deliveryDate: '2025-02-20', latestInvoiceDate: '2025-03-15', vatDate: '2025-03-15', totalCents: 12100 };
-    expect(await lateDrafts()).toEqual([{ count: 1, items: [item], advice: expect.stringContaining('Maak dit concept definitief voordat je dit kwartaal afsluit.') }, none, none, none]);
+    const none = { count: 0, items: [], advice: null, toSplit: { count: 0, items: [] } };
+    const item = { id, contactName: 'Klant BV', invoiceDate: '2025-04-10', deliveryDate: '2025-02-20', latestInvoiceDate: '2025-03-15', vatDate: '2025-03-15', totalCents: 12100, reason: 'late', message: 'Klant BV, EUR 121,00: geleverd op 20-02-2025, factuurdatum 10-04-2025, uiterlijk te versturen op 15-03-2025.' };
+    expect(await lateDrafts()).toEqual([{ count: 1, items: [item], advice: expect.stringContaining('Maak dit concept definitief voordat je dit kwartaal afsluit.'), toSplit: none.toSplit }, none, none, none]);
     await closeVatQuarter(t.ctx, { year: 2025, quarter: 1 });
     expect(await lateDrafts()).toEqual([none, none, none, none]);
+    await client.close();
+  });
+
+  it('a draft with VAT codes that cannot be together says so, and get_period_status names it and the one whose VAT follows the delivery date (B300)', async () => {
+    const t = await createTenant('MCP concepten met leverdatum');
+    await completeSeller(t.ctx);
+    const contact = (await germanCustomer(t.ctx)).id;
+    const client = await connect(t);
+    const line = async (code: string) => ({ description: 'Advies', unit_price_cents: 10000, vat_code_id: await vatCodeId(t.administrationId, code) });
+    const make = (invoice_date: string, delivery_date: string, lines: unknown[], idempotency_key: string) => call<{ id: string; notices: string[] }>(client, 'create_sales_invoice_draft', { contact_id: contact, invoice_date, delivery_date, lines, idempotency_key });
+    const apart = await make('2025-04-10', '2025-02-20', [await line('V21'), await line('VEUD')], 'apart-1');
+    expect(apart.notices).toEqual(['EU-diensten en andere btw-codes met een afwijkende leverdatum kunnen niet op een factuur; maak twee facturen.']);
+    const early = await make('2025-03-25', '2025-04-10', [await line('VEUD')], 'early-1');
+    const { quarters } = await call<{ quarters: { lateDraftSalesInvoices: unknown }[] }>(client, 'get_period_status', { year: 2025 });
+    expect(quarters[0]!.lateDraftSalesInvoices).toMatchObject({ count: 0, toSplit: { count: 1, items: [{ id: apart.id, message: expect.stringContaining('Splits het in twee facturen') }] } });
+    expect(quarters[1]!.lateDraftSalesInvoices).toMatchObject({ count: 1, items: [{ id: early.id, reason: 'delivery_date', message: expect.stringContaining('de btw hoort in dit kwartaal door de leverdatum 10-04-2025; de factuurdatum is 25-03-2025.') }], toSplit: { count: 1 } });
+    await client.close();
+  });
+
+  it('a draft credit note says that it has the VAT id of its invoice, only when the customer has another one now (B301)', async () => {
+    const t = await createTenant('MCP btw-id op creditfactuur');
+    await completeSeller(t.ctx);
+    const contact = await germanCustomer(t.ctx);
+    const client = await connect(t);
+    const inv = await finalInvoice(t.ctx, contact.id, { code: 'VEUD' });
+    type Note = { id: string; notices: string[]; customerVatId: string | null };
+    const note = await call<Note>(client, 'create_credit_note_draft', { invoice_id: inv.id, invoice_date: '2026-07-05', idempotency_key: 'credit-vat-id' });
+    expect(note).toMatchObject({ notices: [], customerVatId: 'DE123456789' });
+    await updateContact(t.ctx, { id: contact.id, vatId: 'DE987654321' });
+    expect(await call<Note>(client, 'get_sales_invoice', { id: note.id })).toMatchObject({ customerVatId: 'DE123456789', notices: [`Op deze creditfactuur komt btw-id DE123456789 van factuur ${inv.number}. Bij Kunde GmbH staat nu DE987654321.`] });
     await client.close();
   });
 

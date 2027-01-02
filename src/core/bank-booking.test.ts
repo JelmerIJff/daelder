@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { BankBookingError, type BankBookingAccounts, type BankBookingSpec, type ItemToSettle, allocatePayment, bankBookingWarnings, buildBankBookingEntry, creditItem, creditWarnings, differenceHandlingsFor, directCodeRefusal, splitRest } from './bank-booking';
+import { BankBookingError, type BankBookingAccounts, type BankBookingSpec, type ItemToSettle, allocatePayment, bankBookingWarnings, buildBankBookingEntry, creditItem, creditWarnings, differenceHandlingsFor, directCodeRefusal, earlyPaymentWarnings, splitRest } from './bank-booking';
 import { isBalanced } from './journal';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { vatCodeMap } from './vat';
+import { type VatSetting } from './vat-period';
 
 const codes = vatCodeMap(STANDARD_VAT_CODES);
 const accounts: BankBookingAccounts = {
@@ -370,7 +371,15 @@ describe('directCodeRefusal (B245)', () => {
     const message = directCodeRefusal(codes.get('VEUD')!, 'in')!;
     expect(message).toContain('VEUD');
     expect(message).toContain('btw-id van de klant');
-    expect(message).toMatch(/Maak een verkoopfactuur voor deze klant en koppel de transactie daaraan\.$/);
+    expect(message).toMatch(/Maak een verkoopfactuur voor deze klant en koppel de transactie daaraan\. /);
+  });
+
+  it('names the way for an invoice that was made outside Daelder, with the date that the VAT code follows', () => {
+    const way = (date: string) => `Is de factuur buiten Daelder gemaakt, boek de ontvangst dan op Vraagposten en maak een memoriaalboeking van Vraagposten naar de omzetrekening, met deze btw-code, de klant en ${date}.`;
+    for (const money of ['in', 'any'] as const) {
+      expect(directCodeRefusal(codes.get('VEUD')!, money)!.endsWith(way('de datum van de levering of dienst'))).toBe(true);
+      expect(directCodeRefusal(codes.get('VVERL')!, money)!.endsWith(way('de factuurdatum'))).toBe(true);
+    }
   });
 
   it('money that goes back to the customer needs a credit invoice, and a rule for both names both', () => {
@@ -454,6 +463,36 @@ describe('bankBookingWarnings', () => {
 
   it('match, private, transfer and VAT payment give no warning', () => {
     for (const type of ['match', 'private', 'transfer', 'vat_payment'] as const) expect(bankBookingWarnings({ type, vatCode: null, codes })).toEqual([]);
+  });
+});
+
+describe('a payment before the invoice (B284)', () => {
+  const quarterly = { vatPeriod: 'quarter', vatExemptFrom: null } as const;
+  const warn = (bookingDate: string, vatDate: string, setting: VatSetting = quarterly) => earlyPaymentWarnings(bookingDate, [{ number: '2026-0007', vatDate }], setting);
+
+  it('in an earlier quarter than the VAT: says when the VAT on a prepayment is due', () => {
+    expect(warn('2026-03-28', '2026-04-02')).toEqual([
+      {
+        code: 'payment_before_invoice',
+        message:
+          'Deze betaling is van 28-03-2026, in het eerste kwartaal van 2026. De btw van factuur 2026-0007 staat in het tweede kwartaal van 2026. ' +
+          'Was het een vooruitbetaling, dan ben je de btw verschuldigd zodra je haar ontvangt (Wet OB artikel 13 lid 2), dus in het eerste kwartaal van 2026. ' +
+          'Daelder kijkt voor de btw niet naar de dag van betalen. Kijk in welke aangifte deze btw hoort.',
+      },
+    ]);
+    expect(warn('2025-12-30', '2026-01-02')).toHaveLength(1);
+  });
+
+  it.each([
+    ['in the same quarter, before the invoice', '2026-04-01', '2026-06-30', quarterly],
+    ['in a later quarter', '2026-07-01', '2026-06-30', quarterly],
+    ['without VAT returns', '2026-03-28', '2026-04-02', { vatPeriod: 'none', vatExemptFrom: null }],
+    ['with the VAT after the last return (B270)', '2026-03-28', '2026-04-02', { vatPeriod: 'quarter', vatExemptFrom: '2026-04-01' }],
+  ] as [string, string, string, VatSetting][])('no warning %s', (_, bookingDate, vatDate, setting) => expect(warn(bookingDate, vatDate, setting)).toEqual([]));
+
+  it('one for each invoice that it goes for', () => {
+    const numbers = earlyPaymentWarnings('2026-03-28', [{ number: 'A', vatDate: '2026-04-02' }, { number: 'B', vatDate: '2026-03-01' }, { number: 'C', vatDate: '2026-07-02' }], quarterly).map((w) => /factuur (\w) /.exec(w.message)![1]);
+    expect(numbers).toEqual(['A', 'C']);
   });
 });
 

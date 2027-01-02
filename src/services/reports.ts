@@ -406,9 +406,11 @@ export const vatReportInput = periodInput
  * line that has one. A supplier or a person who paid in advance is never the customer. For a correction with
  * the quarter whose 3b it changes and the day it counts from, which decides on which list it is (B262).
  */
-async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<(IcpReturnLine & { imported: boolean })[]> {
-  const rows = await tx.execute<{ amount_cents: number; vat_date: string; counts_from: string | null; imported: boolean; contact_id: string | null; name: string | null; vat_id: string | null; country_code: string | null; corrects: string | null }>(sql`
+async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<(IcpReturnLine & { imported: boolean; directlyBooked: boolean })[]> {
+  const rows = await tx.execute<{ amount_cents: number; vat_date: string; counts_from: string | null; imported: boolean; directly_booked: boolean; contact_id: string | null; name: string | null; vat_id: string | null; country_code: string | null; corrects: string | null }>(sql`
     select l.amount_cents, e.vat_date, vc.rubric_3b_period_start::text as corrects, cf.counts_from::text as counts_from, e.ledger_import_id is not null as imported,
+           e.source_type = 'bank_transaction' and e.reverses_entry_id is null
+             and not exists (select 1 from journal_entries x where x.administration_id = e.administration_id and x.reverses_entry_id = e.id) as directly_booked,
            coalesce(s.contact_id, lc.id) as contact_id,
            coalesce(s.buyer_snapshot->>'companyName', lc.company_name) as name,
            case when s.id is not null then s.buyer_snapshot->>'vatId' else coalesce(l.customer_vat_id, lc.vat_id) end as vat_id,
@@ -440,15 +442,24 @@ async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promis
     vatComponent: 'base',
     corrects: r.corrects && r.counts_from ? { periodStart: r.corrects, countsFrom: r.counts_from } : null,
     imported: r.imported,
+    directlyBooked: r.directly_booked,
     customer: r.contact_id || r.vat_id || r.name ? { contactId: r.contact_id, name: r.name, vatId: r.vat_id, countryCode: r.country_code } : null,
   }));
 }
 
 /** The ICP list of a period, and whether it holds lines of an auditfile. */
 async function loadIcp(tx: Tx, administrationId: string, p: Period, priors: readonly ReturnPriorPart[]): Promise<IcpListView> {
+  return (await loadIcpOf(tx, administrationId, p, priors)).icp;
+}
+
+/** The same, with whether a booking straight from the bank has an amount without a VAT id: from before its code was refused there (B245). */
+async function loadIcpOf(tx: Tx, administrationId: string, p: Period, priors: readonly ReturnPriorPart[]): Promise<{ icp: IcpListView; directWithoutVatId: boolean }> {
   const lines = await loadIcpLines(tx, administrationId, p);
   const which = importedDaysText(lines.filter((l) => l.imported).map((l) => l.vatDate), priors, 'Een btw-aangifte die je in Daelder maakt, bevat die niet.');
-  return { ...icpReturn(lines, p), importedNotice: which && `Op de ICP-lijst staan ook de regels uit de auditfile. ${which}` };
+  return {
+    icp: { ...icpReturn(lines, p), importedNotice: which && `Op de ICP-lijst staan ook de regels uit de auditfile. ${which}` },
+    directWithoutVatId: lines.some((l) => l.directlyBooked && !l.customer?.vatId),
+  };
 }
 
 const IMPORTED_VAT = 'Wat uit de auditfile komt, zit niet in een aangifte die je in Daelder maakt. De aangifte over die dagen heb je met je vorige pakket gedaan, of doe je met de cijfers daaruit.';
@@ -472,7 +483,7 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     const books = await loadBooks(tx, ctx.administrationId);
     const priors = await loadPriorParts(tx, ctx.administrationId, await loadQuarterBooks(tx, ctx), p);
     const report = vatReport(await loadLines(tx, ctx.administrationId, { vatPeriod: p, withRubric: true }), p, priors);
-    const icp = await loadIcp(tx, ctx.administrationId, p, priors);
+    const { icp, directWithoutVatId } = await loadIcpOf(tx, ctx.administrationId, p, priors);
     const notices: { code: string; message: string }[] = [];
     const { vatExemptFrom } = await loadVatSetting(tx, ctx.administrationId);
     const withoutReturn = vatExemptFrom !== null && p.from >= vatExemptFrom;
@@ -480,7 +491,7 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     const privateUse = privateUseNotice(p, vatExemptFrom);
     if (privateUse) notices.push({ code: 'year_end_corrections', message: privateUse });
     if (icp.missingVatIdCents !== 0 || icp.corrections.some((c) => !c.vatId)) {
-      notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan bij het contact voor de ICP-opgave. Staat het bedrag in een memoriaalboeking zonder klant, boek die dan tegen en opnieuw met de klant.' });
+      notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan bij het contact voor de ICP-opgave. Staat het bedrag in een memoriaalboeking zonder klant, boek die dan tegen en opnieuw met de klant.' + (directWithoutVatId ? ' Staat het in een directe bankboeking, maak die dan ongedaan, maak een verkoopfactuur voor de klant en koppel de ontvangst daaraan.' : '') });
     }
     if (icp.importedNotice) notices.push({ code: 'icp_imported', message: icp.importedNotice });
     for (const part of report.priorLeftOut) notices.push({ code: 'prior_left_out', message: priorLeftOutText(part) });
@@ -960,7 +971,7 @@ export const periodStatusSchema = z.object({
       returnDueDate: z.string().describe('Uiterste datum voor de aangifte en voor de bijschrijving van de betaling: de laatste dag van de maand na het kwartaal, ook in een weekend. Geldt niet bij state imported en no_return.'),
       bankBalances: z.array(periodBankBalanceSchema).describe('Per bankrekening het saldo in het grootboek en bij de bank op de laatste dag van het kwartaal. Een verschil houdt het afsluiten niet tegen. Leeg als het kwartaal niet voorbij is of voor de start van de boekhouding ligt.'),
       clearingBalances: z.array(clearingBalanceSchema).describe('Wat er op de laatste dag van het kwartaal nog op Kruisposten en Vraagposten staat. Leeg als dat niets is. Het kan kloppen en houdt het afsluiten niet tegen; message zegt wat je nakijkt.'),
-      lateDraftSalesInvoices: lateDraftSalesInvoicesSchema.describe('Conceptfacturen met een factuurdatum na dit kwartaal waarvan de btw in dit kwartaal hoort, omdat de factuur te laat is of de btw op de leverdatum telt. Ze houden het afsluiten niet tegen. Geef advice door. Leeg als het kwartaal is afgesloten.'),
+      lateDraftSalesInvoices: lateDraftSalesInvoicesSchema.describe('Conceptfacturen met een factuurdatum buiten dit kwartaal waarvan de btw in dit kwartaal hoort, omdat de factuur te laat is of de btw op de leverdatum telt, en in toSplit concepten die eerst twee facturen moeten worden. Ze houden het afsluiten niet tegen. Geef advice en elke message door. Leeg als het kwartaal is afgesloten.'),
       openCorrections: openCorrectionSummarySchema.nullable().describe('De correcties op dit afgesloten kwartaal die nog in geen aangifte of suppletie staan; null als die er niet zijn, of als er niets van aan te geven is en er geen aangifte meer volgt. get_vat_quarter toont de boekingen.'),
       supplementCount: z.number().int().describe('Aantal afgesloten suppleties over dit kwartaal, zonder heropende.'),
     }),
@@ -1021,7 +1032,7 @@ export interface PeriodStatusView extends PeriodStatus {
 
 /**
  * With what to look at before closing: the balance of the bank against the ledger at the end of every period (B230),
- * what stays on Kruisposten and Vraagposten (B247), and the later drafts whose VAT belongs in the quarter (B240).
+ * what stays on Kruisposten and Vraagposten (B247), and the drafts dated outside the quarter whose VAT belongs in it (B240, B300).
  * Warnings, not blockers. A closed quarter has the corrections that are open on it and its supplements (B256).
  */
 export interface PeriodStatusWithWarnings extends PeriodStatusView {
@@ -1090,7 +1101,7 @@ export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStat
     const status = await loadPeriodStatus(tx, ctx, year);
     const balancesOn = await loadPeriodBankBalances(tx, ctx);
     const clearingOn = await loadClearingBalances(tx, ctx);
-    const lateDraftsOf = await loadLateDrafts(tx, ctx, quarterPeriod(year, 1).to);
+    const lateDraftsOf = await loadLateDrafts(tx, ctx, quarterPeriod(year, 1).from);
     const open = (await loadOpenCorrections(tx, ctx.administrationId)).map((c) => summarizeOpen(c.group)).filter(correctionsWait);
     const supplements = await loadSupplementLines(tx, ctx.administrationId, yearPeriod(year));
     const yearEnd = yearPeriod(year).to;

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { BankBookingError, type BankBookingSpec, type ItemToSettle, DIFFERENCE_HANDLINGS, MAX_SPLIT_LINES, MIN_SPLIT_LINES, allocatePayment, bankBookingWarnings, buildBankBookingEntry, creditWarnings, directCodeRefusal } from '@/core/bank-booking';
+import { BankBookingError, type BankBookingSpec, type ItemToSettle, DIFFERENCE_HANDLINGS, MAX_SPLIT_LINES, MIN_SPLIT_LINES, allocatePayment, bankBookingWarnings, buildBankBookingEntry, creditWarnings, directCodeRefusal, earlyPaymentWarnings } from '@/core/bank-booking';
 import { parseBankFiles } from '@/core/bank-file';
 import { type OpenItem, matcher, paidTwice, suggestMatches } from '@/core/bank-matching';
 import { MAX_PAID_FOUND, MIN_PAID_SEARCH, matchesOpenItem } from '@/core/bank-pick';
@@ -51,6 +51,7 @@ import {
   purchaseDocuments,
   salesInvoices,
   vatCodes,
+  vatCorrections,
 } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { ZipError, isZip, readZip } from '@/lib/zip';
@@ -1199,6 +1200,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
   let vatCodes: (string | null)[] = [];
   let writtenOff: Parameters<typeof bankBookingWarnings>[0]['writtenOff'];
   let credit: Parameters<typeof creditWarnings>[0] | null = null;
+  let paidInvoices: Parameters<typeof earlyPaymentWarnings>[1] = [];
   const itemRefs = new Map<string, { kind: OpenItem['kind']; id: string; contactId: string | null }>();
   let matchedContacts = new Set<string>();
   let person: Person | null = null;
@@ -1248,6 +1250,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
     };
     // B24/B27: a currency difference changes no VAT and needs no warning; a payment difference may.
     if (alloc.differenceCents !== 0 && booking.difference === 'payment_difference' && ordered.some((i) => vatPeriodOn(books.vatSetting, i.date) === 'quarter')) writtenOff = { differenceCents: alloc.differenceCents, purchase: ordered.every((i) => i.kind === 'purchase_document'), received: t.amountCents > 0 };
+    if (t.amountCents > 0) paidInvoices = await invoicesWithVat(tx, ctx, alloc.allocations.map((a) => itemRefs.get(a.key)!).filter((i) => i.kind === 'sales_invoice').map((i) => i.id));
     // VAT on a prepayment is due on the day it is received, whatever the date of the document it stands on.
     if (alloc.credit) credit = { creditCents: alloc.credit.amountCents, purchase: itemRefs.get(alloc.credit.key)!.kind === 'purchase_document', withVat: vatPeriodOn(books.vatSetting, t.bookingDate) === 'quarter' };
   } else if (booking.type === 'direct') {
@@ -1316,8 +1319,23 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       .onConflictDoUpdate({ target: [contactIbans.administrationId, contactIbans.iban], set: { contactId: [...matchedContacts][0]! } });
   }
   // Every warning is about VAT, but for what to do with a credit.
-  const warnings = [...(books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, vatCodes, codes: books.defs, writtenOff })), ...(credit ? creditWarnings(credit) : [])];
+  const warnings = [...(books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, vatCodes, codes: books.defs, writtenOff })), ...earlyPaymentWarnings(t.bookingDate, paidInvoices, books.vatSetting), ...(credit ? creditWarnings(credit) : [])];
   return { entry, warnings, type: spec.type, partner: owner?.partner ?? null, corrects: placement.corrects };
+}
+
+/**
+ * Of these invoices, in this order, the ones with VAT that are no credit note, with the date of that VAT. For a correction
+ * it is a day in the quarter it corrects: that is where its VAT belongs.
+ */
+async function invoicesWithVat(tx: Tx, ctx: Ctx, ids: string[]): Promise<{ number: string; vatDate: string }[]> {
+  if (ids.length === 0) return [];
+  const rows = await tx
+    .select({ id: salesInvoices.id, number: salesInvoices.number, vatDate: journalEntries.vatDate, corrects: vatCorrections.periodStart })
+    .from(salesInvoices)
+    .innerJoin(journalEntries, and(eq(journalEntries.administrationId, salesInvoices.administrationId), eq(journalEntries.salesInvoiceId, salesInvoices.id), isNull(journalEntries.reversesEntryId)))
+    .leftJoin(vatCorrections, and(eq(vatCorrections.administrationId, journalEntries.administrationId), eq(vatCorrections.entryId, journalEntries.id)))
+    .where(and(eq(salesInvoices.administrationId, ctx.administrationId), inArray(salesInvoices.id, ids), eq(salesInvoices.kind, 'invoice'), ne(salesInvoices.vatCents, 0)));
+  return ids.flatMap((id) => rows.filter((r) => r.id === id).map((r) => ({ number: r.number!, vatDate: r.corrects ?? r.vatDate })));
 }
 
 /** The account and the VAT code of a direct booking of this amount (bank direction), or of one line of a split booking (B283), after every check. */

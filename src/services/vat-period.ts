@@ -61,7 +61,8 @@ export async function loadClosedVatRanges(tx: Tx, administrationId: string): Pro
   return [
     ...locks.map((l) => ({ from: l.kind === 'full' ? '' : l.from, to: l.to, reason: 'de btw van die periode is al afgesloten', isReturn: l.vatReturnId !== null, isYear: l.kind === 'full' })),
     ...imports.map((i) => (i.format === 'opening_balance' ? { from: '', to: i.to, reason: beforeStart } : { from: i.from, to: i.to, reason: 'die periode is geïmporteerd uit een auditfile' })),
-    ...(adm?.start ? [{ from: '', to: addDays(adm.start, -1), reason: beforeStart }] : []),
+    // With an import the database takes nothing from before it either (B259).
+    ...(adm?.start ? [{ from: '', to: addDays(adm.start, -1), reason: beforeStart, isStartOnly: imports.length === 0 }] : []),
   ];
 }
 

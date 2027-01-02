@@ -307,6 +307,15 @@ describe('where VAT can still go (B250)', () => {
     expect(vatCalendar([]).correctionOn('2026-02-01', '2026-02-01')).toBeNull();
   });
 
+  it('the next return is over the first quarter after everything that is closed, imported or before the start', () => {
+    const next = (to: string[], vatExemptFrom: string | null = null) => vatCalendar(to.map((t) => ({ from: '', to: t, reason: 'dicht' })), vatExemptFrom).nextReturn;
+    expect(next([])).toBeNull();
+    expect(next(['2026-03-31', '2025-12-31'])).toEqual({ year: 2026, quarter: 2 });
+    // Halfway a quarter: the rest of it is still declared here.
+    expect(next(['2026-02-28'])).toEqual({ year: 2026, quarter: 1 });
+    expect(next(['2026-03-31'], '2026-04-01')).toBeNull();
+  });
+
   it('after a year that was closed without returns, a correction goes in the next year (B270)', () => {
     const returns = ['01-01/2026-03-31', '04-01/2026-06-30', '07-01/2026-09-30'].map((r) => ({ from: `2026-${r.split('/')[0]}`, to: r.split('/')[1]!, reason: 'dicht', isReturn: true }));
     const closedYear = [...returns, { from: '', to: '2026-12-31', reason: 'dicht', isReturn: false, isYear: true }];

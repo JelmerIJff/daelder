@@ -2,7 +2,7 @@ import { and, eq, inArray, isNotNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { type ClosedDates, type EntryReversal, type ReversibleEntry, entryReversal } from '@/core/reversal';
 import { today } from '@/core/today';
-import { vatClosedOn } from '@/core/vat-period';
+import { vatCalendar } from '@/core/vat-correction';
 import { type journalEntries, journalLines, ledgerAccounts } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import type { Ctx } from './context';
@@ -34,8 +34,8 @@ export async function vatOfEntry(tx: Tx, ctx: Ctx, entryId: string): Promise<Rev
 
 export async function loadClosedDates(tx: Tx, ctx: Ctx): Promise<ClosedDates> {
   const { isClosed } = await closedPeriods(tx, ctx);
-  const vatRanges = await loadClosedVatRanges(tx, ctx.administrationId);
-  return { entriesOn: (date) => isClosed(date, false), vatOn: (date) => vatClosedOn(vatRanges, date) };
+  const { closedOn, nextReturn } = vatCalendar(await loadClosedVatRanges(tx, ctx.administrationId), (await loadVatSetting(tx, ctx.administrationId)).vatExemptFrom);
+  return { entriesOn: (date) => isClosed(date, false), vatOn: closedOn, nextReturn };
 }
 
 /** `closed` is given when several entries are read at once. */

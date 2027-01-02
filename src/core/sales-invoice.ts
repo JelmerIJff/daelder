@@ -4,7 +4,7 @@ import { type DocumentKind, buildSalesEntry } from './postings';
 import { normalizeVatId, quarterOf, quarterPeriod } from './reports';
 import { type VatCodeDef, type VatTotal, documentVatTotals, isReverseCharged, isReverseChargedSale, vatOnBase } from './vat';
 import { EU_COUNTRIES, countryForVat, isVatId, otherMemberState } from './vat-id';
-import type { VatCalendar } from './vat-correction';
+import type { DraftCalendar, VatCalendar } from './vat-correction';
 import { type VatPeriod, type VatSetting, belongsInVatReturn, howCorrectionCounts, supplyBeforeDayText, vatPeriodOn } from './vat-period';
 
 /** Sales invoices and credit notes: totals, numbering, finalization checks and the journal entry. */
@@ -345,7 +345,33 @@ export function icpVatIdNotice(input: Pick<VatDateInput, 'kind' | 'codes' | 'lin
   return `Het btw-id van de klant begint met ${id.slice(0, 2)}, maar de klant zit in ${customerCountry}. In de ICP-opgave komt het btw-id ${id}. Controleer of dat klopt.`;
 }
 
+/**
+ * The VAT id on a credit note (B301): that of the invoice it credits, so that the ICP return takes the amount off where the
+ * supply was reported. When the invoice has none, that of the contact.
+ */
+export const creditNoteVatId = (invoiceVatId: string | null | undefined, contactVatId: string | null): string | null => (normalizeVatId(invoiceVatId) ? invoiceVatId! : contactVatId);
+
+/** What a draft credit note says when the contact has another VAT id by now than the one that comes on it. `vatId`: the one on it. */
+export function creditVatIdNotice({ vatId, contactVatId, invoiceNumber, customer }: { vatId: string | null; contactVatId: string | null; invoiceNumber: string; customer: string }): string | null {
+  const [onNote, now] = [normalizeVatId(vatId), normalizeVatId(contactVatId)];
+  if (!onNote || onNote === now) return null;
+  return `Op deze creditfactuur komt btw-id ${onNote} van factuur ${invoiceNumber}. Bij ${customer} staat nu ${now ?? 'geen btw-id'}.`;
+}
+
 type VatDateInput = Pick<FinalizationInput, 'kind' | 'invoiceDate' | 'deliveryDate' | 'codes' | 'vatPeriod'> & { lines: readonly Pick<InvoiceLineInput, 'vatCode'>[] };
+
+/** The VAT codes of an invoice by the day their VAT follows, and its delivery date. */
+function vatDateBases(input: VatDateInput) {
+  const bases = new Set(input.lines.map((l) => input.codes.get(l.vatCode)?.periodBasis ?? 'invoice_date'));
+  return { onDelivery: bases.has('delivery_date'), onInvoice: bases.has('invoice_date'), delivery: input.deliveryDate ?? input.invoiceDate };
+}
+
+/** Why the VAT codes cannot be together on one invoice with these dates: their VAT has two dates. Null when they can. */
+export function codesApartText(input: VatDateInput): string | null {
+  const { onDelivery, onInvoice, delivery } = vatDateBases(input);
+  if (input.kind === 'credit_note' || !onDelivery || !onInvoice || delivery === input.invoiceDate) return null;
+  return 'EU-diensten en andere btw-codes met een afwijkende leverdatum kunnen niet op een factuur; maak twee facturen.';
+}
 
 /**
  * The VAT date of an invoice that is issued in time. Codes on delivery date (EU services, B6/O6) use the
@@ -353,12 +379,9 @@ type VatDateInput = Pick<FinalizationInput, 'kind' | 'invoiceDate' | 'deliveryDa
  */
 function invoiceVatDate(input: VatDateInput): string {
   if (input.kind === 'credit_note') return input.invoiceDate;
-  const bases = new Set(input.lines.map((l) => input.codes.get(l.vatCode)?.periodBasis ?? 'invoice_date'));
-  const onDelivery = bases.has('delivery_date');
-  const delivery = input.deliveryDate ?? input.invoiceDate;
-  if (onDelivery && bases.has('invoice_date') && delivery !== input.invoiceDate) {
-    throw new Error('EU-diensten en andere btw-codes met een afwijkende leverdatum kunnen niet op een factuur; maak twee facturen.');
-  }
+  const apart = codesApartText(input);
+  if (apart) throw new Error(apart);
+  const { onDelivery, delivery } = vatDateBases(input);
   return onDelivery ? delivery : input.invoiceDate;
 }
 
@@ -446,21 +469,29 @@ function lateFor({ invoiceDate, deliveryDate }: VatDateInput, defs: readonly Vat
   return { deliveryDate, latestInvoiceDate: latest, invoiceDate, belongsIn, closedReason: closedOn(latest) };
 }
 
-export const quarterName = ({ year, quarter }: { year: number; quarter: number }) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
+interface Quarter {
+  year: number;
+  quarter: number;
+}
+
+export const quarterName = ({ year, quarter }: Quarter) => `het ${['eerste', 'tweede', 'derde', 'vierde'][quarter - 1]} kwartaal van ${year}`;
 
 /**
  * What the user has to know about where the VAT of an invoice goes: what making it final will do, or what it did. Null
  * when it simply goes with the invoice. `returnFollows`: false when no return comes any more that a correction can go in (B270).
+ * `nextReturn`: the first quarter without a return, for a draft; a final invoice keeps its text when another return is closed.
  */
-export function vatTimingText({ late, corrects }: Pick<InvoiceVatTiming, 'late' | 'corrects'>, status: 'draft' | 'final', { returnFollows = true } = {}): string | null {
+export function vatTimingText({ late, corrects }: Pick<InvoiceVatTiming, 'late' | 'corrects'>, status: 'draft' | 'final', { returnFollows = true, nextReturn = null }: { returnFollows?: boolean; nextReturn?: Quarter | null } = {}): string | null {
   const start = late && `Deze factuur is te laat: bij een levering op ${formatDateNl(late.deliveryDate)} moest hij uiterlijk op ${formatDateNl(late.latestInvoiceDate)} zijn verstuurd.`;
   const joins = howCorrectionCounts(returnFollows);
   if (corrects && late && quarterName(corrects) !== quarterName(late.belongsIn)) {
     const belongs = quarterName(late.belongsIn);
     const counts = quarterName(corrects);
+    // Without a return that follows, what is said about the correction at the end is all there is to say.
+    const limit = returnFollows ? `${correctionLimit(belongs)} ` : '';
     return status === 'draft'
-      ? `${start} De btw hoorde in ${belongs}, maar ${late.closedReason}. Daarom telt de btw in ${counts}. ${correctionLimit(belongs)} De aangifte over ${counts} is al afgesloten, dus definitief maken boekt een correctie op die aangifte. ${joins}`
-      : `${start} De btw hoorde in ${belongs}, maar telt in ${counts}. ${correctionLimit(belongs)} De aangifte over ${counts} was al afgesloten, dus de factuur is een correctie op die aangifte.`;
+      ? `${start} De btw hoorde in ${belongs}, maar ${late.closedReason}. Daarom telt de btw in ${counts}. ${limit}De aangifte over ${counts} is al afgesloten, dus definitief maken boekt een correctie op die aangifte. ${joins}`
+      : `${start} De btw hoorde in ${belongs}, maar telt in ${counts}. ${limit}De aangifte over ${counts} was al afgesloten, dus de factuur is een correctie op die aangifte.${returnFollows ? '' : ` ${joins}`}`;
   }
   if (corrects) {
     const belongs = `${start ? `${start} De btw` : 'De btw van deze factuur'} hoort in ${quarterName(corrects)}`;
@@ -473,51 +504,102 @@ export function vatTimingText({ late, corrects }: Pick<InvoiceVatTiming, 'late' 
   const invoiced = quarterName(quarterOf(late.invoiceDate));
   if (late.closedReason === null) return `${start} De btw ${status === 'draft' ? 'komt' : 'staat'} daarom in ${belongs}, niet in ${invoiced}.`;
   const stays = status === 'draft' ? `maar ${late.closedReason}. Daarom komt de btw in ${invoiced}.` : `maar staat in ${invoiced}.`;
-  return `${start} De btw hoorde in ${belongs}, ${stays} ${correctionLimit(belongs)}`;
+  return `${start} De btw hoorde in ${belongs}, ${stays} ${correctionLimit(belongs, status === 'draft' ? { landsOn: late.invoiceDate, nextReturn } : undefined, returnFollows)}`;
 }
 
-/** What is allowed when VAT is not in the return where it belongs. `quarter`: how the text names that quarter. */
-export const correctionLimit = (quarter: string) =>
-  `Dat mag als de correctie over ${quarter} in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Daelder maakt die alleen over een kwartaal waarvan de aangifte in Daelder is afgesloten.`;
+/**
+ * What is allowed when VAT is not in the return where it belongs: up to the limit it goes in the next return. `quarter`: how
+ * the text names that quarter. `landsOn` is the day the VAT counts on, and `nextReturn` the first quarter without a
+ * return: when that is an earlier one, the text says so. `returnFollows`: false when no return comes any more over the day
+ * the VAT counts on; then it takes a supplement, whatever the amount (B270).
+ */
+export function correctionLimit(quarter: string, lands?: { landsOn: string; nextReturn: Quarter | null }, returnFollows = true): string {
+  const where = 'Daelder maakt die alleen over een kwartaal waarvan de aangifte in Daelder is afgesloten.';
+  if (!returnFollows) return `${howCorrectionCounts(false)} ${where}`;
+  const text = `Dat mag in de eerstvolgende aangifte, als de correctie over ${quarter} in totaal hooguit EUR 1.000 aan btw is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. ${where}`;
+  if (!lands?.nextReturn || lands.landsOn <= quarterPeriod(lands.nextReturn.year, lands.nextReturn.quarter).to) return text;
+  return `${text} Let op: de eerstvolgende aangifte is die over ${quarterName(lands.nextReturn)}, en deze btw komt in die over ${quarterName(quarterOf(lands.landsOn))}.`;
+}
 
-// ===== Drafts to make final before a quarter is closed (B240) =====
+// ===== Drafts to make final before a quarter is closed (B240, B300) =====
 
 type DraftVatInput = Omit<VatDateInput, 'codes' | 'vatPeriod'>;
+type DraftAdministration = Pick<VatDateInput, 'codes' | 'vatPeriod'> & { calendar: DraftCalendar };
+
+/** Why the VAT of a draft is not in the quarter of its invoice date: it is issued too late (B232), or its VAT code follows the delivery date (B6). */
+export const DRAFT_VAT_REASONS = ['late', 'delivery_date'] as const;
 
 export interface DraftVatInQuarter {
   /** The VAT date the draft gets when it is made final now. The delivery date for a code that follows it (B6). */
   vatDate: string;
   /** The last day on which the invoice could have been issued in time. */
   latestInvoiceDate: string;
+  reason: (typeof DRAFT_VAT_REASONS)[number];
 }
 
+const inQuarter = (date: string, { year, quarter }: Quarter) => {
+  const { from, to } = quarterPeriod(year, quarter);
+  return from <= date && date <= to;
+};
+
 /**
- * The drafts dated after the quarter whose VAT goes in it when they are made final now, so before it is closed. The
+ * Whether a quarter that is still to be closed takes VAT on this date. Also on a day before the start date that was set,
+ * when the books start halfway the quarter: nothing but a return, a closed year or an import refuses it (B300).
+ */
+function takesVat({ closedOn, lockedOn }: DraftCalendar, date: string): boolean {
+  if (closedOn(date) === null) return true;
+  const { year, quarter } = quarterOf(date);
+  return !lockedOn(date) && closedOn(quarterPeriod(year, quarter).to) === null;
+}
+
+/** Where the VAT of a draft goes when it is made final now, when that is another quarter than that of its invoice date. */
+function vatInOtherQuarter(draft: DraftVatInput, { calendar, ...administration }: DraftAdministration): Omit<DraftVatInQuarter, 'latestInvoiceDate'> | null {
+  const input = { ...draft, ...administration };
+  if (draft.kind === 'credit_note' || !draft.deliveryDate || codesApartText(input)) return null;
+  const { vatDate, late, corrects } = invoiceVatTiming(input, calendar);
+  if (corrects || inQuarter(draft.invoiceDate, quarterOf(vatDate)) || !takesVat(calendar, vatDate)) return null;
+  return { vatDate, reason: late ? 'late' : 'delivery_date' };
+}
+
+/** The VAT date of a draft whose VAT goes to another quarter than that of its invoice date; null when it does not. */
+export const draftVatElsewhere = (draft: DraftVatInput, administration: DraftAdministration): string | null => vatInOtherQuarter(draft, administration)?.vatDate ?? null;
+
+/**
+ * The drafts dated outside the quarter whose VAT goes in it when they are made final now, so before it is closed. The
  * VAT date is that of finalizing (`invoiceVatTiming` with the same calendar), so this never names another quarter.
  * A quarter that takes no VAT any more has none: making the draft final no longer puts the VAT there. Nor does a draft
  * count that becomes a correction on an earlier quarter.
  */
-export function draftsWithVatInQuarter<T extends DraftVatInput>(
-  quarter: { year: number; quarter: number },
-  drafts: readonly T[],
-  { calendar, ...administration }: Pick<VatDateInput, 'codes' | 'vatPeriod'> & { calendar: VatCalendar },
-): (T & DraftVatInQuarter)[] {
+export function draftsWithVatInQuarter<T extends DraftVatInput>(quarter: Quarter, drafts: readonly T[], administration: DraftAdministration): (T & DraftVatInQuarter)[] {
   return drafts.flatMap((draft) => {
-    if (draft.kind === 'credit_note' || !draft.deliveryDate) return [];
-    let timing: InvoiceVatTiming;
-    try {
-      timing = invoiceVatTiming({ ...draft, ...administration }, calendar);
-    } catch {
-      // VAT codes that cannot be on one invoice: making it final refuses that.
-      return [];
-    }
-    const { vatDate, corrects } = timing;
-    const { year, quarter: q } = quarterOf(vatDate);
-    if (corrects || year !== quarter.year || q !== quarter.quarter || calendar.closedOn(vatDate) !== null) return [];
-    if (draft.invoiceDate <= quarterPeriod(year, q).to) return [];
-    return [{ ...draft, vatDate, latestInvoiceDate: latestInvoiceDate(draft.deliveryDate) }];
+    const vat = vatInOtherQuarter(draft, administration);
+    return vat && inQuarter(vat.vatDate, quarter) ? [{ ...draft, ...vat, latestInvoiceDate: latestInvoiceDate(draft.deliveryDate!) }] : [];
   });
 }
+
+/** What the list says about such a draft, after its name. */
+export const draftInQuarterText = ({ reason, invoiceDate, deliveryDate, latestInvoiceDate }: Pick<DraftVatInQuarter, 'reason' | 'latestInvoiceDate'> & { invoiceDate: string; deliveryDate: string | null }): string =>
+  reason === 'late'
+    ? `geleverd op ${formatDateNl(deliveryDate!)}, factuurdatum ${formatDateNl(invoiceDate)}, uiterlijk te versturen op ${formatDateNl(latestInvoiceDate)}.`
+    : `de btw hoort in dit kwartaal door de leverdatum ${formatDateNl(deliveryDate!)}; de factuurdatum is ${formatDateNl(invoiceDate)}.`;
+
+/**
+ * The drafts with VAT codes that cannot be together on one invoice, of which a part of the VAT can belong in the quarter
+ * (B300): that of the invoice date, that of the delivery date, or that in which the part with the codes that follow the
+ * invoice date gets its VAT when it is an invoice of its own that is issued too late (B232).
+ */
+export function draftsToSplitInQuarter<T extends DraftVatInput>(quarter: Quarter, drafts: readonly T[], administration: DraftAdministration): T[] {
+  const { calendar, codes, vatPeriod } = administration;
+  return drafts.filter((draft) => {
+    if (codesApartText({ ...draft, codes, vatPeriod }) === null) return false;
+    const onInvoiceDate = { ...draft, lines: draft.lines.filter((l) => codes.get(l.vatCode)?.periodBasis !== 'delivery_date') };
+    const dates = [draft.invoiceDate, draft.deliveryDate!, draftVatElsewhere(onInvoiceDate, administration)];
+    return dates.some((date) => date !== null && inQuarter(date, quarter) && takesVat(calendar, date));
+  });
+}
+
+/** What the list says about a draft to split, after its name. */
+export const DRAFT_TO_SPLIT = 'de btw-codes kunnen niet samen op een factuur. Splits het in twee facturen; een deel van de btw kan in dit kwartaal horen.';
 
 /** What to do about these drafts, and what happens otherwise (B250). Null when there are none. */
 export function lateDraftsAdvice(drafts: readonly unknown[], { returnFollows = true } = {}): string | null {

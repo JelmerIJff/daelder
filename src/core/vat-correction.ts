@@ -72,6 +72,14 @@ export interface VatCalendar {
   correctionOn: (date: string, bookingDate: string) => string | null;
 }
 
+/** For a list of drafts and for the texts: also what closes a date, and which return comes next. */
+export interface DraftCalendar extends VatCalendar {
+  /** Whether a return, a closed year or an import has the date. Not for a day that only lies before the start date that was set (B300). */
+  lockedOn: (date: string) => boolean;
+  /** The first quarter without a return: the one after everything that is closed, imported or before the start. Null when nothing is, and when no return follows any more (B270). */
+  nextReturn: { year: number; quarter: number } | null;
+}
+
 /**
  * The quarter in which corrections get their VAT date: the first after the last return that is closed in the app (B250).
  * When no return follows any more, its fiscal year can be closed without a return over it (B270); then it is the first
@@ -83,12 +91,16 @@ export function correctionQuarter({ lastReturnEnd, vatExemptFrom, yearsClosedThr
   return inClosedYear ? quarterOf(shiftDate(yearsClosedThrough, 1)) : first;
 }
 
-export function vatCalendar(ranges: readonly ClosedVatRange[], vatExemptFrom: string | null = null): VatCalendar {
+export function vatCalendar(ranges: readonly ClosedVatRange[], vatExemptFrom: string | null = null): DraftCalendar {
   const lastOf = (of: readonly ClosedVatRange[]) => of.map((r) => r.to).sort().at(-1) ?? null;
   const returns = ranges.filter((r) => r.isReturn);
   const lastReturnEnd = lastOf(returns);
   const yearsClosedThrough = lastOf(ranges.filter((r) => r.isYear));
+  const closedThrough = lastOf(ranges);
+  const next = closedThrough === null ? null : quarterOf(shiftDate(closedThrough, 1));
   return {
+    lockedOn: (date) => vatClosedOn(ranges.filter((r) => !r.isStartOnly), date) !== null,
+    nextReturn: next && (vatExemptFrom === null || next.start < vatExemptFrom) ? { year: next.year, quarter: next.quarter } : null,
     closedOn: (date) => vatClosedOn(ranges, date),
     correctionOn: (date, bookingDate) => (lastReturnEnd && returns.some((r) => r.from <= date && date <= r.to) ? correctionVatDate(bookingDate, correctionQuarter({ lastReturnEnd, vatExemptFrom, yearsClosedThrough })) : null),
   };

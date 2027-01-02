@@ -107,6 +107,19 @@ describe('bank tools with the real MCP client', () => {
     await client.close();
   });
 
+  it('a payment in an earlier quarter than the VAT of its invoice comes back with a warning (B284)', async () => {
+    const C = await createTenant('MCP Bank vooruitbetaling');
+    await completeSeller(C.ctx);
+    const inv = await finalInvoice(C.ctx, (await dutchCustomer(C.ctx)).id, { invoiceDate: '2026-04-02' });
+    const client = await connect(C);
+    await createBankAccount(C.ctx, { iban: 'NL13TEST0123456789', name: 'Zakelijk' });
+    await call(client, 'import_bank_file', { filename: 'c.csv', content_base64: b64(ingCsv('NL13TEST0123456789', [{ date: '2026-03-28', amountCents: 12100, name: 'Klant BV' }])), idempotency_key: 'imp-early' });
+    const [tx] = (await call<{ items: Tx[] }>(client, 'list_bank_transactions', { status: 'unprocessed' })).items;
+    const booked = await call<{ status: string; warnings: { code: string; message: string }[] }>(client, 'book_bank_transaction', { id: tx!.id, booking: { type: 'match', items: [{ kind: 'sales_invoice', id: inv.id }] }, idempotency_key: 'book-early' });
+    expect(booked).toMatchObject({ status: 'processed', warnings: [{ code: 'payment_before_invoice', message: expect.stringContaining('Wet OB artikel 13 lid 2') }] });
+    await client.close();
+  });
+
   it('a VAT code in a closed quarter is refused with the question, for booking and for reversing (B250, B254)', async () => {
     const C = await createTenant('MCP Bank correctie');
     const client = await connect(C);

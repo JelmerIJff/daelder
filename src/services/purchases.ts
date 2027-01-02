@@ -35,7 +35,8 @@ import { closedServiceDateText, correctedReversalText, movedReversalText, undone
 import { IMPORTED_DATE } from '@/core/split-quarter';
 import { isSettled } from '@/core/document-credit';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
-import { type VatPeriod, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, vatClosedOn, vatPeriodOn } from '@/core/vat-period';
+import { vatCalendar } from '@/core/vat-correction';
+import { type VatPeriod, type VatSetting, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, vatClosedOn, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { BusyError, inTurn } from '@/db/turns';
@@ -411,6 +412,9 @@ async function bookingOf(tx: Tx, ctx: Ctx, id: string): Promise<{ entry: EntryRo
   return { entry, hasVat: (await vatOfEntry(tx, ctx, entry.id)) === 'return', reversal: entries.find((e) => e.reversesEntryId === entry.id) ?? null };
 }
 
+/** The first quarter without a return, for the texts about VAT that lands in a later one. */
+const nextReturnOf = async (tx: Tx, ctx: Ctx, { vatExemptFrom }: VatSetting) => vatCalendar(await loadClosedVatRanges(tx, ctx.administrationId), vatExemptFrom).nextReturn;
+
 /** The VAT dates of the document that a draft replaces and of its reversal. Null without one, or without VAT. */
 async function replacedVatDates(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'replacesId'>): Promise<{ vatDate: string; reversalVatDate: string; correction: { belongs: QuarterRef; corrected: QuarterRef; undone: { reopened: boolean } | null } | null } | null> {
   const booked = d.replacesId ? await bookingOf(tx, ctx, d.replacesId) : null;
@@ -546,7 +550,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
   const replaced = d.status === 'draft' ? await replacedVatDates(tx, ctx, d) : null;
   const correction = replaced?.correction;
   const reversedCorrection = correction && (correction.undone ? undoneCorrectionText(correction.corrected, correction.undone.reopened) : correctedReversalText(correction.belongs, correction.corrected));
-  const moved = replaced && (reversedCorrection ?? movedReversalText(replaced.vatDate, replaced.reversalVatDate));
+  const moved = replaced && (reversedCorrection ?? movedReversalText(replaced.vatDate, replaced.reversalVatDate, await nextReturnOf(tx, ctx, books.vatSetting)));
   if (moved) warnings.push({ code: 'replaces_filed_document', message: moved });
   const booked = d.status === 'booked' && !d.isImported ? await bookingOf(tx, ctx, id) : null;
 
@@ -1099,7 +1103,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     const placement = await placeVat(tx, ctx, { vatDate, bookingDate: d.invoiceDate, lines: entryLines, vatCorrection });
     const closed = placement.corrects || vatDate === d.invoiceDate ? null : vatClosedOn(await loadClosedVatRanges(tx, ctx.administrationId), vatDate);
     if (closed) {
-      throw new ServiceError('conflict', closedServiceDateText(vatDate, closed, await replacedVatDates(tx, ctx, d)));
+      throw new ServiceError('conflict', closedServiceDateText(vatDate, closed, await replacedVatDates(tx, ctx, d), { invoiceDate: d.invoiceDate, nextReturn: await nextReturnOf(tx, ctx, books.vatSetting) }));
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');

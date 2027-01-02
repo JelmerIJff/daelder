@@ -18,6 +18,7 @@ import { loadProfile } from './legal-form';
 import { type Partner, loadDistribution, loadPartnerAccounts, loadPartners, loadYearShares } from './partners';
 import { loadPriorProposal, priorFiguresSchema, priorFiguresView, vatBalanceLeft } from './prior-figures';
 import { mutate, parseInput, read } from './run';
+import { countDraftsWithVatElsewhere } from './sales-invoices';
 import { userNames } from './user-names';
 import {
   type ChosenCorrections,
@@ -63,7 +64,7 @@ export const closingBlockersSchema = z.object({
   beforeBookkeepingStart: z.boolean(),
   /** Postings on the VAT accounts without rubric: the return would not match the ledger. */
   vatAccountsMismatch: z.boolean(),
-  /** Not blocking (B40): draft sales invoices dated in the period; they can still be re-dated. */
+  /** Not blocking (B40): draft sales invoices dated in the period; they can still be re-dated. Without those whose VAT goes to another quarter (B300). */
   draftSalesInvoices: z.number().int(),
   /** Not blocking (B40): draft memoriaal entries dated in the period. */
   draftManualEntries: z.number().int(),
@@ -294,6 +295,8 @@ async function computeQuarter(tx: Tx, ctx: Ctx, books: QuarterBooks, y: number, 
   const prior = await computePrior(tx, ctx, books, { start, end }, entered);
   const accounts = await loadVatAccounts(tx, ctx);
   const counts = await periodCounts(tx, ctx, books, start, end);
+  // A draft counts in the quarter where its VAT goes: that one names it (B300).
+  const vatElsewhere = counts.draftSales === 0 ? 0 : await countDraftsWithVatElsewhere(tx, ctx, { start: workFrom(books, start), end });
   const prev = quarterOf(shiftDate(start, -1));
   const previousOpen = books.start !== null && quarterState(prev, books) === 'open';
 
@@ -336,7 +339,7 @@ async function computeQuarter(tx: Tx, ctx: Ctx, books: QuarterBooks, y: number, 
       notEnded: end >= today(),
       beforeBookkeepingStart: quarterState({ start, end }, books) === 'before_start',
       vatAccountsMismatch: mismatch,
-      draftSalesInvoices: counts.draftSales,
+      draftSalesInvoices: counts.draftSales - vatElsewhere,
       draftManualEntries: counts.draftManual,
     },
   };
@@ -350,6 +353,12 @@ async function computePrior(tx: Tx, ctx: Ctx, books: QuarterBooks, range: { star
   return { through, rubrics: entered ?? rubrics, source, onAccounts };
 }
 
+/** The first day of a period that can still have work in it: after an import. */
+function workFrom(books: QuarterBooks, periodStart: string): string {
+  const from = bookableFrom(books.imports);
+  return from !== null && from > periodStart ? from : periodStart;
+}
+
 /**
  * What blocks closing a period (B32, B40): unprocessed bank transactions in it (also of archived bank
  * accounts) and draft purchase documents dated in it or without any date. Draft sales invoices and
@@ -358,8 +367,7 @@ async function computePrior(tx: Tx, ctx: Ctx, books: QuarterBooks, range: { star
  * nothing can be booked on them, so what is dated there is no work that is left.
  */
 async function periodCounts(tx: Tx, ctx: Ctx, books: QuarterBooks, periodStart: string, end: string): Promise<{ bank: number; drafts: number; draftSales: number; draftManual: number }> {
-  const from = bookableFrom(books.imports);
-  const start = from !== null && from > periodStart ? from : periodStart;
+  const start = workFrom(books, periodStart);
   const r = await tx.execute<{ bank: number; drafts: number; draft_sales: number; draft_manual: number }>(sql`
     select
       (select count(*)::int from bank_transactions t

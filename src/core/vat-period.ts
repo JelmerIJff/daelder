@@ -165,6 +165,8 @@ export interface ClosedVatRange {
   isReturn?: boolean;
   /** A closed fiscal year, with everything before it. */
   isYear?: boolean;
+  /** What lies before the start date that was set, without an import: nothing else refuses VAT there (B300). */
+  isStartOnly?: boolean;
 }
 
 /** Why this date takes no VAT entries any more, or null when it still does. */

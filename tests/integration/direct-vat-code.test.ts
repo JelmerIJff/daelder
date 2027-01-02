@@ -1,9 +1,12 @@
 import '../helpers/storage';
 import { describe, expect, it } from 'vitest';
 import { bookBankTransaction, confirmRuleProposals, countProposals, createBookingRule, getBankTransaction, importBankFile, listBankTransactions, listBookingRules, updateBookingRule } from '../../src/services/bank';
+import { createManualEntryDraft, postManualEntry } from '../../src/services/manual-entries';
+import { getIcpList } from '../../src/services/reports';
 import { listVatCodes, updateVatCode } from '../../src/services/vat-codes';
 import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
+import { germanCustomer } from '../helpers/sales';
 
 // B245: a sale that is reported per customer needs an invoice, so its VAT code is refused in a direct booking and in a
 // booking rule. Invented data only.
@@ -53,6 +56,19 @@ describe('a direct booking', () => {
       expect(entry.rows).toEqual([{ vat_date: `2026-05-0${i + 1}` }]);
     }
   });
+});
+
+it('names the way for an invoice that was made outside the app: suspense account, then a manual entry with the customer', async () => {
+  const { T, ids } = await received('Factuur buiten Daelder', [100_000]);
+  await expect(bookBankTransaction(T.ctx, { id: ids[0]!, booking: await direct(T, '8000', 'VEUD') })).rejects.toThrow(
+    'Is de factuur buiten Daelder gemaakt, boek de ontvangst dan op Vraagposten en maak een memoriaalboeking van Vraagposten naar de omzetrekening, met deze btw-code, de klant en de datum van de levering of dienst.',
+  );
+  // That way works, and the ICP return has the customer.
+  await bookBankTransaction(T.ctx, { id: ids[0]!, booking: { type: 'direct', ledgerAccountId: await accountId(T.administrationId, '1190'), vatCodeId: null } });
+  const customer = await germanCustomer(T.ctx);
+  const entry = await createManualEntryDraft(T.ctx, { date: '2026-04-28', description: 'Dienst', lines: [{ ledgerAccountId: await accountId(T.administrationId, '1190'), amountCents: 100_000 }, { ledgerAccountId: await accountId(T.administrationId, '8000'), amountCents: -100_000, vatCodeId: await vatCodeId(T.administrationId, 'VEUD'), contactId: customer.id }] });
+  await postManualEntry(T.ctx, { id: entry.id });
+  expect((await getIcpList(T.ctx, { year: 2026, quarter: 2 })).items.map((i) => [i.vatId, i.servicesCents])).toEqual([['DE123456789', 100_000]]);
 });
 
 describe('a booking rule', () => {

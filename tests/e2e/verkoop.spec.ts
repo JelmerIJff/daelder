@@ -1,5 +1,5 @@
 import { type Page, expect, test } from './test';
-import { draftInvoice, prepareInvoicing } from './bookkeeping';
+import { bookInvoice, draftInvoice, prepareInvoicing } from './bookkeeping';
 import { invite, invitedPerson, joinWithNewPasskey, newOwner, newPerson } from './access';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 import { shot } from './mail/helpers';
@@ -457,6 +457,38 @@ test('before an invoice is final, it says in which quarter late VAT goes (B232, 
   await page.getByRole('button', { name: 'Definitief maken' }).click();
   await expect(page.getByTestId('confirm-notice')).toHaveText('Het btw-id van de klant begint met FR, maar de klant zit in Duitsland. In de ICP-opgave komt het btw-id FR12345678901. Controleer of dat klopt.');
   await shot(page, 'btw-id-ander-land');
+});
+
+test('a draft credit note says that it has the VAT id of its invoice when the customer has another one now (B301)', async ({ page }) => {
+  test.slow();
+  await newOwner(page);
+  await prepareInvoicing(page);
+  const vatId = async (value: string) => {
+    await page.goto('/contacten');
+    await page.getByRole('link', { name: 'Klant BV' }).click();
+    await page.getByLabel('Btw-id').fill(value);
+    await page.getByRole('button', { name: 'Contact opslaan' }).click();
+    await expect(page.getByTestId('form-success')).toBeVisible();
+  };
+  await vatId('NL123456789B01');
+  const id = await bookInvoice(page, `${YEAR}-01-10`);
+  await page.getByRole('button', { name: 'Creditfactuur maken' }).click();
+  await expect(page.getByTestId('credited-invoice')).toBeVisible();
+  const draft = page.url();
+  expect(draft).not.toContain(id);
+  await expect(page.getByTestId('credit-vat-id')).toHaveCount(0);
+
+  await vatId('NL987654321B01');
+  await page.goto(draft);
+  const text = `Op deze creditfactuur komt btw-id NL123456789B01 van factuur ${YEAR}-0001. Bij Klant BV staat nu NL987654321B01.`;
+  await expect(page.getByTestId('credit-vat-id')).toHaveText(text);
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('confirm-notice')).toHaveText(text);
+  await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
+  await expect(page.getByTestId('invoice-number')).toHaveText(`${YEAR}-0002`, { timeout: 20_000 });
 });
 
 test('a new line starts with V21 or the default of the customer, and an archived code of a product gives way to it (B297, B298)', async ({ page }) => {
