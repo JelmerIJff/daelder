@@ -141,6 +141,13 @@ test('choosing a supplier keeps amounts that were corrected on the screen', asyn
   await page.getByLabel('Leverancier', { exact: true }).selectOption({ label: 'Hosting onder andere naam' });
   await expect(page.getByTestId('form-success')).toContainText('Je eigen regels zijn behouden');
   await expect(page.getByTestId('total-total')).toHaveText('EUR 108,90');
+
+  // A line keeps a VAT code that is archived since, named as such (B239).
+  const chosen = page.getByLabel('Btw-code regel 1').locator('option:checked');
+  const label = (await chosen.textContent())!;
+  await ownerQuery("update vat_codes set archived_at = now() where administration_id = (select id from administrations where name = $1) and code = $2", [administration, label.split(' - ')[0]]);
+  await page.reload();
+  await expect(chosen).toHaveText(`${label} (gearchiveerd)`, { timeout: 20_000 });
 });
 
 // Read by the app itself, also when an AI is set up: a real xml file through the browser and the bundled server.

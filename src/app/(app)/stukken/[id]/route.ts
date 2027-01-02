@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 /** What a browser shows by itself. The rest is a file to save: an xml would open as a page of this site. */
 const SHOWN = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 
-/** A document with a manual entry or bank transaction, for the signed-in user. */
+/** A document with a manual entry or bank transaction, or an imported auditfile, for the signed-in user. */
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
   const { id } = await params;
   const ctx = await requireSessionCtx();

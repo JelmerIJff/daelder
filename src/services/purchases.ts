@@ -804,7 +804,7 @@ async function extractOnce(ctx: Ctx, id: string, reading: Reading | null): Promi
       .from(purchaseDocuments)
       .where(and(eq(purchaseDocuments.administrationId, ctx.administrationId), eq(purchaseDocuments.id, id), eq(purchaseDocuments.extractionId, pending.id)))
       .for('update');
-    const [hasLines] = await tx.select({ id: purchaseDocumentLines.id }).from(purchaseDocumentLines).where(eq(purchaseDocumentLines.purchaseDocumentId, id)).limit(1);
+    const [hasLines] = await tx.select({ id: purchaseDocumentLines.id }).from(purchaseDocumentLines).where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, id))).limit(1);
     // A draft the user already filled in keeps their input.
     if (!d || d.status !== 'draft' || hasLines) return { result: null, entityId: id, summary: { status: 'succeeded', applied: false } };
 

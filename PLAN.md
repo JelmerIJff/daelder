@@ -98,6 +98,13 @@ de actuele documentatie. Fiscale keuzes met bron staan in docs/beslissingen.md
   een factuur met btw over een levering van voor die dag en een factuurdatum erna wordt geweigerd met uitleg, een creditfactuur vanaf
   die dag heeft geen btw, en de incidentele aangifte, de herziening en weer aangifte gaan doen zijn niet gebouwd. Migraties 0050-0053,
   B266-B274, O41. Zie "Fase 32" in paragraaf 9, met wat de app daarna nog niet kan.
+- [x] Fase 33: kleine punten die nog openstonden (02-01-2027). Een inkoop met verlegde btw krijgt de code van het land van de
+  leverancier, ook als het stuk dat land niet noemt, met een melding als het niet bekend is; bij inkooprubrieken staat "inkoop" in
+  plaats van "omzet"; de prijs per stuk op een creditfactuur is negatief; bij een banktransactie kies je zelf de facturen en bonnen
+  waar ze bij hoort; een bankbestand dat verdergaat waar het vorige ophield, waarschuwt niet meer onterecht; de export van stukken
+  gaat door bij een beschadigd bestand en noemt het; en wat zonder factuur op Debiteuren of Crediteuren staat, kan worden verrekend of
+  afgeboekt. Afwijkingen: een tijd met een tijdzone in een CAMT-bestand wordt niet omgerekend, en de volgorde van bestanden van de
+  eerste dag is niet opgelost. Geen migratie. B275-B280. Zie "Fase 33" in paragraaf 9, met wat de app daarna nog niet kan.
 
 Fase 8 t/m 15 zijn uitgewerkt op 24-12-2026, met een goal-prompt per fase, onder "Fase 8 t/m 15" in paragraaf 9.
 
@@ -2661,6 +2668,122 @@ en e2e `xaf-import`, `geen-aangifte-meer`, `memoriaal-klant`, `btw-correctie` en
   pas later bij Instellingen invult, zet haar zelf aan, en ze geldt voor alle facturen zonder btw, niet per factuur (punt 9).
 - **Een auditfile overnemen over een jaar waarin de aangifte stopte.** Ligt de dag in de periode van de auditfile, dan wordt ze
   geweigerd (punt 5); de gebruiker begint dan zonder btw-aangifte, met een beginbalans.
+
+### Fase 33: kleine punten die nog openstonden
+
+Dertien punten bij btw en facturen, de bank, en bewaren, exporteren en afsluiten. Geen ervan zette een verkeerd bedrag in een
+aangifte; punt 1 kon een bedrag in een verkeerde rubriek zetten. Per punt staat wat er was, wat er nu is en wat er afwijkt.
+
+- [x] **1. Btw verlegd bij een leverancier zonder land op het stuk.** De app stelde dan zonder melding de code voor diensten uit een
+  ander EU-land voor (rubriek 4b), ook bij een leverancier van buiten de EU (4a) of uit Nederland (2a). Nu geldt het land op het stuk,
+  anders dat van het btw-id, anders dat van de relatie. Is er niets bekend, of komt Nederland alleen van de relatie, dan zegt een
+  melding welke rubriek is voorgesteld en welke codes bij de andere twee horen (B275). Een btw-id van Noord-Ierland (XI) telt voor
+  goederen als EU en voor diensten als buiten de EU, en een Zwitsers nummer met MWST, TVA of IVA wordt herkend. Ook via MCP.
+  Afwijkingen: een nieuwe leverancier zonder land wordt bij zo'n stuk geweigerd (eerst werd het land Nederland), en een stuk zonder
+  btw krijgt ook een code voor verlegde btw als alleen het btw-id of de relatie zegt dat de leverancier in het buitenland zit.
+- [x] **2. "Omzet" bij inkooprubrieken.** Bij rubriek 2a, 4a en 4b stond het woord "omzet" bij het bedrag waarover de btw is berekend:
+  in de cijfers van de aangifte op Periodes, bij de cijfers van het vorige pakket, in de suppletie, in het btw-rapport en in het
+  jaaroverzicht. Daar staat nu "inkoop"; een kolom met beide heet "Grondslag".
+- [x] **3. De prijs per stuk op een creditfactuur.** Die stond positief naast een negatief regelbedrag. Hij heeft nu het teken van het
+  bedrag, in de pdf en op de pagina van de factuur (B276).
+- [x] **4. Negen meldingen en teksten die niet klopten.**
+  - Btw ingevuld bij een deel van de regels met dezelfde btw-code: de melding sprak van een afrondingsverschil. Nu: "Vul de btw in bij
+    alle regels met btw-code ..., of bij geen."
+  - Een stuk in vreemde valuta waarvan de koers verandert: de omgerekende btw bleef staan, zodat boeken weigerde op een verschil. De btw
+    die met de oude koers van het stuk is omgerekend, vervalt nu en wordt berekend; wat de gebruiker zelf intypte, blijft. De melding
+    over een btw-verschil zegt bij zo'n stuk dat het bedrag is ingevuld, niet dat het op het stuk staat.
+  - De herinnering aan de btw over privégebruik toonde een intern kenmerk. Dat is weg.
+  - Stichting en vereniging: na 30 juni stond er nog dat het bestuur de stukken "uiterlijk 30 juni maakt". Na die dag staat het in de
+    verleden tijd, met de zin dat Daelder niet weet of de stukken er zijn.
+  - Een memoriaalboeking met een EU-verkoopcode waarschuwt nu ook als het btw-id van de klant van een ander land is dan het adres, in
+    de app en via MCP.
+  - De opgaaf ICP over een geïmporteerde periode zei "btw-id ontbreekt" als de klant alleen op de bankregel van de boeking stond. Staat
+    er precies één klant op de andere regels, dan telt die.
+  - Een klant in Monaco zonder btw-id stond in de opgaaf ICP onder MC; nu onder FR (B244).
+  - Een conceptfactuur waarvan het btw-kwartaal niet meer te corrigeren is, kondigde een correctie aan. Het concept zegt nu wat
+    definitief maken ook zegt: tot welke dag corrigeren kon.
+  - Een correctie waarbij niets aan te geven is, bleef op Periodes en in `get_period_status` bij de openstaande correcties staan, ook
+    als er geen aangifte meer volgt. Dan staat ze er niet meer; het btw-rapport en het jaaroverzicht noemen haar nog.
+- [x] **5. Btw-codes kiezen per datum.** In een administratie met een dag waarop de btw-aangifte stopt (B270), boden de keuzelijsten
+  van een bon en een conceptfactuur alle codes aan; boeken weigerde daarna. Een concept zonder btw voor een aangifte biedt nu alleen de
+  codes zonder btw aan, en een code die de btw naar een dag voor de grens brengt. Een code die er al staat en niet past, houdt het
+  label "(niet op deze datum)". Afwijking: een product kiezen zet nog de code van dat product.
+- [x] **6. Zelf een factuur of bon kiezen bij een banktransactie.** Het scherm kon alleen een voorgestelde factuur boeken. Een factuur
+  met haar creditfactuur, een uitbetaling met de inkoopfactuur van de betaaldienst, of een betaling die op geen voorstel lijkt, kon
+  alleen via MCP. Met "Zelf kiezen" (toets Z) staat er een lijst van alle openstaande verkoopfacturen, creditfacturen en bonnen, in
+  beide richtingen, met zoeken op nummer, naam en bedrag, een vinkje per stuk, wat er per stuk open blijft en een lopend totaal
+  tegenover het bedrag van de transactie. Het boekt met de bestaande boeking op stukken, met dezelfde keuzes bij een verschil (B27,
+  B158). Geen nieuwe MCP-tool: `list_open_items` geeft de stukken en `book_bank_transaction` boekt erop. Afwijkingen: zolang de lijst
+  openstaat, boekt geen toets; een keuze waarvan het totaal tegen de transactie in gaat of nul is, kan niet worden geboekt en het scherm
+  zegt waarom; hooguit 50 stukken per boeking, de bestaande grens.
+- [x] **7. Een bankbestand dat verdergaat waar het vorige ophield.** De import waarschuwde ten onrechte dat er transacties ontbreken of
+  dat het saldo niet klopt, als een bestand begint op de dag waarop het vorige eindigde (B277). Een echt gat waarschuwt nog, ook als
+  de bestanden van de eerste dag niet bij elkaar passen: dan telt alleen wat er is opgeslagen. In het bankrondje gelden twee
+  exemplaren van hetzelfde bestand niet als elkaars voorganger. Afwijking: wat er over de eerste dag nog niet kan, staat hieronder.
+- [x] **8. Drie varianten van CAMT.053.** Alle blokken `NtryDtls` van een boeking tellen; een afschrift met alleen saldi en zonder
+  periode is een afschrift zonder transacties in plaats van een geweigerd bestand; een datum met een tijd blijft de dag zoals de bank
+  hem schrijft, ook met een tijdzone (B278). Tests erbij voor wat al werkte: een verzamelboeking waarvan de delen niet optellen tot de
+  boeking, een boeking met `RvslInd`, en een afschrift zonder periode.
+- [x] **9. De waarschuwingen van een import teruglezen.** Ze stonden alleen direct na het uploaden op het scherm. Op de pagina Bank
+  staat nu per rekening een uitklaplijst met de laatste vijf bestanden, met aantallen en waarschuwingen; via MCP als `recentImports`
+  in `list_bank_accounts`. De tekst is die van het moment van inlezen; de lijst zegt dat een later bestand het kan hebben opgelost.
+- [x] **10. Een bestand dat in de opslag ontbreekt of beschadigd is.** De export van stukken stopte bij het eerste bestand dat ontbrak
+  of niet meer klopte, zonder zip en zonder bruikbare melding; hetzelfde bestand opnieuw uploaden hielp niet; en een beschadigd stuk
+  werd kapot geopend. Nu laat de export het bestand weg en noemt het, in de melding, in `niet-in-de-export.txt` en in `documenten.csv`;
+  dezelfde upload schrijft het bestand opnieuw weg; en openen weigert met een tekst die zegt wat te doen. Een beschadigd logo of een
+  beschadigde auditfile geeft ook zo'n tekst in plaats van een foutpagina (B279). Via MCP in `request_export` en bij het ophalen van
+  een stuk. Afwijking: antwoordt de opslag zelf niet, dan stopt de export nog.
+- [x] **11. Vijf kleinere punten bij bewaren en exporteren.** De CSV-export heeft een bestand `gebruikers.csv` met de naam bij elk
+  gebruikers-id, zonder e-mailadressen, en leest alle tabellen in één momentopname. "Eerdere imports" heeft een link om de auditfile
+  te downloaden. Een pdf maken stopt na 15 seconden met een duidelijke tekst, zodat één pagina die vastloopt de export niet ophoudt.
+  Vier query's die alleen op een id filterden, filteren nu ook zelf op de administratie, naast de regel in de database.
+- [x] **12. Een saldo zonder factuur of bon op Debiteuren of Crediteuren.** Na een import of een beginbalans kan daar een bedrag
+  zonder stuk staan, zoals een vooruitbetaling van voor de start. Dat was niet te verrekenen met de latere factuur en niet af te
+  boeken: een memoriaalregel op die rekeningen moest naar een stuk verwijzen. Een regel zonder stuk mag nu, zolang ze dat saldo dichter
+  bij nul brengt en er niet overheen gaat (B280). Het formulier toont wat er overblijft, een concept waarschuwt vooraf, ook via MCP
+  (`create_manual_entry_draft`, `update_manual_entry_draft`, `post_manual_entry`). Bij het afsluiten van een boekjaar staat zo'n saldo
+  naast Kruisposten en Vraagposten, in de bevestiging en in `get_period_status`; het houdt afsluiten niet tegen. Geen migratie: geen
+  regel in de database weigerde zo'n boekingsregel. Afwijkingen: het saldo is dat van nu, niet dat op de boekdatum, en een relatie op
+  zo'n regel kan niet.
+- [x] **13. Tests die ontbraken.** Een stuk in vreemde valuta met meer regels per tarief; het veld `reversal` van een
+  memoriaalboeking via een MCP-client; het label "(gearchiveerd)" op een bon en een memoriaalboeking; "En nog 3." bij late concepten
+  en de tekst voor concepten met een datum in het kwartaal; het banksaldo tegenover het grootboek na een auditfile; en de waarschuwing
+  over een gedeelde dag bij een csv-bestand van ING.
+
+Getest in `src/core/purchase.test.ts`, `vat-id.test.ts`, `vat.test.ts`, `vat-correction.test.ts`, `reports.test.ts`, `postings.test.ts`,
+`foundation.test.ts`, `bank-statement.test.ts`, `bank-round.test.ts`, `bank-files.test.ts`, `bank-pick.test.ts`, `manual-entry.test.ts`,
+`clearing-balance.test.ts` en `missing-pdfs.test.ts`; `tests/integration/purchases.test.ts`, `invoice-html.test.ts`,
+`manual-entry-customer.test.ts`, `vat-code-form.test.ts`, `late-invoices.test.ts`, `no-vat-return-from.test.ts`, `bank.test.ts`,
+`bank-round.test.ts`, `bank-isolation.test.ts`, `damaged-documents.test.ts`, `tables-export.test.ts`, `pdf-limit.test.ts`,
+`without-document.test.ts` en `reports-isolation.test.ts`; de MCP-tests `manual-entry-tools`, `bank-round-tools` en `report-tools`; en
+e2e `inkoop`, `geen-aangifte-meer`, `memoriaal-klant`, `bank`, `afsluiten`, `btw-codes`, `opening-balance`, `xaf-import` en
+`alleen-lezen`.
+
+**Wat de app hierna nog niet kan.**
+
+- **Eén banktransactie over meer grootboekrekeningen verdelen.** Bijvoorbeeld rente en aflossing in één afschrijving. Boek haar op
+  Vraagposten en verdeel met een memoriaalboeking.
+- **Een te hoge betaling als tegoed van de klant laten staan.** Het meerdere wordt geweigerd of gaat als betalingsverschil naar 4910,
+  zonder btw (B27, B158).
+- **Verlegde btw bij inkoop tegen 9%.** De gebruiker maakt zelf een code (B239); het voorstel kiest de code van 21%.
+- **Invoer van goederen van buiten de EU.** Het voorstel geeft geen code en een melding.
+- **Het stuknummer, het dagboek en het boekingsnummer van een geïmporteerde boeking bewaren.** Ze staan alleen in de omschrijving
+  als de boeking er zelf geen heeft; de auditfile zelf blijft bewaard en is te downloaden (punt 11).
+- **Bankbestanden van de eerste dag die elk een deel van die dag bevatten.** Sluiten ze allemaal op elkaar aan en komt het saldo die
+  dag terug op de beginwaarde, dan hangt het van de volgorde van inlezen af welke de dag begint: dat kan een onterechte melding
+  geven, of een ontbrekende transactie van die dag verbergen. Een deelbestand waarvan de voorganger niet is ingelezen, noemt een
+  periode die een dag te vroeg eindigt.
+- **Een gedeelde dag herkennen zonder saldi, of als de import van die dag niets opsloeg.** Een csv zonder saldo (bunq) waarschuwt
+  niet bij twee gelijke betalingen op een gedeelde dag. En of een import een deel van een dag heeft, leest de app af aan wat die
+  import zelf opsloeg: waren al zijn transacties van die dag al bekend, dan kan de melding over het saldo onterecht zijn.
+- **Een tijd in UTC in een CAMT-bestand omrekenen.** De datum blijft zoals de bank hem schrijft (B278). Van andere banken dan ING is
+  geen echt bestand getest.
+- **Een beschadigd bestand zelf herstellen.** De app noemt het en herstelt het bij dezelfde upload; een pdf van een verkoopfactuur
+  of een eerdere export komt alleen terug uit een backup.
+- **Gebruikers-id's in samenvattingen.** `gebruikers.csv` heeft de id's uit de kolommen van de tabellen, niet die binnen een
+  json-kolom zoals de samenvatting in het wijzigingslogboek.
+- **De correctie voor privégebruik in het jaar waarin de aangifte stopt**, de incidentele aangifte en de omzetgrens van de KOR, en de
+  opgaaf ICP bij een creditfactuur na die dag (O41): zie fase 32.
 
 ### Overstappen zonder auditfile (issue 36)
 

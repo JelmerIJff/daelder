@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isBalanced } from './journal';
-import { type ManualAccount, ManualEntryError, buildManualEntryLines, isVatTransfer } from './manual-entry';
+import { type ManualAccount, ManualEntryError, buildManualEntryLines, isVatTransfer, settlesBalance, withoutDocumentCheck } from './manual-entry';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { type VatCodeDef } from './vat';
 
@@ -86,6 +86,70 @@ describe('buildManualEntryLines (memoriaal, B31)', () => {
       expect(e).toBeInstanceOf(ManualEntryError);
       expect((e as ManualEntryError).code).toBe(error);
     }
+  });
+});
+
+describe('a line on debtors or creditors without a document (B280)', () => {
+  const build = (lines: Parameters<typeof buildManualEntryLines>[0], balances: Record<string, number>) => {
+    try {
+      return buildManualEntryLines(lines, new Map(Object.entries(balances)));
+    } catch (e) {
+      const { code: reason, line, message } = e as ManualEntryError;
+      return { reason, line, message };
+    }
+  };
+
+  it.each([
+    [-10000, 10000, true], [-10000, 4000, true], [-10000, 10001, false], [-10000, -1, false],
+    [10000, -10000, true], [10000, -1, true], [10000, -10001, false], [10000, 1, false],
+    [0, 1, false], [0, -1, false], [-10000, 0, false],
+  ])('on a balance of %i a line of %i: %s', (balance, amount, allowed) => expect(settlesBalance(balance, amount)).toBe(allowed));
+
+  it('sets off a prepayment of a customer against a later invoice', () => {
+    expect(build([{ account: A.debtors, amountCents: 10000 }, { account: A.debtors, amountCents: -10000, salesInvoiceId: 'inv' }], { 1100: -10000 })).toMatchObject([
+      { accountId: '1100', amountCents: 10000, salesInvoiceId: null, purchaseDocumentId: null },
+      { accountId: '1100', amountCents: -10000, salesInvoiceId: 'inv' },
+    ]);
+  });
+
+  it('writes off a part of what is on creditors', () => {
+    expect(build([{ account: A.creditors, amountCents: -2500 }, { account: A.office, amountCents: 2500 }], { 1600: 6000 })).toMatchObject([{ accountId: '1600', purchaseDocumentId: null }, {}]);
+  });
+
+  it('counts the lines without a document together, and not those with one', () => {
+    const settle = (...amounts: number[]) => [...amounts.map((amountCents) => ({ account: A.debtors, amountCents })), { account: A.office, amountCents: -amounts.reduce((a, b) => a + b, 0) }];
+    expect(build(settle(6000, 4000), { 1100: -10000 })).toHaveLength(3);
+    expect(build(settle(6000, 4001), { 1100: -10000 })).toMatchObject({ reason: 'debtors_needs_sales_invoice', line: 1 });
+    // Not past zero and back.
+    expect(build(settle(12000, -3000), { 1100: -10000 })).toMatchObject({ reason: 'debtors_needs_sales_invoice', line: 0 });
+  });
+
+  it('says what is allowed: how much and on which side, and when there is nothing', () => {
+    const line = (account: ManualAccount, amountCents: number) => [{ account, amountCents }, { account: A.office, amountCents: -amountCents }];
+    expect(build(line(A.debtors, 10001), { 1100: -10000 })).toEqual({
+      reason: 'debtors_needs_sales_invoice', line: 0,
+      message: 'Een regel op Debiteuren verwijst naar een verkoopfactuur. Zonder factuur kun je alleen verrekenen of afboeken wat daar al zonder factuur staat. Dat is EUR 100,00 credit, dus boek zonder factuur samen hooguit EUR 100,00 debet.',
+    });
+    expect(build(line(A.creditors, 100), { 1600: 6000 })).toMatchObject({ reason: 'creditors_needs_purchase_document', message: expect.stringMatching(/^Een regel op Crediteuren verwijst naar een inkoopstuk\. Zonder bon .* EUR 60,00 debet, .* hooguit EUR 60,00 credit\.$/) });
+    expect(build(line(A.debtors, 100), {})).toMatchObject({ message: 'Een regel op Debiteuren verwijst naar een verkoopfactuur. Zonder factuur kun je alleen verrekenen of afboeken wat daar al zonder factuur staat, en dat is er niet.' });
+    // The balance of the other account does not count.
+    expect(build(line(A.debtors, 100), { 1600: -6000 })).toMatchObject({ reason: 'debtors_needs_sales_invoice' });
+  });
+
+  it('keeps the other rules: no VAT code, no contact and no document of the other side', () => {
+    const line = (over: object) => build([{ account: A.debtors, amountCents: 100, ...over }, { account: A.revenue, amountCents: -100 }], { 1100: -100 });
+    expect(line({})).toHaveLength(2);
+    expect(line({ vatCode: code('V21') })).toMatchObject({ reason: 'vat_code_not_for_account' });
+    expect(line({ contactId: 'c1' })).toMatchObject({ reason: 'contact_on_wrong_account' });
+    expect(line({ purchaseDocumentId: 'p1' })).toMatchObject({ reason: 'reference_on_wrong_account' });
+    expect(build([{ account: A.debtors, amountCents: 100 }, { account: A.revenue, amountCents: -99 }], { 1100: -100 })).toMatchObject({ reason: 'invalid_entry' });
+  });
+
+  it('keeps count of what is left after each line', () => {
+    const check = withoutDocumentCheck(new Map([['1100', -10000]]));
+    expect(check({ accountId: '1100', role: 'debtors', amountCents: 6000 })).toEqual({ leftCents: -4000, refusal: null });
+    expect(check({ accountId: '1100', role: 'debtors', amountCents: 5000 })).toEqual({ leftCents: -4000, refusal: expect.stringContaining('EUR 100,00 credit') });
+    expect(check({ accountId: '1100', role: 'debtors', amountCents: 4000 })).toEqual({ leftCents: 0, refusal: null });
   });
 });
 

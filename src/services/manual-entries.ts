@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines, isVatTransfer } from '@/core/manual-entry';
+import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines, isVatTransfer, withoutDocumentCheck } from '@/core/manual-entry';
 import { type ClosedDates } from '@/core/reversal';
 import { IMPORTED_DATE } from '@/core/split-quarter';
 import { icpVatIdNotice } from '@/core/sales-invoice';
@@ -20,12 +20,14 @@ import { mutate, parseInput, read } from './run';
 import { appropriationWarning } from './unappropriated-result';
 import { type QuarterRef, correctedQuarterOf, importedDateNotice, placeVatOnQuarter, quarterInput, quarterRef, quarterSchema, recordVatCorrection, refuseUnnamedCorrection, requireCorrectableQuarter } from './vat-corrections';
 import { checkAccountFits, checkCodeIdsFit, loadVatPeriod, loadVatSetting, noVatAfter } from './vat-period';
+import { loadWithoutDocument, withoutDocumentLines } from './without-document';
 
 /**
  * Memoriaal (manual entries, PLAN.md 5.4, B31): a draft that the user edits freely, then posts as a
  * journal entry with source 'manual'. Used for corrections, also of a bank booking in a closed period
  * (B28): a different account or VAT code, or a payment moved to another invoice or purchase document
- * (a debtors or creditors line that refers to the document, so open items follow). Posting is not
+ * (a debtors or creditors line that refers to the document, so open items follow). Such a line without a document only
+ * settles what stands there without one, such as a prepayment from before the start (B280). Posting is not
  * available via MCP (PLAN.md 8); creating a draft is.
  */
 
@@ -41,9 +43,9 @@ export const manualEntryLineInput = z
     description: z.string().trim().max(500).nullable().optional(),
     /** VAT code: required on Te betalen/Te vorderen btw; the rubric follows from code and account. */
     vatCodeId: uuid.nullable().optional(),
-    /** Required on a Debiteuren line: the sales invoice the amount belongs to. */
+    /** On a Debiteuren line: the sales invoice the amount belongs to. Required, unless the line settles what stands there without one (B280). */
     salesInvoiceId: uuid.nullable().optional(),
-    /** Required on a Crediteuren line: the purchase document the amount belongs to. */
+    /** On a Crediteuren line: the purchase document the amount belongs to. Required, with the same exception. */
     purchaseDocumentId: uuid.nullable().optional(),
     /** The customer, with a VAT code that needs their VAT id. In a stichting or vereniging also the person on the account for advances (B147). */
     contactId: uuid.nullable().optional(),
@@ -126,6 +128,9 @@ type Row = typeof manualEntries.$inferSelect;
 /** The code of the warning about a customer whose VAT id is of another country; the form shows it with what is typed. */
 const ICP_VAT_ID = 'icp_vat_id';
 
+/** The code of the warning about a line on debtors or creditors that cannot be posted without a document; the form says it per line. */
+const WITHOUT_DOCUMENT = 'without_document';
+
 /** Every write of a draft sets updatedAt. */
 const versionOf = (row: Row) => row.updatedAt.toISOString();
 
@@ -189,11 +194,26 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     documents: await loadEntryDocuments(tx, ctx, { manualEntryId: row.id }),
     warnings: [
       ...(importedNotice ? [{ code: IMPORTED_DATE, message: importedNotice }] : []),
+      ...(row.status === 'draft' ? await withoutDocumentWarnings(tx, ctx, ls) : []),
       ...(row.status === 'draft' && !withoutVat ? await customerNotices(tx, ctx, ls) : []),
       ...(withoutVat ? [{ code: 'no_vat_return', message: bookedWithoutVatText(setting.vatExemptFrom!) }] : []),
       ...warnings,
     ],
   };
+}
+
+/** Per line on debtors or creditors that cannot be posted without a document: what is allowed (B280). */
+async function withoutDocumentWarnings(tx: Tx, ctx: Ctx, ls: readonly ManualEntryLine[]): Promise<{ code: string; message: string }[]> {
+  const ids = [...new Set(ls.flatMap((l) => (l.salesInvoiceId || l.purchaseDocumentId || l.amountCents === 0 ? [] : [l.ledgerAccountId])))];
+  if (ids.length === 0) return [];
+  const accounts = await tx.select({ id: ledgerAccounts.id, role: ledgerAccounts.systemRole }).from(ledgerAccounts).where(and(eq(ledgerAccounts.administrationId, ctx.administrationId), inArray(ledgerAccounts.id, ids)));
+  const without = withoutDocumentLines(ls, (id) => accounts.find((a) => a.id === id)?.role ?? null).filter((l) => l.amountCents !== 0);
+  if (without.length === 0) return [];
+  const check = withoutDocumentCheck(await loadWithoutDocument(tx, ctx.administrationId));
+  return without.flatMap((l) => {
+    const { refusal } = check(l);
+    return refusal ? [{ code: WITHOUT_DOCUMENT, message: `Regel ${l.index + 1}: ${refusal}` }] : [];
+  });
 }
 
 /** Per line whose customer goes on the ICP return with the VAT id of another member state: check it before posting (B234, B263). */
@@ -288,15 +308,17 @@ const SUPPLETION_THRESHOLD_CENTS = 100000n;
 
 const CUSTOMER_ON_WRONG_LINE = `Alleen een regel met een btw-code die het btw-id van de klant vraagt, noemt een klant. ${NO_PERSON_HERE}`;
 
-/** The other codes have their Dutch text in the error itself. */
-const ERROR_MESSAGES: Record<Exclude<ManualEntryErrorCode, 'customer_missing' | 'customer_vat_id'>, string> = {
+/** These have their Dutch text in the error itself. */
+const OWN_MESSAGE = ['customer_missing', 'customer_vat_id', 'debtors_needs_sales_invoice', 'creditors_needs_purchase_document'] as const;
+type OwnMessage = (typeof OWN_MESSAGE)[number];
+const hasOwnMessage = (code: ManualEntryErrorCode): code is OwnMessage => OWN_MESSAGE.some((c) => c === code);
+
+const ERROR_MESSAGES: Record<Exclude<ManualEntryErrorCode, OwnMessage>, string> = {
   invalid_entry: 'De memoriaalboeking moet minstens twee regels hebben, geen regel van 0 en in balans zijn (debet is credit).',
   vat_account_needs_vat_code: 'Een regel op Te betalen of Te vorderen btw heeft een btw-code nodig; daaruit volgt de rubriek van de aangifte.',
   vat_code_not_for_account: 'Deze btw-code past niet bij de rekening van de regel.',
   sales_code_needs_revenue_account: 'Een verkoopcode hoort bij een omzetrekening.',
   purchase_code_needs_cost_account: 'Een inkoopcode hoort bij een kosten- of activarekening.',
-  debtors_needs_sales_invoice: 'Een regel op Debiteuren verwijst naar een verkoopfactuur.',
-  creditors_needs_purchase_document: 'Een regel op Crediteuren verwijst naar een inkoopstuk.',
   reference_on_wrong_account: 'Alleen een regel op Debiteuren verwijst naar een verkoopfactuur, en alleen een regel op Crediteuren naar een inkoopstuk.',
   contact_on_wrong_account: 'Alleen een regel op de rekening voor voorgeschoten bedragen noemt een persoon, en alleen een regel met een btw-code die het btw-id van de klant vraagt een klant.',
 };
@@ -421,7 +443,8 @@ export const postManualEntryInput = z.object({ id: uuid, expectedVersion, idempo
  * (source 'manual'). The database refuses a date in a closed period, and VAT lines in a closed VAT
  * period; for a quarter whose return is closed in the app the refusal says how to correct it. With `correctsQuarter` on the draft it is a correction on that quarter, and its VAT date lies in
  * the first quarter without a return (B250). A line with a code that needs the customer's VAT id names the customer and
- * keeps that VAT id; the reversal copies it without asking again. Returns warnings when a document ends up overpaid.
+ * keeps that VAT id; the reversal copies it without asking again. A line on debtors or creditors names its document, or
+ * settles what stands there without one (B280). Returns warnings when a document ends up overpaid.
  */
 export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManualEntryInput>): Promise<ManualEntry> {
   const { id, expectedVersion: version, idempotencyKey: key } = parseInput(postManualEntryInput, input);
@@ -443,6 +466,7 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
       const hasRubric = (vatCodeId: string | null) => refs.codes.some((c) => c.id === vatCodeId && belongsInVatReturn(c));
       if (ls.some((l) => isVatAccount(l.ledgerAccountId) && !hasRubric(l.vatCodeId))) throw new ServiceError('validation', noVatAccountAfterText(setting.vatExemptFrom!));
     }
+    const withoutDocument = withoutDocumentLines(ls, roleOf).length > 0 ? await loadWithoutDocument(tx, ctx.administrationId, { lock: true }) : undefined;
     let built: ReturnType<typeof buildManualEntryLines>;
     try {
       built = buildManualEntryLines(
@@ -459,11 +483,12 @@ export async function postManualEntry(ctx: Ctx, input: z.input<typeof postManual
             customer: l.contactId ? refs.people.find((p) => p.id === l.contactId) : null,
           };
         }),
+        withoutDocument,
       );
     } catch (e) {
       if (e instanceof ManualEntryError) {
         const where = e.line === null ? '' : `Regel ${e.line + 1}: `;
-        throw new ServiceError('validation', `${where}${e.code === 'customer_missing' || e.code === 'customer_vat_id' ? e.message : ERROR_MESSAGES[e.code]}`, { code: e.code, line: e.line });
+        throw new ServiceError('validation', `${where}${hasOwnMessage(e.code) ? e.message : ERROR_MESSAGES[e.code]}`, { code: e.code, line: e.line });
       }
       throw e;
     }

@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ingCsv } from '../helpers/bank';
 import { insertEarly } from '../helpers/early-entry';
 import { miniXaf } from '../helpers/mini-xaf';
 import { expect, test } from './test';
+import { expectNoSidewaysScroll } from './access';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 // XAF import through the UI with the anonymised auditfile and the suggested mapping.
@@ -37,6 +39,14 @@ test('import an auditfile with the suggested mapping', async ({ page }) => {
 
   await expect(page.getByTestId('import-result')).toContainText('Import voltooid: boekjaar 2025', { timeout: 60_000 });
   await expect(page.getByTestId('previous-imports').getByRole('row').filter({ hasText: '2025' })).toBeVisible();
+  // The file itself can be downloaded again, as it was uploaded.
+  const original = await page.request.get((await page.getByRole('link', { name: 'Auditfile downloaden' }).getAttribute('href'))!);
+  expect([original.status(), original.headers()['content-disposition']]).toEqual([200, expect.stringMatching(/^attachment/)]);
+  expect((await original.body()).equals(readFileSync(FILE))).toBe(true);
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoSidewaysScroll(page);
+  await page.setViewportSize(size);
 
   // Reports: the imported balance sheet balances
   await page.goto('/rapporten/balans?datum=2025-12-31');

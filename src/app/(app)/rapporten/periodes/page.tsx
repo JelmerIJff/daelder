@@ -159,7 +159,7 @@ function BankBalances({ items, testId }: { items: PeriodBankBalance[]; testId: s
   );
 }
 
-/** What stays on Kruisposten and Vraagposten on the last day (B247). */
+/** What stays on Kruisposten and Vraagposten on the last day (B247), and for a year on debtors and creditors without a document (B280). */
 function ClearingBalances({ items, year, testId }: { items: ClearingBalance[]; year: number; testId: string }) {
   if (items.length === 0) return null;
   return (

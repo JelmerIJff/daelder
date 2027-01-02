@@ -1,11 +1,34 @@
+import { eq } from 'drizzle-orm';
+import { expectNoSidewaysScroll } from './access';
 import { expect, test } from './test';
 import { draftInvoice, bookInvoice, prepareInvoicing } from './bookkeeping';
 import { ownerDb } from '../../src/db/admin';
+import { insertJournalEntry } from '../../src/db/journal-store';
+import { manualEntries } from '../../src/db/schema/public';
 import { reopenPeriod } from '../../src/services/reopen';
 import { camtBytes } from '../helpers/camt';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 const YEAR = new Date().getFullYear() - 1;
+
+/** A prepayment of a customer of before the start, which stands on Debiteuren without an invoice. */
+async function bookOldPrepayment(administration: string): Promise<void> {
+  const [adm] = await ownerQuery<{ id: string }>('select id from administrations where name = $1', [administration]);
+  const accounts = await ownerQuery<{ id: string; code: string }>(`select id, code from ledger_accounts where administration_id = $1 and code in ('0500', '1100')`, [adm!.id]);
+  const account = (code: string) => accounts.find((a) => a.code === code)!.id;
+  const { db, close } = ownerDb(process.env.DATABASE_OWNER_URL!);
+  try {
+    await db.transaction(async (tx) => {
+      const entry = { date: `${YEAR}-01-01`, description: 'Vooruitbetaling van een klant', createdVia: 'ui' as const };
+      const lines = [{ ledgerAccountId: account('0500'), amountCents: 12_100 }, { ledgerAccountId: account('1100'), amountCents: -12_100 }];
+      const [draft] = await tx.insert(manualEntries).values({ administrationId: adm!.id, ...entry, lines }).returning({ id: manualEntries.id });
+      await insertJournalEntry(tx, adm!.id, { ...entry, sourceType: 'manual', manualEntryId: draft!.id, lines });
+      await tx.update(manualEntries).set({ status: 'posted', postedAt: new Date() }).where(eq(manualEntries.id, draft!.id));
+    });
+  } finally {
+    await close();
+  }
+}
 
 test('close a VAT quarter, book a new invoice in it as a correction, and post a memoriaal entry', async ({ page }) => {
   // Many screens in one test: close to the default 30 s when the dev server still has to compile them.
@@ -140,7 +163,14 @@ test('what stays on Kruisposten is named before closing a quarter and the year, 
   await expect(page.getByRole('heading', { name: '1090 Kruisposten' })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('ledger-card')).toContainText('250,00');
 
+  // For the year also what stands on Debiteuren without an invoice (B280); a quarter does not ask for it.
+  await bookOldPrepayment(administration);
   await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  await expect(page.getByTestId('clearing-balances-year')).toContainText(`Op 31 december ${YEAR} staat er EUR 121,00 (credit) op Debiteuren zonder factuur`);
+  await expect(quarter).not.toContainText('Debiteuren');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoSidewaysScroll(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
   for (const q of [1, 2, 3, 4]) {
     await page.getByTestId(`close-quarter-${q}`).click();
     await expect(page.getByTestId(`close-quarter-warning-${q}`)).toContainText('staat er nog EUR 250,00 op Kruisposten.');
@@ -149,6 +179,7 @@ test('what stays on Kruisposten is named before closing a quarter and the year, 
   }
   await page.getByTestId('close-year').click();
   await expect(page.getByTestId('close-year-warning')).toContainText(`Let op. Op 31 december ${YEAR} staat er nog EUR 250,00 op Kruisposten.`);
+  await expect(page.getByTestId('close-year-warning')).toContainText('EUR 121,00 (credit) op Debiteuren zonder factuur');
   await page.getByRole('button', { name: 'Ja, jaar afsluiten' }).click();
   await expect(page.getByTestId('year-status')).toContainText('Jaar afgesloten', { timeout: 20_000 });
   await expect(page.getByTestId('clearing-balances-year')).toHaveCount(0);
@@ -176,8 +207,22 @@ test('closing a quarter names a later draft whose VAT belongs in it, with a link
   await expect(notice).toContainText('Maak dit concept definitief voordat je dit kwartaal afsluit.');
   await expect(notice).toContainText('Dit houdt het afsluiten niet tegen.');
   await expect(page.getByTestId('late-drafts-2')).toHaveCount(0);
+  // In the quarter of its own date it is a draft like any other.
+  await expect(page.getByTestId('notes-2')).toContainText('1 concept-verkoopfactuur met een datum in dit kwartaal. Die houden het afsluiten niet tegen.');
+  await expect(page.getByTestId('notes-1')).toHaveCount(0);
   await notice.getByRole('link', { name: 'Klant BV, EUR 242,00' }).click();
   await expect(page).toHaveURL(new RegExp(`/verkoop/${id}$`), { timeout: 20_000 });
+
+  // Of many, the first twenty are named and the others counted.
+  const copies = await ownerQuery<{ id: string }>(`insert into sales_invoices select (jsonb_populate_record(i, jsonb_build_object('id', gen_random_uuid()))).* from sales_invoices i, generate_series(1, 22) where i.id = $1 returning id`, [id]);
+  const ids = copies.map((c) => c.id);
+  await ownerQuery(`insert into sales_invoice_lines select (jsonb_populate_record(l, jsonb_build_object('id', gen_random_uuid(), 'invoice_id', c))).* from sales_invoice_lines l, unnest($2::uuid[]) c where l.invoice_id = $1`, [id, ids]);
+  await page.goto(periods);
+  await expect(notice).toContainText('23 conceptfacturen met een latere datum horen met de btw in dit kwartaal.');
+  await expect(notice.getByRole('link')).toHaveCount(20);
+  await expect(notice).toContainText('En nog 3.');
+  await ownerQuery('delete from sales_invoice_lines where invoice_id = any($1::uuid[])', [ids]);
+  await ownerQuery('delete from sales_invoices where id = any($1::uuid[])', [ids]);
 
   await page.goto(periods);
   await page.getByTestId('close-quarter-1').click();

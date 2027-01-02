@@ -8,6 +8,7 @@ import { closeVatQuarter, setVatReturnFiledOn } from '../../src/services/closing
 import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
+import { startWith } from '../helpers/opening-balance';
 import { completeSeller, dutchCustomer, finalInvoice, germanCustomer } from '../helpers/sales';
 import { signAccessToken } from '../helpers/tokens';
 
@@ -197,6 +198,25 @@ describe('manual entry tools with the real MCP client', () => {
     const client = await connect(C);
     const lines = [{ ledger_account_id: await accountId(C.administrationId, '0510'), amount_cents: 50000 }, { ledger_account_id: await accountId(C.administrationId, '8000'), amount_cents: -50000, vat_code_id: await vatCodeId(C.administrationId, 'VEUD'), contact_id: customer.id }];
     expect(await call(client, 'create_manual_entry_draft', { date: '2026-05-01', description: 'Dienst', lines, idempotency_key: 'me-icp' })).toMatchObject({ warnings: [{ code: 'icp_vat_id', message: expect.stringContaining('begint met FR, maar de klant zit in Duitsland') }] });
+    await client.close();
+  });
+
+  it('takes a line on debtors without an invoice, and warns when it does more than settle what stands there (B280)', async () => {
+    const T = await createTenant('MCP Zonder factuur');
+    await startWith(T.ctx, 2025, { '1000': 100_000, '1100': -12_100, '0500': -87_900 }, { acceptedRest: { debtorsCents: -12_100, creditorsCents: 0 } });
+    const [debtors, costs] = [await accountId(T.administrationId, '1100'), await accountId(T.administrationId, '4200')];
+    const client = await connect(T);
+    const lines = (cents: number) => [{ ledger_account_id: debtors, amount_cents: cents }, { ledger_account_id: costs, amount_cents: -cents }];
+    type WithWarnings = Draft & { warnings: { code: string; message: string }[] };
+    const draft = await call<WithWarnings>(client, 'create_manual_entry_draft', { date: '2025-02-10', description: 'Vooruitbetaling afboeken', lines: lines(12_100), idempotency_key: 'zonder' });
+    expect(draft).toMatchObject({ status: 'draft', warnings: [], lines: [{ salesInvoiceId: null, amountCents: 12_100 }, {}] });
+    const tooMuch = await call<WithWarnings>(client, 'update_manual_entry_draft', { id: draft.id, lines: lines(12_200), idempotency_key: 'zonder-2' });
+    expect(tooMuch.warnings).toEqual([{ code: 'without_document', message: expect.stringContaining('samen hooguit EUR 121,00 debet') }]);
+    await call(client, 'update_manual_entry_draft', { id: draft.id, lines: lines(12_100), idempotency_key: 'zonder-3' });
+    const year = () => call<{ clearingBalances: { role: string; balanceCents: number; message: string }[] }>(client, 'get_period_status', { year: 2025 });
+    expect((await year()).clearingBalances).toMatchObject([{ role: 'debtors', balanceCents: -12_100, message: expect.stringContaining('zonder factuur') }]);
+    await postManualEntry(T.ctx, { id: draft.id });
+    expect((await year()).clearingBalances).toEqual([]);
     await client.close();
   });
 

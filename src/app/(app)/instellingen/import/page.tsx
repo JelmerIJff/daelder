@@ -69,7 +69,14 @@ export default async function ImportPage() {
             {imports.items.map((i) => (
               <TableRow key={i.id}>
                 <TableCell>{i.format === 'opening_balance' ? i.fiscalYear + 1 : i.fiscalYear}</TableCell>
-                <TableCell className="whitespace-normal">{i.format === 'opening_balance' ? `Beginbalans per 1 januari ${i.fiscalYear + 1}` : `${formatDateNl(i.periodStart)} - ${formatDateNl(i.periodEnd)}`}</TableCell>
+                <TableCell className="whitespace-normal">
+                  {i.format === 'opening_balance' ? `Beginbalans per 1 januari ${i.fiscalYear + 1}` : `${formatDateNl(i.periodStart)} - ${formatDateNl(i.periodEnd)}`}
+                  {i.documentId && (
+                    <a className="block underline underline-offset-4" href={`/stukken/${i.documentId}`}>
+                      Auditfile downloaden
+                    </a>
+                  )}
+                </TableCell>
                 <TableCell className="@max-xl/main:hidden">{FORMATS[i.format] ?? i.format}</TableCell>
                 <TableCell className="tabular-nums">{i.format === 'opening_balance' ? 1 : i.entryCount}</TableCell>
                 <TableCell className="@max-xl/main:hidden">{formatDateNl(i.createdAt.slice(0, 10))}</TableCell>

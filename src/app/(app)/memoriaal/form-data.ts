@@ -11,6 +11,7 @@ import { getImports } from '@/services/imported-periods';
 import type { VatCode } from '@/services/vat-codes';
 import type { QuarterRef } from '@/services/vat-corrections';
 import { getVatSetting } from '@/services/vat-period';
+import { getWithoutDocument } from '@/services/without-document';
 
 /** `icpNotice`: what to check about the VAT id before it goes on the ICP return (B234). */
 export interface CustomerOption {
@@ -30,6 +31,8 @@ export interface FormOptions {
   /** From this day on an entry has no VAT, unless it corrects a quarter of before it (B270). */
   vatExemptFrom: string | null;
   accounts: { id: string; label: string; role: string | null }[];
+  /** What stands on debtors and creditors without a document, which a line without one can settle (B280). */
+  withoutDocument: { ledgerAccountId: string; balanceCents: number }[];
   /** `needsCustomer`: a line with this code names the customer, whose VAT id it needs. */
   vatCodes: { id: string; label: string; archived: boolean; needsCustomer: boolean; /** The amount goes on the ICP return. */ onIcpReturn: boolean }[];
   customers: CustomerOption[];
@@ -45,7 +48,7 @@ export interface FormOptions {
 
 export async function loadFormOptions(): Promise<FormOptions> {
   const ctx = await requireSessionCtx();
-  const [accounts, codes, sales, purchases, { vatPeriod, vatExemptFrom }, people, correctableQuarters, customers, imports] = await Promise.all([
+  const [accounts, codes, sales, purchases, { vatPeriod, vatExemptFrom }, people, correctableQuarters, customers, imports, withoutDocument] = await Promise.all([
     allLedgerAccounts(ctx),
     allVatCodes(ctx, true),
     allFinalInvoices(ctx),
@@ -55,10 +58,12 @@ export async function loadFormOptions(): Promise<FormOptions> {
     listCorrectableQuarters(ctx),
     allContacts(ctx, 'customer'),
     getImports(ctx),
+    getWithoutDocument(ctx),
   ]);
   return {
     correctableQuarters,
     imports,
+    withoutDocument,
     withVat: vatPeriod !== 'none',
     vatExemptFrom,
     people: people?.map((p) => ({ id: p.id, label: p.name })) ?? null,

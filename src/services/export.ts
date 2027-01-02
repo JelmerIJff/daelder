@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { MISSING_PDFS_FILE, type MissingPdf, missingPdfNotices, missingPdfText } from '@/core/missing-pdfs';
+import { type DamagedFile, MISSING_PDFS_FILE, type MissingPdf, missingPdfNotices, missingPdfText } from '@/core/missing-pdfs';
 import { APP_PRIVILEGES } from '@/db/app-privileges';
 import { documents, entryDocuments } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -10,17 +9,17 @@ import { renderPdf } from '@/lib/pdf/render';
 import { renderYearOverviewHtml } from '@/lib/pdf/year-overview-html';
 import { consume } from '@/lib/rate-limit';
 import { signDocumentUrl } from '@/lib/signed-url';
-import { getStorage } from '@/lib/storage';
 import { createZip, type ZipEntry } from '@/lib/zip';
 import { auditfileName, buildAdministrationAuditfile } from './auditfile';
 import { type Ctx, ServiceError } from './context';
-import { documentWithUrlSchema, storeDocument } from './documents';
+import { documentWithUrlSchema, readStoredFile, storeDocument } from './documents';
 import { getYearOverview, todayInNetherlands } from './reports';
-import { mutate, parseInput, read, requirePermission } from './run';
+import { mutate, parseInput, read, readSnapshot, requirePermission } from './run';
 import { loadInvoicesWithoutPdf, makeMissingInvoicePdfs } from './sales-invoices';
+import { userNames } from './user-names';
 
 /**
- * Export (SPEC.md 9): every table of schema public as CSV, all documents as a zip, the year
+ * Export (SPEC.md 9): every table of schema public as CSV from one snapshot, all documents as a zip, the year
  * overview as PDF, and the auditfile (XAF 4.0) of a fiscal year. The file is stored as a document of kind 'export' and returned with a download URL
  * that is valid for five minutes (PLAN.md 8). Everything is read as the app role inside the tenant
  * transaction, so RLS limits it to the active administration.
@@ -42,7 +41,7 @@ export const requestExportInput = z
 export const exportResultSchema = documentWithUrlSchema.extend({
   exportKind: z.enum(EXPORT_KINDS),
   fileCount: z.number().int().describe('Aantal bestanden in de zip (1 bij een pdf of auditfile).'),
-  notices: z.array(z.string()).optional().describe('Wat je over dit bestand moet weten. Bij auditfile_xaf bijvoorbeeld dat het jaar nog niet is afgesloten; bij documents_zip van welke verkoopfacturen de pdf er niet in zit. Ontbreekt als er niets is.'),
+  notices: z.array(z.string()).optional().describe('Wat je over dit bestand moet weten. Bij auditfile_xaf bijvoorbeeld dat het jaar nog niet is afgesloten; bij documents_zip van welke verkoopfacturen de pdf er niet in zit, en welke bestanden ontbreken omdat ze beschadigd zijn of niet meer in de opslag staan. Ontbreekt als er niets is.'),
 });
 export type ExportResult = z.infer<typeof exportResultSchema>;
 
@@ -61,9 +60,15 @@ const CSV_NOTE =
  */
 const NOT_EXPORTED: Record<string, readonly string[]> = { invitations: ['token_hash'], idempotency_keys: ['response'] };
 
-/** One CSV per table, rows of the active administration only (RLS plus an explicit filter). */
+const USERS_NOTE = 'De naam bij elk gebruikers-id in de andere bestanden. Een leeg veld: die gebruiker bestaat niet meer.';
+
+/** A column with the id of a user, in any table. */
+const isUserColumn = (field: string) => field === 'user_id' || field.endsWith('_user_id');
+
+/** One CSV per table, rows of the active administration only (RLS plus an explicit filter), and the names of the users in them. */
 async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
   const counts: [string, number][] = [];
+  const userIds = new Set<string>();
   const files: ZipEntry[] = [];
   for (const table of EXPORT_TABLES) {
     const column = table === 'administrations' ? 'id' : 'administration_id';
@@ -71,9 +76,13 @@ async function tablesCsv(tx: Tx): Promise<ZipEntry[]> {
     const fields = (r as unknown as { fields: { name: string }[] }).fields.map((f) => f.name).filter((f) => !NOT_EXPORTED[table]?.includes(f));
     files.push({ name: `${table}.csv`, data: Buffer.from(toCsv(fields, r.rows.map((row) => fields.map((f) => (row as Record<string, unknown>)[f]))), 'utf8') });
     counts.push([table, r.rows.length]);
+    for (const f of fields.filter(isUserColumn)) for (const row of r.rows) if (row[f]) userIds.add(String(row[f]));
   }
+  const ids = [...userIds].sort();
+  const names = await userNames(tx, ids);
+  files.push({ name: 'gebruikers.csv', data: Buffer.from(toCsv(['id', 'name'], ids.map((id) => [id, names.get(id) ?? null])), 'utf8') });
   // The index explains how to read the files (review finding 13): NULL, empty text, amounts, the guard.
-  files.unshift({ name: 'tabellen.csv', data: Buffer.from(toCsv(['tabel', 'rijen', 'bestand', 'toelichting'], counts.map(([t, n]) => [t, n, `${t}.csv`, CSV_NOTE])), 'utf8') });
+  files.unshift({ name: 'tabellen.csv', data: Buffer.from(toCsv(['tabel', 'rijen', 'bestand', 'toelichting'], [...counts.map(([t, n]) => [t, n, `${t}.csv`, CSV_NOTE]), ['gebruikers', ids.length, 'gebruikers.csv', USERS_NOTE]]), 'utf8') });
   return files;
 }
 
@@ -104,11 +113,39 @@ interface LinkRow extends Record<string, unknown> {
   entry_nos: number[];
 }
 
+/** What the documents whose file is lost belong to: the numbers of their invoices and bookings. */
+async function damagedFiles(ctx: Ctx, docs: readonly DocRow[]): Promise<DamagedFile[]> {
+  if (docs.length === 0) return [];
+  const owners = await read(ctx, (tx) =>
+    tx.execute<{ id: string; invoice_numbers: string[]; entry_nos: number[] }>(sql`
+      select d.id,
+             array(select s.number from sales_invoices s where s.administration_id = d.administration_id and s.id = d.sales_invoice_id and s.number is not null
+                   union
+                   select p.invoice_number from purchase_documents p
+                    where p.administration_id = d.administration_id and p.document_id in (d.id, d.derived_from_document_id) and p.invoice_number is not null
+                    order by 1) as invoice_numbers,
+             array(select e.entry_no::int from journal_entries e
+                    where e.administration_id = d.administration_id
+                      and (e.sales_invoice_id = d.sales_invoice_id
+                           or e.purchase_document_id in (select p.id from purchase_documents p where p.administration_id = d.administration_id and p.document_id in (d.id, d.derived_from_document_id))
+                           or e.manual_entry_id in (select l.manual_entry_id from entry_documents l where l.administration_id = d.administration_id and l.document_id = d.id)
+                           or e.bank_transaction_id in (select l.bank_transaction_id from entry_documents l where l.administration_id = d.administration_id and l.document_id = d.id))
+                    order by e.entry_no) as entry_nos
+        from documents d
+       where d.administration_id = ${ctx.administrationId} and ${inArray(sql`d.id`, docs.map((d) => d.id))}`),
+  );
+  return docs.map((d) => {
+    const owner = owners.rows.find((o) => o.id === d.id);
+    return { filename: d.originalFilename, kind: d.kind, storedOn: d.createdAt.toISOString().slice(0, 10), invoiceNumbers: owner?.invoice_numbers ?? [], entryNos: owner?.entry_nos ?? [] };
+  });
+}
+
 /**
  * All documents of the administration except earlier exports, each under its kind, plus a manifest. An export that was
  * attached to a booking is evidence too. The manifest says which bookings a document was attached to (B238).
  * First the PDFs of final invoices that are not there yet are made; the notices and a text file name the invoices
- * whose PDF is not in the zip.
+ * whose PDF is not in the zip. A file that is missing or damaged in the storage is left out and named there and in the
+ * manifest (B279).
  */
 async function documentsZip(ctx: Ctx): Promise<{ files: ZipEntry[]; notices: string[] }> {
   const failed = await makeMissingInvoicePdfs(ctx);
@@ -140,26 +177,27 @@ async function documentsZip(ctx: Ctx): Promise<{ files: ZipEntry[]; notices: str
        order by d.id`);
     return { rows, links: links.rows, withoutPdf: await loadInvoicesWithoutPdf(tx, ctx) };
   });
-  const storage = getStorage();
   const files: ZipEntry[] = [];
   const manifest: unknown[][] = [];
+  const lost: DocRow[] = [];
   for (const d of rows) {
-    const bytes = await storage.get(d.storageKey);
-    if (createHash('sha256').update(bytes).digest('hex') !== d.sha256) throw new Error(`Document ${d.id} does not match its sha256`);
-    const name = `documenten/${d.kind}/${d.createdAt.toISOString().slice(0, 10)}-${d.id.slice(-12)}-${safeName(d.originalFilename)}`;
-    files.push({ name, data: bytes, modifiedAt: d.createdAt });
+    const bytes = await readStoredFile(d);
+    const name = bytes && `documenten/${d.kind}/${d.createdAt.toISOString().slice(0, 10)}-${d.id.slice(-12)}-${safeName(d.originalFilename)}`;
+    if (name) files.push({ name, data: bytes, modifiedAt: d.createdAt });
+    else lost.push(d);
     const own = links.filter((l) => l.document_id === d.id);
     const list = (values: readonly (string | number | null)[]) => values.filter((v) => v !== null).join(' ') || null;
-    manifest.push([d.id, d.kind, d.originalFilename, d.mimeType, d.sizeBytes, d.sha256, d.salesInvoiceId, d.derivedFromDocumentId, d.createdAt, name, list(own.map((l) => l.manual_entry_id)), list(own.map((l) => l.bank_transaction_id)), list(own.flatMap((l) => l.entry_nos))]);
+    manifest.push([d.id, d.kind, d.originalFilename, d.mimeType, d.sizeBytes, d.sha256, d.salesInvoiceId, d.derivedFromDocumentId, d.createdAt, name, list(own.map((l) => l.manual_entry_id)), list(own.map((l) => l.bank_transaction_id)), list(own.flatMap((l) => l.entry_nos)), name ? null : 'beschadigd of ontbreekt in de opslag']);
   }
   files.unshift({
     name: 'documenten.csv',
-    data: Buffer.from(toCsv(['id', 'kind', 'original_filename', 'mime_type', 'size_bytes', 'sha256', 'sales_invoice_id', 'derived_from_document_id', 'created_at', 'bestand', 'manual_entry_ids', 'bank_transaction_ids', 'entry_nos'], manifest), 'utf8'),
+    data: Buffer.from(toCsv(['id', 'kind', 'original_filename', 'mime_type', 'size_bytes', 'sha256', 'sales_invoice_id', 'derived_from_document_id', 'created_at', 'bestand', 'manual_entry_ids', 'bank_transaction_ids', 'entry_nos', 'niet_in_zip'], manifest), 'utf8'),
   });
   const missing = withoutPdf.map(({ id, isImported, ...inv }): MissingPdf => ({ ...inv, reason: isImported ? 'imported' : failed.has(id) ? 'failed' : 'left' }));
-  const text = missingPdfText(missing);
+  const damaged = await damagedFiles(ctx, lost);
+  const text = missingPdfText(missing, damaged);
   if (text !== null) files.unshift({ name: MISSING_PDFS_FILE, data: Buffer.from(text, 'utf8') });
-  return { files, notices: missingPdfNotices(missing) };
+  return { files, notices: missingPdfNotices(missing, damaged) };
 }
 
 /** Jaaroverzicht as PDF: profit and loss, balance sheet per 31-12 and the VAT return per quarter. */
@@ -178,14 +216,15 @@ export async function requestExport(ctx: Ctx, input: z.input<typeof requestExpor
   const wait = consume('exportUser', ctx.userId);
   if (wait) throw new ServiceError('rate_limited', `Je hebt veel exports achter elkaar gemaakt. Probeer het over ${Math.ceil(wait / 60)} minuten opnieuw.`);
   const today = todayInNetherlands();
-  // Work that does not need the transaction is done before it: files from storage, the PDF.
+  // Work that does not need the transaction is done before it: the tables, files from storage, the PDF.
   let prepared: { files?: ZipEntry[]; notices?: string[]; pdf?: Uint8Array } = {};
+  if (q.kind === 'tables_csv') prepared = { files: await readSnapshot(ctx, tablesCsv) };
   if (q.kind === 'documents_zip') prepared = await documentsZip(ctx);
   if (q.kind === 'year_overview_pdf') prepared = { pdf: await renderYearOverviewPdf(ctx, q.year!) };
   const stored = await mutate(ctx, { action: 'export.request', entityType: 'document', input: q, idempotencyKey: key }, async (tx) => {
     let file: { filename: string; mimeType: string; bytes: Uint8Array; count: number; notices?: string[] };
     if (q.kind === 'tables_csv') {
-      const files = await tablesCsv(tx);
+      const files = prepared.files!;
       file = { filename: `daelder-tabellen-${today}.zip`, mimeType: ZIP, bytes: createZip(files), count: files.length };
     } else if (q.kind === 'documents_zip') {
       const files = prepared.files!;

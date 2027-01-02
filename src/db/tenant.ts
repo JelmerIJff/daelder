@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
+import { type PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { appPool } from './pools';
 import * as schema from './schema/public';
 import { withPlace } from './turns';
@@ -46,11 +47,12 @@ function db() {
 
 /**
  * The only way to the app pool: a transaction with the active administration and user set, after
- * checking the membership. Services receive only this `tx`.
+ * checking the membership. Services receive only this `tx`. `config` sets another isolation level than the default.
  */
 export async function withAdministration<T>(
   ctx: { userId: string; administrationId: string },
   fn: (tx: Tx, membership: { role: MembershipRole; readOnlySince: string | null }) => Promise<T>,
+  config?: PgTransactionConfig,
 ): Promise<T> {
   await ensureSafeRole();
   if (!/^[0-9a-f-]{36}$/i.test(ctx.administrationId)) throw new NoMembershipError();
@@ -67,7 +69,7 @@ export async function withAdministration<T>(
       const membership = m.rows[0];
       if (!membership) throw new NoMembershipError();
       return fn(tx, membership);
-    }),
+    }, config),
   );
 }
 

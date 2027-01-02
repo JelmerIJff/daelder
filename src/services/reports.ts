@@ -964,7 +964,7 @@ export const periodStatusSchema = z.object({
     }),
   ).describe('Leeg in een administratie zonder btw-aangifte.'),
   bankBalances: z.array(periodBankBalanceSchema).describe('Hetzelfde op 31 december, voor het afsluiten van het boekjaar.'),
-  clearingBalances: z.array(clearingBalanceSchema).describe('Kruisposten en Vraagposten op 31 december, voor het afsluiten van het boekjaar.'),
+  clearingBalances: z.array(clearingBalanceSchema).describe('Kruisposten en Vraagposten op 31 december, voor het afsluiten van het boekjaar, en wat er dan zonder factuur of bon op Debiteuren en Crediteuren staat. Houdt het afsluiten niet tegen; geef message door.'),
   warnings: z
     .array(z.string())
     .describe('Wat de gebruiker moet weten over een boekjaar met geïmporteerde boekingen: dat een jaar waarvan het laatste deel is geïmporteerd na het afsluiten niet meer kan worden heropend, en per kwartaal dat eigen btw in geen aangifte zit (ownVatNotDeclared in get_vat_quarter), tot de gebruiker in de app heeft vastgelegd dat dat is afgehandeld. Houdt niets tegen. Geef dit door.'),
@@ -1103,7 +1103,7 @@ export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStat
         supplementCount: supplements.filter((s) => s.quarter === q.quarter).length,
       })),
       bankBalances: balancesOn(yearEnd),
-      clearingBalances: clearingOn(yearEnd),
+      clearingBalances: clearingOn(yearEnd, { withoutDocument: true }),
       warnings: await importWarnings(tx, ctx, status),
     };
   });

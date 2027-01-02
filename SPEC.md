@@ -79,7 +79,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    het bestand bij je eigen bank downloadt, en of het saldo aansluit. De app herinnert eraan. Idempotent: hetzelfde of een overlappend bestand opnieuw importeren
    geeft geen dubbele transacties. Staat een betaling er door twee formaten toch dubbel in, dan markeert de gebruiker er een als dubbel:
    die blijft bewaard en telt niet mee. Per transactie: koppelen aan een openstaande
-   factuur of bon (suggesties op bedrag, naam, factuurnummer in omschrijving),
+   factuur of bon (suggesties op bedrag, naam, factuurnummer in omschrijving, of zelf gekozen uit alle openstaande
+   facturen, creditfacturen en bonnen),
    direct boeken op een grootboekrekening, of markeren als prive (bij een vof of maatschap:
    van welke vennoot; bij een bv: rekening-courant aandeelhouder). Een stichting of vereniging
    heeft geen prive: wat een bestuurslid of vrijwilliger voorschiet is een schuld aan die persoon,
@@ -160,6 +161,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     verkoop- en inkoopfacturen die nog openstaan. Die tellen niet mee in het resultaat en niet in een
     btw-aangifte. Het is een boeking die daarna vastligt, en voor de start kan niets meer worden geboekt.
     Een fout in een saldo is met een memoriaalboeking te verbeteren, behalve bij een bankrekening.
+    Wat zonder factuur of bon op Debiteuren of Crediteuren staat, zoals een vooruitbetaling van voor de start, is
+    met een memoriaalboeking te verrekenen of af te boeken.
     Niet via MCP; de facturen zelf zijn er daarna wel te lezen en te betalen.
 
 ## Buiten scope v1

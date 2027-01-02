@@ -156,9 +156,9 @@ describe('report services: A sees nothing of B', () => {
 describe('export: A gets everything of A and nothing of B', () => {
   it('every table as CSV: each row belongs to A, no id of B appears, row counts equal the database', async () => {
     const exp = await requestExport(A.ctx, { kind: 'tables_csv' });
-    expect(exp).toMatchObject({ kind: 'export', exportKind: 'tables_csv', mimeType: 'application/zip', fileCount: EXPORT_TABLES.length + 1 });
+    expect(exp).toMatchObject({ kind: 'export', exportKind: 'tables_csv', mimeType: 'application/zip', fileCount: EXPORT_TABLES.length + 2 });
     const files = readZip((await readDocument(A.ctx, exp.id)).bytes);
-    expect([...files.keys()].sort()).toEqual(['tabellen.csv', ...EXPORT_TABLES.map((t) => `${t}.csv`)].sort());
+    expect([...files.keys()].sort()).toEqual(['tabellen.csv', 'gebruikers.csv', ...EXPORT_TABLES.map((t) => `${t}.csv`)].sort());
     const bIds = new Set([B.administrationId, ...(await idsOf(B.administrationId))]);
     for (const table of EXPORT_TABLES) {
       const text = files.get(`${table}.csv`)!.toString('utf8');

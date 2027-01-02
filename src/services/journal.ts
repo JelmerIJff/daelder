@@ -202,7 +202,7 @@ export async function getJournalEntry(ctx: Ctx, id: string): Promise<JournalEntr
   return read(ctx, async (tx) => {
     const [e] = await tx.select().from(journalEntries).where(and(eq(journalEntries.administrationId, ctx.administrationId), eq(journalEntries.id, id)));
     if (!e) throw notFound('Journaalpost');
-    const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, e.id)).orderBy(asc(journalLines.lineNo));
+    const lines = await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), eq(journalLines.entryId, e.id))).orderBy(asc(journalLines.lineNo));
     const names = await userNames(tx, [e.createdByUserId]);
     return journalEntrySchema.parse({ ...e, createdByName: e.createdByUserId ? (names.get(e.createdByUserId) ?? null) : null, lines });
   });
@@ -219,7 +219,7 @@ export async function listJournalEntries(ctx: Ctx, input: { limit?: number; curs
       .orderBy(desc(journalEntries.entryNo))
       .limit(q.limit + 1);
     const page = entries.slice(0, q.limit);
-    const lines = page.length ? await tx.select().from(journalLines).where(inArray(journalLines.entryId, page.map((e) => e.id))).orderBy(asc(journalLines.lineNo)) : [];
+    const lines = page.length ? await tx.select().from(journalLines).where(and(eq(journalLines.administrationId, ctx.administrationId), inArray(journalLines.entryId, page.map((e) => e.id)))).orderBy(asc(journalLines.lineNo)) : [];
     const items = page.map((e) => journalEntrySchema.parse({ ...e, lines: lines.filter((l) => l.entryId === e.id) }));
     return { items, nextCursor: entries.length > q.limit ? String(page.at(-1)?.entryNo) : null };
   });
