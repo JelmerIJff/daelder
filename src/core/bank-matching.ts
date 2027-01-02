@@ -31,6 +31,8 @@ export interface OpenItem {
   contactName: string | null;
   /** What is still open, in the direction of the bank: positive is to be received, negative to be paid. */
   openCents: Cents;
+  /** The total of the document, in the same direction. */
+  totalCents?: Cents;
   date: string;
   dueDate: string | null;
 }
@@ -92,9 +94,30 @@ const scoreOf = (reasons: Set<MatchReason>, bonus = 0) => [...reasons].reduce((a
 /** Longer text than a bank gives is not searched. */
 const MAX_TEXT_LENGTH = 2000;
 const cut = (s: string | null) => s?.slice(0, MAX_TEXT_LENGTH) ?? null;
+const searchableText = (tx: MatchTransaction) => searchable([tx.description, tx.paymentReference, tx.endToEndId].map(cut).filter(Boolean).join(' '));
 
 export function suggestMatches(tx: MatchTransaction, openItems: readonly OpenItem[], contactIbans: ReadonlyMap<string, string>, limit = 5): MatchSuggestion[] {
   return matcher(openItems, contactIbans)(tx, limit);
+}
+
+/**
+ * A sales invoice that is already paid and that this receipt seems to pay again (B284): the whole amount, and its number,
+ * customer or IBAN. Not when something open has this amount, alone or together, or when the text names an open invoice:
+ * that is then what was paid. `open` is everything that is open, `suggestions` what it gave; `paid` has nothing open.
+ */
+export function paidTwice(
+  tx: MatchTransaction,
+  paid: readonly OpenItem[],
+  contactIbans: ReadonlyMap<string, string>,
+  open: readonly OpenItem[],
+  suggestions: readonly MatchSuggestion[],
+): { id: string; reasons: MatchReason[] } | null {
+  if (tx.amountCents <= 0 || suggestions.some((s) => s.reasons.includes('amount'))) return null;
+  const text = searchableText(tx);
+  if (open.some((i) => i.openCents === tx.amountCents || (i.openCents > 0 && i.number && numberFinder(i.number)?.(text)))) return null;
+  const sameAmount = paid.filter((i) => i.kind === 'sales_invoice' && i.openCents === 0 && i.totalCents === tx.amountCents).map((i) => ({ ...i, openCents: tx.amountCents }));
+  const [best] = suggestMatches(tx, sameAmount, contactIbans, 1);
+  return best?.reasons.some((r) => r === 'number' || r === 'iban' || r === 'name') ? { id: best.items[0]!.id, reasons: best.reasons } : null;
 }
 
 /** suggestMatches for many transactions: the numbers and names of the open items are prepared once. */
@@ -116,7 +139,7 @@ interface PreparedItem {
 function matchesFor(tx: MatchTransaction, openItems: readonly PreparedItem[], contactIbans: ReadonlyMap<string, string>, limit: number): MatchSuggestion[] {
   if (tx.amountCents === 0) return [];
   const sign = Math.sign(tx.amountCents);
-  const text = searchable([tx.description, tx.paymentReference, tx.endToEndId].map(cut).filter(Boolean).join(' '));
+  const text = searchableText(tx);
   const iban = normalizeIban(tx.counterpartyIban);
   const ibanContact = iban ? contactIbans.get(iban) : undefined;
   const name = tx.counterpartyName ? normalizeCompanyName(cut(tx.counterpartyName)!) : '';

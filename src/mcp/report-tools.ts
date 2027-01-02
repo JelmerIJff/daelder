@@ -165,14 +165,14 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'list_journal_entries',
     {
       title: 'Journaalposten',
-      description: 'Journaalposten, nieuwste eerst, met hun regels (debet positief). Filters: periode op boekdatum, bron, grootboekrekening en tekst in de omschrijving.',
+      description: 'Journaalposten, nieuwste eerst, met hun regels (debet positief). Filters: periode op boekdatum, bron, grootboekrekening en tekst in de omschrijving. Een geïmporteerde boeking heeft ook het dagboek en het nummer van het vorige pakket.',
       inputSchema: z
         .object({
           from: date.optional(),
           to: date.optional(),
           source_type: z.enum(SOURCE_TYPES).optional(),
           ledger_account_id: z.uuid().optional().describe('Alleen posten met een regel op deze rekening.'),
-          search: z.string().min(1).max(100).optional().describe('Zoekt in de omschrijving van post en regels.'),
+          search: z.string().min(1).max(100).optional().describe('Zoekt in de omschrijving van post en regels, en in het boekingsnummer en documentnummer van het vorige pakket.'),
           limit: limit(100, 50),
           cursor,
         })

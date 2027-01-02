@@ -2,9 +2,9 @@ import { z } from 'zod';
 import { type Cents, assertCents, divRoundHalfAwayFromZero, formatEuro, sumCents } from './money';
 import { type PurchaseLine, StatedVatError, statedVatPerCode } from './postings';
 import { isIsoDate } from './sales-invoice';
-import { type Rubric, type VatCodeDef, documentVatTotals, vatOnBase } from './vat';
+import { type VatCodeDef, documentVatTotals, vatOnBase } from './vat';
 import { EU_COUNTRIES, countryForVat, isNorthernIrelandId, vatIdCountry } from './vat-id';
-import { type VatPeriod } from './vat-period';
+import { type VatPeriod, codeWithoutVat } from './vat-period';
 
 /**
  * Purchase documents (receipts and purchase invoices): the schema of the AI extraction, the
@@ -242,15 +242,68 @@ export function separateReturnWarning(input: { countries: readonly (string | nul
   return reverse ? warning('domestic') : null;
 }
 
-/** The code with this mechanism, direction purchase and (for charged) rate, preferring the standard code. */
+/** The purchase code that matches, preferring the standard code. Another one is the first by its abbreviation, so the order of `codes` does not matter. */
 function findCode(codes: ReadonlyMap<string, VatCodeDef>, preferred: string, match: (c: VatCodeDef) => boolean): string | null {
-  const p = codes.get(preferred);
-  if (p && p.direction === 'purchase' && match(p)) return p.code;
-  for (const c of codes.values()) if (c.direction === 'purchase' && match(c)) return c.code;
+  const found = [...codes.values()].filter((c) => c.direction === 'purchase' && match(c)).map((c) => c.code);
+  return found.includes(preferred) ? preferred : (found.sort()[0] ?? null);
+}
+
+const HIGH_RATE_BPS = 2100;
+const LOW_RATE_BPS = 900;
+/** The day the VAT of a code counts on. IBEUD goes by its abbreviation, see purchaseVatDate. */
+const periodBasisOf = (d: VatCodeDef | undefined) => (d?.code === 'IBEUD' ? 'delivery_date' : (d?.periodBasis ?? 'invoice_date'));
+/** Whether the VAT of a code counts on the delivery date: of a service (B166), or the day of import (B286). */
+export const countsOnDeliveryDate = (c: VatCodeDef): boolean => periodBasisOf(c) === 'delivery_date';
+
+/**
+ * Whether a code is for import with a permit under article 23 (B286): IINV or IINV9. A service from outside the EU has the
+ * same rubrics and the same day, and the user can change a name, so only the abbreviation tells. Migration 0056 does the same.
+ */
+export const isImportCode = (c: VatCodeDef): boolean => c.direction === 'purchase' && c.mechanism === 'reverse_charge' && c.baseRubric === '4a' && (c.code === 'IINV' || c.code === 'IINV9');
+
+/** What a code with reverse-charged VAT is for. Within the Netherlands one code is for both goods and services. */
+type ReverseChargeUse = 'domestic' | 'eu_goods' | 'eu_services' | 'import' | 'services_outside_eu';
+const STANDARD_REVERSE_CHARGE: Record<ReverseChargeUse, string> = { domestic: 'IVERL', eu_goods: 'IEUG', eu_services: 'IEUD', import: 'IINV', services_outside_eu: 'IBEUD' };
+
+/** In 4b the day the VAT counts on tells goods from services (B166). Null for a code without reverse charge. */
+function reverseChargeUse(c: VatCodeDef | undefined): ReverseChargeUse | null {
+  if (c?.direction !== 'purchase' || c.mechanism !== 'reverse_charge') return null;
+  if (c.baseRubric === '2a') return 'domestic';
+  if (c.baseRubric === '4b') return countsOnDeliveryDate(c) ? 'eu_services' : 'eu_goods';
+  if (c.baseRubric === '4a') return isImportCode(c) ? 'import' : 'services_outside_eu';
   return null;
 }
 
-const reverseChargeIn = (codes: ReadonlyMap<string, VatCodeDef>, preferred: string, rubric: Rubric) => findCode(codes, preferred, (c) => c.mechanism === 'reverse_charge' && c.baseRubric === rubric);
+/** The code for this use at this rate, preferring the standard code. */
+const codeAt = (codes: ReadonlyMap<string, VatCodeDef>, use: ReverseChargeUse, rateBps: number) =>
+  findCode(codes, STANDARD_REVERSE_CHARGE[use] + (rateBps === LOW_RATE_BPS ? '9' : ''), (c) => reverseChargeUse(c) === use && c.rateBps === rateBps);
+
+/** The code to propose for this use: at 21%, without one at 9%, and else whatever there is (B285). */
+const reverseChargeFor = (codes: ReadonlyMap<string, VatCodeDef>, use: ReverseChargeUse) =>
+  codeAt(codes, use, HIGH_RATE_BPS) ?? codeAt(codes, use, LOW_RATE_BPS) ?? findCode(codes, STANDARD_REVERSE_CHARGE[use], (c) => reverseChargeUse(c) === use);
+
+/**
+ * The code at 9% for what a code with reverse-charged VAT at 21% is for (B285): the standard one, or one of the user for the
+ * same use. Null for any other code, or without one. `offered`: where to look for it; by default in `codes`.
+ */
+export function lowRateCodeFor(code: string, codes: ReadonlyMap<string, VatCodeDef>, offered = codes): VatCodeDef | null {
+  const high = codes.get(code);
+  const use = reverseChargeUse(high);
+  const low = use && high?.rateBps === HIGH_RATE_BPS ? codeAt(offered, use, LOW_RATE_BPS) : null;
+  return low === null ? null : offered.get(low)!;
+}
+
+/**
+ * What a draft with reverse-charged VAT at 21% says about the rate (B285): the document does not name it, so the app cannot
+ * know that the low rate applies. `offered`: the codes that can be chosen; the one at 21% can be archived. Null when there is nothing to say.
+ */
+export function lowRateNote(vatCodes: readonly string[], codes: ReadonlyMap<string, VatCodeDef>, offered = codes): string | null {
+  const notes = [...new Set(vatCodes)].flatMap((code) => {
+    const low = lowRateCodeFor(code, codes, offered);
+    return low ? [`Bij btw-code ${code} rekent Daelder met 21% btw. Het stuk zegt meestal niet welk tarief geldt. Geldt in Nederland 9% voor wat je hebt gekocht, kies dan ${low.code} - ${low.name}.`] : [];
+  });
+  return notes.length > 0 ? notes.join(' ') : null;
+}
 
 /** Whether a supplier in this country is outside the EU for this purchase. Northern Ireland (XI) is in the EU for goods only. */
 const outsideEu = (country: string, goods: boolean) => country !== 'NL' && !EU_COUNTRIES.has(country) && !(country === 'XI' && goods);
@@ -258,9 +311,62 @@ const outsideEu = (country: string, goods: boolean) => country !== 'NL' && !EU_C
 /** The code for reverse-charged VAT of a supplier in this country: the EU code when it is not known. Goods from outside the EU have none. */
 export function reverseChargeCodeFor(countryCode: string | null, goods: boolean, codes: ReadonlyMap<string, VatCodeDef>): string | null {
   const country = countryForVat(countryCode);
-  if (country === 'NL') return reverseChargeIn(codes, 'IVERL', '2a');
-  if (country && outsideEu(country, goods)) return goods ? null : reverseChargeIn(codes, 'IBEUD', '4a');
-  return reverseChargeIn(codes, goods ? 'IEUG' : 'IEUD', '4b');
+  if (country === 'NL') return reverseChargeFor(codes, 'domestic');
+  if (country && outsideEu(country, goods)) return goods ? null : reverseChargeFor(codes, 'services_outside_eu');
+  return reverseChargeFor(codes, goods ? 'eu_goods' : 'eu_services');
+}
+
+/** The code for a line with `current` when the country of the supplier asks for `proposed`: the low rate of the line stays (B285). */
+export const atRateOf = (current: string, proposed: string, codes: ReadonlyMap<string, VatCodeDef>): string =>
+  codes.get(current)?.rateBps === LOW_RATE_BPS ? (lowRateCodeFor(proposed, codes)?.code ?? proposed) : proposed;
+
+/** Whether goods from a supplier in this country are an import (B286). Not when the country is not known. */
+export function isImportOfGoods(countryCode: string | null, goods: boolean): boolean {
+  const country = countryForVat(countryCode);
+  return goods && country !== null && outsideEu(country, true);
+}
+
+/** The code for a purchase with reverse-charged VAT when the supplier turns out to be in this country: without VAT for an import (B275, B286). */
+export const codeForCountry = (countryCode: string | null, goods: boolean, codes: ReadonlyMap<string, VatCodeDef>): string | null =>
+  isImportOfGoods(countryCode, goods) ? (codeWithoutVat(codes.values(), 'purchase')?.code ?? null) : reverseChargeCodeFor(countryCode, goods, codes);
+
+/** Whether the delivery date of a line with this code is the day of import (B286, Wet OB article 23 paragraph 2). */
+export const countsOnImportDay = (c: VatCodeDef): boolean => isImportCode(c) && countsOnDeliveryDate(c);
+
+/** The code as a warning names it, or a description when there is none that can be chosen. */
+const nameIn = (offered: ReadonlyMap<string, VatCodeDef>) => (found: string | null, otherwise: string): string => {
+  const def = found === null ? undefined : offered.get(found);
+  return def ? `de code ${def.code} - ${def.name}` : otherwise;
+};
+
+/**
+ * Over which amount the VAT on an import with a permit goes (B286). Wet OB article 19: the customs value, with the import
+ * duties and the costs up to the destination. The invoice of the supplier is often less; the difference goes on two lines
+ * that cancel each other out, so that it is in 4a and not in what the supplier gets.
+ */
+export const importAmountText = (offered: ReadonlyMap<string, VatCodeDef>): string =>
+  'De btw gaat over de douanewaarde op de invoeraangifte, met de invoerrechten en de kosten tot de plaats van bestemming, zoals vervoer en verzekering. ' +
+  'Is dat meer dan deze factuur, voeg dan een regel toe met het verschil en dezelfde code voor invoer, en op dezelfde rekening een regel met hetzelfde bedrag met een min ervoor ' +
+  `met ${nameIn(offered)(codeWithoutVat(offered.values(), 'purchase')?.code ?? null, 'een code zonder btw')}. Zo blijft wat je de leverancier betaalt het bedrag van de factuur.`;
+
+/** What a draft for goods from outside the EU says (B286): the way with a permit and the one without. `offered`: the codes that can be chosen. */
+export function importOfGoodsWarning(offered: ReadonlyMap<string, VatCodeDef>): PurchaseWarning {
+  const named = nameIn(offered);
+  const permit = codeAt(offered, 'import', HIGH_RATE_BPS);
+  const permitDef = permit === null ? undefined : offered.get(permit);
+  const charged = (rateBps: number) =>
+    named(findCode(offered, rateBps === HIGH_RATE_BPS ? 'I21' : 'I9', (c) => c.mechanism === 'charged' && c.rateBps === rateBps), `een code voor inkoop met ${rateBps / 100}% aftrekbare btw`);
+  const noVat = named(codeWithoutVat(offered.values(), 'purchase')?.code ?? null, 'een code zonder btw');
+  return {
+    code: 'import_of_goods',
+    message:
+      `Dit zijn goederen van buiten de EU: dat is invoer. Heb je een vergunning artikel 23, kies dan ${permit ? `${named(permit, '')} (rubriek 4a)` : 'een code voor invoer in rubriek 4a en 5b'}, ` +
+      `of bij een tarief van 9% ${named(codeAt(offered, 'import', LOW_RATE_BPS), 'een code voor invoer met dat tarief')}. ` +
+      (permitDef && !countsOnImportDay(permitDef) ? '' : 'Vul dan als leverdatum de dag van invoer in, de datum op het invoerdocument: de btw valt in het kwartaal van die dag. ') +
+      `${importAmountText(offered)} ` +
+      `Zonder die vergunning betaal je de btw aan de douane of de vervoerder en boek je deze factuur zonder btw, met ${noVat}. De btw trek je af met de factuur van de vervoerder of het invoerdocument. ` +
+      `Boek haar daar met twee regels op dezelfde rekening: het bedrag waarover de btw is berekend met ${charged(HIGH_RATE_BPS)}, of bij een tarief van 9% met ${charged(LOW_RATE_BPS)}, en hetzelfde bedrag met een min ervoor met ${noVat}. Zo blijft alleen de btw over.`,
+  };
 }
 
 /**
@@ -278,19 +384,19 @@ function supplierCountry(e: ParsedExtraction, contactCountryCode?: string | null
 
 /**
  * The code for VAT that is reverse charged, by the country of the supplier (B275). The Netherlands on a contact is also
- * what a contact has when no country was filled in, so that one comes with a warning.
+ * what a contact has when no country was filled in, so that one comes with a warning. A warning names only codes that are `offered`.
  */
-function reverseChargeCode(e: ParsedExtraction, codes: ReadonlyMap<string, VatCodeDef>, contactCountryCode?: string | null): { code: string | null; warning?: PurchaseWarning } {
+function reverseChargeCode(e: ParsedExtraction, codes: ReadonlyMap<string, VatCodeDef>, offered: ReadonlyMap<string, VatCodeDef>, contactCountryCode?: string | null): { code: string | null; warning?: PurchaseWarning } {
   const fromEu = e.vatTreatment === 'intra_community';
   const goods = e.supplyType === 'goods';
   const { country, onDocument } = supplierCountry(e, contactCountryCode);
   const code = reverseChargeCodeFor(country, goods, codes);
-  const named = (found: string | null, otherwise: string) => (found ? `de code ${found} - ${codes.get(found)!.name}` : otherwise);
-  const outside = goods ? 'dan is het invoer, en die ondersteunt Daelder niet' : `kies dan ${named(reverseChargeCodeFor('US', false, codes), 'een code voor verlegde btw van buiten de EU')} (rubriek 4a)`;
+  const named = nameIn(offered);
+  const permit = named(codeAt(offered, 'import', HIGH_RATE_BPS), 'een code voor invoer');
+  const noVat = named(codeWithoutVat(codes.values(), 'purchase')?.code ?? null, 'een code zonder btw');
+  const outside = goods ? `dan is het invoer: kies dan ${noVat}, of met een vergunning artikel 23 ${permit} (rubriek 4a)` : `kies dan ${named(reverseChargeCodeFor('US', false, codes), 'een code voor verlegde btw van buiten de EU')} (rubriek 4a)`;
   if (country) {
-    if (goods && outsideEu(country, true)) {
-      return { code, warning: { code: 'import_of_goods', message: 'Invoer van goederen van buiten de EU wordt niet ondersteund; controleer de btw-behandeling (de invoerbtw staat op het aangiftebiljet van de vervoerder).' } };
-    }
+    if (isImportOfGoods(country, goods)) return { code, warning: importOfGoodsWarning(offered) };
     if (onDocument || country !== 'NL' || !code) return { code };
     const fromEuCode = named(reverseChargeCodeFor(null, goods, codes), 'een code voor verlegde btw uit een ander EU-land');
     return {
@@ -310,6 +416,20 @@ function reverseChargeCode(e: ParsedExtraction, codes: ReadonlyMap<string, VatCo
 }
 
 /**
+ * The remembered code of the supplier when it fits this document, or null. It has the same use as the proposed one, so it can
+ * only bring another rate (B285). A document that does not say whether it is for goods or services leaves that to the code
+ * of the last time, within the same rubric. Import with a permit is only for goods from outside the EU, which have no
+ * proposed code (B286).
+ */
+function rememberedFor(remembered: VatCodeDef | undefined, proposed: VatCodeDef | undefined, supplyType: ParsedExtraction['supplyType'], isImport: boolean): string | null {
+  const use = reverseChargeUse(remembered);
+  if (!remembered || use === null) return null;
+  if (isImport || use === 'import') return isImport && use === 'import' ? remembered.code : null;
+  const fits = use === reverseChargeUse(proposed) || (supplyType !== 'goods' && supplyType !== 'services' && remembered.baseRubric === proposed?.baseRubric);
+  return fits ? remembered.code : null;
+}
+
+/**
  * The proposed lines for an extraction: one line per VAT rate, VAT code from the treatment and the
  * supplier's country, account from the remembered category or the fallback. Amounts are in the
  * document currency; a credit note gets negative lines. Without VAT returns (`vatPeriod` none) it is one line
@@ -326,11 +446,14 @@ export function proposePurchase(input: {
   /** The country of the chosen contact, for a document that does not say where the supplier is (B275). */
   contactCountryCode?: string | null;
   codes: ReadonlyMap<string, VatCodeDef>;
+  /** The codes that can be chosen, without the archived ones: a warning names no other. By default all of them. */
+  offered?: ReadonlyMap<string, VatCodeDef>;
   accounts: { fallbackExpense: string; prepayment: string };
   vatPeriod?: VatPeriod;
 }): { currency: string; lines: PurchaseLineDraft[]; warnings: PurchaseWarning[] } {
   const { extraction, codes } = input;
   const e = { ...extraction, totalCents: extraction.totalCents ?? 0 };
+  const remembered = input.remembered?.vatCode ? codes.get(input.remembered.vatCode) : undefined;
   const warnings: PurchaseWarning[] = [];
   const sign = e.documentType === 'credit_note' ? -1 : 1;
   const signed = (c: Cents) => (e.documentType === 'credit_note' ? -Math.abs(c) : c);
@@ -386,17 +509,16 @@ export function proposePurchase(input: {
         lines = [gross(e.totalCents, 0)];
         break;
       }
-      const rc: { code: string | null; warning?: PurchaseWarning } = reverseChargeCode(e, codes, input.contactCountryCode);
+      const rc: { code: string | null; warning?: PurchaseWarning } = reverseChargeCode(e, codes, input.offered ?? codes, input.contactCountryCode);
       if (rc.warning) warnings.push(rc.warning);
-      lines = [rc.code ? { description, accountId, vatCode: rc.code, amountCents: signed(vatBase) } : gross(e.totalCents, 0)];
+      const code = rememberedFor(remembered, rc.code ? codes.get(rc.code) : undefined, e.supplyType, isImportOfGoods(abroad, e.supplyType === 'goods')) ?? rc.code;
+      lines = [code ? { description, accountId, vatCode: code, amountCents: signed(vatBase) } : gross(e.totalCents, 0)];
       break;
     }
   }
 
-  // An account without deduction (horeca, B20) beats the rate on the document; a remembered reverse
-  // charge code decides between goods and services. A remembered code never removes a deduction
+  // An account without deduction (horeca, B20) beats the rate on the document. A remembered code never removes a deduction
   // the document shows: a supplier once booked without VAT may charge VAT later.
-  const remembered = input.remembered?.vatCode ? codes.get(input.remembered.vatCode) : undefined;
   const accountCode = input.remembered?.accountVatCode ? codes.get(input.remembered.accountVatCode) : undefined;
   const noDeduction = accountCode?.direction === 'purchase' && accountCode.mechanism === 'none';
   lines = lines.map((l) => {
@@ -405,7 +527,6 @@ export function proposePurchase(input: {
     if (noDeduction && current.mechanism === 'charged') {
       return { description: l.description, accountId: l.accountId, vatCode: accountCode.code, amountCents: l.amountCents + (l.vatCents ?? 0) };
     }
-    if (remembered?.direction === 'purchase' && remembered.mechanism === 'reverse_charge' && current.mechanism === 'reverse_charge') return { ...l, vatCode: remembered.code };
     return l;
   });
 
@@ -492,18 +613,19 @@ export function toEuroCents(foreignCents: Cents, fxRateE6: number): Cents {
 // ===== VAT date =====
 
 /**
- * Services from abroad with reverse-charged VAT use the delivery date, everything else the invoice date (B166).
- * IBEUD counts by its name: administrations from before 0.5.0 have that code with the invoice date, and a code that
+ * Services from abroad with reverse-charged VAT use the delivery date (B166), and so does import with a permit, where it is
+ * the day of import (B286, Wet OB article 23 paragraph 2). Everything else uses the invoice date.
+ * IBEUD counts by its abbreviation (periodBasisOf): administrations from before 0.5.0 have that code with the invoice date, and a code that
  * is in use cannot change. A line without VAT has no VAT date to disagree on. A credit note uses its own date (B167).
  */
 export function purchaseVatDate(input: { invoiceDate: string; deliveryDate: string | null; vatCodes: readonly string[]; codes: ReadonlyMap<string, VatCodeDef>; creditNote?: boolean }): string {
   if (!isIsoDate(input.invoiceDate)) throw new Error(`Not a date: ${input.invoiceDate}`);
   if (input.creditNote) return input.invoiceDate;
   const defs = input.vatCodes.map((c) => input.codes.get(c)).filter((d) => d?.mechanism !== 'none');
-  const bases = new Set(defs.map((d) => (d?.code === 'IBEUD' ? 'delivery_date' : (d?.periodBasis ?? 'invoice_date'))));
+  const bases = new Set(defs.map(periodBasisOf));
   const delivery = input.deliveryDate ?? input.invoiceDate;
   if (bases.has('delivery_date') && bases.has('invoice_date') && delivery !== input.invoiceDate) {
-    throw new Error('Diensten uit het buitenland en andere btw-codes met een afwijkende leverdatum kunnen niet op één stuk; splits het stuk.');
+    throw new Error('Diensten uit het buitenland of invoer en andere btw-codes met een afwijkende leverdatum kunnen niet op één stuk; splits het stuk.');
   }
   return bases.has('delivery_date') ? delivery : input.invoiceDate;
 }

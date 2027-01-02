@@ -14,6 +14,9 @@ const MAX_BYTES = 10 * 1024 * 1024;
 /** With more files than this, the round shows one total instead of a block per file. */
 const MAX_LISTED = 5;
 
+/** What the balance block of the round says itself. */
+const BALANCE_CODES = ['continuity_mismatch', 'day_start_unclear'];
+
 type Warning = NonNullable<ImportOutcome['result']>['warnings'][number];
 
 /**
@@ -52,7 +55,7 @@ export function ImportArea({ round = false }: { round?: boolean }) {
   }
 
   const summed = round && fileCount > MAX_LISTED;
-  const warningsOf = (o: ImportOutcome) => (o.result?.warnings ?? []).filter((w) => !round || w.code !== 'continuity_mismatch');
+  const warningsOf = (o: ImportOutcome) => (o.result?.warnings ?? []).filter((w) => !round || !BALANCE_CODES.includes(w.code));
 
   return (
     <div className="flex flex-col gap-3">

@@ -110,12 +110,26 @@ describe('standard VAT codes (PLAN.md paragraph 7)', () => {
     ['IEUD', 'purchase', 2100, 'reverse_charge', '4b', '4b', '5b', 'delivery_date'],
     ['IEUG', 'purchase', 2100, 'reverse_charge', '4b', '4b', '5b', 'invoice_date'],
     ['IBEUD', 'purchase', 2100, 'reverse_charge', '4a', '4a', '5b', 'delivery_date'],
+    // The same four at the low rate (B285), and import with a permit under article 23 (B286).
+    ['IVERL9', 'purchase', 900, 'reverse_charge', '2a', '2a', '5b', 'invoice_date'],
+    ['IEUD9', 'purchase', 900, 'reverse_charge', '4b', '4b', '5b', 'delivery_date'],
+    ['IEUG9', 'purchase', 900, 'reverse_charge', '4b', '4b', '5b', 'invoice_date'],
+    ['IBEUD9', 'purchase', 900, 'reverse_charge', '4a', '4a', '5b', 'delivery_date'],
+    // Import counts on the day of import, the delivery date of the document (article 23 paragraph 2).
+    ['IINV', 'purchase', 2100, 'reverse_charge', '4a', '4a', '5b', 'delivery_date'],
+    ['IINV9', 'purchase', 900, 'reverse_charge', '4a', '4a', '5b', 'delivery_date'],
   ])('%s', (code, direction, rateBps, mechanism, baseRubric, vatRubric, deductionRubric, periodBasis) => {
     expect(codes.get(code)).toMatchObject({ direction, rateBps, mechanism, baseRubric, vatRubric, deductionRubric, periodBasis });
   });
 
-  it('has exactly the fourteen codes of the plan', () => {
-    expect(STANDARD_VAT_CODES).toHaveLength(14);
+  it('has exactly the fourteen codes of the plan, the low rate (B285) and import (B286)', () => {
+    expect(STANDARD_VAT_CODES).toHaveLength(20);
+  });
+
+  it('a code at the low rate has the name of the one at 21%, and import is not named as a service (B285, B286)', () => {
+    for (const c of ['IVERL', 'IEUD', 'IEUG', 'IBEUD']) expect(codes.get(`${c}9`)!.name).toBe(`${codes.get(c)!.name} 9%`);
+    expect(codes.get('IINV')!.name).toBe('Invoer goederen buiten EU, vergunning artikel 23');
+    expect(codes.get('IINV9')!.name).toBe('Invoer goederen buiten EU 9%, vergunning artikel 23');
   });
 
   it('VVERL and VEUD require a customer VAT id and print "btw verlegd" (B14)', () => {

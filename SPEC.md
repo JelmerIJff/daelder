@@ -80,8 +80,8 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
    geeft geen dubbele transacties. Staat een betaling er door twee formaten toch dubbel in, dan markeert de gebruiker er een als dubbel:
    die blijft bewaard en telt niet mee. Per transactie: koppelen aan een openstaande
    factuur of bon (suggesties op bedrag, naam, factuurnummer in omschrijving, of zelf gekozen uit alle openstaande
-   facturen, creditfacturen en bonnen),
-   direct boeken op een grootboekrekening, of markeren als prive (bij een vof of maatschap:
+   facturen, creditfacturen en bonnen; wat te veel is betaald, kan als tegoed op het stuk blijven staan),
+   direct boeken op een grootboekrekening of verdeeld over meer rekeningen, of markeren als prive (bij een vof of maatschap:
    van welke vennoot; bij een bv: rekening-courant aandeelhouder). Een stichting of vereniging
    heeft geen prive: wat een bestuurslid of vrijwilliger voorschiet is een schuld aan die persoon,
    en terugbetalen via de bank haalt die schuld eraf. Boekingsregels:
@@ -157,7 +157,9 @@ zijn zonder dat de gebruiker journaalposten hoeft te begrijpen.
     er tijd is om alles te downloaden. Wie de server beheert kan het ook met een script, na bevestiging. Niet in
     de app en niet via MCP. In oude backups blijven de gegevens staan tot die zijn opgeruimd.
 17. Overstappen van een ander pakket, een keer per administratie: met een auditfile (XAF), of zonder
-    auditfile aan het begin van een boekjaar. Dan vult de gebruiker de balans van 31 december in, en de
+    auditfile aan het begin van een boekjaar. Een boeking uit een auditfile houdt het dagboek en het nummer
+    dat het vorige pakket haar gaf, en is daarop terug te vinden. Zonder auditfile vult de gebruiker de
+    balans van 31 december in, en de
     verkoop- en inkoopfacturen die nog openstaan. Die tellen niet mee in het resultaat en niet in een
     btw-aangifte. Het is een boeking die daarna vastligt, en voor de start kan niets meer worden geboekt.
     Een fout in een saldo is met een memoriaalboeking te verbeteren, behalve bij een bankrekening.

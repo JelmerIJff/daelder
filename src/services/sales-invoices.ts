@@ -28,6 +28,7 @@ import { purchaseLinesWithVatIncluded as linesWithVatIncluded } from '@/core/pur
 import { directReceiptMessage, directReceiptWindow, findDirectReceipt } from '@/core/purchase-duplicates';
 import { MAKE_PDFS_MS } from '@/core/missing-pdfs';
 import { printedPaymentLink } from '@/core/payment-link';
+import { isSettled } from '@/core/document-credit';
 import { type VatCodeDef, type VatTotal, saleHasRate, vatCodeMap } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
 import { termPassedText, vatCalendar } from '@/core/vat-correction';
@@ -94,7 +95,7 @@ export const salesInvoiceSummarySchema = z.object({
   subtotalCents: z.number().int(),
   vatCents: z.number().int(),
   totalCents: z.number().int(),
-  /** Final documents: the balance on Debtors for this document (signed; 0 is settled). */
+  /** Final documents: the balance on Debtors for this document (signed; 0 is settled). Negative on a paid invoice: the customer paid too much (B284). */
   openCents: z.number().int().nullable(),
   paid: z.boolean(),
   finalizedAt: z.string().nullable(),
@@ -451,7 +452,7 @@ function toSummary(r: SummaryRow, open: Map<string, number>): SalesInvoiceSummar
     vatCents: rest.vatCents ?? 0,
     totalCents: rest.totalCents ?? 0,
     openCents,
-    paid: final && r.kind === 'invoice' && openCents === 0,
+    paid: openCents !== null && r.kind === 'invoice' && isSettled((rest.totalCents as number | null) ?? 0, openCents),
     finalizedAt: finalizedAt ? finalizedAt.toISOString() : null,
   });
 }

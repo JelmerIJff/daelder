@@ -1,6 +1,11 @@
+import { randomUUID } from 'node:crypto';
+import { closeVatQuarter } from '../../src/services/closing';
+import { createSalesInvoiceDraft, finalizeSalesInvoice } from '../../src/services/sales-invoices';
 import { type Page, expect, test } from './test';
 import { CAMT_FIXTURE, ingCsv } from '../helpers/bank';
 import { camtBytes } from '../helpers/camt';
+import { textPdf } from '../helpers/purchases';
+import { bookInvoice, prepareInvoicing } from './bookkeeping';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 import { shot } from './mail/helpers';
 
@@ -223,6 +228,349 @@ test('choosing yourself: an invoice of 100 and a credit note of 20 against a rec
     [administration],
   );
   expect(rows.map((r) => r.amount)).toEqual([-10_000, 2000, 8000]);
+});
+
+/** To set up through the services what takes many screens. */
+async function ctxOf(administration: string) {
+  const [of] = await ownerQuery<{ administration: string; user: string }>('select a.id as administration, m.user_id as "user" from administrations a join memberships m on m.administration_id = a.id where a.name = $1', [administration]);
+  return { administrationId: of!.administration, userId: of!.user, source: 'ui' as const, requestId: randomUUID() };
+}
+
+/** A purchase invoice of EUR 121,00; the mocked extraction fills it in. Returns its id. */
+async function bookPurchase(page: Page): Promise<string> {
+  await page.goto('/inkoop');
+  await page.getByTestId('upload-input').setInputFiles({ name: 'kosten.pdf', mimeType: 'application/pdf', buffer: Buffer.from(textPdf('Kosten betaaldienst')) });
+  await expect(page).toHaveURL(/\/inkoop\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+  const id = page.url().split('/').pop()!;
+  await page.getByLabel('Kostenrekening regel 1').selectOption({ label: '4220 Hosting en domeinen' });
+  await page.getByRole('button', { name: 'Boeken' }).click();
+  await expect(page.getByTestId('open-amount')).toHaveText('EUR 121,00', { timeout: 20_000 });
+  return id;
+}
+
+const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+test('one transaction over more accounts: interest and repayment, and a payout with the costs withheld (B283)', async ({ page }) => {
+  await signUp(page);
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999999', [
+    { date: `${YEAR}-03-05`, amountCents: -50_000, name: 'Kredietverstrekker' },
+    { date: `${YEAR}-03-06`, amountCents: 9500, name: 'Betaaldienst' },
+  ]));
+  await page.goto('/bank/verwerken');
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR -500,00');
+  const form = page.getByTestId('split-form');
+  const field = (name: string, line: number) => form.getByLabel(`${name} regel ${line}`, { exact: true });
+  const choose = async (line: number, search: string) => {
+    await field('Rekening', line).fill(search);
+    await field('Rekening', line).press('Enter');
+    await expect(field('Btw-code', line)).toBeFocused();
+  };
+  const rest = page.getByTestId('split-rest');
+  const submit = form.getByRole('button', { name: 'Verdeling boeken' });
+
+  // What was chosen in the form for one account is the first line.
+  await page.keyboard.press('d');
+  await page.keyboard.type('bankkosten');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Verdelen over meer rekeningen' }).click();
+  await expect(form.getByTestId('split-line')).toHaveCount(2);
+  await expect(field('Rekening', 1)).toHaveValue('4520 - Bankkosten');
+  await expect(field('Btw-code', 1)).toHaveValue('IGEEN - Inkoop zonder aftrekbare btw');
+  await expect(field('Bedrag', 1)).toBeFocused();
+  await expect(rest).toContainText('Nog te verdelen: EUR 500,00');
+  await field('Bedrag', 1).fill('123,45');
+  await expect(rest).toContainText('Nog te verdelen: EUR 376,55');
+  // No key books or opens anything meanwhile.
+  await form.getByRole('button', { name: 'Regel toevoegen' }).focus();
+  for (const key of ['t', 'p', 'b', 'z']) await page.keyboard.press(key);
+  await expect(form.getByTestId('split-line')).toHaveCount(2);
+  await expect(page.getByTestId('tx-row')).toHaveCount(2);
+  await choose(2, 'overige schulden');
+  await field('Bedrag', 2).fill('400');
+  await expect(rest).toContainText('Te veel verdeeld: EUR 23,45');
+  await expect(submit).toBeDisabled();
+  await field('Bedrag', 2).fill('376,55');
+  await expect(rest).toContainText('Nog te verdelen: EUR 0,00');
+  await shot(page, 'bank-verdelen');
+  await submit.click();
+  await expect(page.getByTestId('tx-row')).toHaveCount(1);
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.getByTestId('tx-row').first().click();
+  await expect(page.getByTestId('tx-amount')).toContainText('95,00');
+  await page.getByRole('button', { name: /Direct boeken/ }).click();
+  await page.getByRole('button', { name: 'Verdelen over meer rekeningen' }).click();
+  await choose(1, '8000');
+  await field('Bedrag', 1).fill('100');
+  await choose(2, 'bankkosten');
+  await field('Bedrag', 2).fill('-4,00');
+  await form.getByRole('button', { name: 'Regel toevoegen' }).click();
+  await choose(3, 'betalingsverschillen');
+  await field('Bedrag', 3).fill('-1');
+  await expect(rest).toContainText('Nog te verdelen: EUR 0,00');
+  await expect(submit).toBeEnabled();
+  await shot(page, 'bank-verdelen-telefoon');
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await field('Bedrag', 3).fill('een euro');
+  await expect(rest).toContainText('Regel 3: dit is geen bedrag.');
+  await expect(submit).toBeDisabled();
+  await form.getByRole('button', { name: 'Regel 3 verwijderen' }).click();
+  await field('Bedrag', 2).fill('-5');
+  await submit.click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole('tab', { name: 'Verwerkt', exact: true }).click();
+  await page.getByTestId('tx-row').filter({ hasText: 'Betaaldienst' }).click();
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR 95,00');
+  expect(await journalLine(page, '1000 Bank')).toEqual({ debit: 'EUR 95,00', credit: '' });
+  expect(await journalLine(page, '8000 Omzet')).toEqual({ debit: '', credit: 'EUR 82,64' });
+  expect(await journalLine(page, 'Te betalen btw')).toEqual({ debit: '', credit: 'EUR 17,36' });
+  expect(await journalLine(page, 'Bankkosten')).toEqual({ debit: 'EUR 5,00', credit: '' });
+  await page.getByTestId('tx-row').filter({ hasText: 'Kredietverstrekker' }).click();
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR -500,00');
+  expect(await journalLine(page, 'Bankkosten')).toEqual({ debit: 'EUR 123,45', credit: '' });
+  expect(await journalLine(page, 'Overige schulden')).toEqual({ debit: 'EUR 376,55', credit: '' });
+});
+
+test('a divided booking with VAT in a closed quarter asks first, and keeps the lines when the answer is no (B250, B283)', async ({ page }) => {
+  const ctx = await ctxOf(await signUp(page));
+  await closeVatQuarter(ctx, { year: YEAR - 1, quarter: 1 });
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999999', [{ date: `${YEAR - 1}-02-10`, amountCents: -12_100, name: 'Leverancier' }]));
+  await page.goto('/bank/verwerken');
+  await page.getByRole('button', { name: /Direct boeken/ }).click();
+  await page.getByRole('button', { name: 'Verdelen over meer rekeningen' }).click();
+  for (const [n, search] of [[1, '4220'], [2, '4520']] as const) {
+    const account = page.getByRole('combobox', { name: `Rekening regel ${n}` });
+    await account.fill(search);
+    await account.press('Enter');
+    await expect(page.getByRole('combobox', { name: `Btw-code regel ${n}` })).toBeFocused();
+    await page.getByLabel(`Bedrag regel ${n}`).fill('60,50');
+  }
+  const book = page.getByRole('button', { name: 'Verdeling boeken' });
+  const question = page.getByTestId('confirm-vat-correction');
+  await book.click();
+  await expect(question).toBeVisible();
+  await expect(book).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(question).toHaveCount(0);
+  await expect(page.getByLabel('Bedrag regel 2')).toHaveValue('60,50');
+  await book.click();
+  await question.getByRole('button').first().click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+  await page.getByRole('tab', { name: 'Verwerkt', exact: true }).click();
+  expect(await journalLine(page, 'Te vorderen btw')).toEqual({ debit: 'EUR 10,50', credit: '' });
+});
+
+test('a payment that is too high stays as a credit on the invoice, and is paid back (B284)', async ({ page }) => {
+  await signUp(page);
+  await prepareInvoicing(page);
+  const id = await bookInvoice(page, `${YEAR - 1}-06-15`);
+  const number = (await page.getByTestId('invoice-number').textContent())!;
+  const account = 'NL61TEST0009999999';
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv(account, [{ date: `${YEAR - 1}-07-01`, amountCents: 25_000, name: 'Klant BV', description: `Factuur ${number}` }], 0));
+  await page.goto('/bank/verwerken');
+  await expect(page.getByTestId('suggestion')).toHaveCount(1);
+  await page.keyboard.press('1');
+  const difference = page.getByTestId('difference');
+  await expect(difference).toContainText(`Het tegoed van EUR 8,00 komt op verkoopfactuur ${number}.`);
+  // Nothing can stay open, and nothing is chosen for the user: Enter books only after a choice.
+  await expect(difference).not.toContainText('Restant open laten');
+  await expect(difference.getByRole('radio', { checked: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Kies eerst wat er met het verschil gebeurt' })).toBeDisabled();
+  await page.keyboard.press('r');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Kies eerst wat er met het verschil gebeurt: G, V of F.')).toBeVisible();
+  await expect(page.getByTestId('tx-row')).toHaveCount(1);
+  await page.keyboard.press('g');
+  await expect(difference.getByRole('radio', { name: /Laat staan als tegoed/ })).toBeChecked();
+  await shot(page, 'bank-tegoed');
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.getByTestId('tx-row').first().click();
+  await expect(difference).toBeVisible();
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await page.getByRole('button', { name: `Boek op ${number}` }).click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+
+  await page.goto(`/verkoop/${id}`);
+  await expect(page.getByTestId('invoice-status')).toContainText('Betaald');
+  await expect(page.getByTestId('open-amount')).toHaveText('EUR -8,00');
+  await expect(page.getByTestId('document-credit')).toContainText('Er is EUR 8,00 te veel betaald. Dat is een tegoed van de klant.');
+  await shot(page, 'factuur-tegoed-telefoon');
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv(account, [{ date: `${YEAR - 1}-07-08`, amountCents: -800, name: 'Klant BV' }], 25_000));
+  await page.goto('/bank/verwerken');
+  await page.getByRole('button', { name: 'Zelf kiezen' }).click();
+  await expect(page.getByTestId('picker-item')).toHaveCount(1);
+  await expect(page.getByTestId('picker-item')).toContainText('Te veel betaald, staat als tegoed');
+  await page.getByTestId('picker-item').getByRole('checkbox').check();
+  await expect(page.getByTestId('picker-total')).toContainText('precies het bedrag van de transactie');
+  await page.getByRole('button', { name: `Boek op ${number}` }).click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+  await page.goto(`/verkoop/${id}`);
+  await expect(page.getByTestId('open-amount')).toHaveText('Betaald');
+  await expect(page.getByTestId('document-credit')).toHaveCount(0);
+});
+
+test('an invoice and a purchase invoice that are paid twice: the second payment is a credit on them (B284)', async ({ page }) => {
+  test.setTimeout(60_000);
+  await signUp(page);
+  await prepareInvoicing(page);
+  const sale = await bookInvoice(page, `${YEAR - 1}-06-15`);
+  const number = (await page.getByTestId('invoice-number').textContent())!;
+  const purchase = await bookPurchase(page);
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999999', [
+    { date: `${YEAR - 1}-07-01`, amountCents: 24_200, name: 'Klant BV' },
+    { date: `${YEAR - 1}-07-02`, amountCents: -12_100, name: 'Voorbeeld Hosting B.V.' },
+    { date: `${YEAR - 1}-07-03`, amountCents: 24_200, name: 'Klant BV' },
+    { date: `${YEAR - 1}-07-04`, amountCents: -12_100, name: 'Voorbeeld Hosting B.V.' },
+  ]));
+  await page.goto('/bank/verwerken');
+  for (const [amount, left] of [['EUR 242,00', 3], ['EUR -121,00', 2]] as const) {
+    await expect(page.getByTestId('tx-amount')).toHaveText(amount);
+    await expect(page.getByTestId('suggestion')).toHaveCount(1);
+    await expect(page.getByTestId('paid-twice')).toHaveCount(0);
+    await page.keyboard.press('1');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('tx-row')).toHaveCount(left);
+  }
+
+  // The app sees that the invoice was paid already.
+  await expect(page.getByTestId('paid-twice')).toContainText('Dubbel betaald?');
+  await shot(page, 'bank-dubbel-betaald');
+  await page.getByRole('button', { name: `Boek als tegoed op factuur ${number}` }).click();
+  await expect(page.getByTestId('tx-row')).toHaveCount(1);
+
+  // The purchase invoice is looked up among what is paid.
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.getByTestId('tx-row').first().click();
+  await page.getByRole('button', { name: 'Zelf kiezen' }).click();
+  const items = page.getByTestId('picker-item');
+  await expect(items).toHaveCount(1);
+  const search = page.getByLabel('Zoeken in openstaande facturen en bonnen');
+  await search.fill('hosting');
+  await expect(page.getByTestId('picker-empty')).toHaveText('Niets gevonden.');
+  await page.getByRole('checkbox', { name: 'Ook betaalde stukken' }).check();
+  await expect(items).toHaveCount(1);
+  await expect(items).toContainText('Betaald, totaal EUR 121,00');
+  await items.getByRole('checkbox').check();
+  const difference = page.getByTestId('difference');
+  await expect(difference.getByRole('radio')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Kies eerst wat er met het verschil gebeurt' })).toBeDisabled();
+  await difference.getByRole('radio', { name: 'Laat staan als tegoed' }).check();
+  await expect(difference).toContainText('Het tegoed van EUR 121,00 komt op inkoopstuk');
+  await shot(page, 'bank-betaald-stuk-telefoon');
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await page.getByRole('button', { name: /^Boek op/ }).click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+
+  await page.goto(`/inkoop/${purchase}`);
+  await expect(page.getByTestId('purchase-status')).toContainText('Betaald');
+  await expect(page.getByTestId('document-credit')).toContainText('Er is EUR 121,00 te veel betaald. Dat is jouw tegoed bij de leverancier.');
+  await expect(page.getByTestId('open-amount')).toHaveText('EUR -121,00');
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await page.goto(`/verkoop/${sale}`);
+  await expect(page.getByTestId('open-amount')).toHaveText('EUR -242,00');
+});
+
+test('with a paid invoice next to an open one the screen offers only the credit, and names that invoice (B284)', async ({ page }) => {
+  await signUp(page);
+  await prepareInvoicing(page);
+  await bookInvoice(page, `${YEAR - 1}-06-15`);
+  const paid = (await page.getByTestId('invoice-number').textContent())!;
+  const account = 'NL61TEST0009999999';
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv(account, [{ date: `${YEAR - 1}-07-01`, amountCents: 24_200, name: 'Klant BV' }], 0));
+  await page.goto('/bank/verwerken');
+  await expect(page.getByTestId('suggestion')).toHaveCount(1);
+  await page.keyboard.press('1');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+  const sale = await bookInvoice(page, `${YEAR - 1}-06-20`);
+  const open = (await page.getByTestId('invoice-number').textContent())!;
+
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv(account, [{ date: `${YEAR - 1}-07-08`, amountCents: 24_700, name: 'Klant BV' }], 24_200));
+  await page.goto('/bank/verwerken');
+  await page.getByRole('button', { name: 'Zelf kiezen' }).click();
+  const items = page.getByTestId('picker-item');
+  const difference = page.getByTestId('difference');
+  await items.filter({ hasText: open }).getByRole('checkbox').check();
+  await expect(difference.getByRole('radio')).toHaveCount(3);
+  await expect(difference).toContainText(`Het tegoed van EUR 5,00 komt op verkoopfactuur ${open}.`);
+  await page.getByRole('checkbox', { name: 'Ook betaalde stukken' }).check();
+  await page.getByLabel('Zoeken in openstaande facturen en bonnen').fill(paid);
+  await items.filter({ hasText: paid }).getByRole('checkbox').check();
+  await expect(difference).toContainText(`Het tegoed van EUR 5,00 komt op verkoopfactuur ${paid}.`);
+  await expect(difference.getByRole('radio')).toHaveCount(1);
+  await difference.getByRole('radio', { name: 'Laat staan als tegoed' }).check();
+  await page.getByRole('button', { name: 'Boek op 2 stukken' }).click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+  await page.goto(`/verkoop/${sale}`);
+  await expect(page.getByTestId('open-amount')).toHaveText('Betaald');
+});
+
+test('choosing yourself: a payout on a sales invoice and the purchase invoice of the payment service', async ({ page }) => {
+  await signUp(page);
+  await prepareInvoicing(page);
+  const sale = await bookInvoice(page, `${YEAR - 1}-06-15`);
+  const purchase = `/inkoop/${await bookPurchase(page)}`;
+
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999999', [{ date: `${YEAR - 1}-07-01`, amountCents: 12_100, name: 'Betaaldienst' }]));
+  await page.goto('/bank/verwerken');
+  await page.getByRole('button', { name: 'Zelf kiezen' }).click();
+  const items = page.getByTestId('picker-item');
+  await expect(items).toHaveCount(2);
+  const total = page.getByTestId('picker-total');
+  await items.filter({ hasText: 'Inkoopstuk' }).getByRole('checkbox').check();
+  await expect(total).toContainText('samen moet er iets te ontvangen zijn');
+  await items.filter({ hasText: 'Verkoopfactuur' }).getByRole('checkbox').check();
+  await expect(total).toContainText('Gekozen: EUR 121,00 van EUR 121,00.');
+  await page.getByRole('button', { name: 'Boek op 2 stukken' }).click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+
+  for (const url of [`/verkoop/${sale}`, purchase]) {
+    await page.goto(url);
+    await expect(page.getByTestId('open-amount')).toHaveText('Betaald');
+  }
+  await page.goto('/bank/verwerken');
+  await page.getByRole('tab', { name: 'Verwerkt', exact: true }).click();
+  expect(await journalLine(page, 'Debiteuren')).toEqual({ debit: '', credit: 'EUR 242,00' });
+  expect(await journalLine(page, 'Crediteuren')).toEqual({ debit: 'EUR 121,00', credit: '' });
+});
+
+test('choosing yourself with more than 50 open documents: a booking takes 50, and the screen says so', async ({ page }) => {
+  test.setTimeout(90_000);
+  const administration = await signUp(page);
+  await prepareInvoicing(page);
+  const ctx = await ctxOf(administration);
+  const [customer] = await ownerQuery<{ id: string }>('select id from contacts where administration_id = $1', [ctx.administrationId]);
+  for (let n = 0; n < 52; n++) {
+    const draft = await createSalesInvoiceDraft(ctx, { contactId: customer!.id, invoiceDate: `${YEAR - 1}-06-15`, lines: [{ description: 'Advieswerk', quantityMilli: 1000, unitPriceCents: 100 }] });
+    await finalizeSalesInvoice(ctx, { id: draft.id });
+  }
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999999', [{ date: `${YEAR - 1}-07-01`, amountCents: 50 * 121, name: 'Klant BV' }]));
+  await page.goto('/bank/verwerken');
+  await page.getByRole('button', { name: 'Zelf kiezen' }).click();
+  const items = page.getByTestId('picker-item');
+  const total = page.getByTestId('picker-total');
+  await expect(items).toHaveCount(50);
+  await page.getByRole('button', { name: 'Toon alle 52' }).click();
+  await expect(items).toHaveCount(52);
+  for (let n = 0; n < 49; n++) await items.nth(n).getByRole('checkbox').check();
+  await expect(total).not.toContainText('Meer dan 50');
+  await expect(items.nth(51).getByRole('checkbox')).toBeEnabled();
+  await items.nth(49).getByRole('checkbox').check();
+  await expect(total).toContainText('Gekozen: EUR 60,50 van EUR 60,50.');
+  await expect(total).toContainText('Meer dan 50 stukken kunnen niet in een boeking.');
+  for (const n of [50, 51]) await expect(items.nth(n).getByRole('checkbox')).toBeDisabled();
+  await page.getByRole('button', { name: 'Boek op 50 stukken' }).click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+  const [open] = await ownerQuery<{ n: number }>(
+    `select count(*)::int as n from (select l.sales_invoice_id from journal_lines l join ledger_accounts a on a.id = l.ledger_account_id where l.administration_id = $1 and a.system_role = 'debtors' group by 1 having sum(l.amount_cents) <> 0) o`,
+    [ctx.administrationId],
+  );
+  expect(open!.n).toBe(2);
 });
 
 test('the bank page shows the last files with the warnings of their import', async ({ page }) => {

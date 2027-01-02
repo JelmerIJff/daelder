@@ -39,3 +39,9 @@ export function ingCsv(account: string, txs: readonly CsvTx[], openingCents = 10
   });
   return new TextEncoder().encode([HEADER, ...rows.reverse()].join('\r\n') + '\r\n');
 }
+
+/** A CSV of bunq with invented transactions (oldest first in `txs`): no balance and nothing that is unique per row. */
+export function bunqCsv(account: string, txs: readonly CsvTx[]): Uint8Array {
+  const rows = txs.map((t) => [t.date, t.date, `${t.amountCents < 0 ? '-' : ''}${euro(t.amountCents).replace(',', '.')}`, account, t.iban ?? '', t.name ?? '', t.description ?? '']);
+  return new TextEncoder().encode([['Date', 'Interest Date', 'Amount', 'Account', 'Counterparty', 'Name', 'Description'], ...rows].map((r) => r.map((f) => `"${f}"`).join(',')).join('\n') + '\n');
+}

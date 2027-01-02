@@ -6,6 +6,7 @@ import { setExtractor } from '../../src/lib/extraction';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { bookBankTransaction, importBankFile, listBankTransactions } from '../../src/services/bank';
 import { closeVatQuarter } from '../../src/services/closing';
+import { createContact } from '../../src/services/contacts';
 import { bookPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
@@ -269,6 +270,40 @@ describe('from upload to booked journal entry through MCP', () => {
     expect(saved.lines[0]!.documentLineCount).toBe(4);
     expect(saved.warnings.map((w) => w.code)).not.toContain('totals_mismatch');
     expect(await call(client, 'book_purchase_document', { id: draft.id, idempotency_key: 'round-5' })).toMatchObject({ status: 'booked', totalCents: 6052 });
+    await client.close();
+  });
+
+  it('a supplier whose country comes from the contact alone gets the code and the warning for it (B275)', async () => {
+    const C = await createTenant('MCP Inkoop land');
+    const client = await connect(C);
+    type Doc = { id: string; warnings: { code: string; message: string }[]; lines: { vatCode: string; amountCents: number }[]; vatRateNote: string | null };
+    for (const [countryCode, vatCode] of [['US', 'IBEUD'], ['DE', 'IEUD'], ['NL', 'IVERL']] as const) {
+      const name = `Voorbeeld ${countryCode}`;
+      const contact = await createContact(C.ctx, { companyName: name, countryCode, isCustomer: false, isSupplier: true });
+      extractorAnswers(answer({ supplier: { name, vat_id: null, kvk_number: null, country_code: null, iban: null }, invoice_number: countryCode, total_amount: '100.00', amount_due: null, vat_lines: [], vat_treatment: 'reverse_charge', supply_type: 'services' }));
+      const draft = await call<Doc>(client, 'upload_purchase_document', { filename: 'land.pdf', content_base64: b64(pdfBytes()), idempotency_key: `land-${countryCode}` });
+      const read = await call<Doc>(client, 'get_purchase_document', { id: draft.id });
+      for (const d of [draft, read]) {
+        expect(d).toMatchObject({ contactId: contact.id, lines: [{ vatCode, amountCents: 10000 }] });
+        // The Netherlands is also what a contact without a country has, so only that one is said.
+        expect(d.warnings.map((w) => w.code)).toEqual(countryCode === 'NL' ? ['supplier_country_assumed'] : []);
+        // The rate is not on the document (B285).
+        expect(d.vatRateNote).toContain(`Bij btw-code ${vatCode} rekent Daelder met 21% btw.`);
+        expect(d.vatRateNote).toContain(`kies dan ${vatCode}9 - `);
+      }
+      if (countryCode === 'NL') expect(draft.warnings[0]!.message).toMatch(/^Het stuk zegt niet uit welk land de leverancier komt\. Daelder gaat uit van Nederland, het land bij de relatie/);
+    }
+    await client.close();
+  });
+
+  it('goods from outside the EU come without VAT, with both ways in the warning (B286)', async () => {
+    const C = await createTenant('MCP Inkoop invoer');
+    const client = await connect(C);
+    extractorAnswers(answer({ supplier: { name: 'Overseas Parts', vat_id: null, kvk_number: null, country_code: 'US', iban: null }, total_amount: '100.00', amount_due: null, vat_lines: [], vat_treatment: 'none', supply_type: 'goods' }));
+    const draft = await call<{ id: string }>(client, 'upload_purchase_document', { filename: 'invoer.pdf', content_base64: b64(pdfBytes()), idempotency_key: 'invoer-1' });
+    expect(draft).toMatchObject({ lines: [{ vatCode: 'IGEEN' }], vatRateNote: null, warnings: [{ code: 'import_of_goods', message: expect.stringMatching(/vergunning artikel 23, kies dan de code IINV .*de dag van invoer.*factuur van de vervoerder/) }] });
+    const { tools } = await client.listTools();
+    expect(JSON.stringify(tools.find((t) => t.name === 'update_purchase_document_draft')!.inputSchema)).toMatch(/douanewaarde op de invoeraangifte.*de dag van invoer, de datum op het invoerdocument|de dag van invoer, de datum op het invoerdocument.*douanewaarde op de invoeraangifte/);
     await client.close();
   });
 

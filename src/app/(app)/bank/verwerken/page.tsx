@@ -67,7 +67,7 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
       canBookPrivate={hasPrivateBooking(profile)}
       partners={partners.items.map((p) => ({ id: p.id, position: p.position, name: p.name }))}
       people={people}
-      ledgerAccounts={direct.map((a) => ({ id: a.id, code: a.code, name: a.name, defaultVatCodeId: a.defaultVatCodeId }))}
+      ledgerAccounts={direct.map((a) => ({ id: a.id, code: a.code, name: a.name, type: a.type, defaultVatCodeId: a.defaultVatCodeId }))}
       vatCodes={vatCodes.filter((v) => !v.archived && !directCodeRefusal(v, 'any')).map((v) => ({ id: v.id, code: v.code, name: v.name, direction: v.direction, inReturn: belongsInVatReturn(v) }))}
       closedQuarters={correctable}
     />

@@ -3,10 +3,11 @@ import camtXml from '../../tests/fixtures/bank/ing-camt053.xml?raw';
 import camtExpected from '../../tests/fixtures/bank/ing-camt053.verwacht.json';
 import ingCsv from '../../tests/fixtures/bank/ing.csv?raw';
 import csvExpected from '../../tests/fixtures/bank/ing-csv.verwacht.json';
-import { type CamtStatement, camtXml as camtOf } from '../../tests/helpers/camt';
+import { balance, type CamtStatement, camtXml as camtOf } from '../../tests/helpers/camt';
 import {
   BankFileError,
   type ParsedStatement,
+  type ParsedTransaction,
   assignDedupeSequence,
   connectionWarning,
   continuityWarning,
@@ -15,8 +16,13 @@ import {
   decodeBankFile,
   dedupeKeyMaterial,
   detectBankFormat,
+  heldDays,
+  isStartOfDay,
+  pairWithStored,
   partDayWarnings,
+  partDaysWithoutBalance,
   partialDays,
+  readBefore,
   sharedDays,
   statementWarnings,
   withoutTransactionsBefore,
@@ -293,6 +299,150 @@ describe('CAMT.053 as other banks write it (B278)', () => {
     expect(statementWarnings(s)).toEqual([]);
   });
 
+  const details = (parts: string) => `<NtryDtls>${parts}</NtryDtls>`;
+  const one = (amountCents: number, rest: string) => read({ txs: [{ date: '2026-11-02', amountCents, rest }] }).transactions[0]!;
+
+  it('the counter account that is not an IBAN is in Othr (Rabobank, Volksbank)', () => {
+    const party = (id: string) => `<TxDtls><RltdPties><Cdtr><Nm>Spaarbank Zuid</Nm></Cdtr><CdtrAcct><Id><Othr><Id>${id}</Id></Othr></Id></CdtrAcct></RltdPties></TxDtls>`;
+    const t = one(-2500, details(party('123456789')));
+    expect(t).toMatchObject({ counterpartyName: 'Spaarbank Zuid', counterpartyIban: '123456789' });
+    // The same transaction as one that was read before, without the account.
+    expect(dedupeKeyMaterial(ACCOUNT, t)).toBe(dedupeKeyMaterial(ACCOUNT, { ...t, counterpartyIban: null }));
+    expect(one(-2500, details(party('NOTPROVIDED'))).counterpartyIban).toBeNull();
+    // Two of these in a batch are two counterparties.
+    expect(one(-2500, details(party('123456789') + party('987654321')))).toMatchObject({ counterpartyName: null, counterpartyIban: null });
+  });
+
+  it('amounts and sums with more decimals count when those are zeros (Rabobank)', () => {
+    const summary = (sum: string, net: string, direction = 'DBIT') =>
+      `<TxsSummry><TtlNtries><NbOfNtries>2</NbOfNtries><Sum>${sum}</Sum><TtlNetNtryAmt>${net}</TtlNetNtryAmt><CdtDbtInd>${direction}</CdtDbtInd></TtlNtries></TxsSummry>`;
+    const txs = [{ date: '2026-11-02', amountCents: -1050, amountText: '10.50000' }, { date: '2026-11-02', amountCents: 200, amountText: '2' }];
+    expect(read({ txs, summary: summary('12.50000000000000000', '8.5000') }).transactions.map((t) => t.amountCents)).toEqual([-1050, 200]);
+    expect(() => read({ txs: [{ ...txs[0]!, amountText: '10.50001' }] })).toThrow(/Ongeldig bedrag/);
+    expect(() => read({ txs, summary: summary('12.505', '8.50') })).toThrow(/Ongeldig totaal/);
+    // The net total straight under TtlNtries is checked as the one in TtlNetNtry is.
+    expect(() => read({ txs, summary: summary('12.50', '8.51') })).toThrow(/netto totaal/);
+    expect(() => read({ txs, summary: summary('12.50', '8.50', 'CRDT') })).toThrow(/netto totaal/);
+  });
+
+  it('the creditor id is that of the party that collects a direct debit, and no id of anyone else (Rabobank)', () => {
+    const ID = 'NL00ZZZ000000000000';
+    const id = (scheme: string | null, value = ID) => `<Id><PrvtId><Othr><Id>${value}</Id>${scheme ? `<SchmeNm><Prtry>${scheme}</Prtry></SchmeNm>` : ''}</Othr></PrvtId></Id>`;
+    const creditorId = (amountCents: number, parties: string) => one(amountCents, details(`<TxDtls><RltdPties>${parties}</RltdPties></TxDtls>`)).raw.creditorId;
+    const proprietary = (type: string, scheme: string | null) => `<Prtry><Tp>${type}</Tp><Pty><Nm>Energie NV</Nm>${id(scheme)}</Pty></Prtry>`;
+    const creditor = (more = '') => `<Cdtr><Nm>Energie NV</Nm>${more}</Cdtr>`;
+    expect(creditorId(-100, creditor(id('SEPA')))).toBe(ID);
+    expect(creditorId(-100, `<Cdtr><Pty><Nm>Energie NV</Nm>${id('SEPA')}</Pty></Cdtr>`)).toBe(ID);
+    // That of an organisation counts when it says it is this identifier, or says nothing. Not as a customer number.
+    const other = (scheme: string, value = ID) => `<Othr><Id>${value}</Id>${scheme && `<SchmeNm>${scheme}</SchmeNm>`}</Othr>`;
+    const organisation = (...others: string[]) => creditor(`<Id><OrgId>${others.join('')}</OrgId></Id>`);
+    for (const scheme of ['', '<Prtry>SEPA</Prtry>', '<Cd>SEPA</Cd>']) expect(creditorId(-100, organisation(other(scheme)))).toBe(ID);
+    for (const scheme of ['<Cd>CUST</Cd>', '<Prtry>CUST</Prtry>']) expect(creditorId(-100, organisation(other(scheme)))).toBeUndefined();
+    expect(creditorId(-100, organisation(other('<Cd>CUST</Cd>', '12345'), other('<Prtry>SEPA</Prtry>')))).toBe(ID);
+    expect(creditorId(-100, creditor() + proprietary('CreditorSchemeIdentification', 'SEPA'))).toBe(ID);
+    // A private id that does not say it is this one, or of another party.
+    expect(creditorId(-100, creditor(id(null)))).toBeUndefined();
+    expect(creditorId(-100, creditor() + proprietary('UltimateDebtor', null))).toBeUndefined();
+    expect(creditorId(-100, creditor() + proprietary('UltimateDebtor', 'SEPA'))).toBeUndefined();
+    expect(creditorId(-100, `${creditor()}<UltmtDbtr><Nm>Klant Alfa</Nm>${id('SEPA')}</UltmtDbtr>`)).toBeUndefined();
+    // A receipt: the creditor is the account holder, and the debtor someone who pays.
+    expect(creditorId(100, creditor(id('SEPA')) + proprietary('CreditorSchemeIdentification', 'SEPA'))).toBeUndefined();
+    expect(creditorId(100, `<Dbtr><Nm>Klant Alfa</Nm>${id('SEPA')}</Dbtr>`)).toBeUndefined();
+    expect(creditorId(100, `<Dbtr><Nm>Klant Alfa</Nm><Id><OrgId><Othr><Id>${ID}</Id></Othr></OrgId></Id></Dbtr>`)).toBeUndefined();
+  });
+
+  describe.each([
+    ['in TtlNetNtry', (net: string, direction: string) => `<TtlNetNtry><Amt>${net}</Amt>${direction}</TtlNetNtry>`],
+    ['straight under TtlNtries', (net: string, direction: string) => `<TtlNetNtryAmt>${net}</TtlNetNtryAmt>${direction}`],
+  ])('a net total %s, without a number or a sum', (form, xml) => {
+    const readNet = (net: string, direction: string, amountCents = -850) => () =>
+      read({ txs: [{ date: '2026-11-02', amountCents }], summary: `<TxsSummry><TtlNtries>${xml(net, direction && `<CdtDbtInd>${direction}</CdtDbtInd>`)}</TtlNtries></TxsSummry>` }).transactions;
+
+    it.each([
+      ['8.50', 'DBIT', -850],
+      ['8.50000', 'DBIT', -850],
+      ['8.50', 'CRDT', 850],
+      // With a minus sign the direction says nothing more.
+      ['-8.50', 'DBIT', -850],
+      ['-8.50', 'CRDT', -850],
+      ['-8.50', '', -850],
+      // No number at all.
+      ['8,50', 'DBIT', -850],
+      ['', 'DBIT', -850],
+      ['onbekend', 'DBIT', -850],
+    ])('"%s" %s over %i is read', (net, direction, amountCents) => {
+      expect(readNet(net, direction, amountCents)()).toHaveLength(1);
+    });
+
+    it.each([
+      ['-99.50', 'DBIT', -11950],
+      ['99.50', 'DBIT', -11950],
+      ['8.50', 'CRDT', -850],
+      ['8.50', 'DBIT', 850],
+      ['8.505', 'DBIT', -850],
+      ['-8.505', 'DBIT', -850],
+    ])('"%s" %s over %i is refused', (net, direction, amountCents) => {
+      expect(readNet(net, direction, amountCents)).toThrow(/netto totaal/);
+    });
+
+    it('without a direction it is read only where the direction is a field of its own', () => {
+      if (form === 'in TtlNetNtry') expect(readNet('8.50', '')).toThrow(/netto totaal/);
+      else expect(readNet('8.50', '')()).toHaveLength(1);
+    });
+  });
+
+  // The key recognises what was read before, so what a file gives for it stays the same (B282).
+  it('an account in Othr is shown and never in the key, so a transaction that was read without it is the same one', () => {
+    const party = (role: 'Dbtr' | 'Cdtr', acct: string, name = 'Spaarbank Zuid') => `<${role}>${name ? `<Nm>${name}</Nm>` : ''}</${role}><${role}Acct><Id>${acct}</Id></${role}Acct>`;
+    const other = (value: string) => `<Othr><Id>${value}</Id></Othr>`;
+    const tx = (...parties: string[]) => one(-2500, details(parties.map((p) => `<TxDtls><RltdPties>${p}</RltdPties></TxDtls>`).join('')));
+    const key = (iban: string | null) => dedupeKeyMaterial(ACCOUNT, { bookingDate: '2026-11-02', amountCents: -2500, counterpartyIban: iban });
+    // Each with the IBAN that was read for it before.
+    for (const [t, before] of [
+      [tx(party('Cdtr', other('123456789'))), null],
+      [tx(party('Cdtr', other(A))), null],
+      [tx(party('Cdtr', other('123456789')), party('Cdtr', other('987654321'))), null],
+      [tx(party('Cdtr', other('123456789'), '') + party('Dbtr', `<IBAN>${A}</IBAN>`)), A],
+    ] as const) {
+      expect(dedupeKeyMaterial(ACCOUNT, t)).toBe(key(before));
+      expect(pairWithStored([before], [t.counterpartyIban])).toEqual([0]);
+    }
+    // One that looks like an IBAN is kept with the source fields only.
+    expect(tx(party('Cdtr', other(A)))).toMatchObject({ counterpartyIban: null, raw: { counterAccount: A } });
+  });
+
+  it('a batch without its parts keeps the number of payments and its reference (Rabobank, ABN AMRO)', () => {
+    const t = one(-5000, `${details('<Btch><PmtInfId>SALARIS-11</PmtInfId><NbOfTxs>3</NbOfTxs></Btch>')}<AddtlNtryInf>Verzamelbetaling</AddtlNtryInf>`);
+    expect(t).toMatchObject({ amountCents: -5000, counterpartyName: null, counterpartyIban: null, description: 'Verzamelbetaling', raw: { batchReference: 'SALARIS-11', batchCount: '3' } });
+    // An empty one, as Triodos writes it for a single payment.
+    expect(one(-5000, details('<Btch></Btch><TxDtls></TxDtls>')).raw).toEqual({});
+  });
+
+  it('the text of an entry comes from AddtlTxInf with an empty RmtInf (Triodos), or from AddtlNtryInf without NtryDtls', () => {
+    expect(one(-100, details('<TxDtls><RmtInf></RmtInf><AddtlTxInf>Rente derde kwartaal</AddtlTxInf></TxDtls>')).description).toBe('Rente derde kwartaal');
+    expect(one(-100, '<AddtlNtryInf>Kosten rekening</AddtlNtryInf>')).toMatchObject({ description: 'Kosten rekening', counterpartyName: null, counterpartyIban: null });
+  });
+
+  it('a reversed direct debit keeps the creditor as the counterparty (Rabobank)', () => {
+    expect(one(2500, details(`<TxDtls><RltdPties><Cdtr><Nm>Energie NV</Nm></Cdtr><CdtrAcct><Id><IBAN>${A}</IBAN></Id></CdtrAcct></RltdPties></TxDtls>`))).toMatchObject({ amountCents: 2500, counterpartyName: 'Energie NV', counterpartyIban: A });
+  });
+
+  it('other balances next to OPBD and CLBD change nothing (Rabobank, ABN AMRO)', () => {
+    const more = [balance('PRCD', 1000, '2026-11-01'), balance('CLAV', 99_999, '2026-11-02'), balance('FWAV', 88_888, '2026-11-03'), balance('FWAV', 77_777, '2026-11-04'), balance('ITBD', 5, '2026-11-02')].join('');
+    expect(read({ period: null, summary: more, txs: [{ date: '2026-11-02', amountCents: 100 }] })).toMatchObject({ periodStart: '2026-11-02', periodEnd: '2026-11-02', openingBalanceCents: 1000, closingBalanceCents: 1100 });
+  });
+
+  it('a statement per day, also for days without entries, and one that is split over pages are one statement', () => {
+    const days = [
+      { account: ACCOUNT, from: '2026-11-02', openingCents: 1000, period: null, txs: [{ date: '2026-11-02', amountCents: 100 }] },
+      { account: ACCOUNT, from: '2026-11-03', openingCents: 1100, period: null },
+      // Two pages of one day.
+      { account: ACCOUNT, from: '2026-11-04', openingCents: 1100, period: null, txs: [{ date: '2026-11-04', amountCents: -300 }] },
+      { account: ACCOUNT, from: '2026-11-04', openingCents: 800, period: null, txs: [{ date: '2026-11-04', amountCents: 50 }] },
+    ];
+    expect(parseCamt053(camtOf(days))).toMatchObject({ periodStart: '2026-11-02', periodEnd: '2026-11-04', openingBalanceCents: 1000, closingBalanceCents: 850, transactions: [{ amountCents: 100 }, { amountCents: -300 }, { amountCents: 50 }] });
+  });
+
   it('without FrToDt the period runs from the date of OPBD to that of CLBD', () => {
     const s = read({ from: '2026-11-01', to: '2026-11-30', period: null, txs: [{ date: '2026-11-05', amountCents: 100 }] });
     expect(s).toMatchObject({ periodStart: '2026-11-01', periodEnd: '2026-11-30', openingBalanceCents: 1000, closingBalanceCents: 1100 });
@@ -383,6 +533,7 @@ describe('files that each hold a part of a day (B246)', () => {
   const part = (opening: number | null, closing: number | null) => file(DAY, DAY, opening, closing);
   const morning = part(1000, 950);
   const evening = part(950, 900);
+  const inAnyOrder = <T,>(list: readonly T[]): T[][] => (list.length < 2 ? [[...list]] : list.flatMap((x, i) => inAnyOrder([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest])));
 
   it('one goes on where the other one ends, on the same day and in either order', () => {
     expect(sharedDays(evening, [morning])).toEqual([DAY]);
@@ -421,6 +572,63 @@ describe('files that each hold a part of a day (B246)', () => {
     expect(sharedDays(evening, [])).toEqual([]);
   });
 
+  // Another import with the whole day does not show that a skipped transaction is the same payment: its balances can
+  // fit by chance. So a part keeps its warning, also when nothing is missing (B246, B282).
+  it('a day stays shared with a part that goes on from it, also next to an import of the whole day, in any order', () => {
+    const whole = { ...part(1000, 850), days: [DAY, DAY, DAY] };
+    for (const others of inAnyOrder([morning, whole, part(900, 850)])) expect(sharedDays(evening, others)).toEqual([DAY]);
+    // The first of three parts comes back to its opening balance, so the first two together look like a whole day.
+    const loop = part(1000, 1000);
+    const [second, third] = [part(1000, 1020), part(1020, 1040)];
+    for (const others of inAnyOrder([loop, second])) expect(sharedDays(third, others)).toEqual([DAY]);
+    for (const others of inAnyOrder([loop, third])) expect(sharedDays(second, others)).toEqual([DAY]);
+    // A statement without transactions changes nothing, wherever it comes.
+    for (const others of inAnyOrder([part(1030, 1050), file(DAY, DAY, 1000, 1000, []), loop])) expect(sharedDays(part(1030, 1000), others)).toEqual([DAY]);
+  });
+
+  it('a first part is checked over its day, also when an earlier import has more of that day: it does not fit what is stored', () => {
+    const statement = (amounts: number[]) => parseCamt053(camtOf([{ account: 'NL13TEST0123456789', from: DAY, openingCents: 1000, txs: amounts.map((amountCents) => ({ date: DAY, amountCents })) }]));
+    const [whole, first] = [statement([50, 50]), statement([50])];
+    const days = partialDays({ ...first, days: [DAY] }, [{ ...whole, days: [DAY, DAY] }]);
+    expect(days).toEqual([]);
+    expect(storedPeriodWarning({ window: storedCheckWindow(first, days)!, storedSumCents: 100 })).toMatchObject({ code: 'stored_balance_mismatch', differenceCents: 50 });
+  });
+
+  it('a file without balances that has the first rows of a day is an older export, not another part (B282)', () => {
+    const row = (amountCents: number, more: Partial<ParsedTransaction> = {}) => ({ amountCents, counterpartyIban: null, counterpartyName: 'Cloudhost Noord', description: 'Abonnement', ...more });
+    const stored = [row(-50), row(-70), row(-50)];
+    expect(isStartOfDay([row(-50), row(-70)], stored)).toBe(true);
+    expect(isStartOfDay([row(-50)], stored)).toBe(true);
+    expect(isStartOfDay([row(-70), row(-50)], stored)).toBe(false);
+    expect(isStartOfDay([row(-50, { description: 'Iets anders' })], stored)).toBe(false);
+    expect(isStartOfDay([...stored, row(-10)], stored)).toBe(false);
+    expect(isStartOfDay([], stored)).toBe(false);
+  });
+
+  it('without balances the numbers of the first and the last day tell a part from an overlap (B282)', () => {
+    const csv = file(DAY, '2026-11-05', null, null, [DAY, DAY, '2026-11-03', '2026-11-05']);
+    const stored = (n: Record<string, number>) => (day: string) => n[day] ?? 0;
+    expect(partDaysWithoutBalance(csv, stored({ [DAY]: 3, '2026-11-03': 9, '2026-11-05': 1 }))).toEqual([DAY]);
+    expect(partDaysWithoutBalance(csv, stored({ [DAY]: 2, '2026-11-05': 2 }))).toEqual(['2026-11-05']);
+    expect(partDaysWithoutBalance({ ...csv, openingBalanceCents: 0 }, stored({ [DAY]: 3 }))).toEqual([]);
+  });
+
+  it('keeps per day the number and the sum of the transactions, and knows the same file without balances by them (B282)', () => {
+    const tx = (bookingDate: string, amountCents: number) => ({ bookingDate, amountCents });
+    const held = heldDays([tx('2026-11-03', 10), tx(DAY, -50), tx(DAY, 20)]);
+    expect(held).toEqual([{ date: DAY, count: 2, cents: -30 }, { date: '2026-11-03', count: 1, cents: 10 }]);
+    expect(heldDays([])).toEqual([]);
+    const csv = { ...file(DAY, '2026-11-03', null, null), held };
+    expect(readBefore(csv, { ...csv })).toBe(true);
+    expect(readBefore(csv, { ...csv, held: heldDays([tx(DAY, -30), tx('2026-11-03', 10)]) })).toBe(false);
+    expect(readBefore(csv, { ...csv, held: null })).toBe(true);
+    expect(readBefore(csv, { ...csv, periodEnd: '2026-11-04' })).toBe(false);
+    // The same balances with other transactions in between is not the same file either.
+    expect(readBefore({ ...morning, held }, { ...morning, held })).toBe(true);
+    expect(readBefore({ ...morning, held }, { ...morning, held: [] })).toBe(false);
+    expect(readBefore({ ...morning, held }, { ...morning, held: null })).toBe(true);
+  });
+
   it('warns about what was skipped on a shared day, as something that may be wrong', () => {
     const skipped = [{ bookingDate: '2026-11-01', amountCents: -9900 }, { bookingDate: DAY, amountCents: -5000 }, { bookingDate: DAY, amountCents: 1250 }];
     expect(partDayWarnings([DAY], skipped)).toEqual([
@@ -434,6 +642,9 @@ describe('files that each hold a part of a day (B246)', () => {
     expect(partDayWarnings([DAY], skipped.slice(0, 2))[0]!.message).toContain('Van die dag is 1 transactie van EUR -50,00 overgeslagen als dubbel, maar het kan ook een andere betaling zijn');
     expect(partDayWarnings([DAY], skipped.slice(0, 1))).toEqual([]);
     expect(partDayWarnings([], skipped)).toEqual([]);
+    const withoutBalance = partDayWarnings([DAY], skipped, false)[0]!.message;
+    expect(withoutBalance).toContain('Vergelijk de transacties van die dag met die bij je bank. Ontbreekt er iets, importeer dan een bestand waar die hele dag in staat.');
+    expect(withoutBalance).not.toContain('saldo');
     // Money in and out is not added up, and a long list is cut off.
     const many = [5000, -5000, 100, 200, 300, 400].map((amountCents) => ({ bookingDate: DAY, amountCents }));
     expect(partDayWarnings([DAY], many)[0]!.message).toContain('zijn 6 transacties overgeslagen als dubbel (EUR 50,00, EUR -50,00, EUR 1,00, EUR 2,00 en nog 2), maar');
@@ -480,9 +691,9 @@ describe('a file that goes on where another one stopped, in the middle of a day 
       expect(connectionWarning(later, others, day)).toBeNull();
       expect(connectionWarning(later, others, stored(['2026-11-02', -50]))).toMatchObject({ code: 'continuity_mismatch', differenceCents: -50 });
     }
-    // Two files that go on from each other are no proof for a later one.
+    // Two files that go on from each other are no proof for a later one, and do not show how much is missing (B281).
     const back = [file('2026-11-02', '2026-11-02', 1000, 950), file('2026-11-02', '2026-11-02', 950, 1000)];
-    expect(connectionWarning(file('2026-11-05', '2026-11-30', 700, 700), back, stored(['2026-11-02', 0]))).toMatchObject({ code: 'continuity_mismatch' });
+    expect(connectionWarning(file('2026-11-05', '2026-11-30', 700, 700), back, stored(['2026-11-02', 0]))).toMatchObject({ code: 'day_start_unclear' });
   });
 
   it('two files of the first day that start from another balance and do not connect are no start for a later one', () => {
@@ -556,7 +767,7 @@ describe('dedupe sequence', () => {
       'NL61TEST0001234567|2025-01-02|-2256|NL90XBNK0000001001',
     );
     expect(dedupeKeyMaterial('NL61TEST0001234567', { bookingDate: '2025-01-02', amountCents: 5, counterpartyIban: null })).toBe('NL61TEST0001234567|2025-01-02|5|');
-    // CAMT does not give a counter account that is not an IBAN.
+    // Not every format gives a counter account that is not an IBAN.
     expect(dedupeKeyMaterial('NL61TEST0001234567', { bookingDate: '2025-01-02', amountCents: 5, counterpartyIban: '123456789' })).toBe('NL61TEST0001234567|2025-01-02|5|');
   });
 });

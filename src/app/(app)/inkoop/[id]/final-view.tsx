@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { Money } from '@/components/money';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { documentCreditText } from '@/core/document-credit';
 import { hasPrivateBooking } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
@@ -36,6 +37,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
   ]);
   const withVat = vatPeriod !== 'none';
   const accountById = new Map(accounts.map((a) => [a.id, a]));
+  const credit = doc.status === 'booked' ? documentCreditText('purchase', doc.totalCents ?? 0, doc.openCents ?? 0) : null;
   const foreign = doc.currency !== 'EUR';
   const [mayPay, mayUndoPayment, mayReverse] = await Promise.all([sessionCan('purchase_document.private_payment'), sessionCan('purchase_document.reverse_private_payment'), sessionCan('purchase_document.reverse')]);
 
@@ -61,6 +63,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
         </Alert>
       )}
       {doc.correctsQuarter && <CorrectionNote quarter={doc.correctsQuarter} />}
+      {credit && <Alert role="note" data-testid="document-credit"><AlertDescription className="hyphens-auto wrap-anywhere">{credit}</AlertDescription></Alert>}
       <div className="grid gap-8 @4xl/main:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div>{preview}</div>
         <div className="flex min-w-0 flex-col gap-6">
@@ -105,7 +108,7 @@ export async function FinalView({ ctx, doc, preview }: { ctx: Ctx; doc: Purchase
             {withVat && <TotalRow label="Subtotaal">{doc.subtotalCents === null ? '' : <Money cents={doc.subtotalCents} bare />}</TotalRow>}
             {withVat && <TotalRow label="Btw">{doc.vatCents === null ? '' : <Money cents={doc.vatCents} bare />}</TotalRow>}
             <TotalRow label="Totaal" total>{doc.totalCents === null ? '' : <Money cents={doc.totalCents} bare />}</TotalRow>
-            <TotalRow label="Openstaand" testId="open-amount">{doc.paid ? 'Betaald' : <Money cents={doc.openCents ?? 0} bare />}</TotalRow>
+            <TotalRow label="Openstaand" testId="open-amount">{doc.paid && !credit ? 'Betaald' : <Money cents={doc.openCents ?? 0} bare />}</TotalRow>
           </Totals>
 
           <WarningList warnings={doc.warnings} />

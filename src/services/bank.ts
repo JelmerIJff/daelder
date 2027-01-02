@@ -1,31 +1,35 @@
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { type SQL, and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { BankBookingError, type BankBookingSpec, type DifferenceHandling, allocatePayment, bankBookingWarnings, buildBankBookingEntry, directCodeRefusal } from '@/core/bank-booking';
+import { BankBookingError, type BankBookingSpec, type ItemToSettle, DIFFERENCE_HANDLINGS, MAX_SPLIT_LINES, MIN_SPLIT_LINES, allocatePayment, bankBookingWarnings, buildBankBookingEntry, creditWarnings, directCodeRefusal } from '@/core/bank-booking';
 import { parseBankFiles } from '@/core/bank-file';
-import { type OpenItem, matcher, suggestMatches } from '@/core/bank-matching';
+import { type OpenItem, matcher, paidTwice, suggestMatches } from '@/core/bank-matching';
+import { MAX_PAID_FOUND, MIN_PAID_SEARCH, matchesOpenItem } from '@/core/bank-pick';
 import {
   BankFileError,
   type ParsedStatement,
   type ParsedTransaction,
   type StatementWarning,
-  connectionWarning,
   dedupeKeyMaterial,
+  heldDays,
+  isStartOfDay,
   normalizeIban,
   pairWithStored,
   partDayWarnings,
+  partDaysWithoutBalance,
   partialDays,
-  sameFile,
+  readBefore,
   sharedDays,
   statementWarnings,
   storedCheckWindow,
   storedPeriodWarning,
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
-import { UPDATE_REMINDERS } from '@/core/bank-round';
+import { UPDATE_REMINDERS, importConnection } from '@/core/bank-round';
 import { type BookingRuleDef, type RuleDirection, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
 import { type LegalFormProfile, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
+import { documentCreditCents } from '@/core/document-credit';
 import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { shiftDate } from '@/core/vat-closing';
@@ -167,6 +171,7 @@ const suggestionSchema = z.object({
       date: z.string(),
       dueDate: z.string().nullable(),
       openCents: z.number().int(),
+      totalCents: z.number().int().describe('Het totaal van het stuk, in dezelfde richting als openCents. Een ander teken dan openCents: er staat een tegoed op.'),
     }),
   ),
   totalCents: z.number().int(),
@@ -187,6 +192,7 @@ const bookingViewSchema = z.object({
       ledgerAccountCode: z.string(),
       ledgerAccountName: z.string(),
       amountCents: z.number().int(),
+      description: z.string().nullable(),
       vatRubric: z.string().nullable(),
       vatComponent: z.string().nullable(),
       salesInvoiceId: z.uuid().nullable(),
@@ -203,6 +209,10 @@ export const bankTransactionSchema = bankTransactionSummarySchema.extend({
   transactionCode: z.string().nullable(),
   balanceAfterCents: z.number().int().nullable(),
   suggestions: z.array(suggestionSchema),
+  paidTwice: z
+    .object({ kind: z.literal('sales_invoice'), id: z.uuid(), number: z.string().nullable(), contactName: z.string().nullable(), date: z.string(), reasons: suggestionSchema.shape.reasons })
+    .nullable()
+    .describe('Een vraag, geen besluit: een verkoopfactuur die al betaald is en die deze ontvangst misschien nog een keer betaalt. Klopt dat, boek dan met match en difference keep_credit op deze factuur.'),
   booking: bookingViewSchema.nullable(),
   otherTransaction: z
     .object({ id: z.uuid(), counterpartyName: z.string().nullable(), counterpartyIban: z.string().nullable(), description: z.string().nullable(), bookingDate: z.string(), amountCents: z.number().int(), booked: z.boolean() })
@@ -417,32 +427,39 @@ function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeo
   };
 }
 
-/** Open sales invoices and purchase documents, in bank direction (sum of the debtors or creditors lines). */
-async function openItems(tx: Tx, administrationId: string, only?: { sales?: string[]; purchases?: string[] }): Promise<(OpenItem & { creditNote: boolean })[]> {
+type DocumentItem = OpenItem & { totalCents: number; creditNote: boolean; overpaid: boolean };
+
+/**
+ * Open sales invoices and purchase documents, in bank direction (sum of the debtors or creditors lines). With ids: those,
+ * open or paid. With `paid`: those on which nothing is open any more, of one total when it is given. A reversed document is not paid.
+ */
+async function openItems(tx: Tx, administrationId: string, only?: { sales?: string[]; purchases?: string[] }, paid?: { totalCents?: number }): Promise<DocumentItem[]> {
+  const state = (total: SQL) => (only ? sql`true` : paid ? sql`o.open = 0 and ${total} <> 0 ${paid.totalCents === undefined ? sql`` : sql`and ${total} = ${paid.totalCents}`}` : sql`o.open <> 0`);
   const salesFilter = only ? (only.sales?.length ? sql`and l.sales_invoice_id in (${sql.join(only.sales.map((id) => sql`${id}::uuid`), sql`, `)})` : sql`and false`) : sql``;
   const purchaseFilter = only ? (only.purchases?.length ? sql`and l.purchase_document_id in (${sql.join(only.purchases.map((id) => sql`${id}::uuid`), sql`, `)})` : sql`and false`) : sql``;
-  const rows = await tx.execute<{ kind: OpenItem['kind']; id: string; number: string | null; contact_id: string | null; contact_name: string | null; open: string; date: string; due_date: string | null; credit_note: boolean }>(sql`
+  const rows = await tx.execute<{ kind: OpenItem['kind']; id: string; number: string | null; contact_id: string | null; contact_name: string | null; open: string; date: string; due_date: string | null; credit_note: boolean; total: string | null }>(sql`
     select 'sales_invoice' as kind, s.id, s.number, s.contact_id,
            coalesce(s.buyer_snapshot->>'companyName', c.company_name) as contact_name,
-           o.open::text as open, s.invoice_date::text as date, s.due_date::text as due_date, s.kind = 'credit_note' as credit_note
+           o.open::text as open, s.invoice_date::text as date, s.due_date::text as due_date, s.kind = 'credit_note' as credit_note,
+           (case when s.kind = 'credit_note' then -s.total_cents else s.total_cents end)::text as total
       from (select l.sales_invoice_id as id, sum(l.amount_cents) as open
               from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
              where l.administration_id = ${administrationId} and l.sales_invoice_id is not null and a.system_role = 'debtors' ${salesFilter}
              group by l.sales_invoice_id) o
       join sales_invoices s on s.administration_id = ${administrationId} and s.id = o.id
       join contacts c on c.administration_id = s.administration_id and c.id = s.contact_id
-     where o.open <> 0 or ${only ? sql`true` : sql`false`}
+     where ${state(sql`s.total_cents`)}
     union all
     select 'purchase_document' as kind, d.id, d.invoice_number, d.contact_id, c.company_name,
-           o.open::text, d.invoice_date::text, d.due_date::text, false
+           o.open::text, d.invoice_date::text, d.due_date::text, false, (-d.total_cents)::text
       from (select l.purchase_document_id as id, sum(l.amount_cents) as open
               from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
              where l.administration_id = ${administrationId} and l.purchase_document_id is not null and a.system_role = 'creditors' ${purchaseFilter}
              group by l.purchase_document_id) o
       join purchase_documents d on d.administration_id = ${administrationId} and d.id = o.id
       left join contacts c on c.administration_id = d.administration_id and c.id = d.contact_id
-     where o.open <> 0 or ${only ? sql`true` : sql`false`}`);
-  return rows.rows.map((r) => ({ kind: r.kind, id: r.id, number: r.number, contactId: r.contact_id, contactName: r.contact_name, openCents: Number(r.open), date: r.date, dueDate: r.due_date, creditNote: r.credit_note }));
+     where ${state(sql`d.total_cents`)} and (o.open <> 0 or d.status = 'booked')`);
+  return rows.rows.map((r) => ({ kind: r.kind, id: r.id, number: r.number, contactId: r.contact_id, contactName: r.contact_name, openCents: Number(r.open), date: r.date, dueDate: r.due_date, totalCents: Number(r.total ?? 0), creditNote: r.credit_note, overpaid: documentCreditCents(Number(r.total ?? 0), Number(r.open)) > 0 }));
 }
 
 export interface PickableItem {
@@ -452,9 +469,12 @@ export interface PickableItem {
   contactName: string | null;
   /** In the direction of the bank: positive is to be received, negative to be paid. */
   openCents: number;
+  totalCents: number;
   date: string;
   dueDate: string | null;
   creditNote: boolean;
+  /** More was paid than the total: what is open is a credit (B284). */
+  overpaid: boolean;
 }
 
 /**
@@ -464,9 +484,33 @@ export interface PickableItem {
 export async function listPickableItems(ctx: Ctx): Promise<{ items: PickableItem[] }> {
   return read(ctx, async (tx) => ({
     items: (await openItems(tx, ctx.administrationId))
-      .map(({ kind, id, number, contactName, openCents, date, dueDate, creditNote }) => ({ kind, id, number, contactName, openCents, date, dueDate, creditNote }))
-      .sort((a, b) => b.date.localeCompare(a.date) || (b.number ?? '').localeCompare(a.number ?? '', 'nl', { numeric: true }) || a.id.localeCompare(b.id)),
+      .map(pickable)
+      .sort(newestFirst),
   }));
+}
+
+const pickable = ({ kind, id, number, contactName, openCents, totalCents, date, dueDate, creditNote, overpaid }: DocumentItem): PickableItem => ({ kind, id, number, contactName, openCents, totalCents, date, dueDate, creditNote, overpaid });
+const toSettle = (i: DocumentItem): ItemToSettle => ({
+  key: `${i.kind}:${i.id}`,
+  label: `${i.kind === 'purchase_document' ? 'inkoopstuk' : i.creditNote ? 'creditfactuur' : 'verkoopfactuur'} ${i.number ?? 'zonder nummer'}`,
+  openCents: i.openCents,
+  totalCents: i.totalCents,
+  date: i.date,
+  number: i.number,
+});
+const newestFirst = (a: PickableItem, b: PickableItem) => b.date.localeCompare(a.date) || (b.number ?? '').localeCompare(a.number ?? '', 'nl', { numeric: true }) || a.id.localeCompare(b.id);
+
+/**
+ * Paid invoices and purchase documents by number, name or total, newest first, for a payment that came twice (B284).
+ * `more`: there are others. Through MCP `list_sales_invoices` and `list_purchase_documents` give them.
+ */
+export async function searchPaidItems(ctx: Ctx, search: string): Promise<{ items: PickableItem[]; more: boolean }> {
+  const text = parseInput(z.string().trim().max(200), search);
+  if (text.length < MIN_PAID_SEARCH) return { items: [], more: false };
+  return read(ctx, async (tx) => {
+    const found = (await openItems(tx, ctx.administrationId, undefined, {})).filter((i) => matchesOpenItem({ ...i, openCents: i.totalCents }, text)).map(pickable).sort(newestFirst);
+    return { items: found.slice(0, MAX_PAID_FOUND), more: found.length > MAX_PAID_FOUND };
+  });
 }
 
 async function contactIbanMap(tx: Tx, administrationId: string): Promise<Map<string, string>> {
@@ -494,16 +538,25 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
   const [other] = otherId ? await tx.select().from(bankTransactions).where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.id, otherId))) : [];
   const summary = summaryOf(t, ruleOf, hints, await loadBookableFrom(tx, ctx.administrationId));
   let suggestions: BankTransaction['suggestions'] = [];
+  let twice: BankTransaction['paidTwice'] = null;
   if (summary.status === 'unprocessed') {
     const items = await openItems(tx, ctx.administrationId);
     const byId = new Map(items.map((i) => [i.id, i]));
-    suggestions = suggestMatches(t, items, await contactIbanMap(tx, ctx.administrationId)).map((s) => ({
+    const ibans = await contactIbanMap(tx, ctx.administrationId);
+    const matches = suggestMatches(t, items, ibans);
+    suggestions = matches.map((s) => ({
       ...s,
       items: s.items.map((i) => {
         const full = byId.get(i.id)!;
-        return { kind: i.kind, id: i.id, number: i.number, contactName: full.contactName, date: full.date, dueDate: full.dueDate, openCents: i.openCents };
+        return { kind: i.kind, id: i.id, number: i.number, contactName: full.contactName, date: full.date, dueDate: full.dueDate, openCents: i.openCents, totalCents: full.totalCents };
       }),
     }));
+    if (t.amountCents > 0) {
+      const paid = await openItems(tx, ctx.administrationId, undefined, { totalCents: t.amountCents });
+      const hit = paidTwice(t, paid, ibans, items, matches);
+      const invoice = hit && paid.find((i) => i.id === hit.id);
+      if (invoice) twice = { kind: 'sales_invoice', id: invoice.id, number: invoice.number, contactName: invoice.contactName, date: invoice.date, reasons: hit.reasons };
+    }
   }
   let booking: BankTransaction['booking'] = null;
   if (t.journalEntryId) {
@@ -526,6 +579,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
         ledgerAccountCode: code,
         ledgerAccountName: name,
         amountCents: l.amountCents,
+        description: l.description,
         vatRubric: l.vatRubric,
         vatComponent: l.vatComponent,
         salesInvoiceId: l.salesInvoiceId,
@@ -548,6 +602,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
     transactionCode: cut(t.transactionCode),
     balanceAfterCents: t.balanceAfterCents,
     suggestions,
+    paidTwice: twice,
     booking,
     otherTransaction: other
       ? { id: other.id, counterpartyName: cut(other.counterpartyName), counterpartyIban: cut(other.counterpartyIban), description: other.description?.slice(0, 2000) ?? null, bookingDate: other.bookingDate, amountCents: other.amountCents, booked: other.journalEntryId !== null }
@@ -917,28 +972,32 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       });
     }
     const others = await tx
-      .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents })
+      .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents, held: bankImports.days })
       .from(bankImports)
       .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id)))
       .orderBy(asc(bankImports.createdAt), asc(bankImports.id));
     const perDay = await tx
-      .select({ date: bankTransactions.bookingDate, cents: sql<string>`sum(${bankTransactions.amountCents})::text` })
+      .select({ date: bankTransactions.bookingDate, cents: sql<string>`sum(${bankTransactions.amountCents})::text`, count: sql<number>`count(*)::int` })
       .from(bankTransactions)
       .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), isNull(bankTransactions.duplicateOfId)))
       .groupBy(bankTransactions.bookingDate);
-    const connection = connectionWarning(s, others, (from, before) => perDay.reduce((sum, d) => (d.date >= from && d.date < before ? sum + Number(d.cents) : sum), 0));
+    const connection = importConnection(s, others, perDay.map((d) => ({ date: d.date, cents: Number(d.cents) })));
     if (connection) warnings.push(connection);
 
-    // Which import stored a transaction on the first or the last day of this file.
+    // What each import has on the first and the last day of this file: what its file held, or for an import of which that
+    // was not kept, what it stored (B282).
+    const held = heldDays(rows.map((r) => r.t));
     const storedOn = await tx
-      .selectDistinct({ importId: bankTransactions.importId, bookingDate: bankTransactions.bookingDate })
+      .select({ importId: bankTransactions.importId, date: bankTransactions.bookingDate, count: sql<number>`count(*)::int` })
       .from(bankTransactions)
-      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.bookingDate, [s.periodStart, s.periodEnd])));
-    const file = { ...s, days: rows.map((r) => r.t.bookingDate) };
-    const parts = others.map((o) => ({ ...o, days: storedOn.filter((r) => r.importId === o.id).map((r) => r.bookingDate) }));
+      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.bookingDate, [s.periodStart, s.periodEnd])))
+      .groupBy(bankTransactions.importId, bankTransactions.bookingDate);
+    const dayOfEach = (list: readonly { date: string; count: number }[]) => list.flatMap(({ date, count }) => (date === s.periodStart || date === s.periodEnd ? Array.from({ length: count }, () => date) : []));
+    const file = { ...s, held, days: dayOfEach(held) };
+    const parts = others.map((o) => ({ ...o, days: dayOfEach(o.held ?? storedOn.filter((r) => r.importId === o.id)) }));
     // Everything now stored in the whole days of the file must add up to what the file says. About a day of which it
     // holds a part it says nothing (B246, B277).
-    const window = warnings.length === 0 ? storedCheckWindow(s, partialDays(file, parts)) : null;
+    const window = warnings.every((w) => w.code === 'day_start_unclear') ? storedCheckWindow(s, partialDays(file, parts)) : null;
     if (window) {
       const [{ total }] = (await tx
         .select({ total: sql<string>`coalesce(sum(${bankTransactions.amountCents}), 0)::text` })
@@ -955,9 +1014,24 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       const w = storedPeriodWarning({ window, storedSumCents: Number(total) });
       if (w) warnings.push(w);
     }
-    // What an earlier import of this same file stored is no other payment.
-    const again = new Set(others.filter((o) => sameFile(o, s)).map((o) => o.id));
-    warnings.push(...partDayWarnings(sharedDays(file, parts), rows.filter((r) => r.isStored && !(r.storedByImportId && again.has(r.storedByImportId))).map((r) => r.t)));
+    // What an earlier import of this same file stored is no other payment. Nothing is when a file without balances has
+    // the first rows of a day that an earlier import stored (B282).
+    const again = new Set(others.filter((o) => readBefore(file, o)).map((o) => o.id));
+    const withBalance = s.openingBalanceCents !== null;
+    const shared = withBalance ? sharedDays(file, parts) : partDaysWithoutBalance(file, (day) => perDay.find((d) => d.date === day)?.count ?? 0);
+    for (const day of shared) {
+      const ofDay = rows.filter((r) => r.t.bookingDate === day);
+      if (!withBalance && ofDay.every((r) => r.isStored)) {
+        // The ids go up in the order of the file that stored them.
+        const stored = await tx
+          .select({ importId: bankTransactions.importId, amountCents: bankTransactions.amountCents, counterpartyIban: bankTransactions.counterpartyIban, counterpartyName: bankTransactions.counterpartyName, description: bankTransactions.description })
+          .from(bankTransactions)
+          .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), eq(bankTransactions.bookingDate, day)))
+          .orderBy(asc(bankTransactions.id));
+        if (others.some((o) => isStartOfDay(ofDay.map((r) => r.t), stored.filter((r) => r.importId === o.id)))) continue;
+      }
+      warnings.push(...partDayWarnings([day], ofDay.filter((r) => r.isStored && !(r.storedByImportId && again.has(r.storedByImportId))).map((r) => r.t), withBalance));
+    }
 
     const document = await storeDocument(tx, ctx, {
       kind: 'bank_file',
@@ -994,6 +1068,7 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       duplicateCount: result.duplicateCount,
       skippedCount: result.skippedCount,
       warnings: result.warnings,
+      days: held,
       createdByUserId: ctx.userId,
       createdVia: ctx.source,
     });
@@ -1065,12 +1140,22 @@ export const bankBookingInput = z.discriminatedUnion('type', [
     .object({
       type: z.literal('match'),
       items: z.array(z.object({ kind: z.enum(['sales_invoice', 'purchase_document']), id: uuid }).strict()).min(1).max(50),
-      difference: z.enum(['leave_open', 'payment_difference', 'fx_difference']).default('leave_open'),
-      /** Required when a difference is written off: the amount, so an accidental write-off cannot happen. */
+      difference: z.enum(DIFFERENCE_HANDLINGS).default('leave_open'),
+      /** Required when a difference is written off: the amount, so an accidental write-off cannot happen. Checked when given for a credit. */
       differenceCents: z.number().int().optional(),
     })
     .strict(),
   z.object({ type: z.literal('direct'), ledgerAccountId: uuid, vatCodeId: uuid.nullable().default(null) }).strict(),
+  /** One transaction over more accounts (B283). An amount is positive in the direction of the transaction, and together they are its amount. */
+  z
+    .object({
+      type: z.literal('split'),
+      lines: z
+        .array(z.object({ ledgerAccountId: uuid, vatCodeId: uuid.nullable().default(null), amountCents: z.number().int().refine((n) => n !== 0), description: z.string().trim().max(500).nullable().optional() }).strict())
+        .min(MIN_SPLIT_LINES)
+        .max(MAX_SPLIT_LINES),
+    })
+    .strict(),
   /** The partner is required in a vof or maatschap, and refused elsewhere. */
   z.object({ type: z.literal('private'), partnerId: uuid.optional() }).strict(),
   /** Only in a stichting or vereniging: paying back what this person paid in advance (B147). */
@@ -1107,7 +1192,9 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
   };
   let spec: BankBookingSpec;
   let vatCode: string | null = null;
+  let vatCodes: (string | null)[] = [];
   let writtenOff: Parameters<typeof bankBookingWarnings>[0]['writtenOff'];
+  let credit: Parameters<typeof creditWarnings>[0] | null = null;
   const itemRefs = new Map<string, { kind: OpenItem['kind']; id: string; contactId: string | null }>();
   let matchedContacts = new Set<string>();
   let person: Person | null = null;
@@ -1134,15 +1221,17 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
     const control = { sales_invoice: requireRole(books, 'debtors', 'Debiteuren'), purchase_document: requireRole(books, 'creditors', 'Crediteuren') };
     let alloc: ReturnType<typeof allocatePayment>;
     try {
-      alloc = allocatePayment(t.amountCents, ordered.map((i) => ({ key: `${i.kind}:${i.id}`, openCents: i.openCents })), booking.difference as DifferenceHandling);
+      alloc = allocatePayment(t.amountCents, ordered.map(toSettle), booking.difference);
     } catch (e) {
       if (e instanceof BankBookingError) throw new ServiceError('validation', e.message);
       throw e;
     }
     if (booking.difference !== 'leave_open') {
-      if (booking.differenceCents === undefined) throw new ServiceError('validation', 'Geef het af te boeken verschil op (differenceCents), als controle.');
-      if (booking.differenceCents !== alloc.differenceCents) {
-        throw new ServiceError('validation', `Het verschil tussen betaling en openstaand bedrag is ${formatEuro(alloc.differenceCents)}, niet ${formatEuro(booking.differenceCents)}.`);
+      const kept = booking.difference === 'keep_credit';
+      const difference = kept ? (alloc.credit?.amountCents ?? 0) : alloc.differenceCents;
+      if (booking.differenceCents === undefined && !kept) throw new ServiceError('validation', 'Geef het af te boeken verschil op (differenceCents), als controle.');
+      if (booking.differenceCents !== undefined && booking.differenceCents !== difference) {
+        throw new ServiceError('validation', `Het verschil tussen betaling en openstaand bedrag is ${formatEuro(difference)}, niet ${formatEuro(booking.differenceCents)}.`);
       }
     }
     for (const i of ordered) itemRefs.set(`${i.kind}:${i.id}`, { kind: i.kind, id: i.id, contactId: i.contactId });
@@ -1155,20 +1244,16 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
     };
     // B24/B27: a currency difference changes no VAT and needs no warning; a payment difference may.
     if (alloc.differenceCents !== 0 && booking.difference === 'payment_difference' && ordered.some((i) => vatPeriodOn(books.vatSetting, i.date) === 'quarter')) writtenOff = { differenceCents: alloc.differenceCents, purchase: ordered.every((i) => i.kind === 'purchase_document'), received: t.amountCents > 0 };
+    // VAT on a prepayment is due on the day it is received, whatever the date of the document it stands on.
+    if (alloc.credit) credit = { creditCents: alloc.credit.amountCents, purchase: itemRefs.get(alloc.credit.key)!.kind === 'purchase_document', withVat: vatPeriodOn(books.vatSetting, t.bookingDate) === 'quarter' };
   } else if (booking.type === 'direct') {
-    const account = books.accountById.get(booking.ledgerAccountId);
-    if (!account) throw notFound('Grootboekrekening');
-    checkDirectAccount(account, books);
-    if (booking.vatCodeId) {
-      const code = books.codeById.get(booking.vatCodeId);
-      if (!code) throw notFound('Btw-code');
-      if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
-      checkCodeFitsOn(books.vatSetting, t.bookingDate, code);
-      checkDirectCode(code, directionOf(t.amountCents));
-      checkAccountVatCode(account, code);
-      vatCode = code.code;
-    }
-    spec = { type: 'direct', accountId: account.id, vatCode };
+    spec = { type: 'direct', ...directOn(books, t.bookingDate, t.amountCents, booking) };
+    vatCode = spec.vatCode;
+  } else if (booking.type === 'split') {
+    const sign = Math.sign(t.amountCents);
+    const split = booking.lines.map((l) => ({ ...directOn(books, t.bookingDate, sign * l.amountCents, l), amountCents: l.amountCents, description: l.description || null }));
+    spec = { type: 'split', lines: split };
+    vatCodes = split.map((l) => l.vatCode);
   } else if (booking.type === 'repay_advance') {
     const accountId = await advancesAccount(tx, ctx.administrationId, await loadProfile(tx, ctx.administrationId));
     person = await loadPerson(tx, ctx, booking.contactId);
@@ -1205,6 +1290,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       return {
         ledgerAccountId: l.accountId,
         amountCents: l.amountCents,
+        description: l.description ?? null,
         vatCodeId: l.vatCode ? (books.codeIdByCode.get(l.vatCode) ?? null) : null,
         vatRubric: l.vatRubric ?? null,
         vatComponent: l.vatComponent ?? null,
@@ -1225,9 +1311,24 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       // The latest confirmed booking wins: a wrong link is corrected by booking the next payment right.
       .onConflictDoUpdate({ target: [contactIbans.administrationId, contactIbans.iban], set: { contactId: [...matchedContacts][0]! } });
   }
-  // Every one of these warnings is about VAT.
-  const warnings = books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, codes: books.defs, writtenOff });
+  // Every warning is about VAT, but for what to do with a credit.
+  const warnings = [...(books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, vatCodes, codes: books.defs, writtenOff })), ...(credit ? creditWarnings(credit) : [])];
   return { entry, warnings, type: spec.type, partner: owner?.partner ?? null, corrects: placement.corrects };
+}
+
+/** The account and the VAT code of a direct booking of this amount (bank direction), or of one line of a split booking (B283), after every check. */
+function directOn(books: Books, date: string, amountCents: number, on: { ledgerAccountId: string; vatCodeId: string | null }): { accountId: string; vatCode: string | null } {
+  const account = books.accountById.get(on.ledgerAccountId);
+  if (!account) throw notFound('Grootboekrekening');
+  checkDirectAccount(account, books);
+  if (!on.vatCodeId) return { accountId: account.id, vatCode: null };
+  const code = books.codeById.get(on.vatCodeId);
+  if (!code) throw notFound('Btw-code');
+  if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
+  checkCodeFitsOn(books.vatSetting, date, code);
+  checkDirectCode(code, directionOf(amountCents));
+  checkAccountVatCode(account, code);
+  return { accountId: account.id, vatCode: code.code };
 }
 
 /** A sales code belongs on a revenue account, a purchase code on an expense or asset account. */

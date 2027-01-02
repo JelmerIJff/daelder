@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { HeldDay } from '../../core/bank-statement';
 import type { ExtraLanguage, InvoiceLanguage } from '../../core/invoice-language';
 import type { MailFailure, MailKind, MailStatus } from '../../core/invoice-mail';
 import type { LegalForm } from '../../core/legal-forms';
@@ -409,6 +410,10 @@ export const journalEntries = pgTable(
     vatReturnId: uuid('vat_return_id'),
     fiscalYearClosingId: uuid('fiscal_year_closing_id'),
     ledgerImportId: uuid('ledger_import_id'),
+    // What the auditfile says about an imported entry: jrnID and desc of its journal, and nr of the transaction (B288).
+    previousJournalId: text('previous_journal_id'),
+    previousJournalDescription: text('previous_journal_description'),
+    previousTransactionNr: text('previous_transaction_nr'),
     createdByUserId: text('created_by_user_id'),
     createdVia: text('created_via').notNull(),
     // Transaction that created the entry: lines can only be added in that same transaction.
@@ -432,6 +437,11 @@ export const journalEntries = pgTable(
     ),
     check('journal_entries_created_via_check', sql`${t.createdVia} in ('ui', 'mcp', 'system')`),
     check('journal_entries_description_check', sql`length(${t.description}) between 1 and 500`),
+    check(
+      'journal_entries_previous_package_check',
+      sql`(${t.previousJournalId} is null and ${t.previousJournalDescription} is null and ${t.previousTransactionNr} is null)
+        or (${t.ledgerImportId} is not null and ${t.previousJournalId} is not null and ${t.previousTransactionNr} is not null)`,
+    ),
   ],
 );
 
@@ -453,6 +463,8 @@ export const journalLines = pgTable(
     purchaseDocumentId: uuid('purchase_document_id'),
     // On a line of a manual entry whose VAT code needs it: the VAT id of the contact when the entry was posted (0049).
     customerVatId: text('customer_vat_id'),
+    // docRef of the line in the auditfile an imported entry comes from (B288).
+    previousDocRef: text('previous_doc_ref'),
   },
   (t) => [
     unique('journal_lines_administration_id_id_key').on(t.administrationId, t.id),
@@ -905,6 +917,8 @@ export const bankImports = pgTable(
     duplicateCount: integer('duplicate_count').notNull(),
     skippedCount: integer('skipped_count').notNull(),
     warnings: jsonb('warnings').notNull().default([]),
+    /** What the file held per day, stored or already known (B282). Null for an import from before this was kept. */
+    days: jsonb('days').$type<HeldDay[]>(),
     createdByUserId: text('created_by_user_id'),
     createdVia: text('created_via').notNull(),
     createdAt: createdAt(),

@@ -164,6 +164,53 @@ describe('bank tools with the real MCP client', () => {
     await client.close();
   });
 
+  it('one transaction over several accounts, with costs withheld as a negative line (B283)', async () => {
+    const C = await createTenant('MCP Bank verdelen');
+    const client = await connect(C);
+    await importBankFile(C.ctx, { filename: 'c.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-04-01', amountCents: 10_890, name: 'Betaaldienst' }]) });
+    const id = (await listBankTransactions(C.ctx, { status: 'unprocessed' })).items[0]!.id;
+    const revenue = { ledger_account_id: await accountId(C.administrationId, '8000'), vat_code_id: await vatCodeId(C.administrationId, 'V21'), amount_cents: 12_100, description: 'Verkopen' };
+    const costs = { ledger_account_id: await accountId(C.administrationId, '4520'), amount_cents: -1210 };
+    const short = { type: 'split', lines: [revenue, { ...costs, amount_cents: -1200 }] };
+    expect(await callError(client, 'book_bank_transaction', { id, booking: short, idempotency_key: 'split-0' })).toMatch(/EUR 0,10 te veel verdeeld/);
+    const booked = await call<{ warnings: { code: string }[]; booking: { lines: { ledgerAccountCode: string; amountCents: number; description: string | null }[] } }>(client, 'book_bank_transaction', { id, booking: { type: 'split', lines: [revenue, costs] }, idempotency_key: 'split-1' });
+    expect(booked.booking.lines.map((l) => [l.ledgerAccountCode, l.amountCents, l.description])).toEqual([['1000', 10_890, null], ['8000', -10_000, 'Verkopen'], ['1500', -2100, 'Verkopen'], ['4520', 1210, null]]);
+    expect(booked.warnings.map((w) => w.code)).toEqual(['revenue_without_invoice']);
+    const tool = (await client.listTools()).tools.find((t) => t.name === 'book_bank_transaction')!;
+    expect(tool.description).toContain('split');
+    expect(tool.description).toContain('tegen de richting');
+    await client.close();
+  });
+
+  it('a payment that is too high stays as a credit on the invoice, and is paid back on it (B284)', async () => {
+    const C = await createTenant('MCP Bank tegoed');
+    const client = await connect(C);
+    await completeSeller(C.ctx);
+    const inv = await finalInvoice(C.ctx, (await dutchCustomer(C.ctx)).id);
+    await importBankFile(C.ctx, { filename: 'c.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-06-20', amountCents: 13_000, name: 'Klant BV' }, { date: '2026-06-21', amountCents: -900, name: 'Klant BV' }]) });
+    const txs = (await listBankTransactions(C.ctx, { status: 'unprocessed' })).items;
+    const [paid, refund] = [txs.find((t) => t.amountCents > 0)!.id, txs.find((t) => t.amountCents < 0)!.id];
+    const items = [{ kind: 'sales_invoice', id: inv.id }];
+    expect(await callError(client, 'book_bank_transaction', { id: paid, booking: { type: 'match', items }, idempotency_key: 'credit-0' })).toMatch(/Laat het verschil staan als tegoed/);
+    const booked = await call<{ warnings: { code: string }[] }>(client, 'book_bank_transaction', { id: paid, booking: { type: 'match', items, difference: 'keep_credit', difference_cents: 900 }, idempotency_key: 'credit-1' });
+    expect(booked.warnings.map((w) => w.code)).toEqual(['sales_credit']);
+    const open = async () => (await call<{ items: { documentId: string; openCents: number; daysOverdue: number }[] }>(client, 'list_open_items', {})).items;
+    expect(await open()).toEqual([expect.objectContaining({ documentId: inv.id, openCents: -900, daysOverdue: 0 })]);
+    expect(await call(client, 'get_sales_invoice', { id: inv.id })).toMatchObject({ paid: true, openCents: -900 });
+    await call(client, 'book_bank_transaction', { id: refund, booking: { type: 'match', items }, idempotency_key: 'credit-2' });
+    expect(await open()).toEqual([]);
+    // Paid once more: nothing is open on it, so the whole payment is the credit.
+    await importBankFile(C.ctx, { filename: 'd.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-06-22', amountCents: 12_100, name: 'Klant BV' }], 12_100) });
+    const again = (await listBankTransactions(C.ctx, { status: 'unprocessed' })).items[0]!.id;
+    expect(await call(client, 'get_bank_transaction', { id: again })).toMatchObject({ paidTwice: { id: inv.id } });
+    expect(await callError(client, 'book_bank_transaction', { id: again, booking: { type: 'match', items }, idempotency_key: 'credit-3' })).toMatch(/dubbel betaald/);
+    await call(client, 'book_bank_transaction', { id: again, booking: { type: 'match', items, difference: 'keep_credit' }, idempotency_key: 'credit-4' });
+    expect(await open()).toEqual([expect.objectContaining({ documentId: inv.id, openCents: -12_100 })]);
+    expect((await client.listTools()).tools.find((t) => t.name === 'book_bank_transaction')!.description).toMatch(/dat al betaald is.*list_sales_invoices of list_purchase_documents/);
+    expect(JSON.stringify((await client.listTools()).tools.find((t) => t.name === 'book_bank_transaction')!.inputSchema)).toContain('keep_credit');
+    await client.close();
+  });
+
   it('a sales code that asks the VAT id of the customer is refused in a booking and in a rule (B245)', async () => {
     const T = await createTenant('MCP Bank btw-id');
     const client = await connect(T);

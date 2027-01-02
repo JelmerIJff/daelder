@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type MatchTransaction, type OpenItem, containsDocumentNumber, suggestMatches } from './bank-matching';
+import { type MatchTransaction, type OpenItem, containsDocumentNumber, paidTwice, suggestMatches } from './bank-matching';
 
 // Invented data only.
 
@@ -133,5 +133,46 @@ describe('containsDocumentNumber', () => {
     ['', '2026-0001', false],
   ])('%s contains %s: %s', (text, number, expected) => {
     expect(containsDocumentNumber(text, number)).toBe(expected);
+  });
+});
+
+describe('paidTwice (B284)', () => {
+  const paid = [sale('inv-1', '2026-0001', 0, { totalCents: 12100 }), sale('inv-2', '2026-0002', 0, { totalCents: 12100, contactId: 'c-beta', contactName: 'Klant Beta' }), sale('inv-3', '2026-0003', 0, { totalCents: 5000 })];
+  const found = (over: Partial<MatchTransaction>, open: OpenItem[] = []) => paidTwice(tx(over), paid, new Map([['NL02XBNK0000000001', 'c-beta']]), open, suggestMatches(tx(over), open, new Map()));
+
+  it('a receipt of the whole amount of a paid invoice, by its number, the customer or the IBAN', () => {
+    expect(found({ description: 'Factuur 2026-0001' })).toEqual({ id: 'inv-1', reasons: ['number', 'amount', 'date'] });
+    expect(found({ counterpartyName: 'Klant Beta' })?.id).toBe('inv-2');
+    expect(found({ counterpartyIban: 'NL02XBNK0000000001' })?.id).toBe('inv-2');
+  });
+
+  it('not with the amount or the customer alone, and not for money that goes out', () => {
+    expect(found({})).toBeNull();
+    expect(found({ amountCents: 12000, description: 'Factuur 2026-0001' })).toBeNull();
+    expect(found({ amountCents: -12100, description: 'Factuur 2026-0001' })).toBeNull();
+  });
+
+  it('not when an open document has this amount: the next invoice for the same amount is not paid twice', () => {
+    expect(found({ counterpartyName: 'Klant Alfa B.V.' }, [sale('inv-4', '2026-0004', 12100)])).toBeNull();
+    expect(found({ counterpartyName: 'Klant Alfa B.V.' }, [sale('inv-4', '2026-0004', 7000)])?.id).toBe('inv-1');
+  });
+
+  it('not when the text names an open document: this is then a part payment of that one', () => {
+    const over = { counterpartyName: 'Klant Alfa B.V.', description: 'Factuur 2026-0005 deel 1' };
+    expect(found(over, [sale('inv-5', '2026-0005', 24200)])).toBeNull();
+    expect(found(over)?.id).toBe('inv-1');
+    // A purchase document is not what a receipt pays.
+    expect(found(over, [purchase('p-1', '2026-0005', -24200)])?.id).toBe('inv-1');
+  });
+
+  it('an open document with this amount counts also when it is not among the suggestions', () => {
+    const over = { counterpartyName: 'Klant Alfa B.V.', counterpartyIban: 'NL02XBNK0000000002' };
+    const ibans = new Map([['NL02XBNK0000000002', 'c-alfa']]);
+    const others = Array.from({ length: 5 }, (_, n) => sale(`o-${n}`, `2026-010${n}`, 7000 + n));
+    const open = [...others, sale('inv-6', '2026-0006', 12100, { contactId: 'c-gamma', contactName: 'Klant Gamma' })];
+    const suggestions = suggestMatches(tx(over), open, ibans);
+    expect(suggestions.flatMap((s) => s.reasons)).not.toContain('amount');
+    expect(paidTwice(tx(over), paid, ibans, open, suggestions)).toBeNull();
+    expect(paidTwice(tx(over), paid, ibans, others, suggestions)?.id).toBe('inv-1');
   });
 });

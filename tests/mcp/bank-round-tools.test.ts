@@ -121,6 +121,29 @@ describe('the bank round with the real MCP client', () => {
     await client.close();
   });
 
+  it('a first day of which the start cannot be read: the import and the round say so (B281)', async () => {
+    const T = await createTenant('MCP kring');
+    await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });
+    const client = await connect(T);
+    await client.listTools();
+    const read = async (from: string, openingCents: number, amounts: number[]) => {
+      const bytes = camtBytes({ account: A, from, openingCents, txs: amounts.map((amountCents) => ({ date: from, amountCents })) });
+      const res = await client.callTool({ name: 'import_bank_file', arguments: { filename: 'deel.xml', content_base64: b64(bytes), idempotency_key: `${from}-${openingCents}` } });
+      return res.structuredContent;
+    };
+    const round = async () => {
+      const res = await client.callTool({ name: 'get_bank_round', arguments: {} });
+      expect(res.isError).toBeFalsy();
+      return res.structuredContent;
+    };
+    await read('2026-11-02', 1000, [50]);
+    await read('2026-11-02', 1050, [-50]);
+    expect(await round()).toMatchObject({ items: [{ balance: { status: 'ok', balanceCents: null } }] });
+    expect(await read('2026-11-03', 1000, [])).toMatchObject({ warnings: [{ code: 'day_start_unclear' }] });
+    expect(await round()).toMatchObject({ items: [{ balance: { status: 'unclear', date: '2026-11-02' }, ledger: { status: 'unknown' } }] });
+    await client.close();
+  });
+
   it('a payment that is stored twice: the hint, marking it as a duplicate and back (B231)', async () => {
     const T = await createTenant('MCP dubbel');
     const payment = { date: '2025-02-03', amountCents: -2500, name: 'Cloudhost Noord' };

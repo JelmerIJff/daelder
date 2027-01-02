@@ -151,7 +151,7 @@ export function registerSalesTools(server: McpServer, ctx: Ctx): void {
     'list_sales_invoices',
     {
       title: 'Verkoopfacturen',
-      description: 'Verkoopfacturen en creditfacturen, nieuwste eerst. Bedragen in centen, altijd positief; een creditfactuur trekt ze af. openCents is het openstaande bedrag van een definitief stuk.',
+      description: 'Verkoopfacturen en creditfacturen, nieuwste eerst. Bedragen in centen, altijd positief; een creditfactuur trekt ze af. openCents is het openstaande bedrag van een definitief stuk; negatief op een betaalde factuur is een tegoed van de klant.',
       inputSchema: z.object({ ...listBase, status: z.enum(['draft', 'final']).optional(), kind: z.enum(['invoice', 'credit_note']).optional(), contact_id: uuid.optional() }).strict(),
       outputSchema: page(salesInvoiceSummarySchema),
       annotations: readOnly,

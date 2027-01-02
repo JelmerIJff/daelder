@@ -2,6 +2,7 @@ import '../helpers/storage';
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { GET as downloadRoute } from '../../src/app/api/documenten/[id]/route';
 import { GET as receiptRoute } from '../../src/app/(app)/inkoop/[id]/bestand/route';
 import { GET as documentRoute } from '../../src/app/(app)/stukken/[id]/route';
 import { GET as pdfRoute } from '../../src/app/(app)/verkoop/[id]/pdf/route';
@@ -31,6 +32,7 @@ vi.mock('@/lib/session', () => ({ requireSessionCtx: async () => session.ctx as 
 afterAll(closePdfBrowser);
 
 const REFUSAL = 'Dit bestand is beschadigd of ontbreekt in de opslag. Upload het opnieuw, of zet het terug uit een backup.';
+const EXPORT_REFUSAL = 'Deze export is beschadigd of ontbreekt in de opslag. Maak hem opnieuw bij Rapporten, Export.';
 const PDF_REFUSAL = 'Dit bestand is beschadigd of ontbreekt in de opslag. Zet het terug uit een backup.';
 
 async function fileOf(documentId: string): Promise<string> {
@@ -93,6 +95,16 @@ describe('the export of documents with a missing and a damaged file', () => {
     const { notices, files } = await exported(ctx);
     expect(notices![0]).toMatch(new RegExp(`\\(factuur ${invoice.number}, boeking \\d+\\)\\. Zet het terug uit een backup\\.$`));
     expect([...files.keys()].filter((f) => f.startsWith('documenten/'))).toEqual([]);
+  });
+
+  it.each([['missing', lose], ['damaged', damage]] as const)('%s earlier export: says that it can be made again', async (_, harm) => {
+    const { ctx } = await createTenant('Export weg');
+    const made = await requestExport(ctx, { kind: 'tables_csv' });
+    await harm(made.id);
+    await expect(readDocument(ctx, made.id)).rejects.toMatchObject({ code: 'not_found', message: EXPORT_REFUSAL });
+    const answer = await downloadRoute(new Request(made.downloadUrl), { params: Promise.resolve({ id: made.id }) });
+    expect([answer.status, await answer.text()]).toEqual([404, expect.stringContaining(EXPORT_REFUSAL)]);
+    expect((await readDocument(ctx, (await requestExport(ctx, { kind: 'tables_csv' })).id)).bytes.length).toBeGreaterThan(1000);
   });
 
   it('stops when the storage itself does not answer: that says nothing about the files', async () => {
@@ -162,5 +174,27 @@ describe('a missing or damaged file', () => {
     s3.refuses(() => true);
     expect(await reason()).toBe(false);
     await s3.close();
+  });
+
+  it('in S3-compatible storage: other bytes under the key are recognised, and the same upload repairs them', async () => {
+    const s3 = await startFakeS3('boeken');
+    const storage = new S3Storage('boeken', { endpoint: s3.endpoint, region: 'eu-test-1', accessKeyId: 'test', secretAccessKey: 'test' });
+    const spies = [vi.spyOn(getStorage(), 'get').mockImplementation((key) => storage.get(key)), vi.spyOn(getStorage(), 'put').mockImplementation((key, file, type) => storage.put(key, file, type))];
+    try {
+      const { ctx } = await createTenant('Beschadigd in S3');
+      const bytes = pdfBytes();
+      const first = await uploadPurchaseDocument(ctx, { filename: 'bon.pdf', bytes });
+      const [key] = s3.objects.keys();
+      expect([s3.objects.size, Buffer.from((await readDocument(ctx, first.documentId!)).bytes).equals(Buffer.from(bytes))]).toEqual([1, true]);
+      s3.objects.set(key!, Buffer.from('half a fi'));
+      await expect(readDocument(ctx, first.documentId!)).rejects.toMatchObject({ code: 'not_found', message: REFUSAL });
+
+      expect(await uploadPurchaseDocument(ctx, { filename: 'bon.pdf', bytes })).toMatchObject({ id: first.id, documentId: first.documentId, duplicate: true });
+      expect([...s3.objects].map(([k, v]) => [k, v.equals(Buffer.from(bytes))])).toEqual([[key, true]]);
+      expect(Buffer.from((await readDocument(ctx, first.documentId!)).bytes).equals(Buffer.from(bytes))).toBe(true);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      await s3.close();
+    }
   });
 });

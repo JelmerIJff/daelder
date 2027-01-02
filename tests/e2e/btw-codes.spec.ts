@@ -24,7 +24,7 @@ test('a VAT code is made, chosen on an invoice line, changed and archived', asyn
   await page.goto('/instellingen');
   await page.getByRole('button', { name: 'Btw-codes' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Btw-codes' })).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId('vat-code')).toHaveCount(14);
+  await expect(page.getByTestId('vat-code')).toHaveCount(20);
   await expect(row(page, 'V21')).toContainText('21%');
   await expect(row(page, 'IEUD')).toContainText('4b en 5b');
   await page.waitForLoadState('networkidle');
@@ -201,7 +201,7 @@ test('a role that may not change VAT codes sees the list and no buttons', async 
   await joinWithNewPasskey(other, person.path, administration);
   await other.goto('/instellingen');
   await other.getByRole('button', { name: 'Btw-codes' }).click();
-  await expect(other.getByTestId('vat-code')).toHaveCount(14, { timeout: 20_000 });
+  await expect(other.getByTestId('vat-code')).toHaveCount(20, { timeout: 20_000 });
   await expect(other.getByTestId('new-vat-code')).toHaveCount(0);
   await expect(other.getByRole('button', { name: /wijzigen|archiveren|toevoegen/i })).toHaveCount(0);
   await expect(other.getByRole('button', { name: 'Toon gearchiveerde codes' })).toBeVisible();

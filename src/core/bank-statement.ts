@@ -1,3 +1,4 @@
+import { longDate } from './bank-guides';
 import { type Cents, assertCents, formatEuro } from './money';
 import { addDays, formatDateNl, isIsoDate } from './sales-invoice';
 
@@ -50,6 +51,7 @@ export type StatementWarning =
   | { code: 'balance_mismatch'; message: string; differenceCents: Cents }
   | { code: 'running_balance_gap'; message: string; date: string; differenceCents: Cents }
   | { code: 'continuity_mismatch'; message: string; differenceCents: Cents }
+  | { code: 'day_start_unclear'; message: string }
   | { code: 'stored_balance_mismatch'; message: string; differenceCents: Cents }
   | { code: 'part_day_duplicate'; message: string };
 
@@ -111,6 +113,47 @@ export function detectBankFormat(text: string): BankFormat {
   throw new BankFileError('Onbekend bestand: verwacht een CAMT.053-bestand (xml) of een CSV-export van ING of bunq.');
 }
 
+// ===== How files connect =====
+
+type FileBalances = Pick<ParsedStatement, 'periodStart' | 'periodEnd' | 'openingBalanceCents' | 'closingBalanceCents'>;
+
+/** The same file again: the same period and the same balances. */
+export function sameFile(a: FileBalances, b: FileBalances): boolean {
+  return a.periodStart === b.periodStart && a.periodEnd === b.periodEnd && a.openingBalanceCents === b.openingBalanceCents && a.closingBalanceCents === b.closingBalanceCents;
+}
+
+/** Whether a file opens in the middle of a day, or on the evening of it, with the balance that another one ends that day with. */
+const goesOn = (later: FileBalances, earlier: FileBalances) => later.openingBalanceCents !== null && later.periodStart === earlier.periodEnd && later.openingBalanceCents === earlier.closingBalanceCents;
+
+/** The other files that a file goes on from. A copy of the file is not another one. */
+export const endsWhereItOpens = <F extends FileBalances>(file: FileBalances, files: readonly F[]): F[] => files.filter((g) => !sameFile(g, file) && goesOn(file, g));
+
+/** From old to new, with an order of its own for files of the same period, so that the order in which they were read does not matter. */
+export function byPeriod(a: FileBalances, b: FileBalances): number {
+  if (a.periodStart !== b.periodStart) return a.periodStart < b.periodStart ? -1 : 1;
+  if (a.periodEnd !== b.periodEnd) return a.periodEnd < b.periodEnd ? -1 : 1;
+  return (a.openingBalanceCents ?? 0) - (b.openingBalanceCents ?? 0) || (a.closingBalanceCents ?? 0) - (b.closingBalanceCents ?? 0);
+}
+
+/**
+ * The file that starts the first day: one that does not go on from another one. When the balance came back to an earlier
+ * value that day, they can all go on from each other. The files do not show then which balance the day opened with, so
+ * there is one for each different opening balance, and every check is done from each of them (B281). Neither a later
+ * file nor what is stored can choose between them: what is missing in between would stay hidden.
+ */
+export function possibleStarts<F extends FileBalances>(files: readonly F[]): F[] {
+  const day = files.reduce((d, f) => (f.periodStart < d ? f.periodStart : d), files[0]!.periodStart);
+  const ofDay = files.filter((f) => f.periodStart === day);
+  const start = ofDay.find((f) => endsWhereItOpens(f, files).length === 0);
+  if (start) return [start];
+  return [...ofDay].sort(byPeriod).filter((f, i, list) => list.findIndex((g) => g.openingBalanceCents === f.openingBalanceCents) === i);
+}
+
+/** That the start of the first day cannot be read from the files, and what the user does about it (B281). */
+export const dayStartUnclear = (day: string): string =>
+  `Alle bestanden van ${longDate(day)} gaan verder waar een ander bestand van die dag eindigt. Met welk saldo de dag begon, is daardoor niet te zien, en ook niet of er op die dag of vlak erna een transactie ontbreekt. ` +
+  'Vergelijk het saldo van de dag erna met je bank. Een bestand dat eerder begint, kan het ook duidelijk maken.';
+
 // ===== Checks =====
 
 function sum(values: readonly Cents[]): Cents {
@@ -164,45 +207,54 @@ export function continuityWarning(input: {
  * Whether a file connects to the other imports of its account: from the oldest file to this one, or from this one to
  * the next when it is the oldest itself. A file that does not fit on the stored transactions before its first day still
  * connects when it goes on where another one ended, in the middle of that day, and that one connects (B277), unless the
- * first day has files that do not fit together. `others` in
- * the order in which they were read; `storedBetween` adds up what is stored from a day up to another one.
+ * first day has files that do not fit together. When the first day can start with more than one balance and these give
+ * another answer, the answer is that it cannot be read (B281). `others` in the order in which they were read;
+ * `storedBetween` adds up what is stored from a day up to another one.
  */
 export function connectionWarning(file: FileBalances, others: readonly FileBalances[], storedBetween: (from: string, before: string) => Cents): StatementWarning | null {
   if (file.openingBalanceCents === null) return null;
   const files = [...others, file].filter((f) => f.openingBalanceCents !== null);
-  const endsWhere = (f: FileBalances) => files.filter((g) => !sameFile(g, f) && goesOn(f, g));
-  /** The oldest file; of several with that first day one that does not go on from another. */
-  const oldest = (list: readonly FileBalances[]) => {
-    const day = list.reduce((d, f) => (f.periodStart < d ? f.periodStart : d), list[0]!.periodStart);
-    const ofDay = list.filter((f) => f.periodStart === day);
-    return ofDay.find((f) => endsWhere(f).length === 0) ?? ofDay[0]!;
-  };
-  const first = oldest(files);
-  const rest = files.filter((f) => f !== file);
+  const [outcome, ...more] = possibleStarts(files).map((first) => connectionFrom(first, file, files, storedBetween));
+  if (more.every((w) => w?.message === outcome?.message && differenceOf(w) === differenceOf(outcome))) return outcome ?? null;
+  return { code: 'day_start_unclear', message: dayStartUnclear(files.reduce((d, f) => (f.periodStart < d ? f.periodStart : d), file.periodStart)) };
+}
+
+const differenceOf = (w: StatementWarning | null | undefined): Cents => (w && 'differenceCents' in w ? w.differenceCents : 0);
+
+/** The check of `connectionWarning` with `first` as the file that starts the first day. */
+function connectionFrom(first: FileBalances, file: FileBalances, files: readonly FileBalances[], storedBetween: (from: string, before: string) => Cents): StatementWarning | null {
+  const ordered = [...files].sort(byPeriod);
+  const rest = ordered.filter((f) => f !== file);
   if (rest.length === 0) return null;
-  const later = file.periodStart > first.periodStart ? file : oldest(rest);
-  if (later.periodStart === first.periodStart) return null;
+  // The oldest of the other files, when this one is not later than the first day itself. Of several that day those
+  // that do not go on from another one; each of them has to connect.
+  const next = rest.filter((f) => f.periodStart === rest[0]!.periodStart);
+  const open = next.filter((f) => endsWhereItOpens(f, files).length === 0);
+  const laters = file.periodStart > first.periodStart ? [file] : open.length > 0 ? open : next;
+  if (laters[0]!.periodStart === first.periodStart) return null;
   // Files of the first day that start from another balance and do not go on from each other: which of them starts the
   // day cannot be told, so a file that goes on from one of them proves nothing. Then only the stored transactions count.
-  const starts = files.filter((f) => f.periodStart === first.periodStart && endsWhere(f).length === 0);
-  if (new Set(starts.map((f) => f.openingBalanceCents)).size > 1) {
-    return continuityWarning({ earlier: first, storedSumBetweenCents: storedBetween(first.periodStart, later.periodStart), later });
-  }
-  const seen = new Set<FileBalances>();
-  const gapBefore = (f: FileBalances): StatementWarning | null => {
-    seen.add(f);
-    const own = continuityWarning({ earlier: first, storedSumBetweenCents: storedBetween(first.periodStart, f.periodStart), later: f });
-    if (!own) return null;
-    let gap: StatementWarning | null = null;
-    for (const g of endsWhere(f)) {
-      if (seen.has(g)) continue;
-      const before = gapBefore(g);
-      if (!before) return null;
-      gap ??= before;
-    }
-    return gap ?? own;
+  const starts = files.filter((f) => f.periodStart === first.periodStart && endsWhereItOpens(f, files).length === 0);
+  const onlyStored = new Set(starts.map((f) => f.openingBalanceCents)).size > 1;
+  const check = (later: FileBalances): StatementWarning | null => {
+    const seen = new Set<FileBalances>();
+    const gapBefore = (f: FileBalances): StatementWarning | null => {
+      seen.add(f);
+      const own = continuityWarning({ earlier: first, storedSumBetweenCents: storedBetween(first.periodStart, f.periodStart), later: f });
+      if (!own || onlyStored) return own;
+      let gap: StatementWarning | null = null;
+      for (const g of endsWhereItOpens(f, ordered)) {
+        if (seen.has(g)) continue;
+        const before = gapBefore(g);
+        if (!before) return null;
+        gap ??= before;
+      }
+      return gap ?? own;
+    };
+    return gapBefore(later);
   };
-  return gapBefore(later);
+  const gaps = laters.flatMap((later) => check(later) ?? []);
+  return gaps.sort((a, b) => Math.abs(differenceOf(a)) - Math.abs(differenceOf(b)))[0] ?? null;
 }
 
 /**
@@ -244,18 +296,41 @@ export function storedPeriodWarning(input: { window: { from: string; to: string;
   return { code: 'stored_balance_mismatch', differenceCents: difference, message: `De opgeslagen transacties van ${from} tot en met ${to} tellen niet op tot wat dit bestand zegt: controleer op dubbele of ontbrekende transacties.` };
 }
 
-type FileBalances = Pick<ParsedStatement, 'periodStart' | 'periodEnd' | 'openingBalanceCents' | 'closingBalanceCents'>;
-
-/** A file with the days on which it has a transaction; for an earlier import, the days of which it stored one. */
-export type FilePart = FileBalances & { days: readonly string[] };
-
-/** The same file again: the same period and the same balances. */
-export function sameFile(a: FileBalances, b: FileBalances): boolean {
-  return a.periodStart === b.periodStart && a.periodEnd === b.periodEnd && a.openingBalanceCents === b.openingBalanceCents && a.closingBalanceCents === b.closingBalanceCents;
+/** What a file held of one day, whether its transactions were stored or already known (B282). */
+export interface HeldDay {
+  date: string;
+  count: number;
+  cents: Cents;
 }
 
-/** Whether a file opens in the middle of a day, or on the evening of it, with the balance that another one ends that day with. */
-const goesOn = (later: FileBalances, earlier: FileBalances) => later.openingBalanceCents !== null && later.periodStart === earlier.periodEnd && later.openingBalanceCents === earlier.closingBalanceCents;
+/** Per day of a file, oldest first, the number of its transactions and their sum. */
+export function heldDays(transactions: readonly Pick<ParsedTransaction, 'bookingDate' | 'amountCents'>[]): HeldDay[] {
+  const byDay = new Map<string, Cents[]>();
+  for (const t of transactions) {
+    const list = byDay.get(t.bookingDate);
+    if (list) list.push(t.amountCents);
+    else byDay.set(t.bookingDate, [t.amountCents]);
+  }
+  return [...byDay].sort(([a], [b]) => (a < b ? -1 : 1)).map(([date, amounts]) => ({ date, count: amounts.length, cents: sum(amounts) }));
+}
+
+/**
+ * Whether an earlier import is of this same file, as far as can be seen: the same period and balances, and per day as
+ * many transactions with the same sum. Another part of the day in which all of that is the same cannot be told from a
+ * copy. An import from before the days were kept (migration 0054) has only the period and the balances, so without
+ * balances every file with its first and last day counts as the same one. That is accepted.
+ */
+export function readBefore(file: FileBalances & { held: readonly HeldDay[] }, earlier: FileBalances & { held: readonly HeldDay[] | null }): boolean {
+  if (!sameFile(file, earlier)) return false;
+  const { held } = earlier;
+  return held === null || (file.held.length === held.length && file.held.every((d, i) => d.date === held[i]!.date && d.count === held[i]!.count && d.cents === held[i]!.cents));
+}
+
+/**
+ * A file with the day of each of its transactions. For an earlier import those it held (B282), or, when that was not
+ * kept, those it stored itself.
+ */
+export type FilePart = FileBalances & { days: readonly string[] };
 
 /**
  * The days of which a file holds at most a part, because another import has the rest: one ends on the day the other
@@ -274,12 +349,33 @@ export function sharedDays(file: FilePart, others: readonly FilePart[]): string[
   return partialDays(file, others).filter((day) => file.days.includes(day));
 }
 
+type DayRow = Pick<ParsedTransaction, 'amountCents' | 'counterpartyIban' | 'counterpartyName' | 'description'>;
+
+/**
+ * Whether the transactions of a day in a file are the first ones that an earlier import stored of it, in the same order:
+ * an older export without balances that overlaps, read after the newer one (B282).
+ */
+export function isStartOfDay(rows: readonly DayRow[], stored: readonly DayRow[]): boolean {
+  const same = (a: DayRow, b: DayRow) => a.amountCents === b.amountCents && a.counterpartyIban === b.counterpartyIban && a.counterpartyName === b.counterpartyName && a.description === b.description;
+  return rows.length > 0 && rows.length <= stored.length && rows.every((r, i) => same(r, stored[i]!));
+}
+
+/**
+ * The days of which a file without balances holds a part, as far as the numbers show it (B282): its first and its last
+ * day, when more is stored of it than the file has. A file with every stored transaction of the day just overlaps, and
+ * the days in between are in the file as a whole. `storedOn` counts what is stored of a day after the import.
+ */
+export function partDaysWithoutBalance(file: FilePart, storedOn: (day: string) => number): string[] {
+  if (file.openingBalanceCents !== null) return [];
+  return [...new Set([file.periodStart, file.periodEnd])].filter((day) => storedOn(day) > file.days.filter((d) => d === day).length);
+}
+
 /**
  * What was skipped as a duplicate on a shared day may be another payment: two equal payments in two part files count as
- * the same one (B246). `skipped` has the transactions of the file that were already stored, without those that an
- * earlier import of this same file stored.
+ * the same one (B246, B282). `skipped` has the transactions of the file that were already stored, without those that an
+ * earlier import of this same file stored. Without a balance in the file the user compares the transactions instead.
  */
-export function partDayWarnings(days: readonly string[], skipped: readonly Pick<ParsedTransaction, 'bookingDate' | 'amountCents'>[]): StatementWarning[] {
+export function partDayWarnings(days: readonly string[], skipped: readonly Pick<ParsedTransaction, 'bookingDate' | 'amountCents'>[], withBalance = true): StatementWarning[] {
   return days.flatMap((day): StatementWarning[] => {
     const amounts = skipped.filter((t) => t.bookingDate === day).map((t) => t.amountCents);
     if (amounts.length === 0) return [];
@@ -294,7 +390,9 @@ export function partDayWarnings(days: readonly string[], skipped: readonly Pick<
         code: 'part_day_duplicate',
         message:
           `Dit bestand en een eerder bestand lijken elk een deel van ${formatDateNl(day)} te bevatten. Van die dag ${what} met hetzelfde bedrag en dezelfde tegenrekening. ` +
-          'Vergelijk het saldo van die dag met je bank. Ontbreekt er iets, importeer dan een bestand waar die hele dag in staat, of de zip van de bank.',
+          (withBalance
+            ? 'Vergelijk het saldo van die dag met je bank. Ontbreekt er iets, importeer dan een bestand waar die hele dag in staat, of de zip van de bank.'
+            : 'Vergelijk de transacties van die dag met die bij je bank. Ontbreekt er iets, importeer dan een bestand waar die hele dag in staat.'),
       },
     ];
   });
@@ -336,7 +434,7 @@ export function counterIban(value: string | null): string {
 /**
  * The material of the dedupe key: account, booking date, signed amount and counter account. Equal in
  * every format of the same transaction; the service stores its hash. A counter account that is not an
- * IBAN is left out: the CSV gives it, CAMT does not.
+ * IBAN is left out: not every format gives it.
  */
 export function dedupeKeyMaterial(accountIban: string, t: Pick<ParsedTransaction, 'bookingDate' | 'amountCents' | 'counterpartyIban'>): string {
   return [normalizeIban(accountIban) ?? '', t.bookingDate, String(t.amountCents), counterIban(t.counterpartyIban)].join('|');

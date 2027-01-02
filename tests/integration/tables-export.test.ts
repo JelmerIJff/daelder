@@ -38,6 +38,25 @@ describe('gebruikers.csv', () => {
   });
 });
 
+describe('gebruikers.csv, for an id that is only in a json column', () => {
+  it('has the user of a change, of an older value and of a list, and not what a user typed', async () => {
+    const T = await createTenant('Anneke Json');
+    const [changed, removed, listed, typed] = [await createUser('Carla Wijziging'), await createUser('Dirk Weg'), await createUser('Els Lijst'), await createUser('Niet Hier')];
+    const log = (summary: object) => asOwner(`insert into audit_log (administration_id, actor_user_id, source, action, entity_type, summary, request_id) values ($1, $2, 'ui', 'test', 'test', $3, gen_random_uuid())`, [T.administrationId, T.userId, JSON.stringify(summary)]);
+    await log({ userId: changed, role: 'viewer' });
+    await log({ people: [{ newUserId: listed }, { user_id: 'user_ook_weg' }], userId: null });
+    // A name that looks like the id of somebody in another administration does not bring that name along.
+    await log({ name: typed });
+    await asOwner(`insert into memberships (administration_id, user_id, role) values ($1, $2, 'viewer')`, [T.administrationId, removed]);
+    // The row that was deleted is kept whole in record_changes.old_values.
+    await asOwner(`delete from memberships where administration_id = $1 and user_id = $2`, [T.administrationId, removed]);
+
+    const { files, rowsOf } = await tables(T);
+    expect(rowsOf('gebruikers')).toEqual([[T.userId, 'Anneke Json'], [changed, 'Carla Wijziging'], [removed, 'Dirk Weg'], [listed, 'Els Lijst'], ['user_ook_weg', '']].sort(([a], [b]) => (a! < b! ? -1 : 1)));
+    expect(files.get('gebruikers.csv')!.toString('utf8')).not.toMatch(/@/);
+  });
+});
+
 describe('one snapshot', () => {
   it('has nothing that was booked while the export was reading', async () => {
     const T = await createTenant('Momentopname');

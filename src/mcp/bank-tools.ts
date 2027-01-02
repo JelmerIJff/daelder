@@ -1,5 +1,6 @@
 import { type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { DIFFERENCE_HANDLINGS, MAX_SPLIT_LINES, MIN_SPLIT_LINES } from '@/core/bank-booking';
 import { type LegalFormProfile, hasPrivateBooking } from '@/core/legal-form-profiles';
 import {
   bankAccountSchema,
@@ -59,14 +60,14 @@ const bookingInput = (profile: LegalFormProfile) => z
           .max(50)
           .describe('Open verkoopfacturen of inkoopstukken (zie suggestions in get_bank_transaction; alle openstaande staan in list_open_items). Ook in beide richtingen samen, zoals een factuur met haar creditfactuur. Volgorde bepaalt de verdeling bij een deelbetaling.'),
         difference: z
-          .enum(['leave_open', 'payment_difference', 'fx_difference'])
+          .enum(DIFFERENCE_HANDLINGS)
           .default('leave_open')
-          .describe('leave_open: een deelbetaling laat het restant openstaan. payment_difference: het verschil naar Betalingsverschillen, zonder btw-effect. fx_difference: naar Koersverschillen (stuk in vreemde valuta).'),
+          .describe('leave_open: een deelbetaling laat het restant openstaan. keep_credit: er is te veel betaald en het meerdere blijft zonder btw als tegoed staan, op het gekozen stuk waar al een tegoed op staat, anders op het stuk dat al betaald was, anders op het nieuwste stuk in de richting van de betaling. Dat kan alleen bij een betaling in de richting van het stuk zelf: wordt er meer terugbetaald dan het tegoed, boek de rest dan als payment_difference. Is een stuk twee keer betaald, geef dan dat stuk: de hele betaling wordt het tegoed. Een ander stuk waar niets op openstaat, wordt geweigerd. Het stuk staat daarna met een negatief openstaand bedrag in list_open_items. Terugbetalen of verrekenen met een volgende factuur is later een gewone match op dat stuk. payment_difference: het verschil naar Betalingsverschillen, zonder btw-effect. fx_difference: naar Koersverschillen (stuk in vreemde valuta).'),
         difference_cents: z
           .number()
           .int()
           .optional()
-          .describe('Verplicht bij payment_difference en fx_difference: het af te boeken verschil in eurocent (bedrag van de transactie min het openstaande bedrag, in de richting van de bank). Moet kloppen, als controle.'),
+          .describe('Verplicht bij payment_difference en fx_difference: het af te boeken verschil in eurocent (bedrag van de transactie min het openstaande bedrag, in de richting van de bank). Bij keep_credit mag het ook. Moet kloppen, als controle.'),
       })
       .strict(),
     z
@@ -76,6 +77,26 @@ const bookingInput = (profile: LegalFormProfile) => z
         vat_code_id: uuid.nullable().default(null).describe('Btw-code (list_vat_codes); de btw wordt uit het bedrag gehaald. Zonder factuur geeft btw een waarschuwing. Een verkoopcode die het btw-id van de klant vraagt wordt geweigerd: maak dan een verkoopfactuur (bij geld terug aan de klant een creditfactuur) en koppel de transactie daaraan. Weglaten in een administratie zonder btw-aangifte.'),
       })
       .strict(),
+    z
+      .object({
+        type: z.literal('split'),
+        lines: z
+          .array(
+            z
+              .object({
+                ledger_account_id: uuid.describe('Zoals bij direct.'),
+                vat_code_id: uuid.nullable().default(null).describe('Zoals bij direct; de btw wordt uit het bedrag van deze regel gehaald.'),
+                amount_cents: z.number().int().refine((n) => n !== 0, 'Een regel van 0 kan niet.').describe('In eurocent, inclusief btw. Positief in de richting van de transactie, ook als er geld af gaat; negatief ertegenin. Niet 0.'),
+                description: z.string().trim().max(500).optional().describe('Omschrijving van deze regel.'),
+              })
+              .strict(),
+          )
+          .min(MIN_SPLIT_LINES)
+          .max(MAX_SPLIT_LINES)
+          .describe('Samen precies het bedrag van de transactie zonder minteken. Rente en aflossing van 500,00 afgeschreven: 12345 en 37655. Een uitbetaling van 95,00 met 5,00 ingehouden kosten: 10000 omzet en -500 kosten.'),
+      })
+      .strict()
+      .describe('Een transactie verdelen over meer rekeningen; elke regel volgt de regels van direct.'),
     personBooking(profile),
     z.object({ type: z.literal('transfer') }).strict().describe('Overboeking tussen eigen rekeningen, via Kruisposten.'),
     z.object({ type: z.literal('vat_payment') }).strict().describe('Betaling of teruggaaf van btw, op Btw-afdracht. Niet in een administratie zonder btw-aangifte.'),
@@ -124,7 +145,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Banktransactie',
       description:
-        'Een banktransactie met match-suggesties (open facturen en bonnen, met redenen: number, amount, iban, name, date), het voorstel van een boekingsregel, de stukken erbij (documents; een bestand openen met get_document, een stuk toevoegen met request_document_upload) en, als ze geboekt is, de journaalpost. booking.reversal zegt vooraf of tegenboeken een correctie wordt op een al afgesloten btw-aangifte, of waarom dat niet meer kan: leg een notice daar eerst voor aan de gebruiker. reversalCorrectsQuarter zegt op welke aangifte de laatste tegenboeking een correctie is. duplicateCandidates zijn de transacties waarvan deze een dubbele kan zijn, voor mark_bank_transaction_duplicate.',
+        'Een banktransactie met match-suggesties (open facturen en bonnen, met redenen: number, amount, iban, name, date), een al betaalde verkoopfactuur die misschien dubbel is betaald (paidTwice), het voorstel van een boekingsregel, de stukken erbij (documents; een bestand openen met get_document, een stuk toevoegen met request_document_upload) en, als ze geboekt is, de journaalpost. booking.reversal zegt vooraf of tegenboeken een correctie wordt op een al afgesloten btw-aangifte, of waarom dat niet meer kan: leg een notice daar eerst voor aan de gebruiker. reversalCorrectsQuarter zegt op welke aangifte de laatste tegenboeking een correctie is. duplicateCandidates zijn de transacties waarvan deze een dubbele kan zijn, voor mark_bank_transaction_duplicate.',
       inputSchema: z.object({ id: uuid }).strict(),
       outputSchema: bankTransactionSchema,
       annotations: readOnly,
@@ -205,7 +226,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Banktransactie boeken',
       description:
-        `Boekt een onverwerkte transactie: koppelen aan facturen of bonnen (match), direct op een rekening met btw-code (direct), ${withPrivate ? words.privateInline : 'terugbetaling van een voorgeschoten bedrag (repay_advance)'}, tussen eigen rekeningen (transfer) of als btw-betaling (vat_payment). Geeft de transactie met journaalpost en eventuele waarschuwingen terug. Met een btw-code in een kwartaal waarvan de aangifte al is afgesloten weigert de tool en vraagt ze vat_correction.`,
+        `Boekt een onverwerkte transactie: koppelen aan facturen of bonnen (match; met difference keep_credit ook aan een stuk dat al betaald is, als er dubbel is betaald; het id van zo'n stuk staat in list_sales_invoices of list_purchase_documents, want list_open_items geeft het niet), direct op een rekening met btw-code (direct), verdeeld over meer rekeningen (split: elk bedrag positief in de richting van de transactie en negatief tegen de richting in, samen het bedrag van de transactie), ${withPrivate ? words.privateInline : 'terugbetaling van een voorgeschoten bedrag (repay_advance)'}, tussen eigen rekeningen (transfer) of als btw-betaling (vat_payment). Geeft de transactie met journaalpost en eventuele waarschuwingen terug. Met een btw-code in een kwartaal waarvan de aangifte al is afgesloten weigert de tool en vraagt ze vat_correction.`,
       inputSchema: z.object({ id: uuid, booking: bookingInput(profile), vat_correction: vatCorrectionArg, idempotency_key: idempotencyKey }).strict(),
       outputSchema: bankTransactionSchema,
       annotations: write,
@@ -219,11 +240,13 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
             ? { type: 'match' as const, items: b.items, difference: b.difference, differenceCents: b.difference_cents }
             : b.type === 'direct'
               ? { type: 'direct' as const, ledgerAccountId: b.ledger_account_id, vatCodeId: b.vat_code_id }
-              : b.type === 'private'
-                ? { type: 'private' as const, partnerId: (b as { partner_id?: string }).partner_id }
-                : b.type === 'repay_advance'
-                  ? { type: 'repay_advance' as const, contactId: b.contact_id }
-                  : { type: b.type };
+              : b.type === 'split'
+                ? { type: 'split' as const, lines: b.lines.map((l) => ({ ledgerAccountId: l.ledger_account_id, vatCodeId: l.vat_code_id, amountCents: l.amount_cents, description: l.description })) }
+                : b.type === 'private'
+                  ? { type: 'private' as const, partnerId: (b as { partner_id?: string }).partner_id }
+                  : b.type === 'repay_advance'
+                    ? { type: 'repay_advance' as const, contactId: b.contact_id }
+                    : { type: b.type };
         return bookBankTransaction(ctx, { id: a.id, booking: mapped, vatCorrection: a.vat_correction, idempotencyKey: a.idempotency_key });
       }),
   );

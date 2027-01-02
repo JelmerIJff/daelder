@@ -195,17 +195,80 @@ test('btw verlegd by a supplier without a country: the EU is assumed with a warn
   const [code, country] = [page.getByLabel('Btw-code regel 1').locator('option:checked'), page.getByLabel('Land leverancier')];
   await expect(code).toContainText('IEUD');
   await expect(country).toHaveValue('');
+  // The rate is not on the document: one line names the code at 9% (B285).
+  const rateNote = page.getByTestId('vat-rate-note');
+  await expect(rateNote).toContainText('Bij btw-code IEUD rekent Daelder met 21% btw.');
+  await expect(rateNote).toContainText('kies dan IEUD9 - Inkoop diensten EU, btw verlegd 9%.');
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByLabel('Kostenrekening regel 1').selectOption({ label: '4220 Hosting en domeinen' });
   await page.getByRole('button', { name: 'Boeken', exact: true }).click();
   await expect(page.getByText('Vul het land van de leverancier in.')).toBeVisible({ timeout: 20_000 });
+  await page.getByLabel('Btw-code regel 1').selectOption({ label: 'IEUD9 - Inkoop diensten EU, btw verlegd 9%' });
+  await expect(rateNote).toHaveCount(0);
+  // The country brings the code for it at the rate that was chosen.
   await country.fill('US');
-  await expect(code).toContainText('IBEUD');
+  await expect(code).toHaveText('IBEUD9 - Inkoop diensten buiten EU, btw verlegd 9%');
+  await page.getByLabel('Btw-code regel 1').selectOption({ label: 'IBEUD - Inkoop diensten buiten EU, btw verlegd' });
+  await expect(rateNote).toContainText('kies dan IBEUD9');
   await page.getByRole('button', { name: 'Boeken', exact: true }).click();
   await expect(page.getByTestId('journal-entry')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText('Het land van de leverancier is niet bekend.')).toHaveCount(0);
+});
+
+test('goods of a supplier without a country: a country outside the EU takes the code for reverse charge away, and says that it is import (B286)', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  const xml = new TextDecoder().decode(ublInvoice('UBL-INVOER', { supplier: 'Example Parts' }))
+    .replace(/<cac:PostalAddress>.*?<\/cac:PostalAddress>/s, '').replace(/<cac:PartyTaxScheme>.*?<\/cac:PartyTaxScheme>/s, '')
+    .replaceAll('>21.00<', '>0.00<').replaceAll('>121.00<', '>100.00<').replace('<cbc:ID>S</cbc:ID><cbc:Percent>21<', '<cbc:ID>AE</cbc:ID><cbc:Percent>0<');
+  await page.goto('/inkoop');
+  await page.getByTestId('upload-input').setInputFiles({ name: 'invoer.xml', mimeType: 'text/xml', buffer: Buffer.from(xml) });
+  await expect(page).toHaveURL(ID_URL, { timeout: 30_000 });
+  // An e-invoice does not say that it is for goods; a reading with AI does. This gives the draft such a reading.
+  const id = page.url().split('/').at(-1);
+  const reading = randomUUID();
+  await ownerQuery(
+    `insert into extractions select (jsonb_populate_record(e, jsonb_build_object('id', $2::text, 'result', jsonb_set(e.result, '{supply_type}', '"goods"')))).*
+       from extractions e join purchase_documents d on d.extraction_id = e.id where d.id = $1`, [id, reading]);
+  await ownerQuery('update purchase_documents set extraction_id = $2 where id = $1', [id, reading]);
+  await ownerQuery(`update purchase_document_lines l set vat_code_id = (select id from vat_codes c where c.administration_id = l.administration_id and c.code = 'IEUG') where purchase_document_id = $1`, [id]);
+  await page.reload();
+
+  const [select, country, warnings] = [page.getByLabel('Btw-code regel 1'), page.getByLabel('Land leverancier'), page.getByTestId('warnings')];
+  const code = select.locator('option:checked');
+  await expect(code).toContainText('IEUG');
+  await select.selectOption({ label: 'IEUG9 - Inkoop goederen EU 9%' });
+  await country.fill('US');
+  await expect(code).toContainText('IGEEN');
+  await expect(warnings).toContainText('Dit zijn goederen van buiten de EU: dat is invoer.');
+  await expect(warnings).not.toContainText('Het land van de leverancier is niet bekend.');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  // Back to a country in the EU, Northern Ireland for goods too: the code and its rate return.
+  for (const inEu of ['DE', 'XI']) {
+    await country.fill(inEu);
+    await expect(code).toContainText('IEUG9');
+    await expect(warnings).not.toContainText('dat is invoer.');
+    await country.fill('US');
+    await expect(code).toContainText('IGEEN');
+  }
+  // With a permit: the code answers the warning, and the delivery date is the day of import.
+  await select.selectOption({ label: 'IINV - Invoer goederen buiten EU, vergunning artikel 23' });
+  await expect(warnings).not.toContainText('dat is invoer.');
+  await expect(page.getByText('Vul hier de dag van invoer in, de datum op het invoerdocument.')).toBeVisible();
+  await expect(page.getByTestId('import-amount-note')).toContainText('De btw gaat over de douanewaarde op de invoeraangifte');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await select.selectOption({ label: 'IGEEN - Inkoop zonder aftrekbare btw' });
+  await page.getByRole('button', { name: 'Opslaan', exact: true }).click();
+  await expect(page.getByLabel('Land leverancier')).toHaveCount(0, { timeout: 20_000 });
+  await expect(code).toContainText('IGEEN');
+  await expect(warnings).toContainText('dat is invoer.');
 });
 
 test('several files at once: every file has a result, and a refused one does not stop the others', async ({ page }) => {

@@ -224,19 +224,27 @@ export function buildPurchaseEntry(input: {
  * Purchase codes: D Expense; D VAT receivable; C Bank. Sales codes: D Bank; C Revenue; C VAT payable.
  * Reverse charge: the gross amount is the base and VAT is self-assessed.
  */
-export function buildBankDirectEntry(input: {
+export function buildBankDirectEntry(input: DirectLinesInput & { bankAccountId: string }): JournalLineDraft[] {
+  const entry = mergeLines([{ accountId: input.bankAccountId, amountCents: input.grossCents }, ...bankDirectLines(input)]);
+  assertValidJournalLines(entry);
+  return entry;
+}
+
+interface DirectLinesInput {
   grossCents: Cents;
-  bankAccountId: string;
   accountId: string;
   vatCode: string;
   codes: ReadonlyMap<string, VatCodeDef>;
   accounts: { vatPayable: string; vatReceivable: string };
-}): JournalLineDraft[] {
+}
+
+/** The lines of `buildBankDirectEntry` without the bank: together minus the gross amount. A line can be zero. */
+export function bankDirectLines(input: DirectLinesInput): JournalLineDraft[] {
   const { grossCents, codes, accounts } = input;
   assertCents(grossCents, 'gross');
   const def = codes.get(input.vatCode);
   if (!def) throw new Error(`Unknown VAT code ${input.vatCode}`);
-  const out: JournalLineDraft[] = [{ accountId: input.bankAccountId, amountCents: grossCents }];
+  const out: JournalLineDraft[] = [];
   if (def.direction === 'purchase') {
     const spent = -grossCents;
     if (def.mechanism === 'charged') {
@@ -258,9 +266,7 @@ export function buildBankDirectEntry(input: {
     out.push({ accountId: input.accountId, amountCents: -baseCents, vatCode: def.code, vatRubric: def.baseRubric, vatComponent: def.baseRubric ? 'base' : null });
     out.push({ accountId: accounts.vatPayable, amountCents: -vatCents, vatCode: def.code, vatRubric: def.vatRubric, vatComponent: def.vatRubric ? 'vat' : null });
   }
-  const entry = mergeLines(out);
-  assertValidJournalLines(entry);
-  return entry;
+  return out;
 }
 
 /** Bank payment of an open item. Received: D Bank; C Debtors. Paid: D Creditors; C Bank. */

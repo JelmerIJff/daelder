@@ -29,6 +29,15 @@ export const STANDARD_VAT_CODES: readonly VatCodeDef[] = [
   { code: 'IEUD', name: 'Inkoop diensten EU, btw verlegd', direction: 'purchase', rateBps: 2100, mechanism: 'reverse_charge', baseRubric: '4b', vatRubric: '4b', deductionRubric: '5b', periodBasis: 'delivery_date', requiresCustomerVatId: false, invoiceNote: null },
   { code: 'IEUG', name: 'Inkoop goederen EU', direction: 'purchase', rateBps: 2100, mechanism: 'reverse_charge', baseRubric: '4b', vatRubric: '4b', deductionRubric: '5b', periodBasis: 'invoice_date', requiresCustomerVatId: false, invoiceNote: null },
   { code: 'IBEUD', name: 'Inkoop diensten buiten EU, btw verlegd', direction: 'purchase', rateBps: 2100, mechanism: 'reverse_charge', baseRubric: '4a', vatRubric: '4a', deductionRubric: '5b', periodBasis: 'delivery_date', requiresCustomerVatId: false, invoiceNote: null },
+  // The same four at the low rate (B285). Migration 0056 gives these and the two for import to administrations from before.
+  { code: 'IVERL9', name: 'Inkoop, btw verlegd (binnenland) 9%', direction: 'purchase', rateBps: 900, mechanism: 'reverse_charge', baseRubric: '2a', vatRubric: '2a', deductionRubric: '5b', periodBasis: 'invoice_date', requiresCustomerVatId: false, invoiceNote: null },
+  { code: 'IEUD9', name: 'Inkoop diensten EU, btw verlegd 9%', direction: 'purchase', rateBps: 900, mechanism: 'reverse_charge', baseRubric: '4b', vatRubric: '4b', deductionRubric: '5b', periodBasis: 'delivery_date', requiresCustomerVatId: false, invoiceNote: null },
+  { code: 'IEUG9', name: 'Inkoop goederen EU 9%', direction: 'purchase', rateBps: 900, mechanism: 'reverse_charge', baseRubric: '4b', vatRubric: '4b', deductionRubric: '5b', periodBasis: 'invoice_date', requiresCustomerVatId: false, invoiceNote: null },
+  { code: 'IBEUD9', name: 'Inkoop diensten buiten EU, btw verlegd 9%', direction: 'purchase', rateBps: 900, mechanism: 'reverse_charge', baseRubric: '4a', vatRubric: '4a', deductionRubric: '5b', periodBasis: 'delivery_date', requiresCustomerVatId: false, invoiceNote: null },
+  // Import with a permit under article 23 (B286): the VAT is in the return instead of at customs.
+  // It is due when the goods come in (B286, Wet OB article 23 paragraph 2), so the delivery date is the day of import.
+  { code: 'IINV', name: 'Invoer goederen buiten EU, vergunning artikel 23', direction: 'purchase', rateBps: 2100, mechanism: 'reverse_charge', baseRubric: '4a', vatRubric: '4a', deductionRubric: '5b', periodBasis: 'delivery_date', requiresCustomerVatId: false, invoiceNote: null },
+  { code: 'IINV9', name: 'Invoer goederen buiten EU 9%, vergunning artikel 23', direction: 'purchase', rateBps: 900, mechanism: 'reverse_charge', baseRubric: '4a', vatRubric: '4a', deductionRubric: '5b', periodBasis: 'delivery_date', requiresCustomerVatId: false, invoiceNote: null },
 ];
 
 export interface TestDocument {

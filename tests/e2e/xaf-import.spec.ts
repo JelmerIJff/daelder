@@ -53,6 +53,19 @@ test('import an auditfile with the suggested mapping', async ({ page }) => {
   await expect(page.getByTestId('balance-status')).toHaveText('De balans is in evenwicht.');
   await expect(page.getByTestId('balance-warning')).toHaveCount(0);
 
+  // What the previous package called an entry is on the entry, and finds it (B288).
+  await page.goto('/rapporten/journaal');
+  await page.getByLabel('Zoeken').fill('T0042');
+  await page.getByRole('button', { name: 'Tonen' }).click();
+  await expect(page.getByTestId('journal-entry-item')).toHaveCount(1);
+  await expect(page.getByTestId('previous-package')).toHaveText(/^In het vorige pakket: dagboek .+, boeking T0042, document KENMERK-\d{4}\.$/);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoSidewaysScroll(page);
+  await page.setViewportSize(size);
+  await page.goto('/rapporten/journaal?bron=opening_balance');
+  await expect(page.getByTestId('journal-entry-item')).toHaveCount(1);
+  await expect(page.getByTestId('previous-package')).toHaveCount(0);
+
   // The anonymised auditfile has four open purchase documents (no open debtors): listed as imported
   await page.goto('/inkoop');
   const imported = page.getByRole('row').filter({ hasText: 'Geïmporteerd' });

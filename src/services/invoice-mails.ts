@@ -150,7 +150,8 @@ async function loadMailable(tx: Tx, ctx: Ctx, id: string): Promise<Mailable> {
       customer: buyer.companyName,
       attention: buyer.attention,
       totalCents: invoice.totalCents!,
-      openCents: Math.abs(open),
+      // Nothing has to be paid on an invoice with a credit on it (B284).
+      openCents: Math.max(0, invoice.kind === 'invoice' ? open : -open),
       iban: seller.iban ?? row.iban,
       paymentLink: invoice.paymentLink,
       companyName: seller.name,

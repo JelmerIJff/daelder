@@ -42,7 +42,7 @@ it('fills an empty text of VVRIJ, and leaves an own text and every other code al
   await add('blank', ' ');
   await add('own', 'Vrijgesteld onderwijs');
   const others = `select id, invoice_note from vat_codes where code <> 'VVRIJ' order by id`;
-  const before = (await db.query(others)).rows;
+  const before = (await db.query<{ id: string }>(others)).rows;
 
   await runMigrations(urls.ownerUrl);
   const { rows } = await db.query<{ name: string; note: string }>(`select a.name, c.invoice_note as note from vat_codes c join administrations a on a.id = c.administration_id where c.code = 'VVRIJ' and a.name in ('none', 'blank', 'own') order by a.name`);
@@ -52,5 +52,7 @@ it('fills an empty text of VVRIJ, and leaves an own text and every other code al
     { name: 'own', note: 'Vrijgesteld onderwijs' },
   ]);
   expect((await db.query(`select 1 from vat_codes where code = 'VVRIJ' and invoice_note is null`)).rowCount).toBe(0);
-  expect((await db.query(others)).rows).toEqual(before);
+  // 0056 adds codes of its own (B285, B286).
+  const known = new Set(before.map((c) => c.id));
+  expect((await db.query<{ id: string }>(others)).rows.filter((c) => known.has(c.id))).toEqual(before);
 }, 60_000);

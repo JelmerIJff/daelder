@@ -56,9 +56,10 @@ export async function readStoredFile(file: { storageKey: string; sha256: string 
   }
 }
 
-/** What the app makes itself cannot be uploaded: an export, and the pdf of a sales invoice. */
+/** What the app makes itself cannot be uploaded: an export is made again, the pdf of a sales invoice is made once. */
 export function damagedFile(kind: string): ServiceError {
-  const advice = kind === 'sales_pdf' || kind === 'export' ? 'Zet het terug uit een backup.' : 'Upload het opnieuw, of zet het terug uit een backup.';
+  if (kind === 'export') return new ServiceError('not_found', 'Deze export is beschadigd of ontbreekt in de opslag. Maak hem opnieuw bij Rapporten, Export.');
+  const advice = kind === 'sales_pdf' ? 'Zet het terug uit een backup.' : 'Upload het opnieuw, of zet het terug uit een backup.';
   return new ServiceError('not_found', `Dit bestand is beschadigd of ontbreekt in de opslag. ${advice}`);
 }
 

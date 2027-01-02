@@ -19,6 +19,7 @@ import {
   importBankAccounts,
   listBankTransactions,
   listPickableItems,
+  searchPaidItems,
   markBankTransactionDuplicate,
   reverseBankBooking,
   unmarkBankTransactionDuplicate,
@@ -127,6 +128,12 @@ export async function loadTransaction(id: string): Promise<ActionResult<BankTran
 export async function loadPickableItems(): Promise<ActionResult<PickableItem[]>> {
   const ctx = await requireActionCtx();
   return runAction(async () => (await listPickableItems(ctx)).items);
+}
+
+/** Paid documents that fit the search, for a payment that came twice (B284). */
+export async function findPaidItems(search: string): Promise<ActionResult<{ items: PickableItem[]; more: boolean }>> {
+  const ctx = await requireActionCtx();
+  return runAction(() => searchPaidItems(ctx, search));
 }
 
 /** `vatCorrection`: the user confirmed that the booking corrects a closed VAT return (B250). */

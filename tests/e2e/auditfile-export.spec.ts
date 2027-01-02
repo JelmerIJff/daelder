@@ -1,8 +1,11 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pdfBytes } from '../helpers/purchases';
+import { readZip } from '../helpers/zip';
 import { expect, test } from './test';
 import { expectNoSidewaysScroll } from './access';
 import { bookInvoice, prepareInvoicing } from './bookkeeping';
-import { addVirtualAuthenticator, createUserWithAdministration, registerAndSignIn } from './helpers';
+import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 // The auditfile of last year, which is not closed, on a throwaway administration with one booked invoice.
 
@@ -36,4 +39,31 @@ test('the auditfile of a year downloads, with the notice that the year is not cl
   await expect(page.getByTestId('form-success')).toHaveText(`DAEL${YEAR}.XAF wordt gedownload.`);
   await expect(page.getByTestId('export-notices')).toContainText(`${YEAR} is nog niet afgesloten.`);
   await expectNoSidewaysScroll(page);
+});
+
+test('a damaged file is named with the export of all documents, and the zip has the others', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  for (const name of ['heel.pdf', 'kapot.pdf']) {
+    await page.goto('/inkoop');
+    await page.getByTestId('upload-input').setInputFiles({ name, mimeType: 'application/pdf', buffer: Buffer.from(pdfBytes()) });
+    await expect(page).toHaveURL(/\/inkoop\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+  }
+  const stored = await ownerQuery<{ key: string }>('select d.storage_key as key from documents d join administrations a on a.id = d.administration_id where a.name = $1 and d.original_filename = $2', [administration, 'kapot.pdf']);
+  expect(stored).toHaveLength(1);
+  // In the folder the server stores its files in; only the file this test uploaded. `r+` refuses when it is not there.
+  await writeFile(path.join(process.env.STORAGE_DIR ?? './storage', stored[0]!.key), 'half a fi', { flag: 'r+' });
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/rapporten/export');
+  await page.waitForLoadState('networkidle');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Alle documenten als zip' }).click()]);
+  const notices = page.getByTestId('export-notices');
+  await expect(notices).toContainText('1 bestand is beschadigd of ontbreekt in de opslag en zit niet in de zip: kapot.pdf');
+  await expect(notices).toContainText('De hele lijst staat in niet-in-de-export.txt in de zip.');
+  await expectNoSidewaysScroll(page);
+  const files = readZip(await readFile(await download.path()));
+  expect([...files.keys()].filter((f) => f.startsWith('documenten/'))).toEqual([expect.stringMatching(/heel\.pdf$/)]);
+  expect(files.get('niet-in-de-export.txt')!.toString('utf8')).toContain('kapot.pdf');
 });

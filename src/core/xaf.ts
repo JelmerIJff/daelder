@@ -1375,13 +1375,17 @@ export interface ImportLine extends JournalLineDraft {
   contactRef: string | null;
   /** The open item (ref of XafOpenItem) this line belongs to, or null. */
   openItemRef: string | null;
+  /** docRef of the line, or null. */
+  docRef: string | null;
 }
 
 export interface ImportEntry {
   kind: 'opening_balance' | 'transaction';
   date: string;
   description: string;
+  /** jrnID and desc of the journal and nr of the transaction (B288); null for the opening balance, which has none. */
   journalId: string | null;
+  journalDescription: string | null;
   transactionNr: string | null;
   lines: ImportLine[];
 }
@@ -1415,12 +1419,12 @@ export function buildOpeningEntry(file: XafFile, mapping: ImportMapping, open: O
     if (!accountId) throw new XafMappingError({ code: 'account_unmapped', message: `Grootboekrekening ${l.accountId} is niet gekoppeld.` });
     const role = roleOf(mapping, l.accountId);
     const parts = role === 'debtors' || role === 'creditors' ? open.allocations.get(`opening:${role}:${k}`) : undefined;
-    lines.push(...splitLine({ accountId, description: null, contactRef: null }, l.amountCents, parts));
+    lines.push(...splitLine({ accountId, description: null, contactRef: null, docRef: null }, l.amountCents, parts));
   });
   if (lines.length === 0) return null;
   const errors = validateJournalLines(lines);
   if (errors.length) throw new XafError(`De beginbalans is na koppeling geen geldige journaalpost: ${errors.map((e) => e.code).join(', ')}`);
-  return { kind: 'opening_balance', date: file.opening.date, description: entryDescription(file.opening.description, `Beginbalans ${file.header.fiscalYear}`), journalId: null, transactionNr: null, lines };
+  return { kind: 'opening_balance', date: file.opening.date, description: entryDescription(file.opening.description, `Beginbalans ${file.header.fiscalYear}`), journalId: null, journalDescription: null, transactionNr: null, lines };
 }
 
 /**
@@ -1443,6 +1447,7 @@ export function buildTransactionEntries(file: XafFile, mapping: ImportMapping, o
         accountId,
         description: l.description?.slice(0, 500) ?? null,
         contactRef: l.custSupId,
+        docRef: l.docRef,
         vatCode: tag?.vatCode ?? null,
         vatRubric: tag?.vatRubric ?? null,
         vatComponent: tag?.vatComponent ?? null,
@@ -1458,6 +1463,7 @@ export function buildTransactionEntries(file: XafFile, mapping: ImportMapping, o
       date: t.date,
       description: entryDescription(t.description, `${journal?.description ?? t.journalId} ${t.nr}`),
       journalId: t.journalId,
+      journalDescription: journal?.description ?? null,
       transactionNr: t.nr,
       lines,
     });

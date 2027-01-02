@@ -875,6 +875,9 @@ export async function confirmLedgerImport(ctx: Ctx, input: z.input<typeof confir
         description: e.description,
         sourceType: e.kind === 'opening_balance' ? 'opening_balance' : 'ledger_import',
         ledgerImportId,
+        previousJournalId: e.journalId,
+        previousJournalDescription: e.journalDescription,
+        previousTransactionNr: e.transactionNr,
         createdByUserId: ctx.userId,
         createdVia: ctx.source,
         lines: e.lines.map((l) => {
@@ -889,6 +892,7 @@ export async function confirmLedgerImport(ctx: Ctx, input: z.input<typeof confir
             contactId: ref?.contactId ?? (l.contactRef ? (people.ids.get(l.contactRef) ?? null) : null),
             salesInvoiceId: ref?.kind === 'sales' ? ref.id : null,
             purchaseDocumentId: ref?.kind === 'purchase' ? ref.id : null,
+            previousDocRef: l.docRef,
           };
         }),
       });

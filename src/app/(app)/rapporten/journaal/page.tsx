@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { previousPackageText } from '@/core/previous-package';
 import { dateParam, numberParam, searchParam, uuidParam } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
 import { listLedgerAccounts } from '@/services/ledger-accounts';
@@ -39,7 +40,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
       <div className="mb-8">
         <FilterForm testId="journal-filter">
           <FilterField label="Zoeken" htmlFor="q">
-            <Input id="q" name="q" defaultValue={q ?? ''} placeholder="Omschrijving" className="w-48" />
+            <Input id="q" name="q" defaultValue={q ?? ''} placeholder="Omschrijving of oud nummer" className="w-56" />
           </FilterField>
           <DateInput label="Van" name="van" value={van ?? ''} />
           <DateInput label="Tot" name="tot" value={tot ?? ''} />
@@ -80,6 +81,11 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
                 {e.createdByName && <span className="ml-2 text-xs">door {e.createdByName}</span>}
               </div>
             </div>
+            {e.previousTransactionNr !== null && (
+              <p className="mb-2 text-xs wrap-anywhere text-muted-foreground" data-testid="previous-package">
+                {previousPackageText(e)}
+              </p>
+            )}
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>

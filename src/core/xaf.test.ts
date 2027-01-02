@@ -268,6 +268,15 @@ describe('journal entries and open items from the auditfile', () => {
     for (const e of entries) expect(sum(e.lines.map((l) => l.amountCents))).toBe(0);
   });
 
+  it('keeps the journal and the number of every transaction, and the document reference of every line (B288)', () => {
+    const description = new Map(f.journals.map((j) => [j.id, j.description]));
+    expect(entries.map((e) => [e.journalId, e.journalDescription, e.transactionNr])).toEqual(f.transactions.map((t) => [t.journalId, description.get(t.journalId), t.nr]));
+    expect(entries[0]).toMatchObject({ journalId: 'Bank', journalDescription: 'Bank', transactionNr: 'T0001' });
+    expect(entries[0]!.lines.map((l) => l.docRef)).toEqual(['KENMERK-0001', 'KENMERK-0001']);
+    expect(opening).toMatchObject({ journalId: null, journalDescription: null, transactionNr: null });
+    expect(opening.lines.every((l) => l.docRef === null)).toBe(true);
+  });
+
   it('per target account the entries add up to the Moneybird kolommenbalans', () => {
     const expected = new Map<string, { opening: number; debit: number; credit: number }>();
     for (const r of verwacht.kolommenbalans.rekeningen) {
