@@ -28,6 +28,7 @@ import { type DirectPayment, directPaymentWarning, directPaymentWindow, duplicat
 import { quarterOf } from '@/core/vat-closing';
 import { closedServiceDateText, correctedReversalText, movedReversalText, undoneCorrectionText } from '@/core/purchase-reversal';
 import { IMPORTED_DATE } from '@/core/split-quarter';
+import { isSettled } from '@/core/document-credit';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
 import { type VatPeriod, belongsInVatReturn, bookedWithoutVatText, vatClosedOn, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -112,7 +113,7 @@ export const purchaseDocumentSummarySchema = z.object({
   currency: z.string(),
   /** Total payable in euro (null while incomplete). */
   totalCents: z.number().int().nullable(),
-  /** Booked documents: still owed to the supplier (positive) or to receive (negative); 0 is settled. */
+  /** Booked documents: still owed to the supplier (positive) or to receive (negative); 0 is settled. With the other sign than the total when too much was paid (B284). */
   openCents: z.number().int().nullable(),
   paid: z.boolean(),
   documentId: z.uuid().nullable(),
@@ -317,7 +318,7 @@ function summaryOf(d: DocRow, contactName: string | null, open: Map<string, numb
     currency: d.currency,
     totalCents: d.totalCents,
     openCents,
-    paid: d.status === 'booked' && openCents === 0 && (d.totalCents ?? 0) !== 0,
+    paid: d.status === 'booked' && openCents !== null && (d.totalCents ?? 0) !== 0 && isSettled(d.totalCents ?? 0, openCents),
     documentId: d.documentId,
     extractionStatus: extractionStatus as PurchaseDocumentSummary['extractionStatus'],
     createdAt: d.createdAt.toISOString(),

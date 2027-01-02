@@ -4,10 +4,12 @@ import { resetEnvForTests } from '../../src/env';
 import { closePdfBrowser } from '../../src/lib/pdf/render';
 import { updateAdministration } from '../../src/services/administration';
 import { listAuditLog } from '../../src/services/audit-log';
+import { bookBankTransaction, importBankFile, listBankTransactions } from '../../src/services/bank';
 import { getContact, updateContact } from '../../src/services/contacts';
 import { type Ctx, ServiceError } from '../../src/services/context';
 import { invoiceMailAvailable, listInvoiceMails, listMailTemplates, mailInvoice, previewInvoiceMail, restoreMailTemplate, saveMailTemplate } from '../../src/services/invoice-mails';
 import { createCreditNoteDraft, finalizeSalesInvoice, getSalesInvoice, getSalesInvoicePdf, listSalesInvoices } from '../../src/services/sales-invoices';
+import { ingCsv } from '../helpers/bank';
 import { asOwner, createTenant, inAppTransaction } from '../helpers/db';
 import { importAuditfile } from '../helpers/ledger-import';
 import { mailToFolder } from '../helpers/mail';
@@ -119,6 +121,17 @@ Mail Test Eenmanszaak`);
     const en = await previewInvoiceMail(T.ctx, (await finalInvoice(T.ctx, abroad, { amountCents: 123400 })).id);
     expect(en.subject).toMatch(/^Invoice /);
     expect(en.body).toContain('Please pay the amount of EUR 1,493.14 by 29 June 2026');
+  });
+
+  it('an invoice that is paid too much asks for nothing and counts as settled (B284)', async () => {
+    const { id } = await finalInvoice(T.ctx, customer);
+    await importBankFile(T.ctx, { filename: 'ing.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-06-20', amountCents: 13_000, name: 'Klant BV' }]) });
+    const [tx] = (await listBankTransactions(T.ctx, { status: 'unprocessed' })).items;
+    await bookBankTransaction(T.ctx, { id: tx!.id, booking: { type: 'match', items: [{ kind: 'sales_invoice', id }], difference: 'keep_credit' } });
+    const preview = await previewInvoiceMail(T.ctx, id);
+    expect(preview.settled).toBe(true);
+    expect(preview.body).toContain('EUR 0,00');
+    expect(preview.body).not.toContain('EUR 9,00');
   });
 
   it('keeps a typed address with a contact that has none, and never replaces one', async () => {

@@ -63,7 +63,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     'list_purchase_documents',
     {
       title: 'Inkoopstukken',
-      description: 'Bonnen en inkoopfacturen, nieuwste eerst, met status (draft, booked, reversed), totaal en openstaand bedrag.',
+      description: 'Bonnen en inkoopfacturen, nieuwste eerst, met status (draft, booked, reversed), totaal en openstaand bedrag. openCents negatief op een betaalde factuur is een tegoed bij de leverancier.',
       inputSchema: z
         .object({
           limit: z.number().int().min(1).max(100).default(100).describe('Maximaal aantal resultaten (1-100).'),

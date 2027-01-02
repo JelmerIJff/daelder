@@ -584,7 +584,7 @@ export const openItemSchema = z.object({
   documentDate: z.string().nullable(),
   dueDate: z.string().nullable(),
   documentTotalCents: z.number().int().nullable().describe('Totaal van het stuk; een creditfactuur is negatief.'),
-  openCents: z.number().int().describe('Debiteur: nog te ontvangen. Crediteur: nog te betalen. Negatief is andersom.'),
+  openCents: z.number().int().describe('Debiteur: nog te ontvangen. Crediteur: nog te betalen. Negatief is andersom: een creditfactuur, of een stuk waarop te veel is betaald (een tegoed).'),
   daysOverdue: z.number().int(),
 });
 export type OpenItemView = z.infer<typeof openItemSchema>;

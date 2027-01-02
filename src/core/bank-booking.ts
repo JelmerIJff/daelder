@@ -1,34 +1,80 @@
 import { type JournalLineDraft, assertValidJournalLines, mergeLines } from './journal';
 import { type RuleDirection } from './booking-rules';
-import { type Cents, assertCents, formatEuro } from './money';
-import { buildBankDirectEntry, buildPrivateBankEntry, buildSettlementEntry } from './postings';
+import { type Cents, assertCents, formatEuro, sumCents } from './money';
+import { bankDirectLines, buildBankDirectEntry, buildPrivateBankEntry, buildSettlementEntry } from './postings';
 import { type VatCodeDef, needsCustomerVatId } from './vat';
 
 /**
  * Booking a bank transaction (PLAN.md fase 5): against one or more open invoices or purchase
- * documents (with an optional payment difference), directly on an account with a VAT code, private,
- * between own accounts, or as VAT payment. Every booking is one balanced journal entry whose bank
+ * documents (with an optional payment difference), directly on an account with a VAT code, split over
+ * several accounts (B283), private, between own accounts, or as VAT payment. Every booking is one balanced journal entry whose bank
  * line equals the transaction amount.
  */
 
 export class BankBookingError extends Error {}
 
-export type DifferenceHandling = 'leave_open' | 'payment_difference' | 'fx_difference';
+/** `keep_credit` is only for a payment that is too high: the surplus stays as a credit on a document (B284). */
+export const DIFFERENCE_HANDLINGS = ['leave_open', 'keep_credit', 'payment_difference', 'fx_difference'] as const;
+export type DifferenceHandling = (typeof DIFFERENCE_HANDLINGS)[number];
 
 export interface ItemToSettle {
   key: string;
+  /** What a refusal calls it, such as "verkoopfactuur 2026-0001". */
+  label?: string;
   /** Open amount in the direction of the bank: positive is to be received, negative to be paid. */
   openCents: Cents;
+  /** The total of the document in the same direction. With the other sign than what is open there is a credit on it. */
+  totalCents: Cents;
+  date: string;
+  number: string | null;
+}
+
+/** Negative when `a` comes before `b`: by date, then number. The key keeps two that are equal in the same order always. */
+const byDateAndNumber = (a: ItemToSettle, b: ItemToSettle) =>
+  a.date.localeCompare(b.date) || (a.number ?? '').localeCompare(b.number ?? '', 'nl', { numeric: true }) || (a.key < b.key ? -1 : 1);
+
+/**
+ * The document that gets the credit of a payment that is too high (B284), whatever the order of the items. Only one whose
+ * own total goes the way of the payment: a payment back of more than the credit is no new credit. First one that has a
+ * credit already, then one on which nothing is open, then the latest. Undefined when not more is paid than is open, or
+ * when what is open goes the other way and no credit or paid document explains the payment.
+ */
+export function creditItem<I extends ItemToSettle>(amountCents: Cents, items: readonly I[]): I | undefined {
+  const sign = Math.sign(amountCents);
+  const total = items.reduce((a, i) => a + i.openCents, 0);
+  if (Math.sign(amountCents - total) !== sign) return undefined;
+  const latestFirst = items.filter((i) => Math.sign(i.totalCents) === sign).sort((a, b) => byDateAndNumber(b, a));
+  const keeper = latestFirst.find((i) => Math.sign(i.openCents) === -sign) ?? latestFirst.find((i) => i.openCents === 0) ?? latestFirst[0];
+  return keeper && (Math.sign(total) === sign || Math.sign(keeper.openCents) !== sign) ? keeper : undefined;
+}
+
+/** What can be done with the difference between a payment and what is open on these items; `allocatePayment` refuses the rest. */
+export function differenceHandlingsFor(amountCents: Cents, items: readonly ItemToSettle[]): DifferenceHandling[] {
+  const total = items.reduce((a, i) => a + i.openCents, 0);
+  if (amountCents === total) return [];
+  const keeper = creditItem(amountCents, items);
+  if (keeper && (Math.sign(total) !== Math.sign(amountCents) || items.some((i) => i.openCents === 0))) return ['keep_credit'];
+  const stays: DifferenceHandling[] = keeper ? ['keep_credit'] : Math.abs(amountCents) < Math.abs(total) ? ['leave_open'] : [];
+  return [...stays, 'payment_difference', 'fx_difference'];
+}
+
+export interface PaymentAllocation {
+  allocations: { key: string; amountCents: Cents }[];
+  /** To write off. */
+  differenceCents: Cents;
+  /** With `keep_credit`: the surplus, which is part of the allocation of this item. */
+  credit: { key: string; amountCents: Cents } | null;
 }
 
 /**
  * Spreads a payment over open items, in the given order. Items in the other direction (a credit note
  * between invoices) are settled in full first. When less is paid, the last items stay (partly) open,
- * unless the difference is written off; when more is paid, the difference must be written off.
+ * unless the difference is written off; when more is paid, the difference must be written off or kept as
+ * a credit on the item that `creditItem` gives.
  * Returns the allocations (same sign convention as the items) and the difference to write off, with
  * allocations plus difference equal to the amount.
  */
-export function allocatePayment(amountCents: Cents, items: readonly ItemToSettle[], handling: DifferenceHandling): { allocations: { key: string; amountCents: Cents }[]; differenceCents: Cents } {
+export function allocatePayment(amountCents: Cents, items: readonly ItemToSettle[], handling: DifferenceHandling): PaymentAllocation {
   assertCents(amountCents);
   if (amountCents === 0) throw new BankBookingError('Een transactie van 0 kan niet worden gekoppeld.');
   if (items.length === 0) throw new BankBookingError('Kies minstens één factuur of bon.');
@@ -37,18 +83,39 @@ export function allocatePayment(amountCents: Cents, items: readonly ItemToSettle
     assertCents(i.openCents);
     if (keys.has(i.key)) throw new BankBookingError('Dezelfde factuur of bon is twee keer gekozen.');
     keys.add(i.key);
-    if (i.openCents === 0) throw new BankBookingError('Op een gekozen factuur of bon staat niets open.');
   }
   const sign = Math.sign(amountCents);
   const total = items.reduce((a, i) => a + i.openCents, 0);
-  if (Math.sign(total) !== sign) {
+  const target = creditItem(amountCents, items);
+  const keeper = handling === 'keep_credit' ? target : undefined;
+  // A document with nothing open is only there to take the credit.
+  const empty = items.find((i) => i.openCents === 0 && i !== target) ?? items.find((i) => i.openCents === 0 && i !== keeper);
+  if (empty) {
+    throw new BankBookingError(`Op ${empty.label ?? 'een gekozen factuur of bon'} staat niets open. ${empty === target ? 'Is er dubbel betaald, laat het bedrag dan staan als tegoed.' : 'Dat stuk kan niet mee in deze boeking.'}`);
+  }
+  if (Math.sign(total) !== sign && !keeper) {
     throw new BankBookingError(sign > 0 ? 'Een ontvangst kan alleen facturen in die richting betalen (te ontvangen bedragen).' : 'Een betaling kan alleen stukken in die richting betalen (te betalen bedragen).');
   }
-  if (handling !== 'leave_open' || amountCents === total) {
-    return { allocations: items.map((i) => ({ key: i.key, amountCents: i.openCents })), differenceCents: amountCents - total };
+  const surplus = amountCents - total;
+  if ((handling === 'keep_credit' || handling === 'leave_open') && Math.sign(surplus) === sign && !target) {
+    throw new BankBookingError(
+      `Er staat een tegoed van ${items.length > 1 ? 'samen ' : ''}${formatEuro(Math.abs(total))}, en er is ${formatEuro(Math.abs(amountCents))} terugbetaald. ` +
+        `Boek de rest van ${formatEuro(Math.abs(surplus))} als betalingsverschil. Hoort die op een andere rekening, zet haar daar dan heen met een memoriaalboeking.`,
+    );
+  }
+  if (handling === 'keep_credit' && surplus !== 0) {
+    if (!keeper) throw new BankBookingError('Er is niet meer betaald dan er openstaat, dus er blijft geen tegoed over. Laat het restant open of boek het verschil als betalingsverschil.');
+    return {
+      allocations: items.map((i) => ({ key: i.key, amountCents: i === keeper ? sumCents([i.openCents, surplus]) : i.openCents })).filter((a) => a.amountCents !== 0),
+      differenceCents: 0,
+      credit: { key: keeper.key, amountCents: surplus },
+    };
+  }
+  if (handling !== 'leave_open' || surplus === 0) {
+    return { allocations: items.map((i) => ({ key: i.key, amountCents: i.openCents })), differenceCents: surplus, credit: null };
   }
   if (Math.abs(amountCents) > Math.abs(total)) {
-    throw new BankBookingError('Er is meer betaald dan er openstaat. Boek het verschil als betalingsverschil of kies meer facturen.');
+    throw new BankBookingError('Er is meer betaald dan er openstaat. Laat het verschil staan als tegoed, boek het als betalingsverschil of kies meer facturen.');
   }
   // Partial payment: opposite items first in full, then the others in order until the amount is used.
   const allocations = new Map<string, Cents>();
@@ -65,7 +132,7 @@ export function allocatePayment(amountCents: Cents, items: readonly ItemToSettle
     if (part !== 0) allocations.set(i.key, part);
     left -= part;
   }
-  return { allocations: items.flatMap((i) => (allocations.has(i.key) ? [{ key: i.key, amountCents: allocations.get(i.key)! }] : [])), differenceCents: 0 };
+  return { allocations: items.flatMap((i) => (allocations.has(i.key) ? [{ key: i.key, amountCents: allocations.get(i.key)! }] : [])), differenceCents: 0, credit: null };
 }
 
 export interface BankBookingAccounts {
@@ -81,11 +148,35 @@ export interface BankBookingAccounts {
 export type BankBookingSpec =
   | { type: 'match'; allocations: readonly { key: string; accountId: string; amountCents: Cents }[]; difference?: { accountId: string; amountCents: Cents } }
   | { type: 'direct'; accountId: string; vatCode: string | null }
+  | { type: 'split'; lines: readonly SplitLine[] }
   | { type: 'private' }
   /** Paying back what a person paid in advance (B147); openCents is what is still owed from the day of the payment on, positive. */
   | { type: 'repay_advance'; accountId: string; openCents: Cents }
   | { type: 'transfer' }
   | { type: 'vat_payment' };
+
+/** Part of a split booking: positive in the direction of the transaction, negative against it (the costs in a payout). */
+export interface SplitLine {
+  accountId: string;
+  vatCode: string | null;
+  amountCents: Cents;
+  description?: string | null;
+}
+
+export const MIN_SPLIT_LINES = 2;
+export const MAX_SPLIT_LINES = 20;
+
+/** What is still to be divided over the lines of a split booking; negative when they come to too much. */
+export function splitRest(amountCents: Cents, lineAmounts: readonly Cents[]): Cents {
+  return sumCents([Math.abs(amountCents), -sumCents(lineAmounts)]);
+}
+
+function checkSplit(amountCents: Cents, lines: readonly SplitLine[]): void {
+  if (lines.length < MIN_SPLIT_LINES || lines.length > MAX_SPLIT_LINES) throw new BankBookingError(`Verdeel de transactie over minstens ${MIN_SPLIT_LINES} en hooguit ${MAX_SPLIT_LINES} regels.`);
+  if (lines.some((l) => l.amountCents === 0)) throw new BankBookingError('Een regel van EUR 0,00 kan niet worden geboekt.');
+  const rest = splitRest(amountCents, lines.map((l) => l.amountCents));
+  if (rest !== 0) throw new BankBookingError(`De regels moeten samen ${formatEuro(Math.abs(amountCents))} zijn. ${rest > 0 ? `Er is nog ${formatEuro(rest)} te verdelen.` : `Er is ${formatEuro(-rest)} te veel verdeeld.`}`);
+}
 
 export type BankLine = JournalLineDraft & { itemKey?: string };
 
@@ -118,6 +209,19 @@ export function buildBankBookingEntry(input: {
       if (!input.codes.has(booking.vatCode)) throw new BankBookingError(`Onbekende btw-code ${booking.vatCode}.`);
       return mergeLines(buildBankDirectEntry({ grossCents: amountCents, bankAccountId, accountId: booking.accountId, vatCode: booking.vatCode, codes: input.codes, accounts }));
     }
+    case 'split': {
+      // Each line as a direct booking of its own amount, and never merged with another one: one bank line for all.
+      checkSplit(amountCents, booking.lines);
+      const lines: BankLine[] = [{ accountId: bankAccountId, amountCents }];
+      for (const l of booking.lines) {
+        const grossCents = amountCents < 0 ? -l.amountCents : l.amountCents;
+        if (l.vatCode && !input.codes.has(l.vatCode)) throw new BankBookingError(`Onbekende btw-code ${l.vatCode}.`);
+        const own = l.vatCode ? mergeLines(bankDirectLines({ grossCents, accountId: l.accountId, vatCode: l.vatCode, codes: input.codes, accounts })) : [{ accountId: l.accountId, amountCents: -grossCents }];
+        lines.push(...own.map((x) => (l.description ? { ...x, description: l.description } : x)));
+      }
+      assertValidJournalLines(lines);
+      return lines;
+    }
     case 'private': {
       const { privateDeposits, privateWithdrawals } = accounts;
       if (!privateDeposits || !privateWithdrawals) throw new BankBookingError('Er zijn geen rekeningen voor een privéboeking.');
@@ -138,7 +242,7 @@ export function buildBankBookingEntry(input: {
 }
 
 export interface BankBookingWarning {
-  code: 'vat_without_document' | 'revenue_without_invoice' | 'sales_underpaid' | 'sales_overpaid' | 'purchase_underpaid';
+  code: 'vat_without_document' | 'revenue_without_invoice' | 'sales_underpaid' | 'sales_overpaid' | 'purchase_underpaid' | 'sales_credit' | 'purchase_credit';
   message: string;
 }
 
@@ -160,16 +264,41 @@ export function directCodeRefusal(def: Pick<VatCodeDef, 'code' | 'direction' | '
 }
 
 /**
+ * What to do with a credit that stays on a document (B284). For a customer: it goes back or is settled, and VAT is due on
+ * a prepayment as soon as it is received. Nothing for a rounding, or for a credit note that was paid back too much.
+ */
+export function creditWarnings(credit: { /** In the direction of the bank. */ creditCents: Cents; purchase: boolean; /** VAT is declared on the day of the payment. */ withVat: boolean }): BankBookingWarning[] {
+  const { creditCents, purchase, withVat } = credit;
+  if (Math.abs(creditCents) <= 2 || purchase === creditCents > 0) return [];
+  if (purchase) return [{ code: 'purchase_credit', message: 'Wat te veel is betaald, staat als tegoed bij de leverancier op het inkoopstuk. Laat het terugbetalen of verreken het met een volgende factuur.' }];
+  return [
+    {
+      code: 'sales_credit',
+      message:
+        `Wat te veel is betaald, staat als tegoed van de klant op de factuur.${withVat ? ' Over dat tegoed is geen btw geboekt.' : ''} Heeft de klant per ongeluk te veel betaald, betaal het dan terug of verreken het met een volgende factuur.` +
+        (withVat ? ' Is het een vooruitbetaling voor een latere levering of dienst, dan ben je over dat bedrag btw verschuldigd zodra je het ontvangt: maak er dan een factuur voor.' : ''),
+    },
+  ];
+}
+
+/**
  * A direct booking with VAT has no invoice or receipt behind it (PLAN.md fase 5). Input VAT is only
- * deductible with an invoice (B11); revenue with VAT belongs on a sales invoice.
+ * deductible with an invoice (B11); revenue with VAT belongs on a sales invoice. For a split booking the same
+ * goes for the code of each line; a text that fits more lines is said once (B283).
  */
 export function bankBookingWarnings(input: {
   type: BankBookingSpec['type'];
-  vatCode: string | null;
+  vatCode?: string | null;
+  /** For a split booking: the codes of its lines. */
+  vatCodes?: readonly (string | null)[];
   codes: ReadonlyMap<string, VatCodeDef>;
   /** For a match: the written-off difference (bank direction), whether the items are purchases, and whether money came in. */
   writtenOff?: { differenceCents: Cents; purchase: boolean; received?: boolean };
 }): BankBookingWarning[] {
+  if (input.type === 'split') {
+    const all = (input.vatCodes ?? []).flatMap((vatCode) => bankBookingWarnings({ type: 'direct', vatCode, codes: input.codes }));
+    return [...new Map(all.map((w) => [w.message, w])).values()];
+  }
   // B27: a payment difference is booked without VAT. When the VAT does change, the user corrects it (B158).
   if (input.type === 'match' && input.writtenOff) {
     const { differenceCents, purchase, received } = input.writtenOff;

@@ -18,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { CorrectionNote, CorrectionQuestionBody, ReversedAsCorrection, vatQuarterLabel } from '@/components/vat-correction';
 import { CorrectionLimit } from '@/components/vat-returns-done';
 import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
+import { type DifferenceHandling, creditItem, differenceHandlingsFor } from '@/core/bank-booking';
 import { pickOutcome } from '@/core/bank-pick';
 import { formatEuro } from '@/core/money';
 import type { LegalFormWords } from '@/core/legal-form-profiles';
@@ -28,10 +29,10 @@ import type { QuarterRef } from '@/services/vat-corrections';
 import { EntryDocuments } from '../../stukken/entry-documents';
 import { bookTransaction, listTransactions, loadPickableItems, loadTransaction, reverseTransaction, setDuplicateOf } from '../actions';
 import { Combobox } from './combobox';
-import { OpenItemPicker } from './open-item-picker';
+import { OpenItemPicker, kindOf } from './open-item-picker';
+import { type SplitAccount, SplitForm } from './split-form';
 
 type Tab = BankTransactionSummary['status'];
-type Difference = 'leave_open' | 'payment_difference' | 'fx_difference';
 type Suggestion = BankTransaction['suggestions'][number];
 
 interface ListState {
@@ -43,7 +44,7 @@ export interface FlowProps {
   initial: Record<Tab, ListState>;
   /** The transaction that a link opened this page for. */
   linked: { id: string; tab: Tab } | null;
-  ledgerAccounts: { id: string; code: string; name: string; defaultVatCodeId: string | null }[];
+  ledgerAccounts: SplitAccount[];
   vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase'; /** It puts VAT or an amount in a return. */ inReturn: boolean }[];
   /** The quarters with a closed VAT return that can be corrected: a booking with VAT in one is a correction (B250). */
   closedQuarters: { from: string; to: string }[];
@@ -67,19 +68,24 @@ const REASONS: Record<Suggestion['reasons'][number], string> = {
   date: 'de datum ligt dichtbij de vervaldatum',
 };
 
-const DIFFERENCE_LABELS: Record<Difference, string> = {
-  leave_open: 'Restant open laten',
-  payment_difference: 'Verschil als betalingsverschil',
-  fx_difference: 'Verschil als koersverschil',
-};
+const DIFFERENCES: { value: DifferenceHandling; key: string; label: string }[] = [
+  { value: 'leave_open', key: 'r', label: 'Restant open laten' },
+  { value: 'keep_credit', key: 'g', label: 'Laat staan als tegoed' },
+  { value: 'payment_difference', key: 'v', label: 'Verschil als betalingsverschil' },
+  { value: 'fx_difference', key: 'f', label: 'Verschil als koersverschil' },
+];
+
+const DECIDE_FIRST = 'Kies eerst wat er met het verschil gebeurt';
 
 interface UiState {
   id: string | null;
   chosen: number | null;
   /** Choosing the invoices and receipts from everything that is open, instead of from the suggestions: what was picked. */
   picked: PickableItem[] | null;
-  difference: Difference;
+  difference: DifferenceHandling;
   directOpen: boolean;
+  /** In the form for a direct booking: dividing it over several accounts. Ends when that form closes. */
+  split: boolean;
   reversing: boolean;
   /** Asking of which transaction it is a duplicate, and whether it really is. */
   marking: boolean;
@@ -92,7 +98,7 @@ interface UiState {
   error: string | null;
 }
 
-const blank = (id: string | null): UiState => ({ id, chosen: null, picked: null, difference: 'leave_open', directOpen: false, reversing: false, marking: false, duplicateOf: null, choosing: false, correction: null, error: null });
+const blank = (id: string | null): UiState => ({ id, chosen: null, picked: null, difference: 'leave_open', directOpen: false, split: false, reversing: false, marking: false, duplicateOf: null, choosing: false, correction: null, error: null });
 
 function isEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -161,9 +167,10 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const detail = detailState && detailState.id === selectedId ? detailState : null;
   const ui = uiState.id === selectedId ? uiState : blank(selectedId);
   const { chosen, picked, difference, directOpen, reversing, marking, duplicateOf, choosing, correction, error } = ui;
+  const splitting = directOpen && ui.split;
   const patch = (p: Partial<UiState>) => setUiState((u) => ({ ...(u.id === selectedId ? u : blank(selectedId)), ...p }));
   const setChosen = (v: number | null) => patch({ chosen: v, correction: null });
-  const setDifference = (v: Difference) => patch({ difference: v });
+  const setDifference = (v: DifferenceHandling) => patch({ difference: v });
   const setDirectOpen = (v: boolean) => patch({ directOpen: v });
   const setReversing = (v: boolean) => patch({ reversing: v });
   const setError = (v: string | null) => patch({ error: v });
@@ -340,10 +347,17 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const suggestions = detail?.suggestions.slice(0, 5) ?? [];
   const chosenSuggestion = chosen !== null ? suggestions[chosen] : undefined;
   const outcome = detail && picked ? pickOutcome(detail.amountCents, picked) : null;
-  const pickedMatch = outcome && picked && outcome.status !== 'none' && outcome.status !== 'wrong_direction' ? { items: picked, totalCents: outcome.totalCents } : undefined;
+  const pickedMatch = outcome && picked && outcome.status !== 'none' && outcome.status !== 'wrong_direction' && outcome.status !== 'nothing_open' ? { items: picked, totalCents: outcome.totalCents } : undefined;
   /** What the solid button books: the chosen suggestion, or what the user picked. */
   const match = picked ? pickedMatch : chosenSuggestion;
-  const needsDifference = !!detail && !!match && Math.abs(match.totalCents) !== Math.abs(detail.amountCents);
+  const needsDifference = !!detail && !!match && match.totalCents !== detail.amountCents;
+  /** More was paid than is open: the document that the surplus would stay on as a credit. */
+  const toSettle = (match?.items ?? []).map((i: Suggestion['items'][number] | PickableItem) => ({ ...i, key: `${i.kind}:${i.id}` }));
+  const creditOn = needsDifference ? creditItem(detail.amountCents, toSettle) : undefined;
+  const allowed = needsDifference ? differenceHandlingsFor(detail.amountCents, toSettle) : [];
+  const differences = DIFFERENCES.filter((d) => allowed.includes(d.value));
+  /** Nothing is chosen for the user when more was paid: each choice books something else. */
+  const undecided = needsDifference && !differences.some((d) => d.value === difference);
   const proposal = detail?.ruleProposal ?? null;
   // A rule with a VAT code that needs an invoice still says what fits, but cannot be booked (B245).
   const canBookProposal = proposal !== null && !proposal.refusal;
@@ -356,6 +370,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
 
   function bookChosen() {
     if (!match || !detail) return;
+    if (undecided) return void toast.info(`${DECIDE_FIRST}: ${differences.map((d) => d.key.toUpperCase()).join(', ').replace(/, (\w)$/, ' of $1')}.`, toastPlace());
     void book(
       {
         type: 'match',
@@ -464,7 +479,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   function openDirect() {
     setDirectAccount(proposal?.action === 'book' && proposal.ledgerAccountId ? proposal.ledgerAccountId : '');
     setDirectVat(proposal?.action === 'book' && canBookProposal ? (proposal.vatCodeId ?? '') : '');
-    patch({ directOpen: true, choosing: false, marking: false, correction: null });
+    patch({ directOpen: true, split: false, choosing: false, marking: false, correction: null, error: null });
   }
 
   const vatOptions = useMemo(() => {
@@ -487,6 +502,12 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   useLayoutEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Before the forms: with a divided booking the question is about what was filled in there.
+      if (e.key === 'Escape' && correction) {
+        e.preventDefault();
+        closeCorrection();
+        return;
+      }
       if (e.key === 'Escape' && directOpen) {
         e.preventDefault();
         setDirectOpen(false);
@@ -501,11 +522,6 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
       if (e.key === 'Escape' && marking) {
         e.preventDefault();
         closeDuplicate();
-        return;
-      }
-      if (e.key === 'Escape' && correction) {
-        e.preventDefault();
-        closeCorrection();
         return;
       }
       if (e.key === 'Escape' && picked) {
@@ -559,9 +575,8 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
       if (withVat && key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
       if (key === 'd') return handled(), openDirect();
       if (key === 'z') return handled(), openPicker();
-      if (needsDifference && key === 'r') return handled(), setDifference('leave_open');
-      if (needsDifference && key === 'v') return handled(), setDifference('payment_difference');
-      if (needsDifference && key === 'f') return handled(), setDifference('fx_difference');
+      const handling = needsDifference && differences.find((d) => d.key === key);
+      if (handling) return handled(), setDifference(handling.value);
     }
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -669,7 +684,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                 <TableBody>
                   {detail.booking.lines.map((l, i) => (
                     <TableRow key={`${l.ledgerAccountId}-${i}`} data-testid="journal-line">
-                      <TableCell className="whitespace-normal">{l.ledgerAccountCode} {l.ledgerAccountName}</TableCell>
+                      <TableCell className="whitespace-normal">{l.ledgerAccountCode} {l.ledgerAccountName}{l.description && <span className="block text-xs text-muted-foreground wrap-anywhere">{l.description}</span>}</TableCell>
                       <TableCell className="text-right">{l.amountCents > 0 ? <Money bare cents={l.amountCents} /> : ''}</TableCell>
                       <TableCell className="text-right">{l.amountCents < 0 ? <Money bare cents={-l.amountCents} /> : ''}</TableCell>
                     </TableRow>
@@ -739,7 +754,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                   {canMark && (duplicateQuestion || <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={openDuplicate}>Markeer als dubbel</Button></div>)}
                 </section>
               )}
-              {detail.status === 'unprocessed' && <section aria-label="Suggesties" className="flex flex-col">
+              {detail.status === 'unprocessed' && !splitting && <section aria-label="Suggesties" className="flex flex-col">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4">
                   <h2 className="text-sm font-semibold [font-stretch:normal]">Hoort bij</h2>
                   {canBook && !picked && <Button type="button" variant="link" className="h-auto min-h-8 px-0 max-md:min-h-10" disabled={busy} onClick={openPicker}>Zelf kiezen <Key>Z</Key></Button>}
@@ -804,21 +819,41 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                 </>}
               </section>}
 
-              {needsDifference && match && (
+              {detail.paidTwice && !picked && !splitting && (
+                <section aria-label="Dubbel betaald" className="flex flex-col items-start gap-2 text-sm" data-testid="paid-twice">
+                  <p className="hyphens-auto wrap-anywhere">
+                    <Badge variant="outline">Dubbel betaald?</Badge> Factuur {detail.paidTwice.number ?? 'zonder nummer'} van {formatDateNl(detail.paidTwice.date)}{detail.paidTwice.contactName && ` aan ${detail.paidTwice.contactName}`} is al betaald. Waarom: {detail.paidTwice.reasons.map((r) => REASONS[r]).join(', ')}.
+                  </p>
+                  {canBook && (
+                    <Button type="button" variant="outline" className="h-auto min-h-10 whitespace-normal max-md:min-h-12" disabled={busy} onClick={() => void book({ type: 'match', items: [{ kind: detail.paidTwice!.kind, id: detail.paidTwice!.id }], difference: 'keep_credit', differenceCents: detail.amountCents }, 'Als tegoed geboekt')}>
+                      Boek als tegoed op factuur {detail.paidTwice.number ?? 'zonder nummer'}
+                    </Button>
+                  )}
+                </section>
+              )}
+
+              {needsDifference && match && !splitting && (
                 <fieldset className="flex flex-col text-sm" data-testid="difference">
                   <legend className="mb-1 font-semibold [font-stretch:normal]">
                     Het bedrag ({formatEuro(Math.abs(detail.amountCents))}) wijkt af van het openstaande bedrag ({formatEuro(Math.abs(match.totalCents))})
                   </legend>
-                  {(Object.keys(DIFFERENCE_LABELS) as Difference[]).map((d) => (
-                    <label key={d} className="flex min-h-8 items-center gap-2 max-md:min-h-10">
-                      <Choice type="radio" name="difference" className="size-4 accent-primary" checked={difference === d} onChange={() => setDifference(d)} />
-                      {DIFFERENCE_LABELS[d]} {!picked && <Key>{d === 'leave_open' ? 'R' : d === 'payment_difference' ? 'V' : 'F'}</Key>}
-                    </label>
+                  {differences.map((d) => (
+                    <Fragment key={d.value}>
+                      <label className="flex min-h-8 items-center gap-2 max-md:min-h-10">
+                        <Choice type="radio" name="difference" className="size-4 accent-primary" aria-describedby={d.value === 'keep_credit' ? 'credit-on' : undefined} checked={difference === d.value} onChange={() => setDifference(d.value)} />
+                        {d.label} {!picked && <Key>{d.key.toUpperCase()}</Key>}
+                      </label>
+                      {d.value === 'keep_credit' && creditOn && (
+                        <p id="credit-on" className="pb-1 pl-6 text-muted-foreground hyphens-auto wrap-anywhere">
+                          Het tegoed van {formatEuro(Math.abs(detail.amountCents - match.totalCents))} komt op {kindOf(creditOn).toLowerCase()} {creditOn.number ?? 'zonder nummer'}.
+                        </p>
+                      )}
+                    </Fragment>
                   ))}
                 </fieldset>
               )}
 
-              {proposal && !picked && (
+              {proposal && !picked && !splitting && (
                 <section className="flex flex-wrap items-center gap-2 text-sm" data-testid="rule-proposal">
                   <Badge variant="outline">Regelvoorstel</Badge>
                   <span>
@@ -839,7 +874,28 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                 </section>
               )}
 
-              {directOpen && (
+              {splitting && (
+                // Stays as it was while the question about a correction is on screen, and after a booking that was refused.
+                <div hidden={correction !== null}>
+                  <SplitForm
+                    key={detail.id}
+                    amountCents={detail.amountCents}
+                    accounts={ledgerAccounts}
+                    vatCodes={vatCodes}
+                    withVat={withVat}
+                    defaultVat={!withoutVatFrom}
+                    first={{ accountId: directAccount, vatCodeId: directVat }}
+                    busy={busy}
+                    onBook={(lines) => void book({ type: 'split', lines }, 'Verdeeld geboekt')}
+                    onClose={() => {
+                      setDirectOpen(false);
+                      focusRoot();
+                    }}
+                  />
+                </div>
+              )}
+
+              {directOpen && !splitting && (
                 <form
                   className="grid max-w-3xl gap-3 @2xl/main:grid-cols-2"
                   data-testid="direct-form"
@@ -848,12 +904,15 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     submitDirect(directAccount, directVat);
                   }}
                 >
-                  <div className="flex items-center justify-between gap-3 @2xl/main:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 @2xl/main:col-span-2">
                     <h2 className="text-sm font-bold [font-stretch:normal]">
                       Direct boeken<span className="font-normal text-muted-foreground max-md:hidden">: typ om te filteren, Enter bevestigt, Esc sluit</span>
                     </h2>
                     {/* Above the fields: the open option list covers what is below them. */}
-                    <Button type="button" variant="outline" className="md:hidden" onClick={() => setDirectOpen(false)}>Annuleren</Button>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" variant="outline" disabled={busy} onClick={() => patch({ split: true, error: null })}>Verdelen over meer rekeningen</Button>
+                      <Button type="button" variant="outline" className="md:hidden" onClick={() => setDirectOpen(false)}>Annuleren</Button>
+                    </div>
                   </div>
                   {withVat && detail.amountCents > 0 && (
                     <p className="text-xs text-muted-foreground @2xl/main:col-span-2" data-testid="direct-invoice-codes">
@@ -912,16 +971,16 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
 
               {documents}
 
-              {canBook && detail.status === 'unprocessed' && (
+              {canBook && detail.status === 'unprocessed' && !splitting && (
                 <div className="flex flex-col items-start gap-6 max-md:mt-auto max-md:items-stretch max-md:gap-4">
                   {(picked || suggestions.length > 0 || canBookProposal) && (
                     <Button
                       type="button"
                       className="px-5.5 max-md:h-14 max-md:text-base"
-                      disabled={busy || (!match && (picked !== null || !(suggestions.length === 0 && canBookProposal)))}
+                      disabled={busy || undecided || (!match && (picked !== null || !(suggestions.length === 0 && canBookProposal)))}
                       onClick={() => (match ? bookChosen() : bookProposal())}
                     >
-                      {!match && (picked || suggestions.length > 0) ? 'Kies eerst waar dit bij hoort' : bookLabel(match)} {!picked && <Key className={cn((chosenSuggestion || suggestions.length === 0) && 'bg-primary-foreground/15 text-primary-foreground dark:bg-primary-foreground/15')}>Enter</Key>}
+                      {!match && (picked || suggestions.length > 0) ? 'Kies eerst waar dit bij hoort' : undecided ? DECIDE_FIRST : bookLabel(match)} {!picked && <Key className={cn((chosenSuggestion || suggestions.length === 0) && 'bg-primary-foreground/15 text-primary-foreground dark:bg-primary-foreground/15')}>Enter</Key>}
                     </Button>
                   )}
                   {!picked && <div className="flex flex-col gap-2">
@@ -1114,7 +1173,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
               {partners.length > 0 && <span>P en dan het cijfer: privé van die vennoot</span>}
               {people && <span>S en dan het cijfer: voorschot terugbetalen</span>}
               <span>Enter boek</span>
-              <span>R V F bij een verschil</span>
+              <span>R G V F bij een verschil</span>
               <span>Esc sluit formulier</span>
             </>
           )}

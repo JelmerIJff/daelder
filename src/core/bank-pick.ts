@@ -1,7 +1,12 @@
-import { allocatePayment } from './bank-booking';
+import { allocatePayment, creditItem } from './bank-booking';
 import { type Cents, formatEuro } from './money';
 
 /** Choosing yourself which open invoices and receipts a bank transaction pays, in both directions. */
+
+/** As many paid documents as one search gives (B284). */
+export const MAX_PAID_FOUND = 20;
+/** A shorter search would find nearly everything. */
+export const MIN_PAID_SEARCH = 2;
 
 const plain = (s: string) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
@@ -20,8 +25,8 @@ export function matchesOpenItem(item: { number: string | null; contactName: stri
 }
 
 export interface PickOutcome {
-  /** `less` and `more`: than the open amount of what was picked. `wrong_direction` cannot be booked. */
-  status: 'none' | 'exact' | 'less' | 'more' | 'wrong_direction';
+  /** `less` and `more`: than the open amount of what was picked. `wrong_direction` cannot be booked, nor can `nothing_open`: a paid document that gets no part of it. */
+  status: 'none' | 'exact' | 'less' | 'more' | 'wrong_direction' | 'nothing_open';
   totalCents: Cents;
   /** The transaction minus the total. */
   differenceCents: Cents;
@@ -30,14 +35,17 @@ export interface PickOutcome {
 }
 
 /** What the picked items come to against a transaction, by the rules of `allocatePayment`. Amounts in the direction of the bank. */
-export function pickOutcome(amountCents: Cents, picked: readonly { id: string; openCents: Cents }[]): PickOutcome {
+export function pickOutcome(amountCents: Cents, picked: readonly { id: string; openCents: Cents; totalCents: Cents; date: string; number: string | null }[]): PickOutcome {
+  const items = picked.map(({ id, openCents, totalCents, date, number }) => ({ key: id, openCents, totalCents, date, number }));
   const totalCents = picked.reduce((sum, i) => sum + i.openCents, 0);
   const outcome = { totalCents, differenceCents: amountCents - totalCents, staysOpen: {} };
   if (picked.length === 0) return { status: 'none', ...outcome };
-  if (Math.sign(totalCents) !== Math.sign(amountCents)) return { status: 'wrong_direction', ...outcome };
+  const keeper = creditItem(amountCents, items);
+  if (!keeper && Math.sign(totalCents) !== Math.sign(amountCents)) return { status: 'wrong_direction', ...outcome };
+  if (items.some((i) => i.openCents === 0 && i !== keeper)) return { status: 'nothing_open', ...outcome };
   if (totalCents === amountCents) return { status: 'exact', ...outcome };
-  if (Math.abs(totalCents) < Math.abs(amountCents)) return { status: 'more', ...outcome };
-  const settled = new Map(allocatePayment(amountCents, picked.map((i) => ({ key: i.id, openCents: i.openCents })), 'leave_open').allocations.map((a) => [a.key, a.amountCents]));
+  if (keeper || Math.abs(amountCents) > Math.abs(totalCents)) return { status: 'more', ...outcome };
+  const settled = new Map(allocatePayment(amountCents, items, 'leave_open').allocations.map((a) => [a.key, a.amountCents]));
   const left = picked.map((i) => [i.id, i.openCents - (settled.get(i.id) ?? 0)] as const).filter(([, cents]) => cents !== 0);
   return { status: 'less', ...outcome, staysOpen: Object.fromEntries(left) };
 }

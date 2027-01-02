@@ -3,6 +3,7 @@ import { Money } from '@/components/money';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { documentCreditText } from '@/core/document-credit';
 import { paymentLinkHost } from '@/core/payment-link';
 import { formatDateNl, formatQuantity, signedAmount } from '@/core/sales-invoice';
 import { allLedgerAccounts } from '@/lib/lookups';
@@ -37,6 +38,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
   const amountOf = (cents: number) => <Money cents={signedAmount(kind, cents)} bare />;
   const canCredit = await sessionCan('sales_invoice.create_credit_note_draft');
   const canMail = !imported && invoiceMailAvailable() && (await sessionCan('sales_invoice.mail'));
+  const credit = documentCreditText('sales', signedAmount(kind, invoice.totalCents), invoice.openCents ?? 0);
   const overdue = kind === 'invoice' && !invoice.paid && invoice.dueDate !== null && invoice.dueDate < todayInNetherlands();
 
   return (
@@ -53,6 +55,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
         </Alert>
       )}
       {invoice.correctsQuarter && <CorrectionNote quarter={invoice.correctsQuarter} />}
+      {credit && <Alert role="note" data-testid="document-credit"><AlertDescription className="hyphens-auto wrap-anywhere">{credit}</AlertDescription></Alert>}
       <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-rule pt-4 @2xl/main:grid-cols-4">
         <div><dt className="text-muted-foreground">Factuurdatum</dt><dd>{formatDateNl(invoice.invoiceDate)}</dd></div>
         <div><dt className="text-muted-foreground">Leverdatum</dt><dd>{invoice.deliveryDate ? formatDateNl(invoice.deliveryDate) : '-'}</dd></div>
@@ -94,7 +97,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
           {withVat && <TotalRow label="Subtotaal">{amountOf(invoice.subtotalCents)}</TotalRow>}
           {withVat && <TotalRow label="Btw">{amountOf(invoice.vatCents)}</TotalRow>}
           <TotalRow label="Totaal" total>{amountOf(invoice.totalCents)}</TotalRow>
-          <TotalRow label="Openstaand" testId="open-amount">{invoice.paid ? 'Betaald' : <Money cents={invoice.openCents ?? 0} bare />}</TotalRow>
+          <TotalRow label="Openstaand" testId="open-amount">{invoice.paid && !credit ? 'Betaald' : <Money cents={invoice.openCents ?? 0} bare />}</TotalRow>
         </Totals>
       </div>
 

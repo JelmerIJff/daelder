@@ -21,7 +21,7 @@ describe('matchesOpenItem', () => {
 });
 
 describe('pickOutcome', () => {
-  const pick = (...list: [string, number][]) => list.map(([id, openCents]) => ({ id, openCents }));
+  const pick = (...list: [string, number][]) => list.map(([id, openCents], i) => ({ id, openCents, totalCents: openCents, date: `2026-01-0${i + 1}`, number: id }));
 
   it('an invoice and its credit note together are what is received', () => {
     expect(pickOutcome(8000, pick(['a', 10_000], ['b', -2000]))).toEqual({ status: 'exact', totalCents: 8000, differenceCents: 0, staysOpen: {} });
@@ -38,5 +38,23 @@ describe('pickOutcome', () => {
     expect(pickOutcome(-9000, pick(['a', 5000]))).toMatchObject({ status: 'wrong_direction', totalCents: 5000 });
     expect(pickOutcome(9000, pick(['a', 5000], ['b', -5000]))).toMatchObject({ status: 'wrong_direction', totalCents: 0 });
     expect(pickOutcome(9000, [])).toEqual({ status: 'none', totalCents: 0, differenceCents: 9000, staysOpen: {} });
+  });
+
+  it('a paid document can take what was paid too much, and nothing else (B284)', () => {
+    const paid = { id: 'paid', openCents: 0, totalCents: 9000, date: '2026-01-01', number: 'paid' };
+    expect(pickOutcome(9000, [paid])).toMatchObject({ status: 'more', totalCents: 0, differenceCents: 9000 });
+    expect(pickOutcome(-9000, [paid])).toMatchObject({ status: 'wrong_direction' });
+    expect(pickOutcome(14_000, [paid, ...pick(['a', 5000])])).toMatchObject({ status: 'more', differenceCents: 9000 });
+    for (const amount of [5000, 4000]) expect(pickOutcome(amount, [paid, ...pick(['a', 5000])])).toMatchObject({ status: 'nothing_open' });
+    expect(pickOutcome(9000, [paid, { ...paid, id: 'other' }])).toMatchObject({ status: 'nothing_open' });
+    const credit = { ...paid, id: 'credit', openCents: -500 };
+    expect(pickOutcome(9000, [credit])).toMatchObject({ status: 'more', differenceCents: 9500 });
+    for (const list of [[paid, credit], [credit, paid]]) expect(pickOutcome(-500, list)).toMatchObject({ status: 'nothing_open' });
+  });
+
+  it('a payment back of more than the credit is more than what was picked (B284)', () => {
+    const credit = { id: 'credit', openCents: -900, totalCents: 12_100, date: '2026-01-01', number: 'credit' };
+    expect(pickOutcome(-1500, [credit])).toMatchObject({ status: 'more', differenceCents: -600 });
+    expect(pickOutcome(-500, [credit])).toMatchObject({ status: 'less', staysOpen: { credit: -400 } });
   });
 });
