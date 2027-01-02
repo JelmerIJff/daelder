@@ -17,6 +17,7 @@ import { CorrectionNote, CorrectionQuestion, ReversedAsCorrection, vatQuarterLab
 import { CorrectionLimit } from '@/components/vat-returns-done';
 import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { withoutDocumentCheck } from '@/core/manual-entry';
 import { formatEuro, parseEuro } from '@/core/money';
 import { importedDate } from '@/core/quarter-state';
 import { formatDateNl } from '@/core/sales-invoice';
@@ -44,6 +45,18 @@ interface LineState {
   ref: string;
   /** The customer, with a VAT code that asks for one, or the person on the account for advances; "" for none. */
   contactId: string;
+}
+
+/** An amount with its side: debit or credit. */
+const withSide = (cents: number) => `${formatEuro(Math.abs(cents))} ${cents > 0 ? 'debet' : 'credit'}`;
+
+/** What the form says at a line on debtors or creditors without a document. `standing` is what is there without one before the entry (B280). */
+function withoutDocumentHint(role: 'debtors' | 'creditors', standing: number, amountCents: number, { leftCents, refusal }: { leftCents: number; refusal: string | null }): { text: string; refused: boolean } {
+  const [account, document] = role === 'debtors' ? ['Debiteuren', 'factuur'] : ['Crediteuren', 'bon'];
+  if (standing === 0) return { text: `Verwijzing verplicht op ${account}.`, refused: true };
+  if (amountCents === 0) return { text: leftCents === 0 ? `Er staat niets meer zonder ${document}.` : `Zonder ${document} staat er ${withSide(leftCents)}. Dat kun je verrekenen of afboeken.`, refused: false };
+  if (refusal) return { text: `Zonder ${document} kan hier samen hooguit ${withSide(-standing)}. Kies anders een ${document}.`, refused: true };
+  return { text: leftCents === 0 ? `Daarna staat er niets meer zonder ${document}.` : `Daarna staat er nog ${withSide(leftCents)} zonder ${document}.`, refused: false };
 }
 
 const plain = (cents: number) => formatEuro(cents).replace('EUR ', '');
@@ -121,9 +134,9 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const [outdated, setOutdated] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<{ code: string; message: string }[]>([]);
-  // The page also has the warnings that still hold: the state is lost when a new entry gets its own page. The one about
-  // the date follows what is typed, at the date.
-  const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => w.code !== IMPORTED_DATE && w.code !== 'no_vat_return' && !warnings.some((x) => x.code === w.code))];
+  // The page also has the warnings that still hold: the state is lost when a new entry gets its own page. The ones about
+  // the date, the VAT id of a customer and a line without a document follow what is typed.
+  const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => w.code !== IMPORTED_DATE && w.code !== 'no_vat_return' && w.code !== 'icp_vat_id' && w.code !== 'without_document' && !warnings.some((x) => x.code === w.code))];
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reverseDate, setReverseDate] = useState(today());
   const [reversing, setReversing] = useState(false);
@@ -150,6 +163,27 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const codeAsksCustomer = (vatCodeId: string) => options.vatCodes.some((c) => c.id === vatCodeId && c.needsCustomer);
   /** Whether a line asks for the customer instead of a document. Such a code does not fit on these three accounts. */
   const asksCustomer = (l: LineState) => codeAsksCustomer(l.vatCodeId) && !['debtors', 'creditors', 'advances_payable'].includes(roleOf(l.accountId) ?? '');
+
+  /** Per line on debtors or creditors without a document: what stands there without one, and what is left after the line (B280). */
+  const standing = new Map(options.withoutDocument.map((w) => [w.ledgerAccountId, w.balanceCents]));
+  const withoutDocument = new Map<number, { text: string; refused: boolean }>();
+  if (!locked) {
+    const check = withoutDocumentCheck(standing);
+    for (const l of lines) {
+      const role = roleOf(l.accountId);
+      if (l.ref || (role !== 'debtors' && role !== 'creditors')) continue;
+      const amountCents = lineCents(l) ?? 0;
+      withoutDocument.set(l.key, withoutDocumentHint(role, standing.get(l.accountId) ?? 0, amountCents, check({ accountId: l.accountId, role, amountCents })));
+    }
+  }
+
+  /** What to check about the customers before they go on the ICP return; not for an entry without VAT. */
+  const icpNotices = posted || withoutVatFrom
+    ? []
+    : lines.flatMap((l, i) => {
+        const notice = asksCustomer(l) && options.vatCodes.some((c) => c.id === l.vatCodeId && c.onIcpReturn) && options.customers.find((c) => c.id === l.contactId)?.icpNotice;
+        return notice ? [`Regel ${i + 1}: ${notice}`] : [];
+      });
 
   // A chosen quarter stays visible, also when it was reopened since or the last line with VAT is gone.
   const quarters = corrects && !options.correctableQuarters.some((q) => vatQuarterLabel(q) === vatQuarterLabel(corrects)) ? [corrects, ...options.correctableQuarters] : options.correctableQuarters;
@@ -406,7 +440,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
                     <>
                     <LineLabel>Verwijzing</LineLabel>
                     <NativeSelect className={CELL_FIELD} aria-label={`Verwijzing regel ${n}`} value={l.ref} onChange={(e) => patch(l.key, { ref: e.target.value })} disabled={locked}>
-                      <option value="">{needsSales ? 'Kies een factuur (verplicht)' : needsPurchase ? 'Kies een bon (verplicht)' : 'Geen'}</option>
+                      <option value="">{needsSales ? (locked || standing.has(l.accountId) ? 'Zonder factuur' : 'Kies een factuur (verplicht)') : needsPurchase ? (locked || standing.has(l.accountId) ? 'Zonder bon' : 'Kies een bon (verplicht)') : 'Geen'}</option>
                       {(!role || needsSales || (!needsPurchase && !needsSales)) &&
                         (needsPurchase ? [] : options.salesInvoices).map((s) => (
                           <option key={s.id} value={`S:${s.id}`}>
@@ -420,7 +454,7 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
                           </option>
                         ))}
                     </NativeSelect>
-                    {(needsSales || needsPurchase) && !l.ref && <p className="px-3 pb-2 text-xs text-destructive">Verwijzing verplicht op {needsSales ? 'Debiteuren' : 'Crediteuren'}.</p>}
+                    {withoutDocument.has(l.key) && <p className={`px-3 pb-2 text-xs wrap-anywhere hyphens-auto ${withoutDocument.get(l.key)!.refused ? 'text-destructive' : 'text-muted-foreground'}`} data-testid="without-document">{withoutDocument.get(l.key)!.text}</p>}
                     </>
                   )}
                 </TableCell>
@@ -498,6 +532,11 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
         may('entry_document.attach') && <p className="text-sm text-muted-foreground">Een contract, brief of berekening voeg je toe zodra het concept is opgeslagen.</p>
       )}
 
+      {icpNotices.map((text) => (
+        <Alert key={text} data-testid="icp-vat-id-notice">
+          <AlertDescription className="wrap-anywhere hyphens-auto">{text}</AlertDescription>
+        </Alert>
+      ))}
       {shownWarnings.length > 0 && (
         <Alert data-testid="entry-warnings">
           <AlertDescription>

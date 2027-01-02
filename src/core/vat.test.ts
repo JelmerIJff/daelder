@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { STANDARD_VAT_CODES } from './seed-data';
-import { documentVatTotals, isReverseCharged, isReverseChargedSale, saleHasRate, vatCodeMap, vatFromGross, vatOnBase } from './vat';
+import { RUBRICS, documentVatTotals, isReverseCharged, isReverseChargedSale, rubricBaseWord, saleHasRate, vatCodeMap, vatFromGross, vatOnBase } from './vat';
 
 const codes = vatCodeMap(STANDARD_VAT_CODES);
 
@@ -22,6 +22,14 @@ describe('vatOnBase: rounding half away from zero (B8)', () => {
     [10000, 0, 0],
   ])('base %i at %i bps -> %i', (base, bps, vat) => {
     expect(vatOnBase(base, bps)).toBe(vat);
+  });
+});
+
+describe('rubricBaseWord', () => {
+  it('the base of reverse charge and of purchases from abroad is what was bought', () => {
+    expect(RUBRICS.filter((r) => rubricBaseWord(r) === 'inkoop')).toEqual(['2a', '4a', '4b']);
+    expect(rubricBaseWord('1a')).toBe('omzet');
+    expect(rubricBaseWord('3b')).toBe('omzet');
   });
 });
 

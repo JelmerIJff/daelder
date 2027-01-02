@@ -332,7 +332,8 @@ export function customerRefusal(def: VatCodeDef, customer: Pick<PartyForInvoice,
 
 /**
  * What the user has to check before an invoice for the ICP return is final: the VAT id is of another member state than
- * the customer is in (B234). That can be right, because a business can use the VAT id of another country.
+ * the customer is in (B234). That can be right, because a business can use the VAT id of another country. Also for a
+ * line of a manual entry that names a customer (B263), as an invoice with that one line.
  */
 export function icpVatIdNotice(input: Pick<VatDateInput, 'kind' | 'codes' | 'lines' | 'vatPeriod'> & { buyer: Pick<PartyForInvoice, 'countryCode' | 'vatId'> }): string | null {
   const { kind, vatPeriod, buyer } = input;

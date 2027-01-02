@@ -92,3 +92,6 @@ export async function importedView(ctx: Ctx, services: ImportedReports & Bank): 
     }),
   );
 }
+
+/** The json of a fixture with the texts that a later version changed as they are now, so that the rest stays compared. */
+export const reworded = (json: string): string => json.replaceAll('zitten niet in de app (O7). Controleer', 'zitten niet in de app. Controleer');

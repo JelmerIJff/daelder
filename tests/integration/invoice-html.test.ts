@@ -73,3 +73,23 @@ describe('the exemption of the small businesses scheme on an invoice (B274)', ()
     }
   });
 });
+
+describe('a credit note (B276)', () => {
+  const cells = (kind: InvoiceView['kind']) => {
+    const html = renderInvoiceHtml({
+      language: 'nl', kind, status: 'final', number: '2026-0002', invoiceDate: '2026-06-15', deliveryDate: null, dueDate: '2026-06-29', reference: null, notes: null,
+      seller: { ...address, name: 'Studio', vatId: 'NL123456789B01', iban: null, email: null, phone: null, invoiceFooter: null, logoDocumentId: null },
+      buyer: { ...address, companyName: 'Klant', attention: null, vatId: null },
+      lines: [{ description: 'Werk', quantityMilli: 2000, unit: null, unitPriceCents: 10000, lineTotalCents: 20000, vatRateBps: 2100, vatCode: 'V21' }],
+      vat: { perCode: [{ code: 'V21', name: 'Btw hoog', rateBps: 2100, mechanism: 'charged', baseCents: 20000, vatCents: 4200, note: null, hasRate: true }], credited: null },
+      subtotalCents: 20000, vatCents: 4200, totalCents: 24200,
+    });
+    return [...html.matchAll(/<td class="num">([^<]*)<\/td>/g)].slice(0, 4).map((m) => m[1]!.replace(/\s/g, ' '));
+  };
+
+  it('prints the unit price with the sign of the amount, and the quantity without', () => {
+    const [quantity, price, rate, amount] = cells('invoice');
+    expect(price).not.toMatch(/-/);
+    expect(cells('credit_note')).toEqual([quantity, price!.replace(/(?=\d)/, '-'), rate, amount!.replace(/(?=\d)/, '-')]);
+  });
+});

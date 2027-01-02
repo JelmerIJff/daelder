@@ -9,6 +9,7 @@ import {
   type BankTransaction,
   type BankTransactionSummary,
   type BookingRule,
+  type PickableItem,
   MAX_BANK_FILE_BYTES,
   bookBankTransaction,
   confirmRuleProposals,
@@ -17,6 +18,7 @@ import {
   getBankTransaction,
   importBankAccounts,
   listBankTransactions,
+  listPickableItems,
   markBankTransactionDuplicate,
   reverseBankBooking,
   unmarkBankTransactionDuplicate,
@@ -119,6 +121,12 @@ export async function listTransactions(status: BankTransactionSummary['status'],
 export async function loadTransaction(id: string): Promise<ActionResult<BankTransaction>> {
   const ctx = await requireActionCtx();
   return runAction(() => getBankTransaction(ctx, id));
+}
+
+/** Everything that is open, to choose from for a transaction. */
+export async function loadPickableItems(): Promise<ActionResult<PickableItem[]>> {
+  const ctx = await requireActionCtx();
+  return runAction(async () => (await listPickableItems(ctx)).items);
 }
 
 /** `vatCorrection`: the user confirmed that the booking corrects a closed VAT return (B250). */

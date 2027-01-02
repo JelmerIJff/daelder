@@ -1,3 +1,4 @@
+import { belongsInVatReturn } from '@/core/vat-period';
 import { type Rubric, type VatCodeDef, type VatDirection, type VatMechanism, isReverseCharged, isReverseChargedSale, saleHasRate } from '@/core/vat';
 
 /** What the screen for VAT codes shows and asks. The rules themselves are in src/core/vat-validation.ts. */
@@ -111,3 +112,14 @@ export const selectableCodes = <T extends { id: string; archived: boolean }>(cod
 
 /** How a code is named in such a list. */
 export const codeLabel = (c: { code: string; name: string; archived: boolean }): string => `${c.code} - ${c.name}${c.archived ? ' (gearchiveerd)' : ''}`;
+
+/**
+ * The codes for a line of a draft. `takesVat`: whether the draft has VAT for a return with this code on the line; where it
+ * has not (B270), only the codes without VAT are offered. Booking refuses any other, so one that is already chosen says so.
+ */
+export function lineCodeOptions<T extends { id: string; name: string; archived: boolean } & Parameters<typeof belongsInVatReturn>[0]>(codes: readonly T[], chosen: string | null, takesVat: (code: T) => boolean): { id: string; code: string; label: string }[] {
+  return selectableCodes(codes, chosen).flatMap((c) => {
+    const fits = !belongsInVatReturn(c) || takesVat(c);
+    return fits || c.id === chosen ? [{ id: c.id, code: c.code, label: `${codeLabel(c)}${fits ? '' : ' (niet op deze datum)'}` }] : [];
+  });
+}

@@ -57,7 +57,7 @@ const bookingInput = (profile: LegalFormProfile) => z
           .array(z.object({ kind: z.enum(['sales_invoice', 'purchase_document']), id: uuid }).strict())
           .min(1)
           .max(50)
-          .describe('Open verkoopfacturen of inkoopstukken (zie suggestions in get_bank_transaction). Volgorde bepaalt de verdeling bij een deelbetaling.'),
+          .describe('Open verkoopfacturen of inkoopstukken (zie suggestions in get_bank_transaction; alle openstaande staan in list_open_items). Ook in beide richtingen samen, zoals een factuur met haar creditfactuur. Volgorde bepaalt de verdeling bij een deelbetaling.'),
         difference: z
           .enum(['leave_open', 'payment_difference', 'fx_difference'])
           .default('leave_open')
@@ -90,7 +90,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     'list_bank_accounts',
     {
       title: 'Bankrekeningen',
-      description: 'De bankrekeningen met IBAN, grootboekrekening, aantal transacties en aantal onverwerkte transacties.',
+      description: 'De bankrekeningen met IBAN, grootboekrekening, aantal transacties en aantal onverwerkte transacties, en per rekening de laatste ingelezen bestanden met hun waarschuwingen.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({ items: z.array(bankAccountSchema) }),
       annotations: readOnly,

@@ -1,5 +1,5 @@
 import { type JournalLineDraft, validateJournalLines } from './journal';
-import { type Cents } from './money';
+import { type Cents, formatEuro } from './money';
 import { normalizeVatId } from './reports';
 import { type PartyForInvoice, customerRefusal } from './sales-invoice';
 import { type VatCodeDef, needsCustomerVatId } from './vat';
@@ -10,7 +10,8 @@ import { type VatCodeDef, needsCustomerVatId } from './vat';
  * so a manual entry keeps the same invariants as every other posting:
  * - the VAT accounts hold exactly the VAT of the rubrics (what the VAT closing relies on), apart from a
  *   VAT transfer between the VAT accounts and Btw-afdracht (B38);
- * - debtors and creditors lines refer to the invoice or document they belong to (open items);
+ * - debtors and creditors lines refer to the invoice or document they belong to (open items), apart from what settles
+ *   a balance that stands there without one (B280);
  * - a sale that needs the customer's VAT id names the customer, and the line keeps that VAT id for the ICP return.
  */
 
@@ -54,7 +55,7 @@ export type ManualEntryErrorCode =
   | 'customer_missing'
   | 'customer_vat_id';
 
-/** For `customer_missing` and `customer_vat_id` the message is the Dutch text for the user. */
+/** The message is the Dutch text for the user with `customer_missing`, `customer_vat_id` and a debtors or creditors line without a document. */
 export class ManualEntryError extends Error {
   constructor(
     public readonly code: ManualEntryErrorCode,
@@ -78,8 +79,47 @@ export function isVatTransfer(lines: readonly { systemRole: string | null; hasVa
   return lines.some((l) => l.systemRole !== null && VAT_ACCOUNT_ROLES.has(l.systemRole)) && lines.every((l) => !l.hasVat && l.systemRole !== null && TRANSFER_ROLES.has(l.systemRole));
 }
 
-/** Builds the journal lines of a memoriaal; throws ManualEntryError on the first invalid line. */
-export function buildManualEntryLines(specs: readonly ManualLineSpec[]): ManualJournalLine[] {
+/** Whether an amount brings a balance closer to zero and not past it. */
+export function settlesBalance(balanceCents: Cents, amountCents: Cents): boolean {
+  return amountCents !== 0 && balanceCents !== 0 && amountCents > 0 === balanceCents < 0 && Math.abs(amountCents) <= Math.abs(balanceCents);
+}
+
+const side = (cents: Cents) => `${formatEuro(Math.abs(cents))} ${cents > 0 ? 'debet' : 'credit'}`;
+
+/** A prepayment or credit note of before the start stands on debtors or creditors without a document (B53, B201). */
+export interface WithoutDocumentLine {
+  accountId: string;
+  role: 'debtors' | 'creditors';
+  amountCents: Cents;
+}
+
+/**
+ * Checks the lines on debtors and creditors without a document, one after the other (B280): each may only settle what
+ * is there without a document. `balances` has that balance per account, debit positive, and no entry for zero. A refused
+ * line does not change what is left.
+ */
+export function withoutDocumentCheck(balances: ReadonlyMap<string, Cents>): (line: WithoutDocumentLine) => { leftCents: Cents; refusal: string | null } {
+  const left = new Map(balances);
+  return ({ accountId, role, amountCents }) => {
+    const now = left.get(accountId) ?? 0;
+    if (settlesBalance(now, amountCents)) {
+      const leftCents = now + amountCents;
+      left.set(accountId, leftCents);
+      return { leftCents, refusal: null };
+    }
+    const balance = balances.get(accountId) ?? 0;
+    const [account, needed, document] = role === 'debtors' ? ['Debiteuren', 'een verkoopfactuur', 'factuur'] : ['Crediteuren', 'een inkoopstuk', 'bon'];
+    const rule = `Een regel op ${account} verwijst naar ${needed}. Zonder ${document} kun je alleen verrekenen of afboeken wat daar al zonder ${document} staat`;
+    return { leftCents: now, refusal: balance === 0 ? `${rule}, en dat is er niet.` : `${rule}. Dat is ${side(balance)}, dus boek zonder ${document} samen hooguit ${side(-balance)}.` };
+  };
+}
+
+/**
+ * Builds the journal lines of a memoriaal; throws ManualEntryError on the first invalid line. `withoutDocument` has what
+ * stands on debtors and creditors without a document, per account (B280).
+ */
+export function buildManualEntryLines(specs: readonly ManualLineSpec[], withoutDocument: ReadonlyMap<string, Cents> = new Map()): ManualJournalLine[] {
+  const check = withoutDocumentCheck(withoutDocument);
   const transfer = isVatTransfer(specs.map((s) => ({ systemRole: s.account.systemRole, hasVat: !!s.vatCode })));
   const lines = specs.map((s, i): ManualJournalLine => {
     const role = s.account.systemRole;
@@ -88,10 +128,12 @@ export function buildManualEntryLines(specs: readonly ManualLineSpec[]): ManualJ
     const purchaseDocumentId = s.purchaseDocumentId ?? null;
     if (role === 'debtors') {
       if (purchaseDocumentId) throw fail('reference_on_wrong_account', 'A purchase document belongs on a creditors line');
-      if (!salesInvoiceId) throw fail('debtors_needs_sales_invoice', 'A debtors line refers to a sales invoice');
+      const refusal = salesInvoiceId ? null : check({ accountId: s.account.id, role, amountCents: s.amountCents }).refusal;
+      if (refusal) throw fail('debtors_needs_sales_invoice', refusal);
     } else if (role === 'creditors') {
       if (salesInvoiceId) throw fail('reference_on_wrong_account', 'A sales invoice belongs on a debtors line');
-      if (!purchaseDocumentId) throw fail('creditors_needs_purchase_document', 'A creditors line refers to a purchase document');
+      const refusal = purchaseDocumentId ? null : check({ accountId: s.account.id, role, amountCents: s.amountCents }).refusal;
+      if (refusal) throw fail('creditors_needs_purchase_document', refusal);
     } else if (salesInvoiceId || purchaseDocumentId) {
       throw fail('reference_on_wrong_account', 'Only debtors and creditors lines refer to a document');
     }

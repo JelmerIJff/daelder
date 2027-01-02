@@ -30,7 +30,7 @@ import { MAKE_PDFS_MS } from '@/core/missing-pdfs';
 import { printedPaymentLink } from '@/core/payment-link';
 import { type VatCodeDef, type VatTotal, saleHasRate, vatCodeMap } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
-import { vatCalendar } from '@/core/vat-correction';
+import { termPassedText, vatCalendar } from '@/core/vat-correction';
 import { CREDIT_LINES_WITHOUT_VAT, type VatPeriod, belongsInVatReturn, bookedWithoutVatText, creditWithoutVatText, vatPeriodOn } from '@/core/vat-period';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
@@ -50,10 +50,9 @@ import {
 import { type Tx } from '@/db/types';
 import { type BuyerSnapshot, type InvoiceView, type SellerSnapshot, type VatSnapshot, renderInvoiceHtml } from '@/lib/pdf/invoice-html';
 import { renderPdf } from '@/lib/pdf/render';
-import { getStorage } from '@/lib/storage';
 import { type Ctx, ServiceError, notFound } from './context';
 import { closedPeriods, directlyBooked, ibansOf } from './direct-payments';
-import { storeDocument } from './documents';
+import { damagedFile, readStoredFile, storeDocument } from './documents';
 import { languageForCustomer, requireLanguageOn } from './invoice-languages';
 import { invoiceMailSchema, loadInvoiceMails } from './invoice-mail-history';
 import { checkedPaymentLink, refuseWrong } from './payment-link';
@@ -499,7 +498,7 @@ async function vatTimingView(
     const creditsVat = inv.creditedVatCents > 0 && !lines.some((l) => belongsInVatReturn(codes.get(l.vatCode)!));
     return { ...none, notices: creditsVat ? [creditWithoutVatText(from)] : final ? [] : [bookedWithoutVatText(from)] };
   }
-  const refusal = final ? null : vatWithoutReturn(input, timing, setting);
+  const refusal = final ? null : (vatWithoutReturn(input, timing, setting) ?? (timing.corrects && termPassedText(timing.corrects, today())));
   if (refusal) return { ...none, notices: [refusal, icpNotice].filter((n) => n !== null) };
   const returnFollows = vatPeriodOn(setting, timing.vatDate) === 'quarter';
   // A credit note made from the day without returns has lines without VAT, and keeps them when it gets an earlier date.
@@ -867,7 +866,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     }));
     for (const l of lineRows) {
       const rate = codeById.get(l.vatCodeId)?.rateBps;
-      if (rate !== undefined && rate !== l.vatRateBps) await tx.update(salesInvoiceLines).set({ vatRateBps: rate }).where(eq(salesInvoiceLines.id, l.id));
+      if (rate !== undefined && rate !== l.vatRateBps) await tx.update(salesInvoiceLines).set({ vatRateBps: rate }).where(and(eq(salesInvoiceLines.administrationId, ctx.administrationId), eq(salesInvoiceLines.id, l.id)));
     }
 
     let credited: Parameters<typeof validateFinalization>[0]['credited'] = null;
@@ -1096,9 +1095,11 @@ export async function setInvoiceNumbering(ctx: Ctx, input: { format?: string; ne
 
 async function logoDataUri(ctx: Ctx, tx: Tx, logoDocumentId: string | null): Promise<string | null> {
   if (!logoDocumentId) return null;
-  const [doc] = await tx.select({ key: documents.storageKey, mime: documents.mimeType }).from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.id, logoDocumentId)));
+  const [doc] = await tx.select({ storageKey: documents.storageKey, sha256: documents.sha256, mime: documents.mimeType }).from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.id, logoDocumentId)));
   if (!doc) return null;
-  const bytes = await getStorage().get(doc.key);
+  // An invoice without its logo would be another invoice than the user made, so it is not made (B279).
+  const bytes = await readStoredFile(doc);
+  if (!bytes) throw new ServiceError('not_found', 'Het logo is beschadigd of ontbreekt in de opslag. Upload het opnieuw bij Instellingen, of haal het daar weg.');
   return `data:${doc.mime};base64,${Buffer.from(bytes).toString('base64')}`;
 }
 
@@ -1187,7 +1188,7 @@ export function invoicePdfFilename(v: { kind: string; number: string | null; lan
 
 /**
  * The PDF of an invoice. A final invoice is rendered once from its snapshot and stored as a document;
- * later calls return the stored file. A draft is rendered as a preview and not stored. An imported invoice has none (B200).
+ * later calls return the stored file, and refuse when that is missing or damaged (B279). A draft is rendered as a preview and not stored. An imported invoice has none (B200).
  */
 export async function getSalesInvoicePdf(ctx: Ctx, id: string): Promise<{ filename: string; bytes: Uint8Array; documentId: string | null }> {
   const iid = parseInput(z.uuid(), id);
@@ -1199,14 +1200,18 @@ export async function getSalesInvoicePdf(ctx: Ctx, id: string): Promise<{ filena
     if (!inv) throw notFound('Factuur');
     if (inv.isImported) throw new ServiceError('validation', 'Deze factuur is gemaakt in je vorige pakket, dus Daelder heeft er geen pdf van. Het origineel staat in dat pakket.');
     const [doc] = await tx
-      .select({ id: documents.id, key: documents.storageKey })
+      .select({ id: documents.id, storageKey: documents.storageKey, sha256: documents.sha256 })
       .from(documents)
       .where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.salesInvoiceId, iid), eq(documents.kind, 'sales_pdf')));
     const view = doc ? null : await invoiceView(tx, ctx, iid);
     return { doc, view, inv };
   });
   const filename = invoicePdfFilename(found.inv);
-  if (found.doc) return { filename, bytes: await getStorage().get(found.doc.key), documentId: found.doc.id };
+  if (found.doc) {
+    const bytes = await readStoredFile(found.doc);
+    if (!bytes) throw damagedFile('sales_pdf');
+    return { filename, bytes, documentId: found.doc.id };
+  }
   const view = found.view!;
   const bytes = await renderPdf(renderInvoiceHtml(view));
   if (view.status === 'draft') return { filename, bytes, documentId: null };

@@ -149,7 +149,7 @@ export function renderInvoiceHtml(v: InvoiceView): string {
       (l) => `<tr>
         <td>${esc(l.description).replace(/\n/g, '<br>')}</td>
         <td class="num">${esc(formatInvoiceQuantity(v.language, l.quantityMilli))}${l.unit ? ` ${esc(l.unit)}` : ''}</td>
-        <td class="num">${esc(formatInvoiceAmount(v.language, l.unitPriceCents))}</td>
+        <td class="num">${money(l.unitPriceCents)}</td>
         ${withVat ? `<td class="num">${esc(rate(l))}</td>` : ''}
         <td class="num">${money(l.lineTotalCents)}</td>
       </tr>`,

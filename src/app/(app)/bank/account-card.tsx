@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { formatDateNl } from '@/core/sales-invoice';
 import type { BankAccount } from '@/services/bank';
 import { archiveBankAccount, saveBankAccount } from './actions';
+import { RecentImports } from './recent-imports';
 
 export function AccountCard({ account }: { account: BankAccount }) {
   const router = useRouter();
@@ -94,6 +95,7 @@ export function AccountCard({ account }: { account: BankAccount }) {
         <FormError error={error} />
         <FormSuccess message={saved} />
       </div>
+      <RecentImports accountId={id} imports={account.recentImports} />
     </section>
   );
 }

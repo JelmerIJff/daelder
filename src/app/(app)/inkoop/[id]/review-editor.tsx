@@ -20,12 +20,13 @@ import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { type PurchaseLine, StatedVatError } from '@/core/postings';
-import { purchaseTotals, purchaseVatDay, statedVatText, toEuroCents } from '@/core/purchase';
+import { purchaseTotals, purchaseVatDay, reverseChargeCodeFor, statedVatText, toEuroCents } from '@/core/purchase';
 import { isIsoDate } from '@/core/sales-invoice';
 import { vatCodeMap } from '@/core/vat';
+import { isNorthernIrelandId, vatIdCountry } from '@/core/vat-id';
 import type { ErrorDetail } from '@/lib/action';
 import { formatFxRateE6, parseFxRateE6 } from '@/lib/fx-rate';
-import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
+import { lineCodeOptions } from '@/lib/vat-code-form';
 import type { LedgerAccount } from '@/services/ledger-accounts';
 import type { PurchaseDocument } from '@/services/purchases';
 import type { VatCode } from '@/services/vat-codes';
@@ -95,7 +96,9 @@ export function ReviewEditor({
   const [newName, setNewName] = useState(extracted?.name ?? '');
   const [newVatId, setNewVatId] = useState(extracted?.vatId ?? '');
   const [newKvk, setNewKvk] = useState(extracted?.kvkNumber ?? '');
-  const [newCountry, setNewCountry] = useState(extracted?.countryCode ?? 'NL');
+  /** The proposed code assumes another EU country; the country that is filled in decides (B275). */
+  const countryUnknown = doc.warnings.some((w) => w.code === 'supplier_country_unknown');
+  const [newCountry, setNewCountry] = useState(extracted?.countryCode ?? vatIdCountry(extracted?.vatId) ?? (isNorthernIrelandId(extracted?.vatId) ? 'GB' : countryUnknown ? '' : 'NL'));
   const [invoiceNumber, setInvoiceNumber] = useState(doc.invoiceNumber ?? '');
   const [invoiceDate, setInvoiceDate] = useState(doc.invoiceDate ?? '');
   const [deliveryDate, setDeliveryDate] = useState(doc.deliveryDate ?? '');
@@ -114,11 +117,14 @@ export function ReviewEditor({
         return v === null || (v === 0 && doc.extraction?.totalCents === null) ? '' : plainEuro(v);
       })(),
       vat: l.vatCents === null ? '' : plainEuro(l.vatCents),
+      vatConverted: l.vatConverted,
       documentLineCount: String(l.documentLineCount),
     })),
   );
   /** Lines changed on this screen are never replaced by a new proposal. A ref, because an answer from the server can arrive after the change. */
   const linesEdited = useRef(false);
+  /** A code chosen by hand is not replaced by the one for the country; another account on the line says nothing about that. */
+  const codePicked = useRef(false);
   /** The day without returns when the date of the last proposal lies from it; null otherwise. */
   const linesWithoutVatFrom = useRef(noVatFrom(vatExemptFrom, doc.invoiceDate));
   const editLines = (change: (p: PurchaseLineValues[]) => PurchaseLineValues[]) => {
@@ -136,7 +142,6 @@ export function ReviewEditor({
   const foreign = currency !== 'EUR';
   const defs = useMemo(() => vatCodeMap(vatCodes), [vatCodes]);
   const codeById = useMemo(() => new Map(vatCodes.map((c) => [c.id, c])), [vatCodes]);
-  const selectable = selectableCodes(vatCodes, null);
   const fxRateE6 = foreign ? parseFxRateE6(fxRate) : null;
 
   // Live totals in euro; a foreign amount needs a rate first.
@@ -176,8 +181,14 @@ export function ReviewEditor({
     }
   }, [lines, defs, codeById, foreign, fxRateE6, withVat]);
 
+  const vatOffText = vatOff && statedVatText(vatOff, { converted: foreign });
+
   // By the day its VAT belongs on, which for a service from abroad is its delivery date.
-  const withoutVatFrom = noVatFrom(vatExemptFrom, isIsoDate(invoiceDate) ? purchaseVatDay({ invoiceDate, deliveryDate: deliveryDate || null, vatCodes: lines.map((l) => codeById.get(l.vatCodeId)?.code ?? ''), codes: defs, creditNote: (totals?.totalCents ?? 0) < 0 }) : null);
+  const typedCodes = lines.map((l) => codeById.get(l.vatCodeId)?.code ?? '');
+  const noVatWith = (codes: string[]) => noVatFrom(vatExemptFrom, isIsoDate(invoiceDate) ? purchaseVatDay({ invoiceDate, deliveryDate: deliveryDate || null, vatCodes: codes, codes: defs, creditNote: (totals?.totalCents ?? 0) < 0 }) : null);
+  const withoutVatFrom = noVatWith(typedCodes);
+  /** The codes for line `i`. Without VAT on this date only those without VAT, and one that brings the VAT to an earlier day (B270). */
+  const codeOptions = (i: number, chosen: string | null) => lineCodeOptions(vatCodes, chosen, (c) => withoutVatFrom === null || noVatWith([...typedCodes.slice(0, i), c.code, ...typedCodes.slice(i + 1)]) === null);
 
   const values = (): PurchaseDraftValues => ({
     contactId,
@@ -205,11 +216,13 @@ export function ReviewEditor({
   /** A code without VAT on the document disables the VAT field, so what was in it goes too. */
   function pickVatCode(i: number, id: string) {
     const code = codeById.get(id);
+    codePicked.current = true;
     setLine(i, code && code.mechanism !== 'charged' ? { vatCodeId: id, vat: '', documentLineCount: '1' } : { vatCodeId: id });
   }
 
   function addLine() {
     const last = lines.at(-1);
+    const selectable = codeOptions(lines.length, null);
     editLines((p) => [
       ...p,
       {
@@ -223,7 +236,21 @@ export function ReviewEditor({
     ]);
   }
 
-  /** A chosen supplier brings its remembered category: the server proposes the lines again, unless they were changed. */
+  /** The country of a new supplier brings the code for it, unless a code was chosen by hand (B275). */
+  function pickCountry(country: string) {
+    setNewCountry(country);
+    if (!countryUnknown || codePicked.current || !/^[A-Z]{2}$/.test(country)) return;
+    const codeId = vatCodes.find((c) => c.code === reverseChargeCodeFor(country, doc.lines.some((l) => l.vatCode === 'IEUG'), defs))?.id;
+    if (codeId) setLines((p) => p.map((l) => (codeById.get(l.vatCodeId)?.mechanism === 'reverse_charge' ? { ...l, vatCodeId: codeId } : l)));
+  }
+
+  /** VAT that was converted at the old rate goes, so it is computed; what was typed in stays. */
+  function pickFxRate(rate: string) {
+    setFxRate(rate);
+    setLines((p) => p.map((l) => (l.vatConverted ? { ...l, vat: '', vatConverted: false } : l)));
+  }
+
+  /** A chosen supplier brings its remembered category and its country: the server proposes the lines again, unless they were changed. */
   function pickSupplier(id: string) {
     setContactId(id);
     if (!id) return;
@@ -250,8 +277,15 @@ export function ReviewEditor({
         return;
       }
       if (!r.data.lines) return;
-      if (linesEdited.current) setSaved(kept);
-      else setLines(r.data.lines);
+      const proposed = r.data.lines;
+      if (!linesEdited.current) {
+        setLines(proposed);
+        return;
+      }
+      // Lines that were changed stay, but the code that assumed another EU country follows the country of the supplier (B275).
+      const codeId = proposed.find((l) => codeById.get(l.vatCodeId)?.mechanism === 'reverse_charge')?.vatCodeId;
+      if (countryUnknown && !codePicked.current && codeId) setLines((p) => p.map((l) => (codeById.get(l.vatCodeId)?.mechanism === 'reverse_charge' ? { ...l, vatCodeId: codeId } : l)));
+      setSaved(kept);
     });
   }
 
@@ -401,7 +435,7 @@ export function ReviewEditor({
                     <Field label="Naam leverancier" htmlFor="newName" className="w-full"><Input id="newName" value={newName} onChange={(e) => setNewName(e.target.value)} /></Field>
                     <Field label="Btw-id leverancier" htmlFor="newVatId" className="flex-[1_1_11rem]"><Input id="newVatId" value={newVatId} onChange={(e) => setNewVatId(e.target.value)} /></Field>
                     <Field label="KVK-nummer leverancier" htmlFor="newKvk" className="flex-[1_1_11rem]"><Input id="newKvk" value={newKvk} onChange={(e) => setNewKvk(e.target.value)} /></Field>
-                    <Field label="Land leverancier" htmlFor="newCountry" hint="Landcode van twee letters, bijvoorbeeld NL." className="flex-[1_1_9rem]"><Input id="newCountry" value={newCountry} maxLength={2} onChange={(e) => setNewCountry(e.target.value.toUpperCase())} /></Field>
+                    <Field label="Land leverancier" htmlFor="newCountry" hint="Landcode van twee letters, bijvoorbeeld NL." className="flex-[1_1_9rem]"><Input id="newCountry" value={newCountry} maxLength={2} onChange={(e) => pickCountry(e.target.value.toUpperCase())} /></Field>
                   </FieldSheet>
                   {canEdit && <Button type="button" variant="outline" onClick={() => setCreating(false)}>Bestaande leverancier kiezen</Button>}
                 </fieldset>
@@ -416,7 +450,7 @@ export function ReviewEditor({
               <Field label="Valuta" htmlFor="currency" className="flex-[1_1_6rem]"><Input id="currency" value={currency} maxLength={3} onChange={(e) => setCurrency(e.target.value.toUpperCase())} /></Field>
               {foreign && (
                 <Field label="Koers" htmlFor="fxRate" className="flex-[1_1_14rem]" hint={`${currency} per euro: de ECB-koers of de laatst bekende verkoopkoers op de btw-datum. Bijvoorbeeld 1,0850.`}>
-                  <Input id="fxRate" value={fxRate} onChange={(e) => setFxRate(e.target.value)} inputMode="decimal" />
+                  <Input id="fxRate" value={fxRate} onChange={(e) => pickFxRate(e.target.value)} inputMode="decimal" />
                 </Field>
               )}
             </FieldSheet>
@@ -460,7 +494,7 @@ export function ReviewEditor({
                           <Label htmlFor={`line-${i}-vat`} className={lineLabel}>Btw-code<span className="sr-only"> regel {n}</span></Label>
                           <NativeSelect id={`line-${i}-vat`} className={control} value={l.vatCodeId} onChange={(e) => pickVatCode(i, e.target.value)}>
                             {!vatCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>Kies een btw-code</option>}
-                            {selectableCodes(vatCodes, l.vatCodeId).map((c) => <option key={c.id} value={c.id}>{codeLabel(c)}</option>)}
+                            {codeOptions(i, l.vatCodeId).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
                           </NativeSelect>
                         </TableCell>
                       )}
@@ -475,7 +509,7 @@ export function ReviewEditor({
                           <Input
                             id={`line-${i}-vatamount`}
                             value={l.vat}
-                            onChange={(e) => setLine(i, { vat: e.target.value })}
+                            onChange={(e) => setLine(i, { vat: e.target.value, vatConverted: false })}
                             inputMode="decimal"
                             placeholder="berekend"
                             disabled={!!code && code.mechanism !== 'charged'}
@@ -503,7 +537,7 @@ export function ReviewEditor({
             {(vatOff || counted.length > 0) && (
               <div className="flex flex-col gap-2" data-testid="document-line-counts">
                 {/* After a refusal the same text is in the error below. */}
-                {vatOff && error !== statedVatText(vatOff) && <p className="text-sm">{statedVatText(vatOff)}</p>}
+                {vatOffText && error !== vatOffText && <p className="text-sm">{vatOffText}</p>}
                 {counted.length > 0 && (
                   <FieldSheet>
                     {counted.map((i) => (

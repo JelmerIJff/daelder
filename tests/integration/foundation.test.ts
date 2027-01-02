@@ -294,7 +294,10 @@ describe('the words and dates', () => {
     expect(notices).toMatchObject([{ code: 'annual_documents' }]);
     expect(notices![0]!.message).toMatch(/30 juni 2025[\s\S]*vennootschapsbelasting/);
     // Also when it is long ago.
-    expect((await getDashboardView(ctx, { date: '2027-02-01' })).notices).toMatchObject([{ message: expect.stringContaining('Boekjaar 2024') }]);
+    expect((await getDashboardView(ctx, { date: '2027-02-01' })).notices).toMatchObject([{ message: expect.stringMatching(/^Boekjaar 2024 .*Het bestuur moest uiterlijk 30 juni 2025/) }]);
+    // The last day itself is still in time.
+    expect(notices![0]!.message).toContain('Het bestuur maakt uiterlijk 30 juni 2025');
+    expect((await getDashboardView(ctx, { date: '2025-06-30' })).notices).toEqual(notices);
     const html = renderYearOverviewHtml({ ...(await getYearOverview(ctx, { year: 2024 })), generatedOn: '2025-01-01' });
     expect(html).toContain('Staat van baten en lasten');
     expect(html).not.toMatch(/winst|omzet/i);

@@ -171,7 +171,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
               company_name: z.string().min(1).max(200),
               vat_id: z.string().max(20).nullable().optional(),
               kvk_number: z.string().max(8).nullable().optional(),
-              country_code: z.string().regex(/^[A-Z]{2}$/).optional(),
+              country_code: z.string().regex(/^[A-Z]{2}$/).optional().describe('Landcode van twee letters. Weglaten betekent NL. Bij btw verlegd hangt de btw-code ervan af: vraag het land aan de gebruiker als de waarschuwing supplier_country_unknown er staat.'),
             })
             .strict()
             .optional(),

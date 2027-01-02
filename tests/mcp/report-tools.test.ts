@@ -1,4 +1,6 @@
 import '../helpers/storage';
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ownerDb } from '../../src/db/admin';
@@ -284,6 +286,12 @@ describe('report tools with the real MCP client', () => {
     expect(await call(client, 'request_export', { kind: 'documents_zip', idempotency_key: 'documenten' })).toMatchObject({ id: exp.id, notices: exp.notices });
     const { pdfDocumentId } = await call<{ pdfDocumentId: string }>(client, 'get_sales_invoice', { id: invoice.id });
     expect(await call(client, 'get_document', { id: pdfDocumentId })).toMatchObject({ kind: 'sales_pdf', salesInvoiceId: invoice.id });
+
+    // A file that is gone from the storage is left out and named (B279).
+    const { storage_key } = (await asOwner<{ storage_key: string }>('select storage_key from documents where id = $1', [pdfDocumentId])).rows[0]!;
+    await rm(path.join(process.env.STORAGE_DIR!, storage_key));
+    const without = await call<{ notices: string[] }>(client, 'request_export', { kind: 'documents_zip', idempotency_key: 'zonder-pdf' });
+    expect(without.notices).toContainEqual(expect.stringMatching(new RegExp(`beschadigd of ontbreekt in de opslag .*factuur ${invoice.number}`)));
     await client.close();
   });
 });

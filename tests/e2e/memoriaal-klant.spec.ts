@@ -83,6 +83,38 @@ async function postWithoutCustomer(administration: string, id: string) {
   }
 }
 
+test('a customer whose VAT id is of another country: the form says so before the entry is final (B234, B263)', async ({ page }) => {
+  const user = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, user.registrationPath, user.administration);
+  await createEuCustomer(page);
+  await ownerQuery("update contacts set vat_id = 'FR12345678901' where administration_id = (select id from administrations where name = $1) and company_name = 'Kunde GmbH'", [user.administration]);
+
+  await page.goto('/memoriaal/nieuw');
+  await page.getByLabel('Datum', { exact: true }).fill(`${YEAR}-05-10`);
+  await page.getByLabel('Omschrijving', { exact: true }).fill('Dienst naar Duitsland');
+  await page.getByLabel('Rekening regel 1').selectOption({ label: '0510 - Privéstortingen' });
+  await page.getByLabel('Debet regel 1').fill('125,00');
+  await page.getByLabel('Rekening regel 2').selectOption({ label: '8000 - Omzet' });
+  await page.getByLabel('Credit regel 2').fill('125,00');
+  const notice = page.getByTestId('icp-vat-id-notice');
+  await page.getByLabel('Btw-code regel 2').selectOption({ label: 'VEUD - Verkoop diensten EU, btw verlegd' });
+  await expect(notice).toHaveCount(0);
+  const customer = page.getByLabel('Klant regel 2');
+  await customer.selectOption(await customer.locator('option', { hasText: 'Kunde GmbH' }).getAttribute('value'));
+  await expect(notice).toHaveText('Regel 2: Het btw-id van de klant begint met FR, maar de klant zit in Duitsland. In de ICP-opgave komt het btw-id FR12345678901. Controleer of dat klopt.');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole('button', { name: 'Concept opslaan' }).click();
+  await expect(page).toHaveURL(/\/memoriaal\/[0-9a-f-]{36}$/, { timeout: 20_000 });
+  // Once, also now that the saved draft has the same warning.
+  await expect(page.getByText('begint met FR')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('entry-posted')).toBeVisible({ timeout: 20_000 });
+  await expect(notice).toHaveCount(0);
+});
+
 test('an entry without its customer is reversed and booked again with one, and a final entry can be copied (B272)', async ({ page }) => {
   test.setTimeout(90_000);
   const user = createUserWithAdministration();

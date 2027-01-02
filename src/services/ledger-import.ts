@@ -35,10 +35,9 @@ import {
 import { insertJournalEntry } from '@/db/journal-store';
 import { administrations, bankAccounts, contacts, documents, journalEntries, ledgerAccounts, ledgerImports, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
-import { getStorage } from '@/lib/storage';
 import { importedAdvancesWarnings } from './advances';
 import { type Ctx, ServiceError, notFound } from './context';
-import { storeDocument } from './documents';
+import { damagedFile, readStoredFile, storeDocument } from './documents';
 import { loadProfile } from './legal-form';
 import { isPrivateAccount } from './ledger-accounts';
 import { loadPartners } from './partners';
@@ -242,7 +241,8 @@ export type Books = Awaited<ReturnType<typeof loadBooks>>;
 async function loadFile(tx: Tx, ctx: Ctx, documentId: string) {
   const [doc] = await tx.select().from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.id, documentId)));
   if (!doc || doc.kind !== 'ledger_file') throw notFound('Auditfile');
-  const bytes = await getStorage().get(doc.storageKey);
+  const bytes = await readStoredFile(doc);
+  if (!bytes) throw damagedFile(doc.kind);
   return { doc, file: parseFile(bytes) };
 }
 

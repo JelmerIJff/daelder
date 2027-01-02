@@ -411,6 +411,22 @@ describe('an administration that stops after the third quarter', () => {
   });
 });
 
+it('a correction with nothing to declare is not in the open list: no return follows to count it in (B253)', async () => {
+  const t = await books('Correctie heft op', 3);
+  const open = async () => [(await getVatQuarter(t.ctx, Q3)).openCorrections, (await getPeriodStatus(t.ctx, { year: 2026 })).quarters[2]!.openCorrections];
+  expect(await open()).toEqual([null, null]);
+  const { id } = await memo(t, '2026-10-29', due(8400), Q3);
+  expect(await open()).toMatchObject([{ verdict: 'supplement' }, { verdict: 'supplement' }]);
+  await reverseManualEntry(t.ctx, { id, date: '2026-10-30', vatCorrection: true });
+  expect(await open()).toEqual([null, null]);
+  expect((await getDashboard(t.ctx, { date: '2026-11-01' })).vatCorrections).toEqual([]);
+  // While a return follows they wait for its closing.
+  const other = await books('Correctie wacht', 2, null);
+  await memo(other, '2026-08-10', due(8400), { year: 2026, quarter: 2 });
+  await memo(other, '2026-08-11', due(-8400, -40000), { year: 2026, quarter: 2 });
+  expect((await getVatQuarter(other.ctx, { year: 2026, quarter: 2 })).openCorrections).toMatchObject({ verdict: 'nothing_to_declare', joinsQuarter: Q3 });
+});
+
 describe('an import after the day was set', () => {
   const fresh = async (name: string, from: string) => {
     const t = await createTenant(name);

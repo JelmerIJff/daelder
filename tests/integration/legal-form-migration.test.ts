@@ -8,7 +8,7 @@ import { dropDatabase, ownerDb, pendingMigrations, runMigrations } from '../../s
 import { restoreBackup } from '../../src/db/backup';
 import { LocalStorage } from '../../src/lib/storage';
 import { ensurePgTools, inDatabase } from '../helpers/pg-tools';
-import { type ReleaseFixture, releaseView } from '../helpers/release-fixture';
+import { type ReleaseFixture, releaseView, reworded } from '../helpers/release-fixture';
 import { TEST_DATABASE, testRoleUrls } from '../helpers/urls';
 
 // PLAN.md fase 9: the installation of every release, with an equity account of the owner's own and with
@@ -80,7 +80,7 @@ describe.each(versions)('an installation of %s', (version) => {
 
   beforeAll(async () => {
     ensurePgTools();
-    fixture = JSON.parse(await readFile(path.join(RELEASES, version, 'fixture.json'), 'utf8')) as ReleaseFixture;
+    fixture = JSON.parse(reworded(await readFile(path.join(RELEASES, version, 'fixture.json'), 'utf8'))) as ReleaseFixture;
     work = await mkdtemp(path.join(os.tmpdir(), 'daelder-legal-form-'));
     await dropDatabase(urls.superuserUrl, DATABASE);
     await restoreBackup({ from: path.join(RELEASES, version, 'backup'), urls, storage: new LocalStorage(path.join(work, 'storage')) });

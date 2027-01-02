@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { type Cents, assertCents, divRoundHalfAwayFromZero, formatEuro, sumCents } from './money';
 import { type PurchaseLine, StatedVatError, statedVatPerCode } from './postings';
 import { isIsoDate } from './sales-invoice';
-import { type VatCodeDef, documentVatTotals, vatOnBase } from './vat';
-import { EU_COUNTRIES, countryForVat } from './vat-id';
+import { type Rubric, type VatCodeDef, documentVatTotals, vatOnBase } from './vat';
+import { EU_COUNTRIES, countryForVat, isNorthernIrelandId, vatIdCountry } from './vat-id';
 import { type VatPeriod } from './vat-period';
 
 /**
@@ -189,7 +189,7 @@ export type PurchaseLineDraft = PurchaseLine;
 
 export interface PurchaseWarning {
   code: 'simplified_invoice_over_limit' | 'totals_mismatch' | 'no_vat_return' | 'lines_without_vat'
-  | 'imported_date' | 'replaces_filed_document' | 'separate_vat_return' | 'prepayment_settled' | 'foreign_vat' | 'foreign_currency' | 'unknown_rate' | 'vat_not_found' | 'import_of_goods' | 'duplicate_invoice_number' | 'duplicate_date_amount' | 'payment_booked_directly';
+  | 'imported_date' | 'replaces_filed_document' | 'separate_vat_return' | 'prepayment_settled' | 'foreign_vat' | 'foreign_currency' | 'unknown_rate' | 'vat_not_found' | 'import_of_goods' | 'supplier_country_unknown' | 'supplier_country_assumed' | 'duplicate_invoice_number' | 'duplicate_date_amount' | 'payment_booked_directly';
   message: string;
   /** The other document a duplicate warning is about. */
   purchaseDocumentId?: string;
@@ -250,17 +250,63 @@ function findCode(codes: ReadonlyMap<string, VatCodeDef>, preferred: string, mat
   return null;
 }
 
-function reverseChargeCode(e: ParsedExtraction, codes: ReadonlyMap<string, VatCodeDef>): { code: string | null; warning?: PurchaseWarning } {
-  const country = countryForVat(e.supplier.countryCode);
-  const rc = (c: VatCodeDef) => c.mechanism === 'reverse_charge';
-  if (country === 'NL') return { code: findCode(codes, 'IVERL', (c) => rc(c) && c.baseRubric === '2a') };
-  if (country && !EU_COUNTRIES.has(country)) {
-    if (e.supplyType === 'goods') {
-      return { code: null, warning: { code: 'import_of_goods', message: 'Invoer van goederen van buiten de EU wordt niet ondersteund; controleer de btw-behandeling (de invoerbtw staat op het aangiftebiljet van de vervoerder).' } };
+const reverseChargeIn = (codes: ReadonlyMap<string, VatCodeDef>, preferred: string, rubric: Rubric) => findCode(codes, preferred, (c) => c.mechanism === 'reverse_charge' && c.baseRubric === rubric);
+
+/** Whether a supplier in this country is outside the EU for this purchase. Northern Ireland (XI) is in the EU for goods only. */
+const outsideEu = (country: string, goods: boolean) => country !== 'NL' && !EU_COUNTRIES.has(country) && !(country === 'XI' && goods);
+
+/** The code for reverse-charged VAT of a supplier in this country: the EU code when it is not known. Goods from outside the EU have none. */
+export function reverseChargeCodeFor(countryCode: string | null, goods: boolean, codes: ReadonlyMap<string, VatCodeDef>): string | null {
+  const country = countryForVat(countryCode);
+  if (country === 'NL') return reverseChargeIn(codes, 'IVERL', '2a');
+  if (country && outsideEu(country, goods)) return goods ? null : reverseChargeIn(codes, 'IBEUD', '4a');
+  return reverseChargeIn(codes, goods ? 'IEUG' : 'IEUD', '4b');
+}
+
+/**
+ * The country of the supplier of a purchase: the one on the document, or else of the VAT id on it, or else of the contact
+ * (B275). An XI id is of Northern Ireland, also when the address says the United Kingdom. A document that says it is a
+ * supply from another member state needs no country.
+ */
+function supplierCountry(e: ParsedExtraction, contactCountryCode?: string | null): { country: string | null; onDocument: boolean } {
+  const fromEu = e.vatTreatment === 'intra_community';
+  const stated = e.supplier.countryCode;
+  const northernIreland = isNorthernIrelandId(e.supplier.vatId) && (stated === null || stated === 'GB');
+  const onDocument = countryForVat(northernIreland ? 'XI' : (stated ?? (fromEu ? null : vatIdCountry(e.supplier.vatId))));
+  return { country: onDocument ?? (fromEu ? null : countryForVat(contactCountryCode)), onDocument: onDocument !== null };
+}
+
+/**
+ * The code for VAT that is reverse charged, by the country of the supplier (B275). The Netherlands on a contact is also
+ * what a contact has when no country was filled in, so that one comes with a warning.
+ */
+function reverseChargeCode(e: ParsedExtraction, codes: ReadonlyMap<string, VatCodeDef>, contactCountryCode?: string | null): { code: string | null; warning?: PurchaseWarning } {
+  const fromEu = e.vatTreatment === 'intra_community';
+  const goods = e.supplyType === 'goods';
+  const { country, onDocument } = supplierCountry(e, contactCountryCode);
+  const code = reverseChargeCodeFor(country, goods, codes);
+  const named = (found: string | null, otherwise: string) => (found ? `de code ${found} - ${codes.get(found)!.name}` : otherwise);
+  const outside = goods ? 'dan is het invoer, en die ondersteunt Daelder niet' : `kies dan ${named(reverseChargeCodeFor('US', false, codes), 'een code voor verlegde btw van buiten de EU')} (rubriek 4a)`;
+  if (country) {
+    if (goods && outsideEu(country, true)) {
+      return { code, warning: { code: 'import_of_goods', message: 'Invoer van goederen van buiten de EU wordt niet ondersteund; controleer de btw-behandeling (de invoerbtw staat op het aangiftebiljet van de vervoerder).' } };
     }
-    return { code: findCode(codes, 'IBEUD', (c) => rc(c) && c.baseRubric === '4a') };
+    if (onDocument || country !== 'NL' || !code) return { code };
+    const fromEuCode = named(reverseChargeCodeFor(null, goods, codes), 'een code voor verlegde btw uit een ander EU-land');
+    return {
+      code,
+      warning: {
+        code: 'supplier_country_assumed',
+        message: `Het stuk zegt niet uit welk land de leverancier komt. Daelder gaat uit van Nederland, het land bij de relatie, en stelt btw verlegd binnen Nederland voor (rubriek 2a). Een relatie waarbij geen land is ingevuld staat ook op Nederland. Komt de leverancier uit een ander EU-land, kies dan ${fromEuCode} (rubriek 4b); van buiten de EU, ${outside}. Pas dan ook het land van de relatie aan.`,
+      },
+    };
   }
-  return e.supplyType === 'goods' ? { code: findCode(codes, 'IEUG', (c) => rc(c) && c.baseRubric === '4b') } : { code: findCode(codes, 'IEUD', (c) => rc(c) && c.baseRubric === '4b') };
+  if (fromEu || !code) return { code };
+  const inside = `uit Nederland, ${goods ? 'kies dan ' : ''}${named(reverseChargeCodeFor('NL', goods, codes), 'een code voor verlegde btw binnen Nederland')} (rubriek 2a)`;
+  return {
+    code,
+    warning: { code: 'supplier_country_unknown', message: `Het land van de leverancier is niet bekend. Daelder stelt btw verlegd uit een ander EU-land voor (rubriek 4b). Komt de leverancier van buiten de EU, ${outside}; ${inside}.` },
+  };
 }
 
 /**
@@ -277,6 +323,8 @@ export function proposePurchase(input: {
    * account like "Eten en drinken" has a code without deduction).
    */
   remembered: { accountId: string; vatCode: string | null; accountVatCode?: string | null } | null;
+  /** The country of the chosen contact, for a document that does not say where the supplier is (B275). */
+  contactCountryCode?: string | null;
   codes: ReadonlyMap<string, VatCodeDef>;
   accounts: { fallbackExpense: string; prepayment: string };
   vatPeriod?: VatPeriod;
@@ -331,12 +379,14 @@ export function proposePurchase(input: {
     case 'none':
     case 'reverse_charge':
     case 'intra_community': {
-      const foreignSupplier = e.supplier.countryCode !== null && e.supplier.countryCode !== 'NL';
+      // Abroad by the document, the VAT id on it or the contact (B275).
+      const abroad = supplierCountry(e, input.contactCountryCode).country;
+      const foreignSupplier = abroad !== null && abroad !== 'NL';
       if (e.vatTreatment === 'none' && !foreignSupplier) {
         lines = [gross(e.totalCents, 0)];
         break;
       }
-      const rc: { code: string | null; warning?: PurchaseWarning } = reverseChargeCode(e, codes);
+      const rc: { code: string | null; warning?: PurchaseWarning } = reverseChargeCode(e, codes, input.contactCountryCode);
       if (rc.warning) warnings.push(rc.warning);
       lines = [rc.code ? { description, accountId, vatCode: rc.code, amountCents: signed(vatBase) } : gross(e.totalCents, 0)];
       break;
@@ -394,14 +444,25 @@ export function proposePurchase(input: {
 
 // ===== Totals =====
 
-/** What to do about stated VAT that is outside the margin (B8a, B243). A larger difference cannot be rounding per line. */
-export function statedVatText(e: StatedVatError): string {
+/**
+ * What to do about stated VAT that is outside the margin (B8a, B243), or on only some lines of a code. A larger difference
+ * cannot be rounding per line. `converted`: the document is in another currency, so the euro amount is not on it: it was
+ * converted or typed in.
+ */
+export function statedVatText(e: StatedVatError, { converted = false } = {}): string {
+  if (e.partOfCode) return `Vul de btw in bij alle regels met btw-code ${e.partOfCode}, of bij geen.`;
   const start = 'Het btw-bedrag wijkt meer af dan een afrondingsverschil';
   if (!e.difference) return `${start} van de berekende btw. Controleer de btw per regel.`;
   const { vatCode, statedCents, computedCents, countExplains } = e.difference;
   const difference = Math.abs(statedCents - computedCents);
   const perLine = countExplains ? ' Rondt de leverancier de btw per regel af, vul dan in hoeveel regels van het stuk bij dit tarief horen.' : '';
-  return `${start}. Bij btw-code ${vatCode} staat ${formatEuro(statedCents)} op het stuk en is ${formatEuro(computedCents)} berekend: een verschil van ${formatEuro(difference)}. Controleer de btw.${perLine}`;
+  const stated = converted ? `is ${formatEuro(statedCents)} ingevuld` : `staat ${formatEuro(statedCents)} op het stuk`;
+  return `${start}. Bij btw-code ${vatCode} ${stated} en is ${formatEuro(computedCents)} berekend: een verschil van ${formatEuro(difference)}. Controleer de btw.${perLine}`;
+}
+
+/** Whether VAT in euro is a VAT amount of the document converted at this rate, and not typed in. Lines of a credit note are negative. */
+export function isConvertedVat(vatCents: Cents | null, documentVat: readonly { vatCents: Cents }[], rateE6: number | null): boolean {
+  return vatCents !== null && rateE6 !== null && documentVat.some((v) => toEuroCents(Math.abs(v.vatCents), rateE6) === Math.abs(vatCents));
 }
 
 /** Subtotal, VAT (as stated, else computed) and total payable of a purchase document. */

@@ -125,6 +125,15 @@ export class S3Storage implements ErasableStorage {
   }
 }
 
+/**
+ * Whether `get` failed because this file is not there or cannot be read from the disk. Any other error, such as a storage
+ * that does not answer or refuses the key, says nothing about the file.
+ */
+export function isFileLost(e: unknown): boolean {
+  const { code, name, $metadata } = (e ?? {}) as { code?: string; name?: string; $metadata?: { httpStatusCode?: number } };
+  return code === 'ENOENT' || code === 'EIO' || name === 'NoSuchKey' || $metadata?.httpStatusCode === 404;
+}
+
 let cached: ErasableStorage | undefined;
 
 export function getStorage(): ErasableStorage {

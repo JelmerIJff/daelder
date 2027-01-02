@@ -156,9 +156,9 @@ export function mapDbError(e: unknown): unknown {
   return e;
 }
 
-async function inTenant<T>(ctx: Ctx, fn: (tx: Tx, rctx: ResolvedCtx) => Promise<T>): Promise<T> {
+async function inTenant<T>(ctx: Ctx, fn: (tx: Tx, rctx: ResolvedCtx) => Promise<T>, config?: Parameters<typeof withAdministration>[2]): Promise<T> {
   try {
-    return await withAdministration(ctx, (tx, m) => fn(tx, { ...ctx, ...m }));
+    return await withAdministration(ctx, (tx, m) => fn(tx, { ...ctx, ...m }), config);
   } catch (e) {
     if (e instanceof NoMembershipError) throw new ServiceError('forbidden', e.message);
     if (e instanceof BusyError) throw new ServiceError('rate_limited', e.message);
@@ -175,6 +175,11 @@ function assertAllowed(rctx: ResolvedCtx, action: Action): void {
 /** A read-only use-case inside the tenant transaction. */
 export function read<T>(ctx: Ctx, fn: (tx: Tx, rctx: ResolvedCtx) => Promise<T>): Promise<T> {
   return inTenant(ctx, fn);
+}
+
+/** Like `read`, with every query on the same snapshot: what somebody else books meanwhile is in none of them. */
+export function readSnapshot<T>(ctx: Ctx, fn: (tx: Tx, rctx: ResolvedCtx) => Promise<T>): Promise<T> {
+  return inTenant(ctx, fn, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 
 function stableStringify(value: unknown): string {

@@ -107,7 +107,7 @@ export function ExportPanel({ years, defaultYear, withVat, resultTitle }: { year
         <Alert role="status" className="mt-3" data-testid="export-notices">
           <AlertDescription>
             {notices.map((n) => (
-              <p key={n}>{n}</p>
+              <p key={n} className="wrap-anywhere hyphens-auto">{n}</p>
             ))}
           </AlertDescription>
         </Alert>

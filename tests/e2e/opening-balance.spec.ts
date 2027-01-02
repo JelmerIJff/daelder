@@ -1,5 +1,6 @@
 import { type Page, expect, test } from './test';
 import { ingCsv } from '../helpers/bank';
+import { expectNoSidewaysScroll } from './access';
 import { addVirtualAuthenticator, createUserWithAdministration, registerAndSignIn } from './helpers';
 
 // Issue #36: switch without an auditfile. The whole way through the screens with invented figures: the balance, the open
@@ -122,4 +123,28 @@ test('start with an opening balance and open invoices', async ({ page }) => {
   await page.getByRole('row').filter({ hasText: 'Drukkerij Letter' }).getByRole('link').first().click();
   await expect(page.getByTestId('purchase-status').getByTestId('imported-badge')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole('button', { name: 'Tegenboeken' })).toHaveCount(0);
+
+  // The EUR 250,00 on Debiteuren without an invoice: a memoriaal settles it, up to that amount (B280).
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/memoriaal/nieuw');
+  await page.getByLabel('Omschrijving', { exact: true }).fill('Oud verschil afboeken');
+  await page.getByLabel('Rekening regel 1').selectOption({ label: '1100 - Debiteuren' });
+  const hint = page.getByTestId('without-document');
+  await expect(hint).toHaveText('Zonder factuur staat er EUR 250,00 debet. Dat kun je verrekenen of afboeken.');
+  await expect(page.getByLabel('Verwijzing regel 1').locator('option:checked')).toHaveText('Zonder factuur');
+  await expectNoSidewaysScroll(page);
+  await page.getByLabel('Credit regel 1').fill('250,01');
+  await expect(hint).toHaveText('Zonder factuur kan hier samen hooguit EUR 250,00 credit. Kies anders een factuur.');
+  await page.getByLabel('Credit regel 1').fill('100,00');
+  await expect(hint).toHaveText('Daarna staat er nog EUR 150,00 debet zonder factuur.');
+  await page.getByLabel('Credit regel 1').fill('250,00');
+  await expect(hint).toHaveText('Daarna staat er niets meer zonder factuur.');
+  await expectNoSidewaysScroll(page);
+  await page.getByLabel('Rekening regel 2').selectOption({ label: '0510 - Privéstortingen' });
+  await page.getByLabel('Debet regel 2').fill('250,00');
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('entry-posted')).toBeVisible({ timeout: 20_000 });
+  await page.goto('/memoriaal/nieuw');
+  await page.getByLabel('Rekening regel 1').selectOption({ label: '1100 - Debiteuren' });
+  await expect(hint).toHaveText('Verwijzing verplicht op Debiteuren.');
 });

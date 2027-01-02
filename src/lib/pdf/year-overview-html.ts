@@ -3,7 +3,7 @@ import { formatEuro } from '@/core/money';
 import { type AccountAmount, type BalanceSheet, type PeriodStatus, type ProfitAndLoss, RUBRIC_LABELS, type ResultAllocation } from '@/core/reports';
 import { formatDateNl } from '@/core/sales-invoice';
 import { type OutsideReturn } from '@/core/split-quarter';
-import { type Rubric } from '@/core/vat';
+import { type Rubric, rubricBaseWord } from '@/core/vat';
 import { type OpenCorrections } from '@/core/vat-correction';
 import { noReturnText } from '@/core/vat-period';
 
@@ -93,7 +93,7 @@ ${c.yearClosed ? '' : `<p class="note">Het resultaat van ${eur(c.undividedResult
 /** VAT rows of the return: [label, picker] in the order of the form. */
 const VAT_ROWS: [string, (q: YearOverviewView['vatQuarters'][number]) => number][] = [
   ...(['1a', '1b', '1e', '2a', '3b', '4a', '4b'] as const).flatMap((r): [string, (q: YearOverviewView['vatQuarters'][number]) => number][] => {
-    const base: [string, (q: YearOverviewView['vatQuarters'][number]) => number] = [`${r} ${RUBRIC_LABELS[r]}: omzet`, (q) => q.rubrics[r].baseCents];
+    const base: [string, (q: YearOverviewView['vatQuarters'][number]) => number] = [`${r} ${RUBRIC_LABELS[r]}: ${rubricBaseWord(r)}`, (q) => q.rubrics[r].baseCents];
     const vat: [string, (q: YearOverviewView['vatQuarters'][number]) => number] = [`${r} btw`, (q) => q.rubrics[r].vatCents];
     return r === '1e' || r === '3b' ? [base] : [base, vat];
   }),

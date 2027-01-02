@@ -16,6 +16,7 @@ import {
   rubric3bOfQuarter,
   rubricEffectText,
   supplementDueDate,
+  termPassedText,
   vatCalendar,
 } from './vat-correction';
 import { type RubricLine } from './vat-report';
@@ -276,6 +277,14 @@ describe('openCorrectionsText (B256)', () => {
 
   it('nothing to declare: processed at the next closing', () => {
     expect(openCorrectionsText({ ...group, netVatCents: 0, verdict: 'nothing_to_declare', supplementDueDate: null })).toBe('Op Q1 2026 staat 1 correctie open, maar er verandert geen bedrag in een aangifte. Ze telt als verwerkt zodra je Q3 2026 afsluit.');
+  });
+});
+
+describe('a quarter that ended too long ago (B250)', () => {
+  it('says so from the first day after the term, and nothing before it', () => {
+    const quarter = { year: 2021, quarter: 2 };
+    expect(termPassedText(quarter, '2026-12-31')).toBeNull();
+    expect(termPassedText(quarter, '2027-01-01')).toBe('De btw van Q2 2021 is niet meer te corrigeren: dat kon tot en met 31-12-2026.');
   });
 });
 

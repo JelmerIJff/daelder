@@ -6,7 +6,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { vatQuarterLabel } from '@/components/vat-correction';
 import { CorrectionEntries, bookings, netVatText } from '@/components/vat-correction-list';
-import { RUBRICS, type Rubric } from '@/core/vat';
+import { RUBRICS, type Rubric, rubricBaseWord } from '@/core/vat';
 import { numberParam } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
 import { getLegalFormProfile } from '@/services/legal-form';
@@ -163,7 +163,7 @@ export default async function BtwPage({ searchParams }: { searchParams: Promise<
               <span className="@max-xl/main:sr-only">Rubriek</span>
             </TableHead>
             <TableHead className={narrow}>Omschrijving</TableHead>
-            <TableHead className={`w-36 text-right @max-xl/main:w-auto ${narrow}`}>Omzet</TableHead>
+            <TableHead className={`w-36 text-right @max-xl/main:w-auto ${narrow}`}>Grondslag</TableHead>
             <TableHead className={`w-36 text-right @max-xl/main:w-auto ${narrow}`}>Btw</TableHead>
           </TableRow>
         </TableHeader>
@@ -228,7 +228,7 @@ export default async function BtwPage({ searchParams }: { searchParams: Promise<
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="drill-heading" className="text-lg">
               Rubriek {dd.rubric}
-              {dd.component ? (dd.component === 'base' ? ', omzet' : ', btw') : ''}: boekingsregels
+              {dd.component ? (dd.component === 'base' ? `, ${rubricBaseWord(dd.rubric)}` : ', btw') : ''}: boekingsregels
             </h2>
             <Link href={`/rapporten/btw${qs(base)}`} className="inline-flex min-h-10 items-center text-sm underline underline-offset-4">
               Sluiten
@@ -292,7 +292,7 @@ export default async function BtwPage({ searchParams }: { searchParams: Promise<
               {drillTotal(dd.component ? 'Totaal rubriek' : 'Totaal grondslag en btw', dd.totalReportedCents, 'drill-total')}
               {!dd.component && (
                 <>
-                  {drillTotal('Waarvan grondslag (omzet)', dd.baseCents, 'drill-base')}
+                  {drillTotal(`Waarvan grondslag (${rubricBaseWord(dd.rubric)})`, dd.baseCents, 'drill-base')}
                   {drillTotal('Waarvan btw', dd.vatCents, 'drill-vat')}
                 </>
               )}

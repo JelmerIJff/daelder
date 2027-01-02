@@ -468,6 +468,10 @@ describe('ICP list (rubric 3b per customer)', () => {
     expect(icp).toMatchObject({ totalCents: 41000, missingVatIdCents: 41000 });
   });
 
+  it('a customer without a VAT id has the country that counts for VAT: Monaco is France (B244)', () => {
+    expect(icpList([l3b(-100, '2026-02-02', customer(null, 'Client SAM', 'c4', 'MC'))], quarterPeriod(2026, 1)).items[0]?.countryCode).toBe('FR');
+  });
+
   it('Greece uses EL as VAT prefix', () => {
     expect(icpList([l3b(-100, '2026-02-02', customer('EL123456789', 'Pelatis', 'c3', 'GR'))], quarterPeriod(2026, 1)).items[0]?.countryCode).toBe('EL');
   });

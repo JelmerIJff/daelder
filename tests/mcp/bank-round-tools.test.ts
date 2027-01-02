@@ -86,6 +86,19 @@ describe('the bank round with the real MCP client', () => {
     await client.close();
   });
 
+  it('list_bank_accounts gives the last files with the warnings of their import', async () => {
+    const T = await createTenant('MCP laatste bestanden');
+    await importBankFile(T.ctx, { filename: 'een.xml', bytes: camtBytes({ account: A, from: '2026-11-01', openingCents: 100 }) });
+    const gap = await importBankFile(T.ctx, { filename: 'twee.xml', bytes: camtBytes({ account: A, from: '2026-11-09', openingCents: 250 }) });
+    expect(gap.warnings).toHaveLength(1);
+    const client = await connect(T, 'read');
+    await client.listTools();
+    const res = await client.callTool({ name: 'list_bank_accounts', arguments: {} });
+    expect(res.isError).toBeFalsy();
+    expect(res.structuredContent).toMatchObject({ items: [{ iban: A, recentImports: [{ filename: 'twee.xml', periodStart: '2026-11-09', insertedCount: 0, warnings: gap.warnings }, { filename: 'een.xml', warnings: [] }] }] });
+    await client.close();
+  });
+
   it('a payment that is missing because two files share a day: the import says that it may be, the round with a later file (B246)', async () => {
     const T = await createTenant('MCP dagdeel');
     await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });

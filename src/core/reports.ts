@@ -5,6 +5,7 @@ import { type QuarterBooks, type QuarterState, openQuarters, quarterState } from
 import { type AccountType } from './seed-data';
 import { type Rubric, type VatComponent } from './vat';
 import { addTotals } from './vat-closing';
+import { countryForVat } from './vat-id';
 import { type RubricTotals, reportedCents, sumByRubric } from './vat-report';
 
 /**
@@ -581,7 +582,7 @@ export function icpList(lines: readonly IcpLine[], period: Period): IcpList {
     if (!row) {
       row = {
         vatId,
-        countryCode: vatId && /^[A-Z]{2}/.test(vatId) ? vatId.slice(0, 2) : (l.customer?.countryCode ?? null),
+        countryCode: vatId && /^[A-Z]{2}/.test(vatId) ? vatId.slice(0, 2) : countryForVat(l.customer?.countryCode),
         name: l.customer?.name ?? null,
         contactId: l.customer?.contactId ?? null,
         servicesCents: 0,

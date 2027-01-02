@@ -82,6 +82,21 @@ describe('checkBalance', () => {
     expect(checkBalance([january, february], [{ date: '2026-01-05', cents: 8000 }, { date: '2026-02-03', cents: 5000 }])).toEqual({ status: 'mismatch', from: '2026-01-01', to: '2026-01-31', differenceCents: 2000 });
   });
 
+  it('files of the first day that all go on from each other: the first of them starts the day', () => {
+    const [morning, evening] = [file('2026-11-02', '2026-11-02', 1000, 1050), file('2026-11-02', '2026-11-02', 1050, 1000)];
+    const later = file('2026-11-03', '2026-11-30', 1000, 1000);
+    expect(checkBalance([morning, evening, later], [{ date: '2026-11-02', cents: 0 }])).toEqual({ status: 'ok', date: '2026-11-30', balanceCents: 1000 });
+    // The 50 that came in that morning is not stored. Starting the day at the evening file would hide it.
+    expect(checkBalance([morning, evening, later], [{ date: '2026-11-02', cents: -50 }])).toMatchObject({ status: 'mismatch', differenceCents: 50 });
+  });
+
+  it('a copy of a file does not vouch for it: what is missing before it is named', () => {
+    const quiet = file('2026-11-10', '2026-11-10', 2000, 2000);
+    const expected = { status: 'mismatch', from: '2026-10-31', to: '2026-11-09', differenceCents: 500 };
+    expect(checkBalance([october, quiet], [days[0]!])).toEqual(expected);
+    expect(checkBalance([october, quiet, { ...quiet }], [days[0]!])).toEqual(expected);
+  });
+
   it('is unknown without a file with balances', () => {
     expect(checkBalance([], days)).toEqual({ status: 'unknown' });
     expect(checkBalance([file('2026-10-01', '2026-10-31', null, null)], days)).toEqual({ status: 'unknown' });

@@ -4,8 +4,8 @@ import { z } from 'zod';
 import { administrations, documents } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { signDocumentUrl } from '@/lib/signed-url';
-import { getStorage, storageKey } from '@/lib/storage';
-import { type Ctx, notFound } from './context';
+import { getStorage, isFileLost, storageKey } from '@/lib/storage';
+import { type Ctx, ServiceError, notFound } from './context';
 import { parseInput, read } from './run';
 
 export type DocumentKind = 'purchase' | 'sales_pdf' | 'bank_file' | 'ledger_file' | 'logo' | 'export' | 'attachment';
@@ -43,9 +43,29 @@ function toDto(r: { createdAt: Date; storageKey: string } & Omit<DocumentMeta, '
   return { ...rest, createdAt: createdAt.toISOString() };
 }
 
+const sha256Of = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+/** The bytes of a stored file, or null when it is missing or is not the file that was stored (B279). */
+export async function readStoredFile(file: { storageKey: string; sha256: string }): Promise<Uint8Array | null> {
+  try {
+    const bytes = await getStorage().get(file.storageKey);
+    return sha256Of(bytes) === file.sha256 ? bytes : null;
+  } catch (e) {
+    if (isFileLost(e)) return null;
+    throw e;
+  }
+}
+
+/** What the app makes itself cannot be uploaded: an export, and the pdf of a sales invoice. */
+export function damagedFile(kind: string): ServiceError {
+  const advice = kind === 'sales_pdf' || kind === 'export' ? 'Zet het terug uit een backup.' : 'Upload het opnieuw, of zet het terug uit een backup.';
+  return new ServiceError('not_found', `Dit bestand is beschadigd of ontbreekt in de opslag. ${advice}`);
+}
+
 /**
  * Stores bytes under the administration's prefix and records the document, inside the caller's
- * transaction. Content-addressed: the same bytes give the same document. A rolled back transaction
+ * transaction. Content-addressed: the same bytes give the same document, and repair its file when that is missing or
+ * damaged (B279). A rolled back transaction
  * leaves at most an unreferenced file. An administration that is being deleted gets no file any more: its files
  * are removed right after its rows, and nobody would look for a later one.
  */
@@ -54,11 +74,15 @@ export async function storeDocument(
   ctx: Ctx,
   input: { kind: DocumentKind; filename: string; mimeType: string; bytes: Uint8Array; salesInvoiceId?: string | null; derivedFromDocumentId?: string | null },
 ): Promise<DocumentMeta> {
-  const sha256 = createHash('sha256').update(input.bytes).digest('hex');
+  const sha256 = sha256Of(input.bytes);
   const [existing] = await tx.select(columns).from(documents).where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.sha256, sha256)));
-  if (existing) return toDto(existing);
+  if (existing && (await readStoredFile(existing))) return toDto(existing);
   const [present] = await tx.select({ id: administrations.id }).from(administrations).where(eq(administrations.id, ctx.administrationId)).for('key share');
   if (!present) throw notFound('Administratie');
+  if (existing) {
+    await getStorage().put(existing.storageKey, input.bytes, existing.mimeType);
+    return toDto(existing);
+  }
   const key = storageKey(ctx.administrationId, input.kind, sha256, EXTENSIONS[input.mimeType]);
   await getStorage().put(key, input.bytes, input.mimeType);
   const [row] = await tx
@@ -93,7 +117,7 @@ export async function getDocument(ctx: Ctx, id: string): Promise<z.infer<typeof 
   return { ...meta, downloadUrl: signed.url, downloadUrlExpiresAt: signed.expiresAt };
 }
 
-/** The document and its bytes. */
+/** The document and its bytes; refuses when the file is missing or damaged. */
 export async function readDocument(ctx: Ctx, id: string): Promise<{ meta: DocumentMeta; bytes: Uint8Array }> {
   const did = parseInput(z.uuid(), id);
   const row = await read(ctx, async (tx) => {
@@ -101,5 +125,7 @@ export async function readDocument(ctx: Ctx, id: string): Promise<{ meta: Docume
     if (!r) throw notFound('Document');
     return r;
   });
-  return { meta: toDto(row), bytes: await getStorage().get(row.storageKey) };
+  const bytes = await readStoredFile(row);
+  if (!bytes) throw damagedFile(row.kind);
+  return { meta: toDto(row), bytes };
 }

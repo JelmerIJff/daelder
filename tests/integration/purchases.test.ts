@@ -23,6 +23,7 @@ import {
   uploadPurchaseDocument,
 } from '../../src/services/purchases';
 import { getVatReport } from '../../src/services/reports';
+import { createContact } from '../../src/services/contacts';
 import { accountId, asOwner, createTenant, inAppTransaction, vatCodeId } from '../helpers/db';
 import { answer, extractorAnswers, extractorFails, pdfBytes } from '../helpers/purchases';
 
@@ -702,5 +703,106 @@ describe('database: booked documents are immutable for the app role', () => {
       );
     });
     expect(e?.message).toMatch(/booked purchase document/);
+  });
+});
+
+describe('btw verlegd by a supplier whose country is not on the document (B275)', () => {
+  const unknown = (o: Partial<ReturnType<typeof answer>> = {}) =>
+    answer({ supplier: { name: 'Example Cloud', vat_id: null, kvk_number: null, country_code: null, iban: null }, total_amount: '100.00', amount_due: null, vat_lines: [], vat_treatment: 'reverse_charge', supply_type: 'services', ...o });
+  const upload = async (T: Tenant, a = unknown()) => {
+    extractorAnswers(a);
+    return uploadPurchaseDocument(T.ctx, { filename: 'x.pdf', bytes: pdfBytes() });
+  };
+  const warned = (d: { warnings: { code: string }[] }) => d.warnings.some((w) => w.code === 'supplier_country_unknown');
+
+  it('assumes the EU and says so, until there is a contact with a country', async () => {
+    const T = await createTenant('Land onbekend');
+    for (const [countryCode, code] of [['US', 'IBEUD'], ['NL', 'IVERL'], ['DE', 'IEUD']] as const) {
+      const d = await upload(T, unknown({ invoice_number: `L-${countryCode}` }));
+      expect(d.lines).toMatchObject([{ vatCode: 'IEUD', amountCents: 10000 }]);
+      expect(warned(d)).toBe(true);
+      const contact = await createContact(T.ctx, { companyName: `Leverancier ${countryCode}`, countryCode, isCustomer: false, isSupplier: true });
+      const chosen = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, contactId: contact.id });
+      expect(chosen.lines).toMatchObject([{ vatCode: code, amountCents: 10000 }]);
+      expect(warned(chosen)).toBe(false);
+      // The Netherlands is also what a contact without a country has, so that one is said.
+      expect(chosen.warnings.some((w) => w.code === 'supplier_country_assumed')).toBe(countryCode === 'NL');
+    }
+  });
+
+  it('a new supplier with a country counts too, and lines changed by hand stay', async () => {
+    const T = await createTenant('Land nieuwe leverancier');
+    const d = await upload(T);
+    expect((await updatePurchaseDocumentDraft(T.ctx, { id: d.id, newSupplier: { companyName: 'Example Cloud', countryCode: 'US' } })).lines).toMatchObject([{ vatCode: 'IBEUD' }]);
+
+    const own = await upload(T, unknown({ supplier: { name: 'Andere Cloud', vat_id: null, kvk_number: null, country_code: null, iban: null }, invoice_number: 'L-2' }));
+    const line = { description: 'Eigen tekst', ledgerAccountId: await accountId(T.administrationId, '4210'), vatCodeId: await vatCodeId(T.administrationId, 'IVERL'), amountCents: 10000 };
+    const changed = await updatePurchaseDocumentDraft(T.ctx, { id: own.id, lines: [line] });
+    expect(warned(changed)).toBe(false);
+    expect((await updatePurchaseDocumentDraft(T.ctx, { id: own.id, newSupplier: { companyName: 'Andere Cloud', countryCode: 'US' } })).lines).toMatchObject([{ description: 'Eigen tekst', vatCode: 'IVERL' }]);
+  });
+
+  it('lines that were changed stay, but the assumed code follows the country', async () => {
+    const T = await createTenant('Land na kostenrekening');
+    const d = await upload(T);
+    const changed = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: [{ description: 'Cloud', ledgerAccountId: await accountId(T.administrationId, '4210'), vatCodeId: d.lines[0]!.vatCodeId, amountCents: 10000 }] });
+    expect(warned(changed)).toBe(true);
+    const chosen = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, newSupplier: { companyName: 'Example Cloud', countryCode: 'US' } });
+    expect(chosen.lines).toMatchObject([{ description: 'Cloud', ledgerAccountId: await accountId(T.administrationId, '4210'), vatCode: 'IBEUD', amountCents: 10000 }]);
+  });
+
+  it('the VAT id says the country when the document does not', async () => {
+    const T = await createTenant('Land uit btw-id');
+    const d = await upload(T, unknown({ supplier: { name: 'Voorbeeld Bouw', vat_id: 'NL000099998B57', kvk_number: null, country_code: null, iban: null } }));
+    expect(d.lines).toMatchObject([{ vatCode: 'IVERL' }]);
+    expect(warned(d)).toBe(false);
+  });
+});
+
+describe('a document in another currency with Dutch VAT', () => {
+  const dollars = (o: Partial<ReturnType<typeof answer>> = {}) =>
+    answer({ currency: 'USD', total_amount: '242.00', amount_due: null, vat_lines: [{ rate_percent: '21', base_amount: '200.00', vat_amount: '42.00' }], ...o });
+  async function upload(T: Tenant, a = dollars()) {
+    extractorAnswers(a);
+    const doc = await uploadPurchaseDocument(T.ctx, { filename: 'usd.pdf', bytes: pdfBytes() });
+    return doc.contactId ? doc : updatePurchaseDocumentDraft(T.ctx, { id: doc.id, newSupplier: { companyName: 'Dollar BV', countryCode: 'NL' } });
+  }
+  const input = (d: Awaited<ReturnType<typeof upload>>, over: { vatCents?: number | null; documentLineCount?: number } = {}) =>
+    d.lines.map((l) => ({ description: l.description, ledgerAccountId: l.ledgerAccountId, vatCodeId: l.vatCodeId, foreignAmountCents: l.foreignAmountCents!, vatCents: l.vatCents, documentLineCount: l.documentLineCount, ...over }));
+
+  it('another rate clears the VAT that was converted at the old one, and keeps what was typed in euro', async () => {
+    const T = await createTenant('Koers wijzigt');
+    const d = await updatePurchaseDocumentDraft(T.ctx, { id: (await upload(T)).id, fxRateE6: 1_000_000 });
+    const converted = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: input(d, { vatCents: 4200 }) });
+    expect(converted.lines).toMatchObject([{ amountCents: 20000, vatCents: 4200, vatConverted: true }]);
+    // The same rate again changes nothing.
+    expect((await updatePurchaseDocumentDraft(T.ctx, { id: d.id, fxRateE6: 1_000_000 })).lines).toMatchObject([{ vatCents: 4200 }]);
+    const other = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, fxRateE6: 1_250_000 });
+    expect(other).toMatchObject({ totalCents: 19360, lines: [{ amountCents: 16000, vatCents: null, vatConverted: false }] });
+
+    const typed = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: input(other, { vatCents: 3361 }) });
+    expect(typed.lines).toMatchObject([{ vatCents: 3361, vatConverted: false }]);
+    expect((await updatePurchaseDocumentDraft(T.ctx, { id: d.id, fxRateE6: 1_250_100 })).lines).toMatchObject([{ vatCents: 3361 }]);
+  });
+
+  it('a rate and lines in one change are handled the same way', async () => {
+    const T = await createTenant('Koers met regels');
+    const d = await updatePurchaseDocumentDraft(T.ctx, { id: (await upload(T)).id, fxRateE6: 1_000_000 });
+    await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: input(d, { vatCents: 4200 }) });
+    expect((await updatePurchaseDocumentDraft(T.ctx, { id: d.id, fxRateE6: 1_250_000, lines: input(d, { vatCents: 4200 }) })).lines).toMatchObject([{ amountCents: 16000, vatCents: null }]);
+  });
+
+  it('a line for more lines of the document takes their rounding, with the converted amount named (B243)', async () => {
+    const T = await createTenant('Vreemde valuta met regels');
+    const d = await updatePurchaseDocumentDraft(T.ctx, { id: (await upload(T)).id, fxRateE6: 1_250_000 });
+    const one = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: input(d, { vatCents: 3355, documentLineCount: 1 }) });
+    const text = 'Bij btw-code I21 is EUR 33,55 ingevuld en is EUR 33,60 berekend: een verschil van EUR 0,05.';
+    expect(one.warnings.find((w) => w.code === 'totals_mismatch')!.message).toContain(text);
+    await expect(bookPurchaseDocument(T.ctx, { id: d.id })).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining(text) });
+    const ten = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: input(d, { vatCents: 3355, documentLineCount: 10 }) });
+    expect(ten.warnings.map((w) => w.code)).not.toContain('totals_mismatch');
+    const booked = await bookPurchaseDocument(T.ctx, { id: d.id });
+    expect(booked).toMatchObject({ totalForeignCents: expect.any(Number), totalCents: 19355, lines: [{ documentLineCount: 10, vatCents: 3355 }] });
+    expect((await bookingLines(d.id)).map(([, cents]) => cents)).toEqual([16000, 3355, -19355]);
   });
 });

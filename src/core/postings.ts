@@ -103,6 +103,8 @@ export class StatedVatError extends Error {
     message: string,
     /** Set when the amount itself is outside the margin. `countExplains`: a higher number of document lines can make it fit. */
     public readonly difference: { vatCode: string; statedCents: Cents; computedCents: Cents; countExplains: boolean } | null = null,
+    /** Set when only some of the lines with this code have their VAT. */
+    public readonly partOfCode: string | null = null,
   ) {
     super(message);
   }
@@ -124,7 +126,7 @@ export function statedVatPerCode(lines: readonly PurchaseLine[], codes: Readonly
     const def = codes.get(code);
     if (!def) throw new Error(`Unknown VAT code ${code}`);
     if (def.mechanism !== 'charged') throw new StatedVatError(`VAT code ${code} has no charged VAT; do not state an amount`);
-    if (withVat.length !== group.length) throw new StatedVatError(`State the VAT on all lines of code ${code} or on none`);
+    if (withVat.length !== group.length) throw new StatedVatError(`State the VAT on all lines of code ${code} or on none`, null, code);
     let total = 0n;
     let base = 0;
     let margin = 0;

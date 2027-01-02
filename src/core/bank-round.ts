@@ -52,14 +52,24 @@ interface Walk {
   balanceAt: (date: string) => Cents;
 }
 
+/** A file of which both balances are known. */
+interface BalancedFile {
+  periodStart: string;
+  periodEnd: string;
+  opening: Cents;
+  closing: Cents;
+}
+
 /** Goes through the files from old to new (see `checkBalance`); null without a file with balances. */
 function walk(imports: readonly RoundImport[], days: DayTotals): Walk | null {
   const files = imports
     .flatMap(({ openingBalanceCents: opening, closingBalanceCents: closing, ...i }) => (opening === null || closing === null ? [] : [{ ...i, opening, closing }]))
     .sort((a, b) => (a.periodStart < b.periodStart ? -1 : a.periodStart > b.periodStart ? 1 : a.periodEnd < b.periodEnd ? -1 : a.periodEnd > b.periodEnd ? 1 : 0));
   if (files.length === 0) return null;
-  /** Opens in the middle of its first day, where another statement of that day ends. */
-  const goesOn = (f: (typeof files)[number]) => files.some((g) => g !== f && g.periodEnd === f.periodStart && g.closing === f.opening);
+  /** Opens in the middle of its first day, where another statement of that day ends. A copy of the file is not another one. */
+  const goesOn = (f: BalancedFile) => files.some((g) => g.periodEnd === f.periodStart && g.closing === f.opening && !(g.periodStart === f.periodStart && g.periodEnd === f.periodEnd && g.opening === f.opening));
+  // When they all go on from each other, the day starts with the first of them: trying each and keeping the one that
+  // fits would let a missing transaction of that day pass.
   const first = files.find((f) => f.periodStart === files[0]!.periodStart && !goesOn(f)) ?? files[0]!;
 
   // The balance before the first day, and after each day with transactions since.

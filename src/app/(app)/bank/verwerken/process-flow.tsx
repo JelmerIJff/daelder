@@ -18,15 +18,17 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { CorrectionNote, CorrectionQuestionBody, ReversedAsCorrection, vatQuarterLabel } from '@/components/vat-correction';
 import { CorrectionLimit } from '@/components/vat-returns-done';
 import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
+import { pickOutcome } from '@/core/bank-pick';
 import { formatEuro } from '@/core/money';
 import type { LegalFormWords } from '@/core/legal-form-profiles';
 import { formatDateNl } from '@/core/sales-invoice';
 import { quarterOf } from '@/core/vat-closing';
-import type { BankBookingInput, BankTransaction, BankTransactionSummary } from '@/services/bank';
+import type { BankBookingInput, BankTransaction, BankTransactionSummary, PickableItem } from '@/services/bank';
 import type { QuarterRef } from '@/services/vat-corrections';
 import { EntryDocuments } from '../../stukken/entry-documents';
-import { bookTransaction, listTransactions, loadTransaction, reverseTransaction, setDuplicateOf } from '../actions';
+import { bookTransaction, listTransactions, loadPickableItems, loadTransaction, reverseTransaction, setDuplicateOf } from '../actions';
 import { Combobox } from './combobox';
+import { OpenItemPicker } from './open-item-picker';
 
 type Tab = BankTransactionSummary['status'];
 type Difference = 'leave_open' | 'payment_difference' | 'fx_difference';
@@ -74,6 +76,8 @@ const DIFFERENCE_LABELS: Record<Difference, string> = {
 interface UiState {
   id: string | null;
   chosen: number | null;
+  /** Choosing the invoices and receipts from everything that is open, instead of from the suggestions: what was picked. */
+  picked: PickableItem[] | null;
   difference: Difference;
   directOpen: boolean;
   reversing: boolean;
@@ -88,7 +92,7 @@ interface UiState {
   error: string | null;
 }
 
-const blank = (id: string | null): UiState => ({ id, chosen: null, difference: 'leave_open', directOpen: false, reversing: false, marking: false, duplicateOf: null, choosing: false, correction: null, error: null });
+const blank = (id: string | null): UiState => ({ id, chosen: null, picked: null, difference: 'leave_open', directOpen: false, reversing: false, marking: false, duplicateOf: null, choosing: false, correction: null, error: null });
 
 function isEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -112,8 +116,8 @@ const isPhone = () => window.matchMedia('(max-width: 767px)').matches;
 // On a phone the book button is at the bottom, so messages go to the top.
 const toastPlace = () => (isPhone() ? { position: 'top-center' as const } : undefined);
 
-/** The label of the solid button once a suggestion is chosen. */
-function bookLabel(s: Suggestion | undefined): string {
+/** The label of the solid button once something is chosen. */
+function bookLabel(s: { items: { number: string | null }[] } | undefined): string {
   if (!s) return 'Boeken';
   if (s.items.length > 1) return `Boek op ${s.items.length} stukken`;
   return s.items[0]?.number ? `Boek op ${s.items[0].number}` : 'Boeken';
@@ -142,6 +146,8 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const [uiState, setUiState] = useState<UiState>(blank(null));
   const [directAccount, setDirectAccount] = useState('');
   const [directVat, setDirectVat] = useState('');
+  /** Everything that is open, loaded when the user wants to choose from it. */
+  const [openItems, setOpenItems] = useState<PickableItem[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
   const [search, setSearch] = useState('');
@@ -154,7 +160,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const selectedId = selected[tab];
   const detail = detailState && detailState.id === selectedId ? detailState : null;
   const ui = uiState.id === selectedId ? uiState : blank(selectedId);
-  const { chosen, difference, directOpen, reversing, marking, duplicateOf, choosing, correction, error } = ui;
+  const { chosen, picked, difference, directOpen, reversing, marking, duplicateOf, choosing, correction, error } = ui;
   const patch = (p: Partial<UiState>) => setUiState((u) => ({ ...(u.id === selectedId ? u : blank(selectedId)), ...p }));
   const setChosen = (v: number | null) => patch({ chosen: v, correction: null });
   const setDifference = (v: Difference) => patch({ difference: v });
@@ -333,7 +339,11 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const original = detail && (detail.possibleDuplicateOfId ? other : candidate ? { ...candidate, bookingDate: detail.bookingDate, amountCents: detail.amountCents } : null);
   const suggestions = detail?.suggestions.slice(0, 5) ?? [];
   const chosenSuggestion = chosen !== null ? suggestions[chosen] : undefined;
-  const needsDifference = !!detail && !!chosenSuggestion && Math.abs(chosenSuggestion.totalCents) !== Math.abs(detail.amountCents);
+  const outcome = detail && picked ? pickOutcome(detail.amountCents, picked) : null;
+  const pickedMatch = outcome && picked && outcome.status !== 'none' && outcome.status !== 'wrong_direction' ? { items: picked, totalCents: outcome.totalCents } : undefined;
+  /** What the solid button books: the chosen suggestion, or what the user picked. */
+  const match = picked ? pickedMatch : chosenSuggestion;
+  const needsDifference = !!detail && !!match && Math.abs(match.totalCents) !== Math.abs(detail.amountCents);
   const proposal = detail?.ruleProposal ?? null;
   // A rule with a VAT code that needs an invoice still says what fits, but cannot be booked (B245).
   const canBookProposal = proposal !== null && !proposal.refusal;
@@ -345,17 +355,31 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const signed = (cents: number) => (detail && detail.amountCents < 0 ? -cents : cents);
 
   function bookChosen() {
-    if (!chosenSuggestion) return;
+    if (!match || !detail) return;
     void book(
       {
         type: 'match',
-        items: chosenSuggestion.items.map((i) => ({ kind: i.kind, id: i.id })),
+        items: match.items.map((i) => ({ kind: i.kind, id: i.id })),
         difference: needsDifference ? difference : 'leave_open',
         // The difference the user sees on screen, as the explicit amount to write off.
-        ...(needsDifference && difference !== 'leave_open' ? { differenceCents: detail.amountCents - chosenSuggestion.totalCents } : {}),
+        ...(needsDifference && difference !== 'leave_open' ? { differenceCents: detail.amountCents - match.totalCents } : {}),
       },
       'Gekoppeld',
     );
+  }
+
+  function openPicker() {
+    patch({ picked: [], chosen: null, difference: 'leave_open', directOpen: false, choosing: false, marking: false, correction: null, error: null });
+    setOpenItems(null);
+    void loadPickableItems().then((r) => {
+      if (r.ok) setOpenItems(r.data);
+      else patch({ picked: null, error: r.error });
+    });
+  }
+
+  function closePicker() {
+    patch({ picked: null, difference: 'leave_open', correction: null });
+    focusRoot();
   }
 
   const partnerName = (id: string | undefined) => partners.find((p) => p.id === id)?.name;
@@ -408,7 +432,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   }, [choosing]);
 
   function openDuplicate() {
-    patch({ marking: true, duplicateOf: null, choosing: false, directOpen: false, correction: null });
+    patch({ marking: true, duplicateOf: null, picked: null, choosing: false, directOpen: false, correction: null });
   }
 
   function closeDuplicate() {
@@ -484,7 +508,12 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
         closeCorrection();
         return;
       }
-      if (isEditable(e.target) || directOpen || busy) return;
+      if (e.key === 'Escape' && picked) {
+        e.preventDefault();
+        closePicker();
+        return;
+      }
+      if (isEditable(e.target) || directOpen || picked || busy) return;
       const onButton = e.target instanceof HTMLElement && !!e.target.closest('button, a, [role="button"]');
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       const handled = () => e.preventDefault();
@@ -529,6 +558,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
       if (key === 't') return handled(), void book({ type: 'transfer' }, 'Tussen eigen rekeningen');
       if (withVat && key === 'b') return handled(), void book({ type: 'vat_payment' }, 'Btw-betaling');
       if (key === 'd') return handled(), openDirect();
+      if (key === 'z') return handled(), openPicker();
       if (needsDifference && key === 'r') return handled(), setDifference('leave_open');
       if (needsDifference && key === 'v') return handled(), setDifference('payment_difference');
       if (needsDifference && key === 'f') return handled(), setDifference('fx_difference');
@@ -710,7 +740,23 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                 </section>
               )}
               {detail.status === 'unprocessed' && <section aria-label="Suggesties" className="flex flex-col">
-                <h2 className="text-sm font-semibold [font-stretch:normal] mb-2">Hoort bij</h2>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4">
+                  <h2 className="text-sm font-semibold [font-stretch:normal]">Hoort bij</h2>
+                  {canBook && !picked && <Button type="button" variant="link" className="h-auto min-h-8 px-0 max-md:min-h-10" disabled={busy} onClick={openPicker}>Zelf kiezen <Key>Z</Key></Button>}
+                </div>
+                {picked && outcome ? (
+                  <OpenItemPicker
+                    key={detail.id}
+                    items={openItems}
+                    amountCents={detail.amountCents}
+                    picked={picked}
+                    outcome={outcome}
+                    leaveOpen={difference === 'leave_open'}
+                    signed={signed}
+                    onPick={(next) => patch({ picked: next, difference: 'leave_open', correction: null })}
+                    onClose={closePicker}
+                  />
+                ) : <>
                 {suggestions.length === 0 && <p className="text-sm text-muted-foreground max-md:pt-2" data-testid="no-suggestions">Geen openstaande facturen of bonnen die passen.</p>}
                 <ol className={cn(suggestions.length > 0 && 'overflow-clip rounded-lg border border-input bg-field')}>
                   {suggestions.map((s, i) => (
@@ -755,23 +801,24 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     </li>
                   ))}
                 </ol>
+                </>}
               </section>}
 
-              {needsDifference && chosenSuggestion && (
+              {needsDifference && match && (
                 <fieldset className="flex flex-col text-sm" data-testid="difference">
                   <legend className="mb-1 font-semibold [font-stretch:normal]">
-                    Het bedrag ({formatEuro(Math.abs(detail.amountCents))}) wijkt af van het openstaande bedrag ({formatEuro(Math.abs(chosenSuggestion.totalCents))})
+                    Het bedrag ({formatEuro(Math.abs(detail.amountCents))}) wijkt af van het openstaande bedrag ({formatEuro(Math.abs(match.totalCents))})
                   </legend>
                   {(Object.keys(DIFFERENCE_LABELS) as Difference[]).map((d) => (
                     <label key={d} className="flex min-h-8 items-center gap-2 max-md:min-h-10">
                       <Choice type="radio" name="difference" className="size-4 accent-primary" checked={difference === d} onChange={() => setDifference(d)} />
-                      {DIFFERENCE_LABELS[d]} <Key>{d === 'leave_open' ? 'R' : d === 'payment_difference' ? 'V' : 'F'}</Key>
+                      {DIFFERENCE_LABELS[d]} {!picked && <Key>{d === 'leave_open' ? 'R' : d === 'payment_difference' ? 'V' : 'F'}</Key>}
                     </label>
                   ))}
                 </fieldset>
               )}
 
-              {proposal && (
+              {proposal && !picked && (
                 <section className="flex flex-wrap items-center gap-2 text-sm" data-testid="rule-proposal">
                   <Badge variant="outline">Regelvoorstel</Badge>
                   <span>
@@ -867,17 +914,17 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
 
               {canBook && detail.status === 'unprocessed' && (
                 <div className="flex flex-col items-start gap-6 max-md:mt-auto max-md:items-stretch max-md:gap-4">
-                  {(suggestions.length > 0 || canBookProposal) && (
+                  {(picked || suggestions.length > 0 || canBookProposal) && (
                     <Button
                       type="button"
                       className="px-5.5 max-md:h-14 max-md:text-base"
-                      disabled={busy || (!chosenSuggestion && !(suggestions.length === 0 && canBookProposal))}
-                      onClick={() => (chosenSuggestion ? bookChosen() : bookProposal())}
+                      disabled={busy || (!match && (picked !== null || !(suggestions.length === 0 && canBookProposal)))}
+                      onClick={() => (match ? bookChosen() : bookProposal())}
                     >
-                      {!chosenSuggestion && suggestions.length > 0 ? 'Kies eerst waar dit bij hoort' : bookLabel(chosenSuggestion)} <Key className={cn((chosenSuggestion || suggestions.length === 0) && 'bg-primary-foreground/15 text-primary-foreground dark:bg-primary-foreground/15')}>Enter</Key>
+                      {!match && (picked || suggestions.length > 0) ? 'Kies eerst waar dit bij hoort' : bookLabel(match)} {!picked && <Key className={cn((chosenSuggestion || suggestions.length === 0) && 'bg-primary-foreground/15 text-primary-foreground dark:bg-primary-foreground/15')}>Enter</Key>}
                     </Button>
                   )}
-                  <div className="flex flex-col gap-2">
+                  {!picked && <div className="flex flex-col gap-2">
                     <p id="book-as" className="text-sm text-muted-foreground">{suggestions.length > 0 || canBookProposal ? 'Of boek als' : 'Boek als'}</p>
                     <ButtonGroup role="group" aria-labelledby="book-as" className="max-md:flex">
                       {canBookPrivate && <Button type="button" variant="outline" className={ACTION} disabled={busy} aria-expanded={partners.length > 0 ? choosing : undefined} onClick={bookPrivate}>{words.private} <Key>P</Key></Button>}
@@ -886,7 +933,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                       {withVat && <Button type="button" variant="outline" className={ACTION} disabled={busy} onClick={() => void book({ type: 'vat_payment' }, 'Btw-betaling')}>Btw-betaling <Key>B</Key></Button>}
                       <Button type="button" variant="outline" className={ACTION} disabled={busy} onClick={openDirect}>Direct boeken <Key>D</Key></Button>
                     </ButtonGroup>
-                  </div>
+                  </div>}
                 </div>
               )}
             </>

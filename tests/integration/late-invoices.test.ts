@@ -1,5 +1,5 @@
 import '../helpers/storage';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { updateAdministration } from '../../src/services/administration';
 import { closeFiscalYear, closeVatQuarter, getVatQuarter } from '../../src/services/closing';
 import { getJournalEntry } from '../../src/services/journal';
@@ -163,5 +163,25 @@ describe('closing a quarter names the later drafts whose VAT belongs in it (B240
     await deleteSalesInvoiceDraft(T.ctx, { id: made[0]!.id });
     expect((await lateDrafts(T))[3]!.count).toBe(20);
     expect((await lateDrafts(other))[3]!.count).toBe(1);
+  });
+});
+
+describe('a late invoice for a quarter that ended more than five years ago (B250)', () => {
+  afterEach(() => void vi.useRealTimers());
+  const setClock = (day: string) => vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${day}T11:00:00Z`) });
+
+  it('the draft says what making it final says', async () => {
+    setClock('2025-11-05');
+    const t = await tenant('Te oude factuur');
+    await closeVatQuarter(t.ctx, { year: 2020, quarter: 1 });
+    const old = { invoiceDate: '2025-11-03', deliveryDate: '2020-01-10' };
+    const d = await draft(t.ctx, t.customer, old);
+    expect(d).toMatchObject({ correctsQuarter: { year: 2020, quarter: 1 } });
+    setClock('2026-01-02');
+    const late = await getSalesInvoice(t.ctx, d.id);
+    const refused = await finalizeSalesInvoice(t.ctx, { id: d.id, vatCorrection: true }).catch((e: Error) => e);
+    expect(refused).toBeInstanceOf(Error);
+    expect(late).toMatchObject({ correctsQuarter: null, vatDate: null });
+    expect(late.notices[0]).toBe((refused as Error).message);
   });
 });

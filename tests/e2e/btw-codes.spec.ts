@@ -73,6 +73,16 @@ test('a VAT code is made, chosen on an invoice line, changed and archived', asyn
   await page.getByRole('button', { name: 'Opslaan', exact: true }).click();
   await expect(page.getByTestId('form-success')).toHaveText('Concept opgeslagen.');
 
+  // On a line of a manual entry
+  await page.goto('/memoriaal/nieuw');
+  await page.getByLabel('Omschrijving', { exact: true }).fill('Contante lessen');
+  await page.getByLabel('Rekening regel 1').selectOption({ label: '8000 - Omzet' });
+  await page.getByLabel('Btw-code regel 1').selectOption({ label: 'SPORT - Sportles' });
+  await page.getByLabel('Credit regel 1').fill('100,00');
+  await page.getByRole('button', { name: 'Concept opslaan' }).click();
+  await expect(page).toHaveURL(/\/memoriaal\/[0-9a-f-]{36}$/, { timeout: 20_000 });
+  const entry = page.url();
+
   // As the code of a product and of a customer
   await page.goto('/producten/nieuw');
   await page.getByLabel('Naam', { exact: true }).fill('Les');
@@ -102,6 +112,8 @@ test('a VAT code is made, chosen on an invoice line, changed and archived', asyn
   await page.getByRole('button', { name: 'Regel toevoegen' }).click();
   await expect(page.getByLabel('Btw-code regel 2').locator('option:checked')).not.toContainText('SPORT');
   await expect(page.getByLabel('Btw-code regel 2').locator('option', { hasText: 'SPORT' })).toHaveCount(0);
+  await page.goto(entry);
+  await expect(page.getByLabel('Btw-code regel 1').locator('option:checked')).toHaveText('SPORT - Sportles (gearchiveerd)');
   await page.goto('/producten/nieuw');
   await expect(page.getByLabel('Btw-code').locator('option', { hasText: 'SPORT' })).toHaveCount(0);
   await page.goto('/producten');

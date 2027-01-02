@@ -6,6 +6,7 @@ import {
   type PurchaseLineDraft,
   decimalToCents,
   emptyExtraction,
+  isConvertedVat,
   matchSupplier,
   parseExtraction,
   percentToBps,
@@ -240,6 +241,92 @@ describe('proposal: VAT code per treatment and the journal entry it books (PLAN.
     ]);
   });
 
+  describe('reverse charge when the document does not name the country of the supplier (B275)', () => {
+    const reverse = (vatId: string | null, countryCode: string | null, contactCountryCode?: string | null, over: Record<string, unknown> = {}) => {
+      const p = proposePurchase({
+        extraction: parsed({
+          supplier: { name: 'Voorbeeld', vat_id: vatId, kvk_number: null, country_code: countryCode, iban: null },
+          total_amount: '100.00',
+          vat_lines: [],
+          vat_treatment: 'reverse_charge',
+          ...over,
+        }),
+        remembered: null,
+        contactCountryCode,
+        codes,
+        accounts: proposalAccounts,
+      });
+      return [p.lines[0]!.vatCode, ...p.warnings.map((w) => w.code)];
+    };
+
+    it.each<[string, string | null, string | null, string | null, string[]]>([
+      ['the country on the document first', 'DE123456789', 'US', 'NL', ['IBEUD']],
+      ['then the prefix of the VAT id', 'NL123456789B01', null, 'DE', ['IVERL']],
+      ['an EU prefix', 'DE123456789', null, 'NL', ['IEUD']],
+      ['Greece writes EL', 'EL123456789', null, null, ['IEUD']],
+      ['a prefix outside the EU', 'CHE123456789', null, null, ['IBEUD']],
+      ['then the contact', null, null, 'US', ['IBEUD']],
+      ['a Dutch contact, with a warning: a contact without a country is Dutch too', null, null, 'NL', ['IVERL', 'supplier_country_assumed']],
+      ['a Swiss id with MWST behind it', 'CHE-123.456.789 MWST', null, null, ['IBEUD']],
+      ['Northern Ireland is outside the EU for services', 'XI123456789', null, null, ['IBEUD']],
+      ['and a contact in the Netherlands does not change that', 'XI123456789', null, 'NL', ['IBEUD']],
+      ['an id that cannot be right says nothing', 'DEHALLO', null, null, ['IEUD', 'supplier_country_unknown']],
+      ['nothing known: the EU code with a warning', null, null, null, ['IEUD', 'supplier_country_unknown']],
+    ])('%s', (_, vatId, countryCode, contact, expected) => expect(reverse(vatId, countryCode, contact)).toEqual(expected));
+
+    it('names the three rubrics and the codes as the screen shows them', () => {
+      const p = propose({ supplier: { name: 'Voorbeeld', vat_id: null, kvk_number: null, country_code: null, iban: null }, total_amount: '100.00', vat_lines: [], vat_treatment: 'reverse_charge' });
+      expect(p.warnings).toEqual([
+        {
+          code: 'supplier_country_unknown',
+          message:
+            'Het land van de leverancier is niet bekend. Daelder stelt btw verlegd uit een ander EU-land voor (rubriek 4b). Komt de leverancier van buiten de EU, kies dan de code IBEUD - Inkoop diensten buiten EU, btw verlegd (rubriek 4a); uit Nederland, de code IVERL - Inkoop, btw verlegd (binnenland) (rubriek 2a).',
+        },
+      ]);
+    });
+
+    it('Northern Ireland is in the EU for goods, also with the United Kingdom as the country', () => {
+      for (const [countryCode, contact] of [[null, null], [null, 'GB'], ['GB', null]] as const) {
+        expect(reverse('XI123456789', countryCode, contact, { supply_type: 'goods' })).toEqual(['IEUG']);
+      }
+      expect(reverse('GB123456789', 'GB', null, { supply_type: 'goods' })).toEqual(['IGEEN', 'import_of_goods']);
+    });
+
+    it('a document without VAT counts as reverse charged when the VAT id or the contact says the supplier is abroad', () => {
+      const none = { vat_treatment: 'none' };
+      expect(reverse('DE123456789', null, null, none)).toEqual(['IEUD']);
+      expect(reverse(null, null, 'US', none)).toEqual(['IBEUD']);
+      expect(reverse(null, 'IE', 'NL', none)).toEqual(['IEUD']);
+      // Nothing known, or only the Netherlands: a Dutch document without VAT.
+      expect(reverse(null, null, null, none)).toEqual(['IGEEN']);
+      expect(reverse(null, null, 'NL', none)).toEqual(['IGEEN']);
+      expect(reverse('NL123456789B01', null, 'DE', none)).toEqual(['IGEEN']);
+    });
+
+    it('says that the Netherlands is the country of the contact, and names the other two codes', () => {
+      const from = (supply_type: 'services' | 'goods') =>
+        proposePurchase({ extraction: parsed({ supplier: { name: 'Voorbeeld', vat_id: null, kvk_number: null, country_code: null, iban: null }, total_amount: '100.00', vat_lines: [], vat_treatment: 'reverse_charge', supply_type }), remembered: null, contactCountryCode: 'NL', codes, accounts: proposalAccounts }).warnings;
+      expect(from('services')).toEqual([
+        {
+          code: 'supplier_country_assumed',
+          message:
+            'Het stuk zegt niet uit welk land de leverancier komt. Daelder gaat uit van Nederland, het land bij de relatie, en stelt btw verlegd binnen Nederland voor (rubriek 2a). Een relatie waarbij geen land is ingevuld staat ook op Nederland. Komt de leverancier uit een ander EU-land, kies dan de code IEUD - Inkoop diensten EU, btw verlegd (rubriek 4b); van buiten de EU, kies dan de code IBEUD - Inkoop diensten buiten EU, btw verlegd (rubriek 4a). Pas dan ook het land van de relatie aan.',
+        },
+      ]);
+      expect(from('goods')[0]!.message).toContain('kies dan de code IEUG - Inkoop goederen EU (rubriek 4b); van buiten de EU, dan is het invoer, en die ondersteunt Daelder niet. Pas dan ook het land van de relatie aan.');
+    });
+
+    it('goods from outside the EU have no code: they are imported', () => {
+      const p = propose({ supplier: { name: 'Voorbeeld', vat_id: null, kvk_number: null, country_code: null, iban: null }, total_amount: '100.00', vat_lines: [], vat_treatment: 'reverse_charge', supply_type: 'goods' });
+      expect(p.lines).toMatchObject([{ vatCode: 'IEUG' }]);
+      expect(p.warnings[0]!.message).toContain('Komt de leverancier van buiten de EU, dan is het invoer, en die ondersteunt Daelder niet; uit Nederland, kies dan de code IVERL');
+    });
+
+    it('a document that says it is from another EU country needs no country', () => {
+      expect(reverse(null, null, 'NL', { vat_treatment: 'intra_community', supply_type: 'goods' })).toEqual(['IEUG']);
+    });
+  });
+
   it('no VAT (Dutch supplier, exempt or no VAT): gross on costs, no rubric', () => {
     const p = propose({ total_amount: '35.00', vat_lines: [], vat_treatment: 'none' });
     expect(p.lines).toMatchObject([{ vatCode: 'IGEEN', amountCents: 3500 }]);
@@ -342,6 +429,25 @@ describe('proposal: VAT code per treatment and the journal entry it books (PLAN.
     expect(message(1050 + 607, 1)).not.toContain('per regel');
   });
 
+  const statedVatMessage = (lines: PurchaseLineDraft[], options?: { converted: boolean }) => {
+    try {
+      purchaseTotals(lines, codes);
+    } catch (e) {
+      return statedVatText(e as StatedVatError, options);
+    }
+  };
+
+  it('asks for the VAT on all lines of a code when only some have it', () => {
+    const line = { description: '', accountId: 'KOSTEN', vatCode: 'I21', amountCents: 1000 };
+    expect(statedVatMessage([{ ...line, vatCents: 210 }, line])).toBe('Vul de btw in bij alle regels met btw-code I21, of bij geen.');
+  });
+
+  it('says of a document in another currency that the euro amount is converted', () => {
+    const lines = [{ description: '', accountId: 'KOSTEN', vatCode: 'I21', amountCents: 5000, vatCents: 1500 }];
+    expect(statedVatMessage(lines, { converted: true })).toContain('Bij btw-code I21 is EUR 15,00 ingevuld en is EUR 10,50 berekend');
+    expect(statedVatMessage(lines, { converted: false })).toContain('Bij btw-code I21 staat EUR 15,00 op het stuk en is EUR 10,50 berekend');
+  });
+
   it('an unknown rate under "charged" falls back to IGEEN with a warning', () => {
     const p = propose({ vat_lines: [{ rate_percent: '19', base_amount: '100.00', vat_amount: '19.00' }], total_amount: '119.00' });
     expect(p.lines).toMatchObject([{ vatCode: 'IGEEN', amountCents: 11900 }]);
@@ -434,6 +540,16 @@ describe('foreign currency', () => {
     expect(toEuroCents(-10000, 1_085_000)).toBe(-9217);
     expect(toEuroCents(1, 2_000_000)).toBe(1);
     expect(() => toEuroCents(100, 0)).toThrow();
+  });
+
+  it('tells VAT that was converted from the document apart from VAT that was typed in', () => {
+    const read = [{ vatCents: 2100 }, { vatCents: 450 }];
+    expect(isConvertedVat(1935, read, 1_085_000)).toBe(true);
+    expect(isConvertedVat(-415, read, 1_085_000)).toBe(true);
+    expect(isConvertedVat(1936, read, 1_085_000)).toBe(false);
+    expect(isConvertedVat(1935, read, 1_100_000)).toBe(false);
+    expect(isConvertedVat(null, read, 1_085_000)).toBe(false);
+    expect(isConvertedVat(2100, read, null)).toBe(false);
   });
 
   it('a USD invoice of a non-EU service: proposal in USD, booked in euro after conversion', () => {

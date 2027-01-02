@@ -28,8 +28,26 @@ export const VAT_PREFIX_COUNTRY: Record<string, string> = { EL: 'GR', XI: 'GB' }
 export function isVatId(id: string): boolean {
   if (id.startsWith('NL')) return /^NL\d{9}B\d{2}$/.test(id);
   if (/^RO\d{2,10}$/.test(id)) return true;
+  // Switzerland writes CHE, nine digits and MWST, TVA or IVA.
+  if (/^CHE\d{9}(MWST|TVA|IVA)?$/.test(id)) return true;
   const country = id.slice(0, 2);
   return (EU_COUNTRIES.has(country === 'EL' ? 'GR' : country) || ['GB', 'XI', 'CH', 'NO'].includes(country)) && /^[A-Z]{2}[0-9A-Z+*]{5,13}$/.test(id) && /\d{3}/.test(id);
+}
+
+/**
+ * The country a VAT id belongs to (B275). Null for an id that cannot be right, and for XI: Northern Ireland is in the EU
+ * for goods and in the United Kingdom for services, so that id alone does not say which rules apply.
+ */
+export function vatIdCountry(vatId: string | null | undefined): string | null {
+  const id = normalizeVatId(vatId);
+  if (!id || !isVatId(id) || id.startsWith('GR') || id.startsWith('XI')) return null;
+  return VAT_PREFIX_COUNTRY[id.slice(0, 2)] ?? id.slice(0, 2);
+}
+
+/** Whether a VAT id is of Northern Ireland: the United Kingdom, but in the EU for goods. */
+export function isNorthernIrelandId(vatId: string | null | undefined): boolean {
+  const id = normalizeVatId(vatId);
+  return id !== null && id.startsWith('XI') && isVatId(id);
 }
 
 /**
