@@ -285,7 +285,10 @@ export function proposePurchase(input: {
   const e = { ...extraction, totalCents: extraction.totalCents ?? 0 };
   const warnings: PurchaseWarning[] = [];
   const sign = e.documentType === 'credit_note' ? -1 : 1;
-  const signed = (c: Cents) => (e.documentType === 'credit_note' ? -Math.abs(c) : c);
+  // Suppliers print a credit note above or below zero. With lines both ways, such as goods sent back less the costs of the
+  // return, the total tells which, and each line keeps its own direction.
+  const bothWays = e.vatLines.some((l) => l.baseCents > 0) && e.vatLines.some((l) => l.baseCents < 0);
+  const signed = (c: Cents) => (sign === 1 || (bothWays && e.totalCents < 0) ? c : bothWays ? -c : -Math.abs(c));
   const accountId = input.remembered?.accountId ?? input.accounts.fallbackExpense;
   const description = e.description;
   const noVat = findCode(codes, 'IGEEN', (c) => c.mechanism === 'none' && c.baseRubric === null && c.deductionRubric === null);

@@ -290,6 +290,23 @@ describe('proposal: VAT code per treatment and the journal entry it books (PLAN.
     ]);
   });
 
+  it('a credit note with lines both ways keeps them apart, printed above or below zero', () => {
+    for (const minus of ['', '-']) {
+      const plus = minus === '' ? '-' : '';
+      const p = propose({
+        document_type: 'credit_note',
+        total_amount: `${minus}99.20`,
+        vat_lines: [
+          { rate_percent: '21', base_amount: `${minus}100.00`, vat_amount: `${minus}21.00` },
+          { rate_percent: '9', base_amount: `${plus}20.00`, vat_amount: `${plus}1.80` },
+        ],
+      });
+      expect(p.lines).toMatchObject([{ vatCode: 'I21', amountCents: -10000, vatCents: -2100 }, { vatCode: 'I9', amountCents: 2000, vatCents: 180 }]);
+      expect(p.warnings.filter((w) => w.code === 'totals_mismatch')).toEqual([]);
+      expect(purchaseTotals(p.lines, codes)).toEqual({ subtotalCents: -8000, vatCents: -1920, totalCents: -9920 });
+    }
+  });
+
   it('warns when the stated amounts do not add up to the total', () => {
     const p = propose({ total_amount: '125.00' });
     expect(p.warnings).toContainEqual({ code: 'totals_mismatch', message: expect.stringContaining('EUR 4,00') });
