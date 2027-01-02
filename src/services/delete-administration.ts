@@ -25,6 +25,8 @@ export interface DeletionPreview {
   /** Documents the database knows, and files the storage has. Fewer files points at the wrong storage. */
   documents: number;
   files: number;
+  /** Final sales invoices made in Daelder of which no PDF is stored: the export of all documents makes those (B264). */
+  invoicesWithoutPdf: number;
   members: number;
   /** Accounts that go too, because they belong to nothing else. */
   removedUsers: number;
@@ -48,6 +50,10 @@ export async function previewDeletion(db: OwnerDb, storage: ErasableStorage, adm
       salesInvoices: sql<number>`${count('sales_invoices')}`,
       purchaseDocuments: sql<number>`${count('purchase_documents')}`,
       documents: sql<number>`${count('documents')}`,
+      invoicesWithoutPdf: sql<number>`(
+        select count(*)::int from sales_invoices s
+         where s.administration_id = ${administrationId} and s.status = 'final' and not s.is_imported
+           and not exists (select 1 from documents d where d.administration_id = s.administration_id and d.sales_invoice_id = s.id and d.kind = 'sales_pdf'))`,
       members: sql<number>`${count('memberships')}`,
       removedUsers: sql<number>`(select count(*)::int from app.users_only_in(${administrationId}::uuid))`,
     })

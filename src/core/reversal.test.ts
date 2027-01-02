@@ -23,8 +23,14 @@ describe('the date and VAT date of a reversal', () => {
     expect(r).toMatchObject({ date: TODAY, vatDate: null });
     expect(r.notice).toBe(
       'De btw van dit stuk hoort bij het eerste kwartaal van 2026, maar de btw van die periode is al afgesloten. De tegenboeking haalt de btw daarom uit het kwartaal waarin je tegenboekt. ' +
-        'Dat mag als de correctie over het eerste kwartaal van 2026 in totaal hooguit EUR 1.000 is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Daelder maakt die alleen over een kwartaal waarvan de aangifte in Daelder is afgesloten.',
+        'Dat mag in de eerstvolgende aangifte, als de correctie over het eerste kwartaal van 2026 in totaal hooguit EUR 1.000 aan btw is. Is het meer, dan is een suppletie bij de Belastingdienst nodig. Daelder maakt die alleen over een kwartaal waarvan de aangifte in Daelder is afgesloten.',
     );
+  });
+
+  it('says that the first return is an earlier one when the VAT goes out of a later quarter', () => {
+    const notice = (nextReturn: { year: number; quarter: number }) => entryReversal(goods, { ...closed({ vat: '2026-03-31' }), nextReturn }, '2026-08-10', 'stuk').notice!;
+    expect(notice({ year: 2026, quarter: 2 })).toMatch(/Let op: de eerstvolgende aangifte is die over het tweede kwartaal van 2026, en deze btw komt in die over het derde kwartaal van 2026\.$/);
+    expect(notice({ year: 2026, quarter: 3 })).not.toContain('Let op');
   });
 
   it('a service delivered in a closed quarter keeps the date of the booking, which is in an open one', () => {

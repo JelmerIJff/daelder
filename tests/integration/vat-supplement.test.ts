@@ -220,7 +220,7 @@ describe('after the last day on which the quarter can be corrected (B250)', () =
   const passed = {
     correctableThrough: '2025-12-31',
     termPassed: true,
-    termNotice: expect.stringMatching(/^De Belastingdienst neemt correcties aan tot en met vijf jaar na het jaar van het kwartaal\. Voor Q1 2020 was dat 31-12-2025, en die dag is voorbij\..*BelastingTelefoon.*Kan het niet meer, boek dan tegen wat hier open staat\.$/),
+    termNotice: expect.stringMatching(/^De Belastingdienst neemt correcties aan tot en met vijf jaar na het jaar van het kwartaal\. Voor Q1 2020 was dat 31-12-2025, en die dag is voorbij\..*BelastingTelefoon.*Kan het niet meer, dan staat op de pagina Periodes bij elke open correctie wat je dan doet\.$/),
   };
   const inTime = { correctableThrough: '2025-12-31', termPassed: false, termNotice: null };
 
@@ -240,7 +240,7 @@ describe('after the last day on which the quarter can be corrected (B250)', () =
     expect(await quarter(t, old)).toMatchObject({ openCorrections: { verdict: 'supplement', ...passed }, supplement: passed });
     expect((await quarter(t, next)).waitingCorrections).toMatchObject([{ ...old, ...passed }]);
     const s = await supplement(t, old);
-    expect(s).toMatchObject({ payableCents: 110000, ...passed, termNotice: expect.stringMatching(/Kan het niet meer, laat de suppletie dan heropenen en boek de correcties tegen\.$/) });
+    expect(s).toMatchObject({ payableCents: 110000, ...passed, termNotice: expect.stringMatching(/Kan het niet meer, laat de suppletie dan heropenen\. Op de pagina Periodes staat daarna bij elke correctie wat je ermee doet\.$/) });
     // Once it is filed there is nothing left to ask.
     expect(await setVatReturnFiledOn(t.ctx, { vatReturnId: s.vatReturnId, filedOn: '2026-01-02' })).toMatchObject({ supplements: [{ correctableThrough: '2025-12-31', termPassed: true, termNotice: null }] });
   });

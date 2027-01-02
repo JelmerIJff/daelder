@@ -136,6 +136,18 @@ test('a bank balance that differs from the books is shown before closing, and do
   await expect(page.getByTestId('quarter-status-1')).toHaveText('Btw afgesloten', { timeout: 20_000 });
   // The files end in April: for the next quarter the user has to look at the statement.
   await expect(page.getByTestId('bank-balances-2')).toContainText('vergelijk het zelf met je bankafschrift');
+
+  // After the confirmation that nothing came after the files, their last balance counts for it, and the page says so (B219).
+  await page.goto('/bank/bijwerken');
+  await page.getByRole('button', { name: /^Geen transacties meer na/ }).click();
+  await expect(page.getByTestId('round-standing')).toHaveText('Bij t/m gisteren');
+  const confirmed = `volgens je bevestiging dat er na 10 april ${YEAR} geen transacties meer waren`;
+  await expect(page.getByTestId('round-ledger-mismatch')).toContainText(`Het saldo bij de bank geldt voor die dag ${confirmed}.`);
+  await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  await expect(page.getByTestId('bank-balances-2')).toContainText(`Bij de bank EUR 1.000,00 (${confirmed}), in je boekhouding EUR 0,00.`);
+  await expect(page.getByTestId('bank-balances-1')).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoSidewaysScroll(page);
 });
 
 test('what stays on Kruisposten is named before closing a quarter and the year, with a link, and does not stop it (B247)', async ({ page }) => {
@@ -202,13 +214,13 @@ test('closing a quarter names a later draft whose VAT belongs in it, with a link
   const periods = `/rapporten/periodes?jaar=${YEAR}`;
   await page.goto(periods);
   const notice = page.getByTestId('late-drafts-1');
-  await expect(notice).toContainText('1 conceptfactuur met een latere datum hoort met de btw in dit kwartaal.');
+  await expect(notice).toContainText('1 conceptfactuur met een datum buiten dit kwartaal hoort met de btw in dit kwartaal.');
   await expect(notice).toContainText(`geleverd op 20-02-${YEAR}, factuurdatum 10-04-${YEAR}, uiterlijk te versturen op 15-03-${YEAR}.`);
   await expect(notice).toContainText('Maak dit concept definitief voordat je dit kwartaal afsluit.');
   await expect(notice).toContainText('Dit houdt het afsluiten niet tegen.');
   await expect(page.getByTestId('late-drafts-2')).toHaveCount(0);
-  // In the quarter of its own date it is a draft like any other.
-  await expect(page.getByTestId('notes-2')).toContainText('1 concept-verkoopfactuur met een datum in dit kwartaal. Die houden het afsluiten niet tegen.');
+  // It does not count in the quarter of its own date, where its VAT does not go (B300).
+  await expect(page.getByTestId('notes-2')).toHaveCount(0);
   await expect(page.getByTestId('notes-1')).toHaveCount(0);
   await notice.getByRole('link', { name: 'Klant BV, EUR 242,00' }).click();
   await expect(page).toHaveURL(new RegExp(`/verkoop/${id}$`), { timeout: 20_000 });
@@ -218,7 +230,7 @@ test('closing a quarter names a later draft whose VAT belongs in it, with a link
   const ids = copies.map((c) => c.id);
   await ownerQuery(`insert into sales_invoice_lines select (jsonb_populate_record(l, jsonb_build_object('id', gen_random_uuid(), 'invoice_id', c))).* from sales_invoice_lines l, unnest($2::uuid[]) c where l.invoice_id = $1`, [id, ids]);
   await page.goto(periods);
-  await expect(notice).toContainText('23 conceptfacturen met een latere datum horen met de btw in dit kwartaal.');
+  await expect(notice).toContainText('23 conceptfacturen met een datum buiten dit kwartaal horen met de btw in dit kwartaal.');
   await expect(notice.getByRole('link')).toHaveCount(20);
   await expect(notice).toContainText('En nog 3.');
   await ownerQuery('delete from sales_invoice_lines where invoice_id = any($1::uuid[])', [ids]);
@@ -226,7 +238,7 @@ test('closing a quarter names a later draft whose VAT belongs in it, with a link
 
   await page.goto(periods);
   await page.getByTestId('close-quarter-1').click();
-  await expect(page.getByTestId('close-quarter-warning-1')).toContainText('Let op. 1 conceptfactuur met een latere datum hoort met de btw in dit kwartaal. Maak dit concept definitief');
+  await expect(page.getByTestId('close-quarter-warning-1')).toContainText('Let op. 1 conceptfactuur met een datum buiten dit kwartaal hoort met de btw in dit kwartaal. Maak dit concept definitief');
   await page.getByRole('button', { name: 'Ja, kwartaal afsluiten' }).click();
   await expect(page.getByTestId('quarter-status-1')).toHaveText('Btw afgesloten', { timeout: 20_000 });
   await expect(notice).toHaveCount(0);
@@ -234,6 +246,62 @@ test('closing a quarter names a later draft whose VAT belongs in it, with a link
   await page.getByTestId('close-quarter-2').click();
   await expect(page.getByTestId('close-quarter-confirm-2')).toBeVisible();
   await expect(page.getByTestId('close-quarter-warning-2')).toHaveCount(0);
+});
+
+test('closing a quarter names a draft whose VAT follows the delivery date, and one to split; the draft says that itself (B300)', async ({ page }) => {
+  test.slow();
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  await prepareInvoicing(page);
+  const sideways = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const save = async () => {
+    await page.getByRole('button', { name: 'Opslaan', exact: true }).click();
+    await expect(page.getByTestId('form-success')).toHaveText('Concept opgeslagen.');
+  };
+
+  const early = await draftInvoice(page, `${YEAR}-03-25`);
+  await page.getByLabel('Btw-code regel 1').selectOption({ label: 'VEUD - Verkoop diensten EU, btw verlegd' });
+  await page.getByLabel('Leverdatum').fill(`${YEAR}-04-10`);
+  await expect(page.getByTestId('codes-apart')).toHaveCount(0);
+  await save();
+  await expect(async () => {
+    const [row] = await ownerQuery<{ delivery: string }>('select delivery_date::text as delivery from sales_invoices where id = $1', [early]);
+    expect(row?.delivery).toBe(`${YEAR}-04-10`);
+  }).toPass({ timeout: 20_000 });
+
+  const split = await draftInvoice(page, `${YEAR}-04-10`);
+  await page.getByRole('button', { name: 'Regel toevoegen' }).click();
+  await page.getByLabel('Omschrijving regel 2').fill('Dienst');
+  await page.getByLabel('Prijs regel 2').fill('50,00');
+  await page.getByLabel('Btw-code regel 2').selectOption({ label: 'VEUD - Verkoop diensten EU, btw verlegd' });
+  const apart = page.getByTestId('codes-apart');
+  await expect(apart).toHaveCount(0);
+  await page.getByLabel('Leverdatum').fill(`${YEAR}-02-20`);
+  await expect(apart).toHaveText('EU-diensten en andere btw-codes met een afwijkende leverdatum kunnen niet op een factuur; maak twee facturen.');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await sideways()).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await save();
+  await expect(async () => {
+    const [row] = await ownerQuery<{ delivery: string }>('select delivery_date::text as delivery from sales_invoices where id = $1', [split]);
+    expect(row?.delivery).toBe(`${YEAR}-02-20`);
+  }).toPass({ timeout: 20_000 });
+
+  await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  await expect(page.getByTestId('late-drafts-1')).toHaveCount(0);
+  await expect(page.getByTestId('late-drafts-2')).toContainText(`Klant BV, EUR 200,00: de btw hoort in dit kwartaal door de leverdatum 10-04-${YEAR}; de factuurdatum is 25-03-${YEAR}.`);
+  for (const quarter of [1, 2]) {
+    const notice = page.getByTestId(`split-drafts-${quarter}`);
+    await expect(notice).toContainText('1 conceptfactuur moet eerst worden gesplitst.');
+    await expect(notice).toContainText('Klant BV, EUR 292,00: de btw-codes kunnen niet samen op een factuur. Splits het in twee facturen; een deel van de btw kan in dit kwartaal horen.');
+    await expect(notice.getByRole('link')).toHaveAttribute('href', `/verkoop/${split}`);
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await sideways()).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByTestId('close-quarter-1').click();
+  await expect(page.getByTestId('close-quarter-warning-1')).toContainText('1 conceptfactuur moet eerst worden gesplitst. Een deel van de btw kan in dit kwartaal horen.');
 });
 
 test('a memoriaal line without an account is refused, not left out', async ({ page }) => {

@@ -2,12 +2,12 @@ import { and, eq, inArray, isNotNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { type ClosedDates, type EntryReversal, type ReversibleEntry, entryReversal } from '@/core/reversal';
 import { today } from '@/core/today';
-import { vatClosedOn } from '@/core/vat-period';
+import { vatCalendar } from '@/core/vat-correction';
 import { type journalEntries, journalLines, ledgerAccounts } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import type { Ctx } from './context';
 import { closedPeriods } from './direct-payments';
-import { firstQuarterWithoutReturn, quarterRef, quarterSchema, reopenedQuarterText, reversalTarget, returnFollows, reversalTermPassed, reversalTermPassedText } from './vat-corrections';
+import { firstQuarterWithoutReturn, noReturnSince, quarterRef, quarterSchema, reopenedQuarterText, returnFollows, reversalTarget, reversalTermPassed, reversalTermPassedText, reversalWithoutReturnText } from './vat-corrections';
 import { loadClosedVatRanges, loadVatSetting } from './vat-period';
 
 /** What reversing a booking would do now (B242, B254): the same for the screen, an MCP client and the reversal itself. */
@@ -34,8 +34,8 @@ export async function vatOfEntry(tx: Tx, ctx: Ctx, entryId: string): Promise<Rev
 
 export async function loadClosedDates(tx: Tx, ctx: Ctx): Promise<ClosedDates> {
   const { isClosed } = await closedPeriods(tx, ctx);
-  const vatRanges = await loadClosedVatRanges(tx, ctx.administrationId);
-  return { entriesOn: (date) => isClosed(date, false), vatOn: (date) => vatClosedOn(vatRanges, date) };
+  const { closedOn, nextReturn } = vatCalendar(await loadClosedVatRanges(tx, ctx.administrationId), (await loadVatSetting(tx, ctx.administrationId)).vatExemptFrom);
+  return { entriesOn: (date) => isClosed(date, false), vatOn: closedOn, nextReturn };
 }
 
 /** `closed` is given when several entries are read at once. */
@@ -48,7 +48,10 @@ export async function reversalOf(tx: Tx, ctx: Ctx, entry: Pick<EntryRow, 'id' | 
   const corrects = target && first ? { quarter: quarterRef(target.quarter), open: target.open, firstQuarterWithoutReturn: first, returnFollows: returnFollows(await loadVatSetting(tx, ctx.administrationId), first.start) } : null;
   const reversal = entryReversal({ date: entry.date, vatDate: entry.vatDate, vat, corrects }, closed ?? (await loadClosedDates(tx, ctx)), today(), what);
   if (expired) return { ...reversal, vatDate: null, notice: reversalTermPassedText(target.quarter) };
-  return target && !target.hasReturn ? { ...reversal, notice: reopenedQuarterText(target.quarter) } : reversal;
+  if (target) return target.hasReturn ? reversal : { ...reversal, notice: reopenedQuarterText(target.quarter) };
+  // VAT that would land on a day without returns (B270): the reversal is refused.
+  const from = reversal.notice && (await noReturnSince(tx, ctx, reversal.vatDate ?? reversal.date));
+  return from ? { ...reversal, notice: reversalWithoutReturnText(from) } : reversal;
 }
 
 export const fixedDateReversalSchema = reversalSchema.pick({ correctsQuarter: true, notice: true });

@@ -179,9 +179,19 @@ test('confirming that nothing happened brings the account up to yesterday', asyn
   await upload(page, [camtFile({ account: IBAN, from: ago(10), openingCents: 0, txs: [tx(10, 100)] })]);
   await expect(page.getByTestId('round-standing')).toHaveText(`Bij t/m ${longDate(ago(10))}9 dagen achter`);
   await expect(page.getByTestId('bank-guide')).toBeHidden();
+  await expect(page.getByTestId('round-confirmed')).toHaveCount(0);
   await page.getByRole('button', { name: `Geen transacties meer na ${longDate(ago(10))}` }).click();
   await expect(page.getByTestId('round-standing')).toHaveText('Bij t/m gisteren');
   await expect(page.getByRole('button', { name: /Geen transacties meer/ })).toHaveCount(0);
+  // The balance counts up to yesterday now, on the word of the user (B219).
+  await expect(page.getByTestId('round-balance')).toHaveText('Saldo klopt');
+  await expect(page.getByTestId('round-confirmed')).toHaveText(`Het saldo klopt op ${longDate(ago(1))}, volgens je bevestiging dat er na ${longDate(ago(10))} geen transacties meer waren.`);
+
+  // A file with a transaction after that day ends the confirmation, and the account asks for it again.
+  await upload(page, [camtFile({ account: IBAN, from: ago(9), to: ago(5), openingCents: 100, txs: [tx(7, 200)] })]);
+  await expect(page.getByTestId('import-warnings')).toHaveText(`Je bevestigde eerder dat er na ${longDate(ago(10))} geen transacties meer waren. Dit bestand heeft er wel, dus die bevestiging is vervallen.`);
+  await expect(page.getByRole('button', { name: `Geen transacties meer na ${longDate(ago(5))}` })).toBeVisible();
+  await expectNoSidewaysScroll(page);
 });
 
 test('the reminder shows on the dashboard until it is switched off, and gives a calendar file', async ({ page }) => {

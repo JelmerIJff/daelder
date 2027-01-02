@@ -29,6 +29,39 @@ export const recordChangeSchema = z.object({
 });
 export type RecordChange = z.infer<typeof recordChangeSchema>;
 
+const HISTORY_TABLES = Object.keys(RECORD_HISTORY).filter((t) => 'key' in RECORD_HISTORY[t]!);
+export const historyTable = z.string().refine((t) => HISTORY_TABLES.includes(t));
+/** One record of the master data; `recordId` as in record_changes. */
+export interface RecordRef {
+  table: string;
+  recordId: string;
+}
+/** Whether this table names its rows by an id. */
+const byId = (table: string) => {
+  const history = RECORD_HISTORY[table];
+  return history !== undefined && 'key' in history && history.key.join() === 'id';
+};
+export const isRecordId = (table: string, recordId: string) => !byId(table) || z.uuid().safeParse(recordId).success;
+
+/** The entity_type in the audit log of changes of a record of this table itself. Other tables only change along with something else. */
+const ENTITY_TYPES: Record<string, string> = {
+  ledger_accounts: 'ledger_account',
+  vat_codes: 'vat_code',
+  partners: 'partner',
+  contacts: 'contact',
+  products: 'product',
+  bank_accounts: 'bank_account',
+  booking_rules: 'booking_rule',
+};
+/** The ids of the audit rows about this record, also how it was made, or with a change of it in the same transaction. */
+export const auditIdsOf = (administrationId: string, r: RecordRef): SQL => sql`
+  select a.id from audit_log a
+   where a.administration_id = ${administrationId}
+     and ((a.entity_type = ${ENTITY_TYPES[r.table] ?? ''} and a.entity_id = ${r.recordId}) or exists (
+       select 1 from record_changes c
+        where c.administration_id = a.administration_id and c.table_name = ${r.table} and c.record_id = ${r.recordId}
+          and c.created_xact = a.created_xact and c.changed_at = a.occurred_at))`;
+
 /** Numbering all customers changes each of them; the export has every change. */
 export const MAX_CHANGES = 50;
 
@@ -210,8 +243,9 @@ async function namesOfRecords(tx: Tx, administrationId: string, wanted: Readonly
 /**
  * What changed in the transaction of each of these audit rows: at most MAX_CHANGES records, and how many there were. A
  * record that was updated more than once in it (partners that swap names) is one change, from the first to the last value.
+ * With `only`, just the change of that record.
  */
-export async function changesOf(tx: Tx, administrationId: string, auditIds: readonly string[]): Promise<Map<string, { changes: RecordChange[]; changeCount: number }>> {
+export async function changesOf(tx: Tx, administrationId: string, auditIds: readonly string[], only?: RecordRef): Promise<Map<string, { changes: RecordChange[]; changeCount: number }>> {
   if (auditIds.length === 0) return new Map();
   const { rows } = await tx.execute<{ auditId: string; table: string; recordId: string; operation: RecordChange['operation']; old: Row; new: Row | null; total: number }>(sql`
     with columns as (
@@ -221,6 +255,7 @@ export async function changesOf(tx: Tx, administrationId: string, auditIds: read
         join record_changes c on c.administration_id = a.administration_id and c.created_xact = a.created_xact and c.changed_at = a.occurred_at
         cross join lateral jsonb_each(c.old_values) o
        where a.administration_id = ${administrationId} and a.id = any(${sql.param([...auditIds])}::uuid[])
+         ${only ? sql`and c.table_name = ${only.table} and c.record_id = ${only.recordId}` : sql``}
        group by a.id, c.table_name, c.record_id, c.operation, o.key
     ), records as (
       select audit_id, table_name, record_id, operation, min(first) as first, jsonb_object_agg(key, old) as old,
@@ -266,4 +301,11 @@ export async function changesOf(tx: Tx, administrationId: string, auditIds: read
     out.set(r.auditId, entry);
   }
   return out;
+}
+
+/** What a record is called in "Wie deed wat", also after it was deleted. Null when this administration has no such record. */
+export async function recordNameOf(tx: Tx, administrationId: string, { table, recordId }: RecordRef): Promise<string | null> {
+  if (!byId(table)) return null;
+  const name = (await namesOfRecords(tx, administrationId, new Map([[table, new Set([recordId])]]))).get(`${table}/${recordId}`);
+  return name === undefined ? null : `${TABLE_NAMES[table] ?? table} ${name}`.trim();
 }

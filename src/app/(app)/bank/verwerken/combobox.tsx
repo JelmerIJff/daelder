@@ -21,14 +21,18 @@ export function Combobox({
   onChange,
   onCommit,
   autoFocus,
+  note,
 }: {
   id: string;
   label: string;
   options: ComboOption[];
-  value: string;
+  /** Null: nothing is chosen. Nothing is highlighted either, so Enter does not choose for the user. */
+  value: string | null;
   onChange: (value: string) => void;
   onCommit: (value: string) => void;
   autoFocus?: boolean;
+  /** A line under the field, which the open list leaves visible. */
+  note?: string;
 }) {
   const listId = useId();
   const ref = useRef<HTMLInputElement>(null);
@@ -36,6 +40,7 @@ export function Combobox({
   const [query, setQuery] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const none = value === null ? -1 : 0;
 
   const filtered = useMemo(() => {
     const q = (query ?? '').trim().toLowerCase();
@@ -65,11 +70,12 @@ export function Combobox({
         aria-autocomplete="list"
         aria-activedescendant={open && filtered[active] ? `${listId}-${filtered[active]!.value}` : undefined}
         autoComplete="off"
+        aria-describedby={note ? `${listId}-note` : undefined}
         value={query ?? selected?.label ?? ''}
         onFocus={(e) => {
           e.currentTarget.select();
           setOpen(true);
-          setActive(Math.max(0, options.findIndex((o) => o.value === value)));
+          setActive(Math.max(none, options.findIndex((o) => o.value === value)));
         }}
         onBlur={() => {
           setOpen(false);
@@ -78,7 +84,7 @@ export function Combobox({
         onChange={(e) => {
           setQuery(e.target.value);
           setOpen(true);
-          setActive(0);
+          setActive(e.target.value.trim() ? 0 : none);
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
@@ -99,6 +105,7 @@ export function Combobox({
           }
         }}
       />
+      {note && <p id={`${listId}-note`} className="px-3 pb-2 text-xs hyphens-auto wrap-anywhere text-warning">{note}</p>}
       {open && (
         <ul id={listId} role="listbox" aria-label={`${label} (opties)`} className="absolute top-full z-20 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-input bg-popover p-1 shadow-md text-sm">
           {filtered.length === 0 && <li className="px-2 py-1 text-muted-foreground">Geen resultaten</li>}

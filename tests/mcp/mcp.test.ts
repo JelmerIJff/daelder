@@ -72,6 +72,13 @@ describe('MCP endpoint with the real client', () => {
     expect(Object.keys(TOOL_MANIFEST).sort()).toEqual(due);
   });
 
+  it('the server info has the version of package.json', async () => {
+    const { version } = JSON.parse(readFileSync(path.resolve(import.meta.dirname, '../../package.json'), 'utf8')) as { version: string };
+    const client = await connect(await signAccessToken({ userId: A.userId, administrationId: A.administrationId }));
+    expect(client.getServerVersion()).toMatchObject({ name: 'daelder', version });
+    await client.close();
+  });
+
   it('get_administration returns the administration from the token', async () => {
     const client = await connect(await signAccessToken({ userId: A.userId, administrationId: A.administrationId }));
     const res = await client.callTool({ name: 'get_administration', arguments: {} });

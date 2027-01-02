@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { type LegalFormProfile } from '@/core/legal-form-profiles';
+import { VERSION } from '@/lib/version';
 import { administrationSchema, getAdministration } from '@/services/administration';
 import { type Ctx, ServiceError } from '@/services/context';
 import { ledgerAccountSchema, listLedgerAccounts } from '@/services/ledger-accounts';
@@ -56,7 +57,7 @@ export async function run<T extends object>(fn: () => Promise<T>) {
  * (a vof or maatschap) a private booking also asks for `partner_id`; elsewhere the tools do not know the field.
  */
 export function createMcpServer(ctx: Ctx, profile: LegalFormProfile): McpServer {
-  const server = new McpServer({ name: 'daelder', version: '0.6.3' });
+  const server = new McpServer({ name: 'daelder', version: VERSION });
 
   server.registerTool(
     'get_administration',

@@ -94,7 +94,7 @@ const lineInput = z
     description: z.string().max(2000).optional().describe(`Standaard de omschrijving van het product. ${PLACEHOLDERS}`),
     quantity_milli: z.number().int().optional().describe('Aantal in duizendsten: 1 stuk = 1000, 1,5 uur = 1500. Standaard 1000.'),
     unit_price_cents: z.number().int().optional().describe('Prijs per eenheid excl. btw in centen.'),
-    vat_code_id: uuid.optional().describe('Btw-code voor verkoop (list_vat_codes). Weglaten in een administratie zonder btw-aangifte.'),
+    vat_code_id: uuid.optional().describe('Btw-code voor verkoop (list_vat_codes). Zonder deze komt de code van het product op de regel, anders die van de klant, anders die van de omzetrekening en anders V21. Een gearchiveerde code mag alleen op een regel die hem al had. Weglaten in een administratie zonder btw-aangifte.'),
     revenue_account_id: uuid.optional().describe('Omzetrekening (list_ledger_accounts, type revenue).'),
   })
   .strict();

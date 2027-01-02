@@ -4,7 +4,9 @@ import { MAX_DOCUMENT_LINE_COUNT, StatedVatError, buildPurchaseEntry } from './p
 import {
   type ParsedExtraction,
   type PurchaseLineDraft,
+  archivedCodeWarnings,
   atRateOf,
+  choosableCode,
   codeForCountry,
   importOfGoodsWarning,
   isImportOfGoods,
@@ -713,6 +715,54 @@ describe('proposal: VAT code per treatment and the journal entry it books (PLAN.
   it('an empty extraction gives one empty line on the fallback account', () => {
     const p = proposePurchase({ extraction: emptyExtraction(), remembered: null, codes, accounts: proposalAccounts });
     expect(p.lines).toEqual([{ description: '', accountId: 'KOSTEN', vatCode: 'I21', amountCents: 0 }]);
+  });
+});
+
+describe('an archived code in the proposal (B298)', () => {
+  const own = (code: string, from: string, over: Partial<VatCodeDef> = {}): VatCodeDef => ({ ...codes.get(from)!, code, name: `Eigen ${code}`, ...over });
+  /** The codes with these added, and the ones to choose from without the archived ones. */
+  const list = (archived: readonly string[], more: readonly VatCodeDef[] = []) => {
+    const all = vatCodeMap([...STANDARD_VAT_CODES, ...more]);
+    return { codes: all, offered: new Map([...all].filter(([code]) => !archived.includes(code))) };
+  };
+  const instead = (code: string, l: ReturnType<typeof list>) => choosableCode(code, l.codes, l.offered);
+
+  it('gives way to a code to choose that does the same', () => {
+    expect(instead('I21', list(['I21'], [own('INK21', 'I21')]))).toBe('INK21');
+    // The first by its abbreviation, so the order of the codes does not matter.
+    expect(instead('I21', list(['I21'], [own('ZINK', 'I21'), own('AINK', 'I21')]))).toBe('AINK');
+    expect(instead('I21', list(['I21', 'AINK'], [own('ZINK', 'I21'), own('AINK', 'I21')]))).toBe('ZINK');
+  });
+
+  it('stays when it can be chosen, or when no code does the same', () => {
+    expect(instead('I21', list([], [own('INK21', 'I21')]))).toBe('I21');
+    expect(instead('I21', list(['I21']))).toBe('I21');
+    for (const over of [{ rateBps: 900 }, { mechanism: 'none', deductionRubric: null, rateBps: 0 }, { periodBasis: 'delivery_date' }] as Partial<VatCodeDef>[]) {
+      expect(instead('I21', list(['I21'], [own('INK', 'I21', over)])), JSON.stringify(over)).toBe('I21');
+    }
+    expect(instead('IVERL', list(['IVERL']))).toBe('IVERL');
+  });
+
+  it('a service from outside the EU never becomes an import, or the other way around (B286)', () => {
+    expect(instead('IBEUD', list(['IBEUD']))).toBe('IBEUD');
+    expect(instead('IINV', list(['IINV']))).toBe('IINV');
+    expect(instead('IBEUD', list(['IBEUD'], [own('BUITEN', 'IBEUD')]))).toBe('BUITEN');
+  });
+
+  it('is replaced on the lines of a proposal, with the amounts as they were', () => {
+    const { codes: all, offered } = list(['I21', 'IEUD'], [own('INK21', 'I21'), own('DIENST', 'IEUD')]);
+    const propose = (overrides: Record<string, unknown>, remembered: Parameters<typeof proposePurchase>[0]['remembered'] = null) =>
+      proposePurchase({ extraction: parsed(overrides), remembered, codes: all, offered, accounts: proposalAccounts });
+    expect(propose({})).toMatchObject({ lines: [{ vatCode: 'INK21', amountCents: 10000, vatCents: 2100 }], warnings: [] });
+    const abroad = { supplier: { name: 'B', vat_id: 'DE1', kvk_number: null, country_code: 'DE', iban: null }, vat_treatment: 'reverse_charge', vat_lines: [], total_amount: '10.00' };
+    expect(propose(abroad).lines).toMatchObject([{ vatCode: 'DIENST' }]);
+    expect(propose(abroad, { accountId: 'SOFTWARE', vatCode: 'IEUD' }).lines).toMatchObject([{ accountId: 'SOFTWARE', vatCode: 'DIENST' }]);
+  });
+
+  it('has a warning with what to do, once per code', () => {
+    const message = 'Btw-code I21 is gearchiveerd. Kies een andere btw-code, of maak het archiveren ongedaan bij Instellingen, Btw-codes.';
+    expect(archivedCodeWarnings(['I21', 'I9', 'I21'], list(['I21']).offered)).toEqual([{ code: 'archived_vat_code', message }]);
+    expect(archivedCodeWarnings(['I21'], codes)).toEqual([]);
   });
 });
 

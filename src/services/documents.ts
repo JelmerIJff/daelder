@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { OFFICE_EXTENSIONS } from '@/core/office-file';
 import { administrations, documents } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { signDocumentUrl } from '@/lib/signed-url';
@@ -36,7 +37,7 @@ const columns = {
   storageKey: documents.storageKey,
 };
 
-const EXTENSIONS: Record<string, string> = { 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/heic': 'heic', 'image/webp': 'webp', 'text/csv': 'csv', 'application/xml': 'xml', 'text/xml': 'xml', 'application/zip': 'zip' };
+const EXTENSIONS: ReadonlyMap<string, string> = new Map(Object.entries({ 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/heic': 'heic', 'image/webp': 'webp', 'text/csv': 'csv', 'application/xml': 'xml', 'text/xml': 'xml', 'application/zip': 'zip', ...OFFICE_EXTENSIONS }));
 
 function toDto(r: { createdAt: Date; storageKey: string } & Omit<DocumentMeta, 'createdAt'>): DocumentMeta {
   const { storageKey: _key, createdAt, ...rest } = r;
@@ -84,7 +85,7 @@ export async function storeDocument(
     await getStorage().put(existing.storageKey, input.bytes, existing.mimeType);
     return toDto(existing);
   }
-  const key = storageKey(ctx.administrationId, input.kind, sha256, EXTENSIONS[input.mimeType]);
+  const key = storageKey(ctx.administrationId, input.kind, sha256, EXTENSIONS.get(input.mimeType));
   await getStorage().put(key, input.bytes, input.mimeType);
   const [row] = await tx
     .insert(documents)

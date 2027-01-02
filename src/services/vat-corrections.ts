@@ -194,7 +194,7 @@ export async function placeVat(tx: Tx, ctx: Ctx, input: { vatDate: string; booki
 }
 
 /** The day without returns when `vatDate` lies on or after it (B270); null while returns are filed on that date. */
-async function noReturnSince(tx: Tx, ctx: Ctx, vatDate: string): Promise<string | null> {
+export async function noReturnSince(tx: Tx, ctx: Ctx, vatDate: string): Promise<string | null> {
   const setting = await loadVatSetting(tx, ctx.administrationId);
   return vatPeriodOn(setting, vatDate) === 'none' ? setting.vatExemptFrom : null;
 }
@@ -302,7 +302,7 @@ export async function placeReversal(
 }
 
 /** A reversal that would put VAT on a day without returns, because the quarter of the entry takes no correction here (B270). */
-const reversalWithoutReturnText = (from: string) =>
+export const reversalWithoutReturnText = (from: string) =>
   `${noReturnText(from)} De tegenboeking zou btw op die datum zetten, en dat kan niet meer. Herstel de kosten of de omzet met een memoriaalboeking zonder btw-code.`;
 
 /** Stores which quarter a new entry corrects, in the transaction that made the entry; nothing for an ordinary booking. */
@@ -536,6 +536,23 @@ export async function loadOpenCorrections(tx: Tx, administrationId: string, only
 /** The corrections that went into this return or supplement, per corrected quarter. */
 export async function loadDeclaredCorrections(tx: Tx, administrationId: string, vatReturnId: string): Promise<CorrectionGroup[]> {
   return (await loadGroups(tx, administrationId, sql`c.declared_in_vat_return_id = ${vatReturnId}::uuid`)).map((g) => g.group);
+}
+
+/**
+ * The net VAT of the corrections on this quarter that went along in returns that are closed, not in a supplement (O34).
+ * Without one that was reversed after that: its reversal corrects the later quarter of that return (B254), so that on this
+ * quarter nothing is left of it. A reversal from before that is a correction on this quarter itself, and counts here.
+ */
+export async function loadJoinedCents(tx: Tx, administrationId: string, periodStart: string): Promise<number> {
+  const groups = await loadGroups(
+    tx,
+    administrationId,
+    sql`c.period_start = ${periodStart}::date
+        and exists (select 1 from vat_returns r where r.administration_id = c.administration_id and r.id = c.declared_in_vat_return_id and r.kind = 'return' and r.reopened_at is null)
+        and not exists (select 1 from journal_entries x join vat_corrections xc on xc.administration_id = x.administration_id and xc.entry_id = x.id
+                         where x.administration_id = c.administration_id and x.reverses_entry_id = c.entry_id and xc.period_start <> c.period_start)`,
+  );
+  return sumCents(groups.map((g) => g.group.netVatCents));
 }
 
 /** These corrections, per corrected quarter. */

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { BankBookingError, type BankBookingSpec, type ItemToSettle, DIFFERENCE_HANDLINGS, MAX_SPLIT_LINES, MIN_SPLIT_LINES, allocatePayment, bankBookingWarnings, buildBankBookingEntry, creditWarnings, directCodeRefusal } from '@/core/bank-booking';
+import { BankBookingError, type BankBookingSpec, type ItemToSettle, DIFFERENCE_HANDLINGS, MAX_SPLIT_LINES, MIN_SPLIT_LINES, allocatePayment, bankBookingWarnings, buildBankBookingEntry, creditWarnings, directCodeRefusal, earlyPaymentWarnings } from '@/core/bank-booking';
 import { parseBankFiles } from '@/core/bank-file';
 import { type OpenItem, matcher, paidTwice, suggestMatches } from '@/core/bank-matching';
 import { MAX_PAID_FOUND, MIN_PAID_SEARCH, matchesOpenItem } from '@/core/bank-pick';
@@ -25,7 +25,7 @@ import {
   storedPeriodWarning,
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
-import { UPDATE_REMINDERS, importConnection } from '@/core/bank-round';
+import { UPDATE_REMINDERS, disprovedConfirmation, disprovedConfirmationText, importConnection } from '@/core/bank-round';
 import { type BookingRuleDef, type RuleDirection, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
 import { type LegalFormProfile, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
@@ -34,6 +34,7 @@ import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { shiftDate } from '@/core/vat-closing';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import { archivedRuleCodeText } from '@/core/vat-code-choice';
 import { type VatPeriod, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import {
@@ -50,16 +51,18 @@ import {
   purchaseDocuments,
   salesInvoices,
   vatCodes,
+  vatCorrections,
 } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { ZipError, isZip, readZip } from '@/lib/zip';
 import { type Person, advancesAccount, loadPerson, owedTo } from './advances';
+import { importedDays } from './bank-balance';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { entryDocumentSchema, loadEntryDocuments } from './entry-documents';
 import { beforeStart, loadBookableFrom, toProcess } from './imported-periods';
 import { loadProfile, missingAccount } from './legal-form';
-import { loadDuplicateCandidates, loadPossibleDuplicates } from './bank-duplicates';
+import { loadBookedTwiceNotice, loadDuplicateCandidates, loadPossibleDuplicates } from './bank-duplicates';
 import { ownerAccounts, requirePartner } from './partners';
 import { fixedDateReversalOf, fixedDateReversalSchema, vatOfEntry } from './reversals';
 import { type QuarterRef, correctedQuarterOf, placeReversal, placeVat, quarterLabel, quarterRef, quarterSchema, recordVatCorrection, unconfirmedCorrection } from './vat-corrections';
@@ -157,6 +160,7 @@ export const bankTransactionSummarySchema = z.object({
   journalEntryId: z.uuid().nullable(),
   duplicateOfId: z.uuid().nullable().describe('Gevuld als de transactie als dubbel is gemarkeerd: de transactie die wel telt. Deze telt dan nergens mee.'),
   possibleDuplicateOfId: z.uuid().nullable().describe('Een aanwijzing, geen besluit: een andere transactie van dezelfde rekening, dag en bedrag uit een ander bestand, waarbij maar een van de twee een IBAN van de tegenpartij heeft. Het kunnen ook twee echte betalingen zijn. Is deze transactie zelf geboekt (journalEntryId gevuld), dan is de andere dat ook: de betaling is misschien twee keer geboekt.'),
+  bookedTwiceNotice: z.string().nullable().describe('Gevuld als de betaling misschien twee keer is geboekt en tegenboeken niet kan, omdat de transactie in een afgesloten boekjaar of een geïmporteerde periode valt: waarom, en wat de gebruiker dan doet. Geef het zo door.'),
   ruleProposal: ruleProposalSchema.nullable(),
 });
 export type BankTransactionSummary = z.infer<typeof bankTransactionSummarySchema>;
@@ -380,7 +384,7 @@ function ruleView(r: typeof bookingRules.$inferSelect, vatPeriod: VatPeriod): Bo
 async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder> {
   const rows = await tx.select().from(bookingRules).where(and(eq(bookingRules.administrationId, administrationId), eq(bookingRules.isActive, true)));
   const setting = await loadVatSetting(tx, administrationId);
-  const codes = new Map((await tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId))).map((c) => [c.id, toDef(c)]));
+  const codes = new Map((await tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId))).map((c) => [c.id, { ...toDef(c), archived: c.archivedAt !== null }]));
   const find = ruleFinder(
     rows.map((row) => {
       const rule = ruleView(row, setting.vatPeriod);
@@ -394,21 +398,25 @@ async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder
   };
 }
 
-type RuleFinder = (t: TxRow) => (BookingRuleDef & { vatCode: VatCodeDef | null }) | null;
+type RuleFinder = (t: TxRow) => (BookingRuleDef & { vatCode: (VatCodeDef & { archived: boolean }) | null }) | null;
 
-/** Only for a transaction that is to be processed. `refusal`: a rule from before its VAT code was refused still matches, and says why it cannot be booked (B245). */
+/**
+ * Only for a transaction that is to be processed. `refusal`: a rule from before its VAT code was refused (B245) or archived
+ * (B298) still matches, and says why it cannot be booked.
+ */
 function proposalFor(t: TxRow, ruleOf: RuleFinder) {
   const r = ruleOf(t);
   if (!r) return null;
-  const refusal = r.vatCode && directCodeRefusal(r.vatCode, directionOf(t.amountCents));
+  const refusal = r.vatCode && (directCodeRefusal(r.vatCode, directionOf(t.amountCents)) ?? (r.vatCode.archived ? archivedRuleCodeText(r.name, r.vatCode.code) : null));
   return { ruleId: r.id, ruleName: r.name, action: r.action, ledgerAccountId: r.ledgerAccountId, vatCodeId: r.vatCodeId, ...(r.partnerId ? { partnerId: r.partnerId } : {}), ...(refusal ? { refusal } : {}) };
 }
 
 /** Text of transactions imported before there was a limit (bank-file.ts). */
 const cut = (s: string | null) => s?.slice(0, 500) ?? null;
 
-function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeof loadPossibleDuplicates>>, from: string | null): BankTransactionSummary {
+function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeof loadPossibleDuplicates>>, from: string | null, noticeOn: (date: string) => string | null): BankTransactionSummary {
   const status = statusOf(t, from);
+  const hint = hints.get(t.id);
   return {
     id: t.id,
     bankAccountId: t.bankAccountId,
@@ -422,7 +430,8 @@ function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeo
     status,
     journalEntryId: t.journalEntryId,
     duplicateOfId: t.duplicateOfId,
-    possibleDuplicateOfId: hints.get(t.id)?.other.id ?? null,
+    possibleDuplicateOfId: hint?.other.id ?? null,
+    bookedTwiceNotice: hint?.bookedTwice ? noticeOn(t.bookingDate) : null,
     ruleProposal: status === 'unprocessed' ? proposalFor(t, ruleOf) : null,
   };
 }
@@ -536,7 +545,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
   const hints = await loadPossibleDuplicates(tx, ctx, [t.id]);
   const otherId = t.duplicateOfId ?? hints.get(t.id)?.other.id;
   const [other] = otherId ? await tx.select().from(bankTransactions).where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.id, otherId))) : [];
-  const summary = summaryOf(t, ruleOf, hints, await loadBookableFrom(tx, ctx.administrationId));
+  const summary = summaryOf(t, ruleOf, hints, await loadBookableFrom(tx, ctx.administrationId), await loadBookedTwiceNotice(tx, ctx));
   let suggestions: BankTransaction['suggestions'] = [];
   let twice: BankTransaction['paidTwice'] = null;
   if (summary.status === 'unprocessed') {
@@ -972,10 +981,16 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       });
     }
     const others = await tx
-      .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents, held: bankImports.days })
+      .select({ id: bankImports.id, periodStart: bankImports.periodStart, ...importedDays, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents, held: bankImports.days })
       .from(bankImports)
       .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id)))
       .orderBy(asc(bankImports.createdAt), asc(bankImports.id));
+    // A transaction on a day of which the user confirmed that there was nothing more ends that confirmation (B219).
+    const disproved = disprovedConfirmation(others, account.confirmedThrough, rows.map((r) => r.t.bookingDate));
+    if (disproved) {
+      await tx.update(bankAccounts).set({ confirmedThrough: null }).where(and(eq(bankAccounts.administrationId, ctx.administrationId), eq(bankAccounts.id, account.id)));
+      periodWarnings.push({ code: 'confirmation_ended', message: disprovedConfirmationText(disproved) });
+    }
     const perDay = await tx
       .select({ date: bankTransactions.bookingDate, cents: sql<string>`sum(${bankTransactions.amountCents})::text`, count: sql<number>`count(*)::int` })
       .from(bankTransactions)
@@ -1072,7 +1087,7 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       createdByUserId: ctx.userId,
       createdVia: ctx.source,
     });
-    return { result, entityId: importId, summary: { format: s.format, inserted, duplicates: result.duplicateCount, skipped: result.skippedCount, warnings: warnings.length } };
+    return { result, entityId: importId, summary: { format: s.format, inserted, duplicates: result.duplicateCount, skipped: result.skippedCount, warnings: warnings.length, ...(disproved ? { confirmationEnded: account.confirmedThrough } : {}) } };
   });
 }
 
@@ -1124,7 +1139,8 @@ export async function listBankTransactions(ctx: Ctx, input: z.input<typeof listB
     const last = pageRows.at(-1);
     const hints = await loadPossibleDuplicates(tx, ctx, pageRows.filter((t) => !t.duplicateOfId).map((t) => t.id));
     const from = await loadBookableFrom(tx, ctx.administrationId);
-    return { items: pageRows.map((t) => summaryOf(t, ruleOf, hints, from)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
+    const noticeOn = await loadBookedTwiceNotice(tx, ctx);
+    return { items: pageRows.map((t) => summaryOf(t, ruleOf, hints, from, noticeOn)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
   });
 }
 
@@ -1195,6 +1211,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
   let vatCodes: (string | null)[] = [];
   let writtenOff: Parameters<typeof bankBookingWarnings>[0]['writtenOff'];
   let credit: Parameters<typeof creditWarnings>[0] | null = null;
+  let paidInvoices: Parameters<typeof earlyPaymentWarnings>[1] = [];
   const itemRefs = new Map<string, { kind: OpenItem['kind']; id: string; contactId: string | null }>();
   let matchedContacts = new Set<string>();
   let person: Person | null = null;
@@ -1244,6 +1261,7 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
     };
     // B24/B27: a currency difference changes no VAT and needs no warning; a payment difference may.
     if (alloc.differenceCents !== 0 && booking.difference === 'payment_difference' && ordered.some((i) => vatPeriodOn(books.vatSetting, i.date) === 'quarter')) writtenOff = { differenceCents: alloc.differenceCents, purchase: ordered.every((i) => i.kind === 'purchase_document'), received: t.amountCents > 0 };
+    if (t.amountCents > 0) paidInvoices = await invoicesWithVat(tx, ctx, alloc.allocations.map((a) => itemRefs.get(a.key)!).filter((i) => i.kind === 'sales_invoice').map((i) => i.id));
     // VAT on a prepayment is due on the day it is received, whatever the date of the document it stands on.
     if (alloc.credit) credit = { creditCents: alloc.credit.amountCents, purchase: itemRefs.get(alloc.credit.key)!.kind === 'purchase_document', withVat: vatPeriodOn(books.vatSetting, t.bookingDate) === 'quarter' };
   } else if (booking.type === 'direct') {
@@ -1312,8 +1330,23 @@ async function bookInTx(tx: Tx, ctx: Ctx, id: string, booking: z.output<typeof b
       .onConflictDoUpdate({ target: [contactIbans.administrationId, contactIbans.iban], set: { contactId: [...matchedContacts][0]! } });
   }
   // Every warning is about VAT, but for what to do with a credit.
-  const warnings = [...(books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, vatCodes, codes: books.defs, writtenOff })), ...(credit ? creditWarnings(credit) : [])];
+  const warnings = [...(books.vatPeriod === 'none' ? [] : bankBookingWarnings({ type: spec.type, vatCode, vatCodes, codes: books.defs, writtenOff })), ...earlyPaymentWarnings(t.bookingDate, paidInvoices, books.vatSetting), ...(credit ? creditWarnings(credit) : [])];
   return { entry, warnings, type: spec.type, partner: owner?.partner ?? null, corrects: placement.corrects };
+}
+
+/**
+ * Of these invoices, in this order, the ones with VAT that are no credit note, with the date of that VAT. For a correction
+ * it is a day in the quarter it corrects: that is where its VAT belongs.
+ */
+async function invoicesWithVat(tx: Tx, ctx: Ctx, ids: string[]): Promise<{ number: string; vatDate: string }[]> {
+  if (ids.length === 0) return [];
+  const rows = await tx
+    .select({ id: salesInvoices.id, number: salesInvoices.number, vatDate: journalEntries.vatDate, corrects: vatCorrections.periodStart })
+    .from(salesInvoices)
+    .innerJoin(journalEntries, and(eq(journalEntries.administrationId, salesInvoices.administrationId), eq(journalEntries.salesInvoiceId, salesInvoices.id), isNull(journalEntries.reversesEntryId)))
+    .leftJoin(vatCorrections, and(eq(vatCorrections.administrationId, journalEntries.administrationId), eq(vatCorrections.entryId, journalEntries.id)))
+    .where(and(eq(salesInvoices.administrationId, ctx.administrationId), inArray(salesInvoices.id, ids), eq(salesInvoices.kind, 'invoice'), ne(salesInvoices.vatCents, 0)));
+  return ids.flatMap((id) => rows.filter((r) => r.id === id).map((r) => ({ number: r.number!, vatDate: r.corrects ?? r.vatDate })));
 }
 
 /** The account and the VAT code of a direct booking of this amount (bank direction), or of one line of a split booking (B283), after every check. */
@@ -1324,12 +1357,14 @@ function directOn(books: Books, date: string, amountCents: number, on: { ledgerA
   if (!on.vatCodeId) return { accountId: account.id, vatCode: null };
   const code = books.codeById.get(on.vatCodeId);
   if (!code) throw notFound('Btw-code');
-  if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
+  if (code.archivedAt) throw new ServiceError('validation', archivedCodeText(code.code));
   checkCodeFitsOn(books.vatSetting, date, code);
   checkDirectCode(code, directionOf(amountCents));
   checkAccountVatCode(account, code);
   return { accountId: account.id, vatCode: code.code };
 }
+
+const archivedCodeText = (code: string) => `Btw-code ${code} is gearchiveerd. Kies een andere btw-code.`;
 
 /** A sales code belongs on a revenue account, a purchase code on an expense or asset account. */
 function checkAccountVatCode(account: AccountRow, code: typeof vatCodes.$inferSelect) {
@@ -1583,7 +1618,7 @@ async function confirmProposals(ctx: Ctx, input: { bankAccountId?: string; ids?:
     if (proposal) {
       const duplicate = hints.get(t.id)?.other;
       const [best] = duplicate ? [] : match(t, 1);
-      candidates.push({ t, proposal, skip: duplicate ? possibleDuplicateMessage(t, duplicate) : best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : null });
+      candidates.push({ t, proposal, skip: duplicate ? possibleDuplicateMessage(t, duplicate) : best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : (proposal.refusal ?? null) });
     }
     await breathe();
   }
@@ -1635,10 +1670,11 @@ export type ConfirmProposalsResult = z.infer<typeof confirmProposalsResultSchema
 // ===== Booking rules =====
 
 /**
- * `given`: the VAT code in the input; without VAT returns the stored one is not looked at. `keeps`: the VAT code that a
- * rule already had and that is switched off with it, so that an old rule can always be switched off (B245).
+ * `given`: the VAT code in the input; without VAT returns the stored one is not looked at. `current`: the VAT code that the
+ * rule already has. An archived code stays there, whatever else changes (B298). A code that is refused in a direct booking
+ * only stays when the rule is switched off, so that an old rule can always be switched off (B245).
  */
-async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { direction: RuleDirection; ledgerAccountId: string | null; vatCodeId: string | null; partnerId?: string | null }, given: string | null | undefined, keeps: string | null = null) {
+async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { direction: RuleDirection; ledgerAccountId: string | null; vatCodeId: string | null; partnerId?: string | null; isActive: boolean }, given: string | null | undefined, current: string | null = null) {
   if (r.partnerId) await requirePartner(tx, ctx.administrationId, true, r.partnerId);
   const books = await loadBooks(tx, ctx.administrationId);
   const account = r.ledgerAccountId ? books.accountById.get(r.ledgerAccountId) : undefined;
@@ -1651,8 +1687,8 @@ async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { direction: RuleDirection; le
     const code = books.codeById.get(r.vatCodeId);
     if (!code) throw notFound('Btw-code');
     checkCodeFits(books.vatPeriod, code);
-    if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
-    if (code.id !== keeps) checkDirectCode(code, r.direction);
+    if (code.archivedAt && code.id !== current) throw new ServiceError('validation', archivedCodeText(code.code));
+    if (code.id !== current || r.isActive) checkDirectCode(code, r.direction);
     if (account) checkAccountVatCode(account, code);
   }
 }
@@ -1737,7 +1773,7 @@ export async function updateBookingRule(ctx: Ctx, input: z.input<typeof updateBo
     if (changes.action === 'private' && changes.ledgerAccountId === undefined) Object.assign(next, { ledgerAccountId: null, vatCodeId: null });
     if (changes.action === 'book' && changes.partnerId === undefined) next.partnerId = null;
     assertValidRule(next, await loadProfile(tx, ctx.administrationId));
-    await checkRuleRefs(tx, ctx, next, changes.vatCodeId, next.isActive ? null : current.vatCodeId);
+    await checkRuleRefs(tx, ctx, next, changes.vatCodeId, current.vatCodeId);
     const vatPeriod = await loadVatPeriod(tx, ctx.administrationId);
     if (vatPeriod === 'none' && next.ledgerAccountId !== null) next.vatCodeId = current.vatCodeId;
     const [row] = await tx

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeVatQuarter } from '../../src/services/closing';
+import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
 import { createSalesInvoiceDraft, finalizeSalesInvoice } from '../../src/services/sales-invoices';
 import { type Page, expect, test } from './test';
 import { CAMT_FIXTURE, ingCsv } from '../helpers/bank';
@@ -414,6 +414,26 @@ test('a payment that is too high stays as a credit on the invoice, and is paid b
   await expect(page.getByTestId('document-credit')).toHaveCount(0);
 });
 
+test('a payment in an earlier quarter than the VAT of its invoice says when the VAT on a prepayment is due (B284)', async ({ page }) => {
+  await signUp(page);
+  await prepareInvoicing(page);
+  await bookInvoice(page, `${YEAR - 1}-07-02`);
+  const number = (await page.getByTestId('invoice-number').textContent())!;
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999999', [{ date: `${YEAR - 1}-06-28`, amountCents: 24_200, name: 'Klant BV', description: `Factuur ${number}` }], 0));
+  await page.goto('/bank/verwerken');
+  await expect(page.getByTestId('suggestion')).toHaveCount(1);
+  await page.keyboard.press('1');
+  await page.keyboard.press('Enter');
+  const warning = page.getByText(`Deze betaling is van 28-06-${YEAR - 1}, in het tweede kwartaal van ${YEAR - 1}. De btw van factuur ${number} staat in het derde kwartaal van ${YEAR - 1}.`);
+  await expect(warning).toBeVisible();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+  // It is long, so it stays until it is closed.
+  await page.waitForTimeout(6000);
+  await expect(warning).toBeVisible();
+  await page.getByRole('button', { name: 'Close toast' }).click();
+  await expect(warning).toHaveCount(0);
+});
+
 test('an invoice and a purchase invoice that are paid twice: the second payment is a credit on them (B284)', async ({ page }) => {
   test.setTimeout(60_000);
   await signUp(page);
@@ -750,6 +770,28 @@ test('a VAT code that asks the VAT id of the customer is not offered for a recei
   await vat.focus();
   await expect(option('V21')).toBeVisible();
   for (const code of ['VEUD', 'VVERL']) await expect(option(code)).toHaveCount(0);
+
+  // An account with such a code of its own: a choice to make, and why. It goes with the account that brought it.
+  const form = page.getByTestId('direct-form');
+  const account = form.getByRole('combobox', { name: 'Grootboekrekening' });
+  const choose = async (code: string) => {
+    await account.click();
+    await page.keyboard.type(code);
+    await page.keyboard.press('Enter');
+    await expect(vat).toBeFocused();
+  };
+  await choose('8100');
+  await expect(vat).toHaveValue('');
+  await expect(form).toContainText('Btw-code VEUD vraagt het btw-id van de klant, en een banktransactie heeft geen klant.');
+  await shot(page, 'bank-geweigerde-btw-code');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.keyboard.press('Enter');
+  await expect(form).toBeVisible();
+  await choose('1690');
+  await expect(vat).toHaveValue('Geen btw');
+  await expect(form).not.toContainText('VEUD');
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
@@ -805,6 +847,92 @@ test('a rule from before with such a VAT code says what to do, is not booked, an
   await code.selectOption({ label: 'V21 - Verkoop 21%' });
   await page.getByRole('button', { name: 'Regel opslaan' }).click();
   await expect(row).toContainText('(V21)');
+});
+
+test('a direct booking never leaves the VAT out unnoticed when a code is archived (B298)', async ({ page }) => {
+  test.slow();
+  const administration = await signUp(page);
+  await page.goto('/bank/regels');
+  await page.getByLabel('Naam', { exact: true }).fill('Hosting');
+  await page.getByLabel('Waarde', { exact: true }).fill('Cloudhost');
+  await page.getByRole('combobox', { name: 'Grootboekrekening' }).selectOption({ label: '4220 - Hosting en domeinen' });
+  await page.getByRole('combobox', { name: 'Btw-code' }).selectOption({ label: 'I21 - Inkoop 21%' });
+  await page.getByRole('button', { name: 'Regel toevoegen' }).click();
+  const rule = page.getByTestId('rule-row').filter({ hasText: 'Hosting' });
+  await expect(rule).toHaveCount(1);
+  await ownerQuery(`update vat_codes v set archived_at = now() from administrations a where a.id = v.administration_id and a.name = $1 and v.code = 'I21'`, [administration]);
+
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999993', [
+    { date: `${YEAR}-02-01`, amountCents: -1210, name: 'Cloudhost Noord B.V.', iban: 'NL02TEST0000000055' },
+    { date: `${YEAR}-02-02`, amountCents: -2420, name: 'Opleider', iban: 'NL02TEST0000000056' },
+  ]));
+  await page.getByRole('button', { name: /Transacties verwerken/ }).click();
+  const account = page.getByRole('combobox', { name: 'Grootboekrekening' });
+  const vat = page.getByRole('combobox', { name: 'Btw-code' });
+  const highlighted = page.getByRole('option', { selected: true });
+  const form = page.getByTestId('direct-form');
+
+  await page.getByTestId('tx-row').filter({ hasText: 'Cloudhost' }).click();
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR -12,10');
+  await expect(page.getByTestId('proposal-refusal')).toHaveText('Dit voorstel kan niet worden geboekt. Boekingsregel "Hosting" gebruikt btw-code I21, en die is gearchiveerd. Kies bij de boekingsregel een andere btw-code.');
+  await page.getByRole('button', { name: /Direct boeken/ }).click();
+  await expect(account).toHaveValue('4220 - Hosting en domeinen');
+  await expect(vat).toHaveValue('');
+  await expect(form).toContainText('Btw-code I21 van deze boekingsregel is gearchiveerd. Kies een btw-code.');
+  // The same account again and Enter on the empty field book nothing.
+  await account.focus();
+  await page.keyboard.press('Enter');
+  await expect(vat).toBeFocused();
+  await expect(highlighted).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(form).toBeVisible();
+  await expect(vat).toHaveValue('');
+  await shot(page, 'bank-gearchiveerde-btw-code');
+  await page.keyboard.press('ArrowDown');
+  await expect(highlighted).toHaveText('Geen btw');
+  await page.keyboard.type('I9');
+  await expect(highlighted).toHaveText('I9 - Inkoop 9%');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('tx-row')).toHaveCount(1);
+
+  // The default code of an account, also on a line of a divided booking.
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR -24,20');
+  await page.keyboard.press('d');
+  await expect(account).toBeFocused();
+  await page.keyboard.type('4600');
+  await page.keyboard.press('Enter');
+  await expect(vat).toBeFocused();
+  await expect(form).toContainText('Btw-code I21 van deze rekening is gearchiveerd. Kies een btw-code.');
+  await page.getByRole('button', { name: 'Verdelen over meer rekeningen' }).click();
+  const split = page.getByTestId('split-form');
+  await expect(split).toContainText('Btw-code I21 van deze rekening is gearchiveerd. Kies een btw-code.');
+  await split.getByLabel('Bedrag regel 1').fill('20,00');
+  const second = split.getByRole('combobox', { name: 'Rekening regel 2' });
+  await second.click();
+  await page.keyboard.type('bankkosten');
+  await page.keyboard.press('Enter');
+  await split.getByLabel('Bedrag regel 2').fill('4,20');
+  await expect(page.getByTestId('split-rest')).toHaveText('Nog te verdelen: EUR 0,00. Kies een btw-code bij regel 1.');
+  const book = split.getByRole('button', { name: 'Verdeling boeken' });
+  await expect(book).toBeDisabled();
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const first = split.getByRole('combobox', { name: 'Btw-code regel 1' });
+  await first.click();
+  await page.getByRole('option', { name: 'Geen btw' }).click();
+  await expect(split).not.toContainText('gearchiveerd');
+  await book.click();
+  await expect(page.getByTestId('tx-empty')).toBeVisible();
+
+  // The rule keeps its code when it is switched off.
+  await page.goto('/bank/regels');
+  await rule.getByRole('button', { name: 'Wijzigen' }).click();
+  await expect(page.getByRole('combobox', { name: 'Btw-code' }).locator('option:checked')).toHaveText('I21 - Inkoop 21% (gearchiveerd)');
+  await page.getByLabel('Naam', { exact: true }).fill('Hosting en domeinen');
+  await page.getByRole('button', { name: 'Regel opslaan' }).click();
+  await expect(page.getByTestId('rule-row').filter({ hasText: 'Hosting en domeinen' })).toContainText('(I21)');
+  await expect(page.getByTestId('form-error')).toHaveCount(0);
 });
 
 test('a rule proposes, "Bevestig alle voorstellen" books with the VAT warning, and an account can be archived', async ({ page }) => {
@@ -1023,4 +1151,32 @@ test('a payment that is booked twice: the round and the transaction say so, and 
   await page.goto('/bank/bijwerken');
   await expect(page.getByTestId('round-balance')).toHaveText('Saldo klopt');
   await expect(mismatch).toHaveCount(0);
+});
+
+test('a payment that is booked twice in a closed year: the screen says that it cannot be reversed, without a button (B241)', async ({ page }) => {
+  const ctx = await ctxOf(await signUp(page));
+  const account = 'NL61TEST0009999999';
+  const year = YEAR - 1;
+  const payment = { date: `${year}-02-03`, amountCents: -2500, name: 'Cloudhost Noord', description: 'Hosting februari' };
+  await importFile(page, 'feb.csv', 'text/csv', ingCsv(account, [{ ...payment, iban: 'NL02XBNK0000000001' }], 0));
+  await importFile(page, 'feb.xml', 'application/xml', camtBytes({ account, from: `${year}-02-01`, to: `${year}-02-28`, openingCents: 0, txs: [payment] }));
+  await page.goto('/bank/verwerken');
+  const rows = page.getByTestId('tx-row');
+  await expect(rows).toHaveCount(2);
+  for (const left of [1, 0]) {
+    await page.getByRole('button', { name: /^Privé/ }).click();
+    await expect(rows).toHaveCount(left);
+  }
+  for (const quarter of [1, 2, 3, 4]) await closeVatQuarter(ctx, { year, quarter });
+  await closeFiscalYear(ctx, { year });
+
+  await page.goto('/bank/bijwerken');
+  await page.getByTestId('round-mismatch').getByRole('link').click();
+  const notice = page.getByTestId('booked-twice');
+  await expect(notice).toContainText(`Het boekjaar ${year} is afgesloten. Tegenboeken kan pas nadat de eigenaar het jaar heeft heropend. Zijn het twee echte betalingen, dan hoef je niets te doen.`);
+  await expect(notice).not.toContainText('Boek deze boeking dan tegen.');
+  await expect(page.getByTestId('journal-entry')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tegenboeken' })).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });

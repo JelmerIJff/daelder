@@ -628,6 +628,118 @@ describe('the balance of the bank against the ledger (B230)', () => {
     expect(await getPeriodStatus(T.ctx, { year: 2025 })).toMatchObject({ yearClosed: { closedAt: expect.any(String) }, bankBalances: [known] });
   });
 
+  it('after the last file the balance counts up to the day that the user confirmed, and says so (B219)', async () => {
+    const T = await createTenant('Saldo bevestigd');
+    const account = await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });
+    await startWith(T.ctx, 2026, { '1000': 1000, '0500': -1000 });
+    await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+    const quarters = async () => (await getPeriodStatus(T.ctx, { year: 2026 })).quarters.flatMap((q) => q.bankBalances.map((b) => [b.date, b.bankCents, b.differenceCents, b.confirmedAfter]));
+    expect(await quarters()).toEqual([['2026-03-31', null, null, undefined], ['2026-06-30', null, null, undefined], ['2026-09-30', null, null, undefined]]);
+
+    await confirmBankUpToDate(T.ctx, { bankAccountId: account.id });
+    expect(await ledgerOf(T.ctx)).toEqual({ status: 'ok', date: '2026-12-28', ledgerCents: 1000, unbookedCents: 300, confirmedAfter: '2026-01-31' });
+    const confirmed = [1300, 0, '2026-01-31'];
+    expect(await quarters()).toEqual([['2026-03-31', ...confirmed], ['2026-06-30', ...confirmed], ['2026-09-30', ...confirmed]]);
+
+    await bookAll(T.ctx);
+    expect(await ledgerOf(T.ctx)).toMatchObject({ status: 'ok', ledgerCents: 1300 });
+    // A next file: now its balance counts. Its payment is on a confirmed day, so the user confirms again.
+    await importBankFile(T.ctx, { filename: 'feb.xml', bytes: month(A, '2026-02-01', '2026-02-28', 1300, [{ date: '2026-02-10', amountCents: 700, name: 'Klant' }]) });
+    expect(await ledgerOf(T.ctx)).toEqual({ status: 'ok', date: '2026-02-28', ledgerCents: 1300, unbookedCents: 700 });
+    await confirmBankUpToDate(T.ctx, { bankAccountId: account.id });
+    expect(await ledgerOf(T.ctx)).toEqual({ status: 'ok', date: '2026-12-28', ledgerCents: 1300, unbookedCents: 700, confirmedAfter: '2026-02-28' });
+    // Files that do not connect say nothing about the days after them.
+    await importBankFile(T.ctx, { filename: 'apr.xml', bytes: month(A, '2026-04-01', '2026-04-30', 9000, []) });
+    expect(await ledgerOf(T.ctx)).toEqual({ status: 'unknown' });
+    expect((await quarters()).map((q) => q[1])).toEqual([null, null, null]);
+  });
+
+  describe('a file that is read after the confirmation (B219)', () => {
+    const ENDED = { code: 'confirmation_ended', message: 'Je bevestigde eerder dat er na 31 januari 2026 geen transacties meer waren. Dit bestand heeft er wel, dus die bevestiging is vervallen.' };
+    const february = (to: string, txs: typeof DAYS) => month(A, '2026-02-01', to, 1300, txs);
+    async function confirmed(name: string) {
+      const T = await createTenant(name);
+      const { bankAccountId } = await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+      await confirmBankUpToDate(T.ctx, { bankAccountId, through: '2026-02-28' });
+      const updatedThrough = async () => (await getBankRound(T.ctx)).items.find((i) => i.id === bankAccountId)!.updatedThrough;
+      expect(await updatedThrough()).toBe('2026-02-28');
+      return { T, bankAccountId, updatedThrough };
+    }
+
+    it('ends it with a transaction on a confirmed day, and says so', async () => {
+      const { T, bankAccountId, updatedThrough } = await confirmed('Bevestiging vervalt');
+      const r = await importBankFile(T.ctx, { filename: 'feb.xml', bytes: february('2026-02-20', [{ date: '2026-02-10', amountCents: 700, name: 'Klant' }]) });
+      expect(r.warnings).toEqual([ENDED]);
+      expect(await updatedThrough()).toBe('2026-02-20');
+      const { bankBalances } = (await getPeriodStatus(T.ctx, { year: 2026 })).quarters[0]!;
+      expect(bankBalances).toMatchObject([{ bankCents: null }]);
+      expect(bankBalances[0]!.confirmedAfter).toBeUndefined();
+      const audit = await asOwner<{ summary: Record<string, unknown> }>("select summary from audit_log where administration_id = $1 and action = 'bank_file.import' order by occurred_at desc limit 1", [T.administrationId]);
+      expect(audit.rows).toMatchObject([{ summary: { confirmationEnded: '2026-02-28' } }]);
+      // Once: after that there is nothing to end, and the user can confirm again.
+      expect((await importBankFile(T.ctx, { filename: 'feb-2.xml', bytes: february('2026-02-20', [{ date: '2026-02-10', amountCents: 700, name: 'Klant' }]) })).warnings).toEqual([]);
+      await confirmBankUpToDate(T.ctx, { bankAccountId, through: '2026-02-28' });
+      expect(await updatedThrough()).toBe('2026-02-28');
+    });
+
+    it('also in a file with more accounts, for the account it is about', async () => {
+      const { T, updatedThrough } = await confirmed('Bevestiging meer rekeningen');
+      const bytes = camtBytes({ account: A, from: '2026-02-01', to: '2026-02-20', openingCents: 1300, txs: [{ date: '2026-02-10', amountCents: 700 }] }, { account: B, from: '2026-02-01', to: '2026-02-20', openingCents: 0, txs: [{ date: '2026-02-10', amountCents: 5 }] });
+      const results = await importBankAccounts(T.ctx, { filename: 'feb.xml', bytes });
+      expect(results.map((r) => r.result?.warnings)).toEqual([[ENDED], []]);
+      expect(await updatedThrough()).toBe('2026-02-20');
+    });
+
+    it('stays for a file after the confirmed day, and for one without a transaction on a confirmed day', async () => {
+      const { T, updatedThrough } = await confirmed('Bevestiging blijft');
+      expect((await importBankFile(T.ctx, { filename: 'feb.xml', bytes: february('2026-02-20', []) })).warnings).toEqual([]);
+      expect(await updatedThrough()).toBe('2026-02-28');
+      // The same file as before the confirmation: nothing in it is after the last day that the files had.
+      await importBankFile(T.ctx, { filename: 'jan-2.xml', bytes: january });
+      expect(await updatedThrough()).toBe('2026-02-28');
+      const r = await importBankFile(T.ctx, { filename: 'mrt.xml', bytes: month(A, '2026-03-01', '2026-03-20', 1300, [{ date: '2026-03-01', amountCents: 700, name: 'Klant' }]) });
+      expect(r.warnings.map((w) => w.code)).not.toContain('confirmation_ended');
+      const rows = await asOwner<{ d: string }>('select confirmed_through::text as d from bank_accounts where administration_id = $1', [T.administrationId]);
+      expect(rows.rows).toEqual([{ d: '2026-02-28' }]);
+    });
+  });
+
+  it('two files that share the last day, with an equal payment in each: after that day the balance stays unknown (B219, B246)', async () => {
+    const T = await createTenant('Saldo dagdeel bevestigd');
+    const day = '2026-11-02';
+    const part = (openingCents: number) => month(A, day, day, openingCents, [{ date: day, amountCents: -50, name: 'Cloudhost Noord' }]);
+    const { bankAccountId } = await importBankFile(T.ctx, { filename: 'ochtend.xml', bytes: part(1000) });
+    expect(await importBankFile(T.ctx, { filename: 'avond.xml', bytes: part(950) })).toMatchObject({ insertedCount: 0 });
+    await confirmBankUpToDate(T.ctx, { bankAccountId });
+    expect((await getBankRound(T.ctx)).items[0]!.ledger).toMatchObject({ date: day });
+    expect((await getBankRound(T.ctx)).items[0]!.ledger).not.toHaveProperty('confirmedAfter');
+    // Both payments are stored: the confirmation counts.
+    await importBankFile(T.ctx, { filename: 'dag.xml', bytes: month(A, day, day, 1000, [1, 2].map(() => ({ date: day, amountCents: -50, name: 'Cloudhost Noord' }))) });
+    expect((await getBankRound(T.ctx)).items[0]!.ledger).toMatchObject({ date: '2026-12-28', confirmedAfter: day });
+  });
+
+  it('a difference stays a difference on the confirmed day (B219)', async () => {
+    const T = await createTenant('Saldo bevestigd verschil');
+    await importBankFile(T.ctx, { filename: 'jan.xml', bytes: january });
+    await confirmBankUpToDate(T.ctx, { bankAccountId: (await listBankAccounts(T.ctx)).items[0]!.id });
+    expect(await ledgerOf(T.ctx)).toMatchObject({ status: 'mismatch', date: '2026-12-28', bankCents: 1300, differenceCents: 1000, since: 'start', confirmedAfter: '2026-01-31' });
+  });
+
+  it('the last day of a quarter is not known once a later file shows that something of that day is missing (B246)', async () => {
+    const T = await createTenant('Saldo dagdeel');
+    const day = '2026-03-31';
+    const part = (openingCents: number) => month(A, day, day, openingCents, [{ date: day, amountCents: -50, name: 'Cloudhost Noord' }]);
+    await importBankFile(T.ctx, { filename: 'ochtend.xml', bytes: part(1000) });
+    // The equal payment of the evening is held for the one of the morning.
+    expect(await importBankFile(T.ctx, { filename: 'avond.xml', bytes: part(950) })).toMatchObject({ insertedCount: 0 });
+    const bankCents = async () => (await getPeriodStatus(T.ctx, { year: 2026 })).quarters[0]!.bankBalances.map((b) => b.bankCents);
+    await importBankFile(T.ctx, { filename: 'april.xml', bytes: month(A, '2026-04-01', '2026-04-30', 900, []) });
+    expect((await getBankRound(T.ctx)).items[0]!.balance).toMatchObject({ status: 'mismatch', from: day, to: day });
+    expect(await bankCents()).toEqual([null]);
+    await importBankFile(T.ctx, { filename: 'dag.xml', bytes: month(A, day, day, 1000, [1, 2].map(() => ({ date: day, amountCents: -50, name: 'Cloudhost Noord' }))) });
+    expect(await bankCents()).toEqual([900]);
+  });
+
   it('the year has the balance too, and a period that is not over or before the start has none', async () => {
     const T = await createTenant('Saldo jaar');
     await createBankAccount(T.ctx, { iban: A, name: 'Zakelijk' });

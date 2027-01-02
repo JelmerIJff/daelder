@@ -187,12 +187,12 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'list_audit_log',
     {
       title: 'Wie deed wat',
-      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Bij stamgegevens (contacten, producten, rekeningen, bedrijfsgegevens) staan de oude en de nieuwe waarde. Met from en to beperk je de periode.',
-      inputSchema: z.object({ from: date.optional(), to: date.optional().describe('Tot en met deze dag.'), limit: limit(100, 50), cursor: z.uuid().optional().describe('nextCursor van de vorige pagina.') }).strict(),
+      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Bij stamgegevens (contacten, producten, rekeningen, bedrijfsgegevens) staan de oude en de nieuwe waarde. Met from en to beperk je de periode, met table en record_id (samen) zie je alleen wat er met één gegeven gebeurde: hoe het is aangemaakt en elke wijziging erna. In changes staat dan alleen dat gegeven, ook als er tegelijk meer veranderde.',
+      inputSchema: z.object({ from: date.optional(), to: date.optional().describe('Tot en met deze dag.'), limit: limit(100, 50), cursor: z.uuid().optional().describe('nextCursor van de vorige pagina.'), table: z.string().min(1).max(50).optional().describe('Soort gegeven, zoals table in changes: contacts, contact_ibans, products, ledger_accounts, vat_codes, partners, bank_accounts, booking_rules, memberships of invoice_email_texts. Alleen samen met record_id; een andere naam wordt geweigerd.'), record_id: z.string().min(1).max(200).optional().describe('Het id van dat gegeven, zoals recordId in changes.') }).strict(),
       outputSchema: page(auditLogItemSchema),
       annotations: readOnly,
     },
-    (a) => run(() => listAuditLog(ctx, { from: a.from, to: a.to, limit: a.limit, cursor: a.cursor })),
+    (a) => run(() => listAuditLog(ctx, { from: a.from, to: a.to, limit: a.limit, cursor: a.cursor, table: a.table, recordId: a.record_id })),
   );
 
   server.registerTool(
@@ -211,7 +211,7 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'get_period_status',
     {
       title: 'Periodestatus',
-      description: 'Per kwartaal van een jaar: of het open, afgesloten of geïmporteerd is, of no_return als er vanaf dat kwartaal geen btw-aangifte meer is en er dus niets af te sluiten is (state), btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten en welke kwartalen daarvoor nog dicht moeten (quartersToClose); per bankrekening of het saldo in het grootboek op de laatste dag gelijk is aan dat van de bank; wat er op die dag nog op Kruisposten en Vraagposten staat, en bij het jaar ook zonder factuur of bon op Debiteuren en Crediteuren (clearingBalances), met wat je dan nakijkt; per kwartaal de conceptfacturen met een latere factuurdatum waarvan de btw er nog in hoort; per afgesloten kwartaal of er correcties op open staan (openCorrections) en hoeveel suppleties erover zijn; welke afsluitingen en suppleties zijn heropend; en bij een jaar met geïmporteerde boekingen wat de gebruiker moet weten voor het afsluiten (warnings; geef ze door). Afsluiten kan alleen in de app, heropenen alleen met een script.',
+      description: 'Per kwartaal van een jaar: of het open, afgesloten of geïmporteerd is, of no_return als er vanaf dat kwartaal geen btw-aangifte meer is en er dus niets af te sluiten is (state), btw-slot, volledig slot, de vastgelegde btw-aangifte en de uiterste aangiftedatum; of het boekjaar is afgesloten en welke kwartalen daarvoor nog dicht moeten (quartersToClose); per bankrekening of het saldo in het grootboek op de laatste dag gelijk is aan dat van de bank; wat er op die dag nog op Kruisposten en Vraagposten staat, en bij het jaar ook zonder factuur of bon op Debiteuren en Crediteuren (clearingBalances), met wat je dan nakijkt; per kwartaal de conceptfacturen met een factuurdatum buiten het kwartaal waarvan de btw er nog in hoort, en concepten die eerst gesplitst moeten worden (lateDraftSalesInvoices); per afgesloten kwartaal of er correcties op open staan (openCorrections) en hoeveel suppleties erover zijn; welke afsluitingen en suppleties zijn heropend; en bij een jaar met geïmporteerde boekingen wat de gebruiker moet weten voor het afsluiten (warnings; geef ze door). Afsluiten kan alleen in de app, heropenen alleen met een script.',
       inputSchema: z.object({ year: z.number().int().min(1900).max(9999) }).strict(),
       outputSchema: advancesAccount ? periodStatusWithDocumentsSchema : periodStatusSchema,
       annotations: readOnly,

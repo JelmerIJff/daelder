@@ -5,11 +5,13 @@ import { ownerDb } from '../../src/db/admin';
 import { insertJournalEntry } from '../../src/db/journal-store';
 import { setExtractor } from '../../src/lib/extraction';
 import { updateAdministration } from '../../src/services/administration';
+import { importBankFile, listBankTransactions, reverseBankBooking } from '../../src/services/bank';
 import { closeVatQuarter } from '../../src/services/closing';
 import { createContact, updateContact } from '../../src/services/contacts';
 import { type ManualEntryLineInput, createManualEntryDraft, getManualEntry, postManualEntry, reverseManualEntry, updateManualEntryDraft } from '../../src/services/manual-entries';
 import { bookPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { getIcpList, getVatReport } from '../../src/services/reports';
+import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, ownerUrl, vatCodeId } from '../helpers/db';
 import { createFoundation } from '../helpers/foundation';
 import { importAuditfile } from '../helpers/ledger-import';
@@ -42,16 +44,17 @@ const corrections = async (t: Tenant, q = Q2) => (await getIcpList(t.ctx, q)).co
 const kept = async (t: Tenant, entryId: string | null) =>
   (await asOwner<{ vat_id: string | null }>('select customer_vat_id as vat_id from journal_lines where administration_id = $1 and entry_id = $2 order by line_no', [t.administrationId, entryId])).rows.map((r) => r.vat_id);
 
-/** An entry as it was posted before the VAT id was kept with the line; `corrects` is the first day of the quarter. */
-async function postedBefore(t: Tenant, lines: Line[], { date = '2026-05-10', corrects }: { date?: string; corrects?: string } = {}) {
+/** An entry as it was posted before the VAT id was kept with the line, or straight from the bank before its code was refused there; `corrects` is the first day of the quarter. */
+async function postedBefore(t: Tenant, lines: Line[], { date = '2026-05-10', corrects, bankTransactionId }: { date?: string; corrects?: string; bankTransactionId?: string } = {}) {
   const input = await toInput(t, lines);
   const { db, close } = ownerDb(ownerUrl());
   try {
     return await db.transaction(async (tx) => {
       const { id } = await insertJournalEntry(tx, t.administrationId, {
-        date, description: 'Van eerder', sourceType: 'manual', createdVia: 'system',
+        date, description: 'Van eerder', ...(bankTransactionId ? { sourceType: 'bank_transaction' as const, bankTransactionId } : { sourceType: 'manual' as const }), createdVia: 'system',
         lines: input.map((l, i) => ({ ...l, ...(lines[i]!.code === 'VEUD' ? { vatRubric: '3b' as const, vatComponent: 'base' as const } : {}) })),
       });
+      if (bankTransactionId) await tx.execute(sql`update bank_transactions set journal_entry_id = ${id} where id = ${bankTransactionId}`);
       if (corrects) await tx.execute(sql`insert into vat_corrections (administration_id, entry_id, period_start, rubric_3b_period_start) values (${t.administrationId}, ${id}, ${corrects}, ${corrects})`);
       return id;
     });
@@ -204,6 +207,24 @@ describe('an entry from before the VAT id was kept', () => {
     const hanna = (await createContact(ctx, { companyName: 'Hanna', countryCode: 'DE', vatId: 'DE123456789', isCustomer: false })).id;
     await postedBefore(f, [{ account: '1650', cents: 4000, contactId: hanna }, { account: '8210', cents: -4000, code: 'VEUD' }]);
     expect(await icp(f)).toEqual([[null, null, 4000]]);
+  });
+});
+
+describe('a sale that was booked straight from the bank before its code was refused there (B245)', () => {
+  it('is named with what to do in the notice about the missing VAT id, until it is reversed', async () => {
+    const t = await createTenant('ICP directe bankboeking');
+    const message = async () => (await getVatReport(t.ctx, Q2)).notices.find((n) => n.code === 'icp_missing_vat_id')?.message;
+    const BANK = 'Staat het in een directe bankboeking, maak die dan ongedaan, maak een verkoopfactuur voor de klant en koppel de ontvangst daaraan.';
+    await postedBefore(t, [{ account: '0510', cents: 7000 }, { account: '8000', cents: -7000, code: 'VEUD' }]);
+    expect(await message()).toContain('opnieuw met de klant.');
+    expect(await message()).not.toContain('bankboeking');
+
+    await importBankFile(t.ctx, { filename: 'ing.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-05-10', amountCents: 3000, name: 'Kunde GmbH' }]) });
+    const [tx] = (await listBankTransactions(t.ctx, { status: 'unprocessed' })).items;
+    await postedBefore(t, [{ account: '1000', cents: 3000 }, { account: '8000', cents: -3000, code: 'VEUD' }], { bankTransactionId: tx!.id });
+    expect((await message())!.endsWith(` ${BANK}`)).toBe(true);
+    await reverseBankBooking(t.ctx, { id: tx!.id });
+    expect(await message()).not.toContain('bankboeking');
   });
 });
 

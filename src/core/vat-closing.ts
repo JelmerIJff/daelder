@@ -19,6 +19,18 @@ export class VatClosingError extends Error {
   }
 }
 
+// ===== Closed fiscal years =====
+
+/**
+ * The closed fiscal years that the owner has to reopen before something on `date` can change, from old to new: a closed
+ * year also closes what is before it (B75), so the last one is reopened first. `yearEnds` has the last day of every
+ * closed year.
+ */
+export const closedYearsFrom = (date: string, yearEnds: readonly string[]): number[] => [...new Set(yearEnds.filter((end) => date <= end).map((end) => Number(end.slice(0, 4))))].sort((a, b) => a - b);
+
+/** "2024 en 2025" */
+export const yearsText = (years: readonly number[]): string => new Intl.ListFormat('nl').format(years.map(String));
+
 // ===== Rounding (B9, B30) =====
 
 export type RoundingDirection = 'down' | 'up';

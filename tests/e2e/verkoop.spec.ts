@@ -1,5 +1,5 @@
 import { type Page, expect, test } from './test';
-import { draftInvoice, prepareInvoicing } from './bookkeeping';
+import { bookInvoice, draftInvoice, prepareInvoicing } from './bookkeeping';
 import { invite, invitedPerson, joinWithNewPasskey, newOwner, newPerson } from './access';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 import { shot } from './mail/helpers';
@@ -457,4 +457,104 @@ test('before an invoice is final, it says in which quarter late VAT goes (B232, 
   await page.getByRole('button', { name: 'Definitief maken' }).click();
   await expect(page.getByTestId('confirm-notice')).toHaveText('Het btw-id van de klant begint met FR, maar de klant zit in Duitsland. In de ICP-opgave komt het btw-id FR12345678901. Controleer of dat klopt.');
   await shot(page, 'btw-id-ander-land');
+});
+
+test('a draft credit note says that it has the VAT id of its invoice when the customer has another one now (B301)', async ({ page }) => {
+  test.slow();
+  await newOwner(page);
+  await prepareInvoicing(page);
+  const vatId = async (value: string) => {
+    await page.goto('/contacten');
+    await page.getByRole('link', { name: 'Klant BV' }).click();
+    await page.getByLabel('Btw-id').fill(value);
+    await page.getByRole('button', { name: 'Contact opslaan' }).click();
+    await expect(page.getByTestId('form-success')).toBeVisible();
+  };
+  await vatId('NL123456789B01');
+  const id = await bookInvoice(page, `${YEAR}-01-10`);
+  await page.getByRole('button', { name: 'Creditfactuur maken' }).click();
+  await expect(page.getByTestId('credited-invoice')).toBeVisible();
+  const draft = page.url();
+  expect(draft).not.toContain(id);
+  await expect(page.getByTestId('credit-vat-id')).toHaveCount(0);
+
+  await vatId('NL987654321B01');
+  await page.goto(draft);
+  const text = `Op deze creditfactuur komt btw-id NL123456789B01 van factuur ${YEAR}-0001. Bij Klant BV staat nu NL987654321B01.`;
+  await expect(page.getByTestId('credit-vat-id')).toHaveText(text);
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await expect(page.getByTestId('confirm-notice')).toHaveText(text);
+  await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
+  await expect(page.getByTestId('invoice-number')).toHaveText(`${YEAR}-0002`, { timeout: 20_000 });
+});
+
+test('a new line starts with V21 or the default of the customer, and an archived code of a product gives way to it (B297, B298)', async ({ page }) => {
+  test.slow();
+  const { administration } = await newOwner(page);
+  await prepareInvoicing(page);
+
+  // A new product starts with V21 as well.
+  await page.goto('/producten/nieuw');
+  await expect(page.getByLabel('Btw-code').locator('option:checked')).toHaveText('V21 - Verkoop 21%');
+  await page.getByLabel('Naam', { exact: true }).fill('Workshop');
+  await page.getByLabel('Prijs (EUR)').fill('100,00');
+  await page.getByLabel('Btw-code').selectOption({ label: 'V9 - Verkoop 9%' });
+  await page.getByRole('button', { name: 'Product aanmaken' }).click();
+  await expect(page).toHaveURL(/\/producten$/);
+
+  const emptyDraft = async () => {
+    await page.goto('/verkoop/nieuw');
+    await page.getByLabel('Klant').selectOption({ label: 'Klant BV' });
+    await page.getByLabel('Factuurdatum').fill(`${YEAR}-02-01`);
+    await page.getByRole('button', { name: 'Concept maken' }).click();
+    await expect(page).toHaveURL(/\/verkoop\/[0-9a-f-]{36}$/);
+  };
+  const add = page.getByRole('button', { name: 'Regel toevoegen' });
+  const code = (n: number) => page.getByLabel(`Btw-code regel ${n}`);
+  const chosen = (n: number) => code(n).locator('option:checked');
+  const notice = page.getByTestId('archived-product-code');
+
+  // No default anywhere but on the account: V21, with its VAT.
+  await emptyDraft();
+  await add.click();
+  await expect(chosen(1)).toHaveText('V21 - Verkoop 21%');
+  await page.getByLabel('Omschrijving regel 1').fill('Advies');
+  await page.getByLabel('Prijs regel 1').fill('100,00');
+  await expect(page.getByTestId('total-vat')).toHaveText('EUR 21,00');
+  // The next line takes the code of the one above, and a product brings its own.
+  await code(1).selectOption({ label: 'V0 - Verkoop 0% binnenland' });
+  await add.click();
+  await expect(chosen(2)).toHaveText('V0 - Verkoop 0% binnenland');
+  await page.getByLabel('Product regel 2').selectOption({ label: 'Workshop' });
+  await expect(chosen(2)).toHaveText('V9 - Verkoop 9%');
+  await expect(notice).toHaveCount(0);
+
+  const ofAdministration = (sql: string) => ownerQuery(`${sql} and v.administration_id = (select id from administrations where name = $1)`, [administration]);
+  await ofAdministration(`update contacts c set default_sales_vat_code_id = v.id from vat_codes v where c.administration_id = v.administration_id and c.company_name = 'Klant BV' and v.code = 'V0'`);
+  await ofAdministration(`update vat_codes v set archived_at = now() where v.code = 'V9'`);
+  await emptyDraft();
+  await add.click();
+  await expect(chosen(1)).toHaveText('V0 - Verkoop 0% binnenland');
+  await page.getByLabel('Product regel 1').selectOption({ label: 'Workshop' });
+  await expect(chosen(1)).toHaveText('V0 - Verkoop 0% binnenland');
+  await expect(notice).toHaveText('De btw-code V9 van Workshop is gearchiveerd. Op de regel staat nu V0.');
+  await shot(page, 'product-met-gearchiveerde-btw-code');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // Nothing left to start with: the line asks.
+  await ofAdministration(`update vat_codes v set archived_at = now() where v.code in ('V0', 'V21')`);
+  await emptyDraft();
+  await add.click();
+  await expect(chosen(1)).toHaveText('Kies een btw-code');
+  await page.getByLabel('Omschrijving regel 1').fill('Advies');
+  await page.getByLabel('Prijs regel 1').fill('100,00');
+  await page.getByRole('button', { name: 'Opslaan', exact: true }).click();
+  await expect(page.getByTestId('form-error')).toHaveText('Regel 1: kies een btw-code.');
+  await page.goto('/producten/nieuw');
+  await expect(page.getByLabel('Btw-code').locator('option:checked')).toHaveText('Kies een btw-code');
 });

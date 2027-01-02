@@ -22,6 +22,12 @@ export const differenceCauseShape = {
   advice: z.string().describe('Wat de gebruiker kan doen.'),
 };
 
+/** Set when a balance is that of the last file, on a later day (see `LedgerComparison`). */
+export const confirmedAfterSchema = z
+  .string()
+  .optional()
+  .describe('Alleen gevuld als date na de laatste dag van de bankbestanden ligt: die laatste dag. Het saldo bij de bank is dan het laatste eindsaldo, en rust op de bevestiging van de gebruiker (confirm_bank_up_to_date) dat er daarna geen transacties meer waren. Zeg dat erbij.');
+
 export const periodBankBalanceSchema = z.object({
   bankAccountId: z.uuid(),
   iban: z.string(),
@@ -30,9 +36,10 @@ export const periodBankBalanceSchema = z.object({
   date: z.string().describe('De laatste dag van de periode.'),
   ledgerCents: cents.describe('Saldo van de grootboekrekening van deze bankrekening.'),
   unbookedCents: cents.describe('Ingelezen transacties t/m die dag die nog niet zijn geboekt.'),
-  bankCents: cents.nullable().describe('Saldo volgens de ingelezen bankbestanden; null als dat niet bekend is. Vergelijk ledgerCents dan met het bankafschrift.'),
+  bankCents: cents.nullable().describe('Saldo volgens de ingelezen bankbestanden, of na de laatste dag daarvan volgens de bevestiging van de gebruiker (confirmedAfter); null als dat niet bekend is. Vergelijk ledgerCents dan met het bankafschrift.'),
   differenceCents: cents.nullable().describe('bankCents min ledgerCents min unbookedCents.'),
   cause: z.object(differenceCauseShape).nullable().describe('Alleen bij een verschil.'),
+  confirmedAfter: confirmedAfterSchema,
 });
 export type PeriodBankBalance = z.infer<typeof periodBankBalanceSchema>;
 
@@ -49,8 +56,8 @@ export interface BankBooks {
   startedOn: string | null;
   /** The stored transactions of a bank account per day, without the duplicates (B231). */
   daysOf: (bankAccountId: string) => BankDay[];
-  /** Null for a day before the bookkeeping starts: there is nothing to compare with yet. */
-  compare: (bankAccountId: string, imports: readonly RoundImport[], date: string) => LedgerComparison | null;
+  /** Null for a day before the bookkeeping starts: there is nothing to compare with yet. `confirmedThrough` as in `compareWithLedger`. */
+  compare: (bankAccountId: string, imports: readonly RoundImport[], date: string, confirmedThrough: string | null) => LedgerComparison | null;
   causeOf: (c: LedgerComparison) => PeriodBankBalance['cause'];
 }
 
@@ -63,6 +70,13 @@ function groupById<T extends { id: string }>(rows: readonly T[]): Map<string, T[
   }
   return groups;
 }
+
+/** The day on which a file was imported, and whether everything in it was from before the start (see `ImportedDays`). */
+export const importedDays = {
+  periodEnd: bankImports.periodEnd,
+  importedOn: sql<string>`(${bankImports.createdAt} at time zone 'Europe/Amsterdam')::date::text`,
+  onlyBefore: sql<boolean>`${bankImports.periodStart} = ${bankImports.periodEnd} and ${bankImports.skippedCount} > 0 and ${bankImports.insertedCount} + ${bankImports.duplicateCount} = 0`,
+};
 
 /** Everything stored and booked on the bank accounts, per day. */
 export async function loadBankBooks(tx: Tx, ctx: Ctx): Promise<BankBooks> {
@@ -87,7 +101,7 @@ export async function loadBankBooks(tx: Tx, ctx: Ctx): Promise<BankBooks> {
   return {
     startedOn,
     daysOf,
-    compare: (id, imports, date) => (booksFrom !== null && date < booksFrom ? null : compareWithLedger({ imports, days: daysOf(id), ledger: ledger.get(id) ?? [], date, startedOn })),
+    compare: (id, imports, date, confirmedThrough) => (booksFrom !== null && date < booksFrom ? null : compareWithLedger({ imports, days: daysOf(id), ledger: ledger.get(id) ?? [], date, startedOn, confirmedThrough })),
     causeOf: ({ since, firstDay }) => (since && firstDay ? { since, firstDay, advice: ledgerAdvice({ since, firstDay, startedOn }) } : null),
   };
 }
@@ -98,7 +112,7 @@ export async function loadBankBooks(tx: Tx, ctx: Ctx): Promise<BankBooks> {
  */
 export async function loadPeriodBankBalances(tx: Tx, ctx: Ctx): Promise<(periodEnd: string) => PeriodBankBalance[]> {
   const accounts = await tx
-    .select({ id: bankAccounts.id, iban: bankAccounts.iban, name: bankAccounts.name, archivedAt: bankAccounts.archivedAt })
+    .select({ id: bankAccounts.id, iban: bankAccounts.iban, name: bankAccounts.name, archivedAt: bankAccounts.archivedAt, confirmedThrough: bankAccounts.confirmedThrough })
     .from(bankAccounts)
     .innerJoin(ledgerAccounts, and(eq(ledgerAccounts.administrationId, bankAccounts.administrationId), eq(ledgerAccounts.id, bankAccounts.ledgerAccountId)))
     .where(eq(bankAccounts.administrationId, ctx.administrationId))
@@ -117,11 +131,11 @@ export async function loadPeriodBankBalances(tx: Tx, ctx: Ctx): Promise<(periodE
     if (periodEnd >= now) return [];
     return accounts.flatMap((a) => {
       const files = imports.get(a.id) ?? [];
-      const c = books.compare(a.id, files, periodEnd);
+      const c = books.compare(a.id, files, periodEnd, a.confirmedThrough);
       const used = c && (c.ledgerCents !== 0 || !!c.bankCents || files.some((f) => f.periodStart <= periodEnd) || books.daysOf(a.id).some((d) => d.date <= periodEnd));
       if (!c || !used) return [];
       const { date, ledgerCents, unbookedCents, bankCents, differenceCents } = c;
-      return [{ bankAccountId: a.id, iban: a.iban, name: a.name, archived: a.archivedAt !== null, date, ledgerCents, unbookedCents, bankCents, differenceCents, cause: books.causeOf(c) }];
+      return [{ bankAccountId: a.id, iban: a.iban, name: a.name, archived: a.archivedAt !== null, date, ledgerCents, unbookedCents, bankCents, differenceCents, cause: books.causeOf(c), ...(c.confirmedAfter && { confirmedAfter: c.confirmedAfter }) }];
     });
   };
 }

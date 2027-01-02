@@ -20,7 +20,7 @@ import { WithoutVatNotice, noVatFrom } from '@/components/without-vat-notice';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatEuro, parseEuro, sumCents } from '@/core/money';
 import { type PurchaseLine, StatedVatError } from '@/core/postings';
-import { atRateOf, codeForCountry, countsOnImportDay, importAmountText, importOfGoodsWarning, isImportCode, isImportOfGoods, lowRateCodeFor, lowRateNote, purchaseTotals, purchaseVatDay, statedVatText, toEuroCents } from '@/core/purchase';
+import { archivedCodeWarnings, atRateOf, codeForCountry, countsOnImportDay, importAmountText, importOfGoodsWarning, isImportCode, isImportOfGoods, lowRateCodeFor, lowRateNote, purchaseTotals, purchaseVatDay, statedVatText, toEuroCents } from '@/core/purchase';
 import { isIsoDate } from '@/core/sales-invoice';
 import { vatCodeMap } from '@/core/vat';
 import { codeWithoutVat } from '@/core/vat-period';
@@ -199,7 +199,7 @@ export function ReviewEditor({
   /** The country that is filled in makes it an import: what the saved draft will say, already on the screen (B286). */
   const becomesImport = creating && countryUnknown && withVat && withoutVatFrom === null && isCountry(newCountry) && isImportOfGoods(newCountry, goods)
     && !typedCodes.some((c) => defs.get(c)?.mechanism === 'reverse_charge' && defs.get(c)?.baseRubric === '4a');
-  const warnings = [...doc.warnings.filter((w) => w.code !== 'no_vat_return' && !(becomesImport && w.code === 'supplier_country_unknown')), ...(becomesImport ? [importOfGoodsWarning(offered)] : [])];
+  const warnings = [...doc.warnings.filter((w) => w.code !== 'no_vat_return' && w.code !== 'archived_vat_code' && !(becomesImport && w.code === 'supplier_country_unknown')), ...(becomesImport ? [importOfGoodsWarning(offered)] : []), ...archivedCodeWarnings(typedCodes.filter((c) => defs.has(c)), offered)];
   /** What the amount of an import is, unless the warning already says it (B286). */
   const importNote = withVat && withoutVatFrom === null && typedCodes.some((c) => defs.has(c) && isImportCode(defs.get(c)!)) && !warnings.some((w) => w.code === 'import_of_goods') ? importAmountText(offered) : null;
   const deliveryHint = !withVat ? undefined
@@ -271,7 +271,7 @@ export function ReviewEditor({
       p.map((l) => {
         const current = codeById.get(l.reverseChargeId ?? l.vatCodeId);
         if (current?.mechanism !== 'reverse_charge') return l;
-        const now = vatCodes.find((c) => c.code === atRateOf(current.code, code, defs)) ?? current;
+        const now = vatCodes.find((c) => c.code === atRateOf(current.code, code, defs, offered)) ?? current;
         return { ...l, vatCodeId: now.id, reverseChargeId: now.mechanism === 'reverse_charge' ? undefined : current.id };
       }),
     );

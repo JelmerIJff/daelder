@@ -184,7 +184,7 @@ export function ImportFlow({ accounts, vatCodes, withVat, result: words }: { acc
             <Alert data-testid="preview-warnings">
               <AlertTitle>Let op</AlertTitle>
               <AlertDescription>
-                <ul className="list-disc pl-5">{otherWarnings.map((w) => <li key={w}>{w}</li>)}</ul>
+                <ul className="list-disc pl-5 wrap-anywhere hyphens-auto">{otherWarnings.map((w) => <li key={w}>{w}</li>)}</ul>
               </AlertDescription>
             </Alert>
           )}

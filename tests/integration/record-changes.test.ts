@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePools } from '../../src/db/pools';
 import { RECORD_HISTORY } from '../../src/db/record-history';
 import { completeOnboarding, updateAdministration } from '../../src/services/administration';
-import { type AuditLogItem, listAuditLog } from '../../src/services/audit-log';
+import { type AuditLogItem, auditRecordName, listAuditLog } from '../../src/services/audit-log';
 import { createContact, updateContact } from '../../src/services/contacts';
 import { type Ctx } from '../../src/services/context';
 import { readDocument } from '../../src/services/documents';
@@ -245,6 +245,74 @@ describe('in "Wie deed wat"', () => {
     const fields = onboarded.changes.flatMap((c) => c.fields.map((f) => [c.table, f.name, f.oldValue, f.newValue]));
     expect(fields).toContainEqual(['administrations', 'Rechtsvorm', 'Eenmanszaak', 'Bv']);
     expect(onboarded.changes.some((c) => c.table === 'ledger_accounts')).toBe(true);
+  });
+
+  it('filtered on one record: how it was made and every change of it, and of a wider change only its own part', async () => {
+    const T = await createTenant('Eén gegeven');
+    const contact = await createContact(T.ctx, { companyName: 'Klant' });
+    const other = await createContact(T.ctx, { companyName: 'Andere klant' });
+    await updateContact(T.ctx, { id: contact.id, city: 'Gouda' });
+    await updateContact(T.ctx, { id: other.id, city: 'Delft' });
+    await setRecordNumbering(T.ctx, { kind: 'customer', enabled: true, prefix: 'K', start: '001' });
+    await numberExisting(T.ctx, { kind: 'customer' });
+    const of = { table: 'contacts', recordId: contact.id };
+    const { items } = await listAuditLog(T.ctx, of);
+    expect(items.map((i) => [i.action, i.changeCount, i.changes.map((c) => c.record)])).toEqual([
+      ['administration.number_existing', 1, ['Contact Klant']],
+      ['contact.update', 1, ['Contact Klant']],
+      ['contact.create', 0, []],
+    ]);
+    // Page by page, and with a period.
+    const first = await listAuditLog(T.ctx, { ...of, limit: 2 });
+    expect([...first.items, ...(await listAuditLog(T.ctx, { ...of, limit: 2, cursor: first.nextCursor! })).items].map((i) => i.id)).toEqual(items.map((i) => i.id));
+    expect((await listAuditLog(T.ctx, { ...of, to: '2020-01-01' })).items).toEqual([]);
+    expect(await auditRecordName(T.ctx, of)).toBe('Contact Klant');
+  });
+
+  it('the record comes first among the changes, also when there are more than fit', async () => {
+    const T = await createTenant('Veel tegelijk');
+    const ids: string[] = [];
+    for (let n = 0; n <= MAX_CHANGES; n++) ids.push((await createContact(T.ctx, { companyName: `Klant ${n}` })).id);
+    await setRecordNumbering(T.ctx, { kind: 'customer', enabled: true, prefix: 'K', start: '001' });
+    await numberExisting(T.ctx, { kind: 'customer' });
+    const last = (await listAuditLog(T.ctx, { table: 'contacts', recordId: ids.at(-1)!, limit: 1 })).items[0]!;
+    expect(last).toMatchObject({ action: 'administration.number_existing', changeCount: 1, changes: [{ record: `Contact Klant ${MAX_CHANGES}` }] });
+  });
+
+  it('a deleted record keeps its history and its name, and a member is found by user', async () => {
+    const T = await createTenant('Verwijderd filter');
+    const account = await createLedgerAccount(T.ctx, { code: '4995', name: 'Proef', type: 'expense' });
+    await deleteLedgerAccount(T.ctx, { id: account.id });
+    const of = { table: 'ledger_accounts', recordId: account.id };
+    expect((await listAuditLog(T.ctx, of)).items.map((i) => i.action)).toEqual(['ledger_account.delete', 'ledger_account.create']);
+    expect(await auditRecordName(T.ctx, of)).toBe('Grootboekrekening 4995 Proef');
+    const person = await addPerson(T.administrationId, 'viewer');
+    await asOwner(`update memberships set role = 'preparer' where administration_id = $1 and user_id = $2`, [T.administrationId, person.userId]);
+    expect((await listAuditLog(T.ctx, { table: 'memberships', recordId: person.userId })).items.map((i) => i.changes[0]!.table)).toEqual(['memberships']);
+  });
+
+  it('a record of another administration gives nothing, not even its name', async () => {
+    const [T, other] = [await createTenant('Eigen'), await createTenant('Ander')];
+    const contact = await createContact(other.ctx, { companyName: 'Geheim' });
+    await updateContact(other.ctx, { id: contact.id, city: 'Gouda' });
+    const of = { table: 'contacts', recordId: contact.id };
+    expect((await listAuditLog(other.ctx, of)).items).toHaveLength(2);
+    expect(await listAuditLog(T.ctx, of)).toEqual({ items: [], nextCursor: null });
+    expect(await auditRecordName(T.ctx, of)).toBeNull();
+    // Nor is the name of somebody who has no access here.
+    expect(await auditRecordName(T.ctx, { table: 'memberships', recordId: other.userId })).toBeNull();
+  });
+
+  it('refuses a table without history, one that does not exist, and half a filter', async () => {
+    const T = await createTenant('Filter geweigerd');
+    for (const input of [
+      { table: 'journal_entries', recordId: randomUUID() },
+      { table: 'constructor', recordId: randomUUID() },
+      { table: 'auth.user', recordId: 'x' },
+      { table: 'contacts', recordId: 'geen-id' },
+      { table: 'contacts' },
+      { recordId: randomUUID() },
+    ]) await expect(listAuditLog(T.ctx, input), JSON.stringify(input)).rejects.toMatchObject({ code: 'validation' });
   });
 
   it('partners that swap names are one change each, without the name in between', async () => {

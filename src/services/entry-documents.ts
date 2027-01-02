@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { and, asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { UPLOAD_EXTENSIONS, detectUploadType } from '@/core/file-type';
+import { OFFICE_EXTENSIONS } from '@/core/office-file';
 import { bankTransactions, documents, entryDocuments, journalEntries, manualEntries } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
+import { readOfficeType } from '@/lib/office-file';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { mutate, parseInput, requirePermission } from './run';
@@ -14,6 +16,7 @@ import { MAX_UPLOAD_BYTES, inUploadTurn, limitUploads } from './upload-limit';
  * without a receipt or invoice of its own. Attaching books nothing and is possible at any time, also in a closed
  * period. Taking one away is possible until something was booked with it; the database keeps that rule too
  * (0040_entry_documents.sql). The contents are not read.
+ * Next to what a receipt may be, an Excel, Word or OpenDocument file without macros.
  */
 
 const idempotencyKey = z.string().min(1).max(200).optional();
@@ -69,15 +72,16 @@ export async function attachEntryDocument(ctx: Ctx, input: z.input<typeof attach
   limitUploads(ctx);
   return inUploadTurn(ctx, async () => {
     await requirePermission(ctx, 'entry_document.attach');
-    const type = detectUploadType(bytes);
-    if (!type) throw new ServiceError('validation', 'Upload een pdf, een foto (jpeg, png, webp of heic) of een e-factuur (UBL, xml).');
+    const type = detectUploadType(bytes) ?? readOfficeType(bytes);
+    if (type === 'macros') throw new ServiceError('validation', "Een bestand met macro's kan niet als stuk worden bewaard. Sla het op zonder macro's.");
+    if (!type) throw new ServiceError('validation', 'Upload een pdf, een foto (jpeg, png, webp of heic), een e-factuur (UBL, xml), of een bestand van Excel, Word of LibreOffice (xlsx, docx, ods of odt).');
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     // Taken away since: the key would say it is there.
     const stillHolds = async (tx: Tx, r: EntryDocument) => (await loadEntryDocuments(tx, ctx, target)).some((d) => d.id === r.id);
     return mutate<EntryDocument & { alreadyAttached: boolean }>(ctx, { action: 'entry_document.attach', entityType: 'entry_document', input: { target, sha256, filename }, idempotencyKey: key, stillHolds }, async (tx) => {
       await requireEntryDocumentTarget(tx, ctx, target);
       const base = filename.replace(/\.[^.]*$/, '') || 'stuk';
-      const doc = await storeDocument(tx, ctx, { kind: 'attachment', filename: `${base}.${UPLOAD_EXTENSIONS[type]}`, mimeType: type, bytes });
+      const doc = await storeDocument(tx, ctx, { kind: 'attachment', filename: `${base}.${{ ...UPLOAD_EXTENSIONS, ...OFFICE_EXTENSIONS }[type]}`, mimeType: type, bytes });
       const [added] = await tx
         .insert(entryDocuments)
         .values({ administrationId: ctx.administrationId, documentId: doc.id, ...target, attachedByUserId: ctx.userId, attachedVia: ctx.source })

@@ -253,6 +253,37 @@ describe('a payment that is booked twice (B241)', () => {
     expect(await round(T.ctx)).toMatchObject({ balance: { status: 'ok' }, ledger: { status: 'ok' }, possibleDuplicateCount: 0, bookedTwiceCount: 0 });
   });
 
+  it('in a closed fiscal year it says that nothing can be reversed there (B241)', async () => {
+    const { ctx, first, second, client } = await bookedTwice('Twee keer afgesloten');
+    expect(await getBankTransaction(ctx, second.id)).toMatchObject({ possibleDuplicateOfId: first.id, bookedTwiceNotice: null });
+    await bookBankTransaction(ctx, { id: client.id, booking: { type: 'private' } });
+    for (const quarter of [1, 2, 3, 4]) await closeVatQuarter(ctx, { year: 2025, quarter });
+    // A closed quarter keeps nobody from reversing: that goes to an open day.
+    expect((await getBankTransaction(ctx, second.id)).bookedTwiceNotice).toBeNull();
+    await closeFiscalYear(ctx, { year: 2025 });
+    const text = 'Het boekjaar 2025 is afgesloten. Tegenboeken kan pas nadat de eigenaar het jaar heeft heropend. Zijn het twee echte betalingen, dan hoef je niets te doen.';
+    expect((await getBankTransaction(ctx, second.id)).bookedTwiceNotice).toBe(text);
+    const listed = (await listBankTransactions(ctx, { status: 'processed' })).items;
+    expect(Object.fromEntries(listed.map((t) => [t.id, t.bookedTwiceNotice]))).toEqual({ [second.id]: text, [first.id]: null, [client.id]: null });
+  });
+
+  it('the round names only the pairs in the period in which the difference arose', async () => {
+    const { ctx } = await createTenant('Twee keer elders');
+    // Two real payments of one day: one from a csv with the IBAN, one from a CAMT file of the rest of the day without it.
+    await importBankFile(ctx, { filename: 'ochtend.csv', bytes: ingCsv(A, [{ ...SHOP, iban: 'NL02XBNK0000000001' }], 0) });
+    await importBankFile(ctx, { filename: 'avond.xml', bytes: camtBytes({ account: A, from: SHOP.date, to: '2025-02-28', openingCents: -2500, txs: [SHOP] }) });
+    const [first, second] = await all(ctx);
+    expect(await round(ctx)).toMatchObject({ balance: { status: 'ok', balanceCents: -5000 }, possibleDuplicateCount: 1, firstPossibleDuplicateId: second!.id });
+    // March is missing.
+    await importBankFile(ctx, { filename: 'apr.xml', bytes: camtBytes({ account: A, from: '2025-04-01', to: '2025-04-30', openingCents: 1000, txs: [] }) });
+    const mismatch = { balance: { status: 'mismatch', from: '2025-02-28', to: '2025-03-31' } };
+    expect(await round(ctx)).toMatchObject({ ...mismatch, possibleDuplicateCount: 0, firstPossibleDuplicateId: null });
+    for (const t of [first!, second!]) await bookBankTransaction(ctx, { id: t.id, booking: { type: 'private' } });
+    expect(await round(ctx)).toMatchObject({ ...mismatch, bookedTwiceCount: 0, firstBookedTwiceId: null });
+    // The hint at the transaction itself stays.
+    expect((await getBankTransaction(ctx, second!.id)).possibleDuplicateOfId).toBe(first!.id);
+  });
+
   it('gives no hint when the import told them apart, and confirming all proposals does not name a booked pair', async () => {
     const { ctx } = await createTenant('Twee keer zonder hint');
     await importBankFile(ctx, { filename: 'ochtend.xml', bytes: camtBytes({ account: A, from: SHOP.date, openingCents: 0, txs: [SHOP] }) });

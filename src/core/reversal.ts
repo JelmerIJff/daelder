@@ -50,6 +50,8 @@ export interface ClosedDates {
   entriesOn: (date: string) => boolean;
   /** Why a date takes no VAT entries any more, or null when it still does. */
   vatOn: (date: string) => string | null;
+  /** The first quarter without a return, when that is known. */
+  nextReturn?: { year: number; quarter: number } | null;
 }
 
 export function entryReversal(booked: ReversibleEntry, closed: ClosedDates, today: string, what: 'stuk' | 'boeking'): EntryReversal {
@@ -67,7 +69,7 @@ export function entryReversal(booked: ReversibleEntry, closed: ClosedDates, toda
     date,
     vatDate,
     correctsQuarter: null,
-    notice: reason && `De btw van ${what === 'stuk' ? 'dit stuk' : 'deze boeking'} hoort bij ${quarter}, maar ${reason}. De tegenboeking haalt de btw daarom uit het kwartaal waarin je tegenboekt. ${correctionLimit(quarter)}`,
+    notice: reason && `De btw van ${what === 'stuk' ? 'dit stuk' : 'deze boeking'} hoort bij ${quarter}, maar ${reason}. De tegenboeking haalt de btw daarom uit het kwartaal waarin je tegenboekt. ${correctionLimit(quarter, { landsOn: date, nextReturn: closed.nextReturn ?? null })}`,
   };
 }
 

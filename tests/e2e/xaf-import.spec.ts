@@ -101,7 +101,13 @@ test('an auditfile without an opening balance asks for a confirmation first', as
   await upload([['1300', 2000], ['0500', -2000]]);
   await expect(page.getByTestId('preview-missing-opening')).toHaveCount(0);
   await expect(tick).toHaveCount(0);
+  // It leaves out an account that is used in the year: a warning, which blocks nothing (B248).
+  await expect(page.getByTestId('preview-warnings')).toContainText('De beginbalans in dit bestand noemt geen saldo voor: 1600 Crediteuren.');
   await expect(confirm).toBeEnabled();
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoSidewaysScroll(page);
+  await page.setViewportSize(size);
   await page.getByRole('button', { name: 'Ander bestand kiezen' }).click();
   await upload();
   await expect(tick).not.toBeChecked();

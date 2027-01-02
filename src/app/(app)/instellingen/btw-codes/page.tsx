@@ -5,6 +5,7 @@ import { Button, ButtonGroup } from '@/components/ui/button';
 import { allVatCodes } from '@/lib/lookups';
 import { type SearchParams, param } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
+import { getVatCodeUses } from '@/services/vat-codes';
 import { getVatPeriod } from '@/services/vat-period';
 import { NewVatCodeForm } from './new-vat-code-form';
 import { VatCodeTable } from './vat-code-table';
@@ -23,7 +24,7 @@ export default async function BtwCodesPage({ searchParams }: { searchParams: Pro
       </div>
     );
   }
-  const codes = await allVatCodes(ctx, withArchived);
+  const [codes, uses] = await Promise.all([allVatCodes(ctx, withArchived), getVatCodeUses(ctx)]);
   return (
     <div className="flex max-w-5xl flex-col">
       <PageHeader
@@ -40,7 +41,7 @@ export default async function BtwCodesPage({ searchParams }: { searchParams: Pro
       />
       <div className="flex flex-col gap-6">
         <NewVatCodeForm />
-        <VatCodeTable codes={codes} />
+        <VatCodeTable codes={codes} uses={uses} />
       </div>
     </div>
   );

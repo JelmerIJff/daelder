@@ -6,9 +6,12 @@ import { useCan } from '@/components/access-provider';
 import { FormError } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
 import { useEarlyInput } from '@/components/ui/early-input';
+import { OFFICE_EXTENSIONS } from '@/core/office-file';
 import type { ActionResult } from '@/lib/action';
 import type { EntryDocument, EntryDocumentTarget } from '@/services/entry-documents';
 import { attachDocument, removeDocument } from './actions';
+
+const ACCEPT = ['application/pdf', 'image/*', '.xml', 'application/xml', 'text/xml', ...Object.entries(OFFICE_EXTENSIONS).flatMap(([type, extension]) => [`.${extension}`, type])].join(',');
 
 const MAX_BYTES = 20 * 1024 * 1024;
 
@@ -90,10 +93,10 @@ export function EntryDocuments({ target, documents, booked, onChanged, headingCl
       {canAttach && (
         <>
           <p className="text-muted-foreground empty:hidden">
-            {documents.length === 0 && 'Bijvoorbeeld een contract, een brief of een berekening: pdf, foto of xml, maximaal 20 MB. Een bon of factuur hoort bij Inkoop. '}
+            {documents.length === 0 && "Bijvoorbeeld een contract, een brief of een berekening: pdf, foto, xml, Excel, Word of LibreOffice (xlsx, docx, ods, odt), zonder macro's en maximaal 20 MB. Een bon of factuur hoort bij Inkoop. "}
             {booked && 'Er is al geboekt, dus wat je toevoegt blijft erbij.'}
           </p>
-          <input ref={inputRef} type="file" accept="application/pdf,image/*,.xml,application/xml,text/xml" className="hidden" onChange={onPick} aria-label="Stuk toevoegen" data-testid="entry-document-input" />
+          <input ref={inputRef} type="file" accept={ACCEPT} className="hidden" onChange={onPick} aria-label="Stuk toevoegen" data-testid="entry-document-input" />
           <Button type="button" variant="outline" disabled={pending} onClick={() => input.current?.click()}>
             {pending ? 'Bezig...' : 'Stuk toevoegen'}
           </Button>

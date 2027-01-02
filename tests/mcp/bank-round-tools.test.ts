@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { today } from '../../src/core/today';
 import { addDays } from '../../src/core/sales-invoice';
 import { createZip } from '../../src/lib/zip';
-import { createBankAccount, importBankFile } from '../../src/services/bank';
+import { bookBankTransaction, createBankAccount, importBankFile, listBankTransactions } from '../../src/services/bank';
+import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
 import { ingCsv } from '../helpers/bank';
 import { camtBytes, dailyFiles } from '../helpers/camt';
 import { createTenant } from '../helpers/db';
@@ -58,7 +59,13 @@ describe('the bank round with the real MCP client', () => {
     expect((await call<Round>('get_bank_round', {})).data.items[0]).toMatchObject({ updatedThrough: last, missingDays: 3, balance: { status: 'ok', balanceCents: 60 }, proposalCount: 0 });
     const confirm = { bank_account_id: account.id, idempotency_key: 'c-1' };
     expect((await call('confirm_bank_up_to_date', confirm)).data).toEqual({ bankAccountId: account.id, updatedThrough: addDays(today(), -1) });
-    expect((await call<Round>('get_bank_round', {})).data.items[0]).toMatchObject({ missingDays: 0 });
+    // The balance counts up to yesterday now, and the answer says that this rests on the confirmation (B219).
+    expect((await call<Round>('get_bank_round', {})).data.items[0]).toMatchObject({ missingDays: 0, ledger: { status: 'ok', date: addDays(today(), -1), confirmedAfter: last } });
+    // A file with a transaction on a confirmed day ends the confirmation, and the answer says so.
+    const next = camtBytes({ account: A, from: addDays(last, 1), to: addDays(last, 2), openingCents: 60, txs: [{ date: addDays(last, 1), amountCents: 10 }] });
+    const late = await call<{ warnings: { code: string; message: string }[] }>('import_bank_file', { filename: 'later.xml', content_base64: b64(next), idempotency_key: 'z-3' });
+    expect(late.data.warnings).toEqual([{ code: 'confirmation_ended', message: expect.stringMatching(/^Je bevestigde eerder dat er na .+ geen transacties meer waren\. Dit bestand heeft er wel, dus die bevestiging is vervallen\.$/) }]);
+    expect((await call<Round>('get_bank_round', {})).data.items[0]).toMatchObject({ updatedThrough: addDays(last, 2), missingDays: 1 });
     await client.close();
 
     const reader = await connect(T, 'read');
@@ -83,6 +90,43 @@ describe('the bank round with the real MCP client', () => {
       quarters: [{ bankBalances: [{ iban: A, archived: false, date: '2025-03-31', ...difference, cause }] }, { bankBalances: [{ bankCents: null, differenceCents: null }] }, {}, {}],
       bankBalances: [{ date: '2025-12-31', ledgerCents: 0, bankCents: null, differenceCents: null, cause: null }],
     });
+    await client.close();
+  });
+
+  it('get_period_status says when the balance of the bank rests on the confirmation (B219)', async () => {
+    const T = await createTenant('MCP banksaldo bevestigd');
+    await importBankFile(T.ctx, { filename: 'q1.xml', bytes: camtBytes({ account: A, from: '2025-01-01', to: '2025-04-15', openingCents: 0, txs: [{ date: '2025-02-03', amountCents: 500 }] }) });
+    const client = await connect(T);
+    await client.listTools();
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const res = await client.callTool({ name, arguments: args });
+      expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
+      return res.structuredContent as Record<string, unknown>;
+    };
+    const { items } = (await call('get_bank_round', {})) as { items: { id: string }[] };
+    await call('confirm_bank_up_to_date', { bank_account_id: items[0]!.id, idempotency_key: 'c-1' });
+    const status = (await call('get_period_status', { year: 2025 })) as { quarters: { bankBalances: Record<string, unknown>[] }[]; bankBalances: Record<string, unknown>[] };
+    expect(status.quarters[0]!.bankBalances[0]).not.toHaveProperty('confirmedAfter');
+    const confirmed = { bankCents: 500, differenceCents: 0, confirmedAfter: '2025-04-15' };
+    expect([status.quarters[1]!.bankBalances, status.bankBalances]).toMatchObject([[{ date: '2025-06-30', ...confirmed }], [{ date: '2025-12-31', ...confirmed }]]);
+    await client.close();
+  });
+
+  it('a payment that is booked twice in a closed fiscal year: the answers say that it cannot be reversed (B241)', async () => {
+    const T = await createTenant('MCP twee keer afgesloten');
+    const payment = { date: '2025-02-03', amountCents: -2500, name: 'Cloudhost Noord' };
+    await importBankFile(T.ctx, { filename: 'feb.csv', bytes: ingCsv(A, [{ ...payment, iban: 'NL02XBNK0000000001' }], 0) });
+    await importBankFile(T.ctx, { filename: 'feb.xml', bytes: camtBytes({ account: A, from: '2025-02-01', to: '2025-02-28', openingCents: 0, txs: [payment] }) });
+    for (const t of (await listBankTransactions(T.ctx, { status: 'unprocessed' })).items) await bookBankTransaction(T.ctx, { id: t.id, booking: { type: 'private' } });
+    for (const quarter of [1, 2, 3, 4]) await closeVatQuarter(T.ctx, { year: 2025, quarter });
+    await closeFiscalYear(T.ctx, { year: 2025 });
+    const client = await connect(T, 'read');
+    await client.listTools();
+    const bookedTwiceNotice = expect.stringMatching(/^Het boekjaar 2025 is afgesloten\. Tegenboeken kan pas nadat de eigenaar het jaar heeft heropend\./);
+    const list = await client.callTool({ name: 'list_bank_transactions', arguments: { status: 'processed' } });
+    const later = (list.structuredContent as { items: { id: string; possibleDuplicateOfId: string | null }[] }).items.find((t) => t.possibleDuplicateOfId)!;
+    expect(later).toMatchObject({ bookedTwiceNotice });
+    expect((await client.callTool({ name: 'get_bank_transaction', arguments: { id: later.id } })).structuredContent).toMatchObject({ bookedTwiceNotice, otherTransaction: { booked: true } });
     await client.close();
   });
 

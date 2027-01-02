@@ -24,6 +24,7 @@ import { formatEuro } from '@/core/money';
 import type { LegalFormWords } from '@/core/legal-form-profiles';
 import { formatDateNl } from '@/core/sales-invoice';
 import { quarterOf } from '@/core/vat-closing';
+import { type DirectVat, type RefusedDirectCode, WITHOUT_VAT, accountVatDirection, directVatNote, directVatOfAccount, directVatOfRule } from '@/core/vat-code-choice';
 import type { BankBookingInput, BankTransaction, BankTransactionSummary, PickableItem } from '@/services/bank';
 import type { QuarterRef } from '@/services/vat-corrections';
 import { EntryDocuments } from '../../stukken/entry-documents';
@@ -45,7 +46,9 @@ export interface FlowProps {
   /** The transaction that a link opened this page for. */
   linked: { id: string; tab: Tab } | null;
   ledgerAccounts: SplitAccount[];
-  vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase'; /** It puts VAT or an amount in a return. */ inReturn: boolean }[];
+  vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase'; /** Not to choose: only to say that a rule or an account brings it. */ archived: boolean; /** It puts VAT or an amount in a return. */ inReturn: boolean }[];
+  /** The codes that a direct booking refuses (B245): only to say why the one of an account is not filled in. */
+  refusedVatCodes: RefusedDirectCode[];
   /** The quarters with a closed VAT return that can be corrected: a booking with VAT in one is a correction (B250). */
   closedQuarters: { from: string; to: string }[];
   words: LegalFormWords;
@@ -139,7 +142,7 @@ const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
 const DUPLICATE_BOX = 'flex focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground';
 const ACTION = 'max-md:h-12 max-md:px-2 max-md:whitespace-normal';
 
-export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat, vatExemptFrom, closedQuarters }: FlowProps) {
+export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, refusedVatCodes, words, canBookPrivate, partners, people, withVat, vatExemptFrom, closedQuarters }: FlowProps) {
   const may = useCan();
   // Without these the transactions can still be looked at, with nothing to click or press that books.
   const canBook = may('bank_transaction.book');
@@ -151,7 +154,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const [detailState, setDetail] = useState<BankTransaction | null>(null);
   const [uiState, setUiState] = useState<UiState>(blank(null));
   const [directAccount, setDirectAccount] = useState('');
-  const [directVat, setDirectVat] = useState('');
+  const [directVat, setDirectVat] = useState<DirectVat>(WITHOUT_VAT);
   /** Everything that is open, loaded when the user wants to choose from it. */
   const [openItems, setOpenItems] = useState<PickableItem[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -277,7 +280,8 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
     }
     const corrected = r.data.booking?.correctsQuarter;
     toast.success(`${label}: boeking ${r.data.booking?.entryNo ?? ''} aangemaakt${corrected ? `, als correctie op de btw-aangifte over ${vatQuarterLabel(corrected)}` : ''}.`, toastPlace());
-    for (const w of r.data.warnings) toast.warning(w.message, toastPlace());
+    // The one about a prepayment stays until it is closed: it is long, and nothing shows it again.
+    for (const w of r.data.warnings) toast.warning(w.message, { ...toastPlace(), ...(w.code === 'payment_before_invoice' ? { duration: Infinity, closeButton: true } : {}) });
     await afterRemoval(detail.id);
   }
 
@@ -478,19 +482,34 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
 
   function openDirect() {
     setDirectAccount(proposal?.action === 'book' && proposal.ledgerAccountId ? proposal.ledgerAccountId : '');
-    setDirectVat(proposal?.action === 'book' && canBookProposal ? (proposal.vatCodeId ?? '') : '');
+    setDirectVat(proposal?.action === 'book' ? directVatOfRule(proposal.vatCodeId, vatCodes, vatDirection) : WITHOUT_VAT);
     patch({ directOpen: true, split: false, choosing: false, marking: false, correction: null, error: null });
   }
 
-  const vatOptions = useMemo(() => {
-    const direction = detail && detail.amountCents < 0 ? 'purchase' : 'sales';
-    return [{ value: '', label: 'Geen btw' }, ...vatCodes.filter((v) => v.direction === direction).map((v) => ({ value: v.id, label: `${v.code} - ${v.name}` }))];
-  }, [detail, vatCodes]);
+  /** Another account brings its default code; the same one again changes nothing. */
+  function chooseAccount(id: string) {
+    if (id === directAccount) return;
+    setDirectAccount(id);
+    const account = ledgerAccounts.find((a) => a.id === id);
+    const brought = withoutVatFrom ? null : (account?.defaultVatCodeId ?? null);
+    const direction = accountVatDirection(account?.type) && vatDirection;
+    setDirectVat((before) => directVatOfAccount(before, brought, vatCodes, direction));
+  }
+
+  const vatDirection = detail && detail.amountCents < 0 ? 'purchase' : 'sales';
+  const vatOptions = useMemo(
+    () => [{ value: '', label: 'Geen btw' }, ...vatCodes.filter((v) => !v.archived && v.direction === vatDirection).map((v) => ({ value: v.id, label: `${v.code} - ${v.name}` }))],
+    [vatDirection, vatCodes],
+  );
   const accountOptions = useMemo(() => ledgerAccounts.map((a) => ({ value: a.id, label: `${a.code} - ${a.name}` })), [ledgerAccounts]);
 
-  function submitDirect(accountId: string, vatId: string) {
+  function submitDirect(accountId: string, vatId: string | null) {
     if (!accountId) {
       setError('Kies een grootboekrekening.');
+      return;
+    }
+    if (vatId === null) {
+      setError('Kies een btw-code, of kies Geen btw.');
       return;
     }
     setDirectOpen(false);
@@ -697,14 +716,13 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     <Badge variant="outline">Mogelijk dubbel geboekt</Badge> Deze betaling lijkt twee keer te zijn ingelezen en geboekt. Uit een ander bestand is ook geboekt:{' '}
                     <Link className="underline underline-offset-4 hover:decoration-2" href={`/bank/verwerken?transactie=${other.id}`}>{nameOf(other)}</Link>.
                   </p>
-                  <p>
-                    {detail.duplicateMarkIsFinal
-                      ? 'Deze transactie valt in een afgesloten of geïmporteerde periode. Tegenboeken kan daar niet.'
-                      : 'Is het dezelfde betaling? Boek deze boeking dan tegen. Daarna staat de transactie bij Onverwerkt en kun je haar als dubbel markeren. Zijn het twee betalingen, dan hoef je niets te doen.'}
+                  <p className="wrap-anywhere hyphens-auto">
+                    {detail.bookedTwiceNotice
+                      ?? 'Is het dezelfde betaling? Boek deze boeking dan tegen. Daarna staat de transactie bij Onverwerkt en kun je haar als dubbel markeren. Zijn het twee betalingen, dan hoef je niets te doen.'}
                   </p>
                 </section>
               )}
-              {!canReverse ? null : !reversing ? (
+              {!canReverse || detail.bookedTwiceNotice ? null : !reversing ? (
                 <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => setReversing(true)}>Tegenboeken</Button></div>
               ) : correctionQuestion || (
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="reverse-form">
@@ -882,9 +900,10 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     amountCents={detail.amountCents}
                     accounts={ledgerAccounts}
                     vatCodes={vatCodes}
+                    refusedVatCodes={refusedVatCodes}
                     withVat={withVat}
                     defaultVat={!withoutVatFrom}
-                    first={{ accountId: directAccount, vatCodeId: directVat }}
+                    first={{ accountId: directAccount, vat: directVat }}
                     busy={busy}
                     onBook={(lines) => void book({ type: 'split', lines }, 'Verdeeld geboekt')}
                     onClose={() => {
@@ -901,7 +920,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                   data-testid="direct-form"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    submitDirect(directAccount, directVat);
+                    submitDirect(directAccount, withVat ? directVat.vatCodeId : '');
                   }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 @2xl/main:col-span-2">
@@ -926,14 +945,10 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     options={accountOptions}
                     value={directAccount}
                     autoFocus
-                    onChange={(v) => {
-                      setDirectAccount(v);
-                      const def = ledgerAccounts.find((a) => a.id === v)?.defaultVatCodeId;
-                      setDirectVat(def && !withoutVatFrom && vatOptions.some((o) => o.value === def) ? def : '');
-                    }}
+                    onChange={chooseAccount}
                     onCommit={(v) => (withVat ? setTimeout(() => document.getElementById('direct-vat')?.focus(), 0) : submitDirect(v, ''))}
                   />
-                  {withVat && <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat} onChange={setDirectVat} onCommit={(v) => submitDirect(directAccount, v)} />}
+                  {withVat && <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat.vatCodeId} note={directVatNote(directVat, refusedVatCodes, detail.amountCents < 0 ? 'out' : 'in')} onChange={(v) => setDirectVat({ vatCodeId: v, archived: null })} onCommit={(v) => submitDirect(directAccount, v)} />}
                 </form>
               )}
 

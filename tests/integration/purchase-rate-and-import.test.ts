@@ -5,7 +5,7 @@ import { updateAdministration } from '../../src/services/administration';
 import { createContact } from '../../src/services/contacts';
 import { bookPurchaseDocument, getPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { getProfitAndLoss, getVatReport } from '../../src/services/reports';
-import { updateVatCode } from '../../src/services/vat-codes';
+import { createVatCode, updateVatCode } from '../../src/services/vat-codes';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
 
@@ -195,5 +195,57 @@ describe('goods from outside the EU (B286)', () => {
     const contact = await createContact(T.ctx, { companyName: 'Overseas Parts BV', countryCode: 'US', isCustomer: false, isSupplier: true });
     await updatePurchaseDocumentDraft(T.ctx, { id: d.id, contactId: contact.id, lines: [await line(T, '4210', 'IINV', 10000)] });
     await expect(bookPurchaseDocument(T.ctx, { id: d.id })).rejects.toMatchObject({ code: 'validation', message: expect.stringContaining('geen btw-aangifte meer') });
+  });
+});
+
+describe('an archived code in a purchase proposal (B298)', () => {
+  const charged = (over: Partial<ReturnType<typeof answer>> = {}) => answer(over);
+  const archive = async (T: Tenant, code: string) => updateVatCode(T.ctx, { id: await vatCodeId(T.administrationId, code), archived: true });
+  const message = (code: string) => `Btw-code ${code} is gearchiveerd. Kies een andere btw-code, of maak het archiveren ongedaan bij Instellingen, Btw-codes.`;
+  const ownI21 = (T: Tenant) => createVatCode(T.ctx, { code: 'INK21', name: 'Eigen inkoop', direction: 'purchase', rateBps: 2100, mechanism: 'charged', deductionRubric: '5b' });
+
+  it('gives way to an own code that does the same', async () => {
+    const T = await createTenant('Archief met eigen code');
+    await ownI21(T);
+    await archive(T, 'I21');
+    const d = await upload(T, charged());
+    expect(d).toMatchObject({ lines: [{ vatCode: 'INK21', amountCents: 10000, vatCents: 2100 }] });
+    expect(codesOf(d)).not.toContain('archived_vat_code');
+  });
+
+  it('stays without one, with a warning that goes when another code is chosen or the document is booked', async () => {
+    const T = await createTenant('Archief zonder eigen code');
+    await archive(T, 'I21');
+    const d = await upload(T, charged());
+    expect(d.lines).toMatchObject([{ vatCode: 'I21' }]);
+    expect(d.warnings.filter((w) => w.code === 'archived_vat_code')).toEqual([{ code: 'archived_vat_code', message: message('I21') }]);
+    const other = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: [await line(T, '4210', 'IGEEN', 12100)] });
+    expect(codesOf(other)).not.toContain('archived_vat_code');
+    await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: [await line(T, '4210', 'I21', 10000, 2100)] });
+    const booked = await book(T, d, 'Leverancier', 'NL');
+    expect(booked).toMatchObject({ status: 'booked', lines: [{ vatCode: 'I21' }] });
+    expect(codesOf(booked)).not.toContain('archived_vat_code');
+  });
+
+  it('a draft from before counts as unchanged: a chosen supplier still brings its account', async () => {
+    const T = await createTenant('Archief na het voorstel');
+    const d = await upload(T, charged({ supplier: supplier('Iemand', 'NL') }));
+    expect(d.lines).toMatchObject([{ vatCode: 'I21' }]);
+    await ownI21(T);
+    await archive(T, 'I21');
+    expect((await getPurchaseDocument(T.ctx, d.id)).warnings).toContainEqual({ code: 'archived_vat_code', message: message('I21') });
+    const contact = await createContact(T.ctx, { companyName: 'Winkel', countryCode: 'NL', defaultExpenseAccountId: await accountId(T.administrationId, '4300') });
+    const chosen = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, contactId: contact.id });
+    expect(chosen.lines).toMatchObject([{ ledgerAccountId: await accountId(T.administrationId, '4300'), vatCode: 'INK21' }]);
+  });
+
+  it('follows the country of the supplier to a code that can be chosen (B275)', async () => {
+    const T = await createTenant('Archief en land');
+    await createVatCode(T.ctx, { code: 'BUITEN', name: 'Eigen dienst', direction: 'purchase', rateBps: 2100, mechanism: 'reverse_charge', baseRubric: '4a', vatRubric: '4a', deductionRubric: '5b', periodBasis: 'delivery_date' });
+    await archive(T, 'IBEUD');
+    const d = await upload(T, abroad({ supplier: supplier('Ergens', null) }));
+    await updatePurchaseDocumentDraft(T.ctx, { id: d.id, lines: [{ ...(await line(T, '4210', 'IEUD', 10000)), description: 'Anders' }] });
+    const known = await updatePurchaseDocumentDraft(T.ctx, { id: d.id, newSupplier: { companyName: 'Ergens', countryCode: 'US' } });
+    expect(known.lines).toMatchObject([{ description: 'Anders', vatCode: 'BUITEN' }]);
   });
 });

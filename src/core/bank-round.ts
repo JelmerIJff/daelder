@@ -62,6 +62,13 @@ type BalancedFile = RoundImport & { openingBalanceCents: Cents; closingBalanceCe
 const isBalanced = (i: RoundImport): i is BalancedFile => i.openingBalanceCents !== null && i.closingBalanceCents !== null;
 
 /**
+ * Whether the balance at the end of a day is certain when no later file confirms it: each file that ends on that day closes
+ * with what is stored, or another file of that day goes on from it. A payment of the day can be missing otherwise (B246).
+ */
+const dayIsCertain = (files: readonly RoundImport[], day: string, storedCents: Cents): boolean =>
+  files.every((f) => f.periodEnd !== day || f.closingBalanceCents === null || f.closingBalanceCents === storedCents || files.some((g) => endsWhereItOpens(g, [f]).length > 0));
+
+/**
  * Goes through the files from old to new (see `checkBalance`), once for each file that may start the first day. Empty
  * without a file with balances.
  */
@@ -127,7 +134,7 @@ function walkFrom(first: BalancedFile, files: readonly BalancedFile[], days: Day
       const between = f.periodStart > known.periodEnd;
       return done(
         { status: 'mismatch', from: between ? known.periodEnd : addDays(proven, 1), to: between ? addDays(f.periodStart, -1) : f.periodStart, differenceCents: difference },
-        between ? known.periodEnd : proven,
+        between && dayIsCertain(files, known.periodEnd, before(addDays(known.periodEnd, 1))) ? known.periodEnd : proven,
       );
     }
     if (difference === 0 && addDays(f.periodStart, -1) > proven) proven = addDays(f.periodStart, -1);
@@ -172,7 +179,32 @@ const onlyWalk = (imports: readonly RoundImport[], days: DayTotals): Walk | null
   return all.length === 1 ? all[0]! : null;
 };
 
-const balanceOn = (w: Walk | null, date: string): Cents | null => (w && date >= addDays(w.firstDay, -1) && date <= w.connectedThrough ? w.balanceAt(date) : null);
+const balanceOn = (w: Walk | null, date: string, through = w?.connectedThrough): Cents | null => (w && through && date >= addDays(w.firstDay, -1) && date <= through ? w.balanceAt(date) : null);
+
+/**
+ * Whether the last closing balance still counts on the days after the files, up to and including the day that the user
+ * confirmed (B219): every file connects, the last one has a balance, nothing is stored after it, and the last day itself
+ * is certain (B246).
+ */
+function countsAfterFiles(w: Walk, imports: readonly RoundImport[], days: DayTotals): boolean {
+  const last = w.connectedThrough;
+  if (w.check.status !== 'ok' || imports.some((i) => i.periodEnd > last) || days.some((d) => d.date > last)) return false;
+  return dayIsCertain(imports, last, w.balanceAt(last));
+}
+
+/**
+ * The day after which the user confirmed that there was nothing more, when a file that is being imported shows that there
+ * was: it has a transaction after the last day of the files before it, on a day that was confirmed (B219). Null when the
+ * confirmation still stands. `files` are the ones read before, and `dates` the days of the transactions in this file.
+ */
+export function disprovedConfirmation(files: readonly ImportedDays[], confirmedThrough: string | null, dates: readonly string[]): string | null {
+  const last = updatedThrough(files, null);
+  return last !== null && confirmedThrough !== null && dates.some((d) => d > last && d <= confirmedThrough) ? last : null;
+}
+
+/** What the import says then. */
+export const disprovedConfirmationText = (lastDay: string): string =>
+  `Je bevestigde eerder dat er na ${longDate(lastDay)} geen transacties meer waren. Dit bestand heeft er wel, dus die bevestiging is vervallen.`;
 
 /**
  * The balance according to the bank at the end of a day (B230). Null when that is not known: no file with a balance,
@@ -195,11 +227,17 @@ export interface LedgerComparison {
   since: 'start' | 'later' | null;
   /** The first day that can be compared: that of the oldest file, or of the opening balance when that is later. */
   firstDay: string | null;
+  /** Only when `date` is after the last file: the last day of the files. That nothing came after it rests on the confirmation of the user (B219). */
+  confirmedAfter?: string;
 }
+
+/** What a balance after the last file rests on, as a part of a sentence. `confirmedAfter` as in `LedgerComparison`. */
+export const confirmedBalanceText = (confirmedAfter: string): string => `volgens je bevestiging dat er na ${longDate(confirmedAfter)} geen transacties meer waren`;
 
 /**
  * The balance of the bank against that of its ledger account at the end of `date` (B230). `startedOn` is the first
  * day after the opening balance or the auditfile: transactions from before it are in there, and can never be booked.
+ * `confirmedThrough` is the day up to which the user confirmed that there were no more transactions.
  */
 export function compareWithLedger(input: {
   imports: readonly RoundImport[];
@@ -207,16 +245,19 @@ export function compareWithLedger(input: {
   ledger: DayTotals;
   date: string;
   startedOn: string | null;
+  confirmedThrough?: string | null;
 }): LedgerComparison {
-  const { imports, days, ledger, date, startedOn } = input;
+  const { imports, days, ledger, date, startedOn, confirmedThrough } = input;
   const files = onlyWalk(imports, days);
+  const through = files && confirmedThrough && confirmedThrough > files.connectedThrough && countsAfterFiles(files, imports, days) ? confirmedThrough : files?.connectedThrough;
   const on = (day: string) => {
-    const bankCents = balanceOn(files, day);
+    const bankCents = balanceOn(files, day, through);
     const ledgerCents = ledger.reduce((sum, l) => (l.date <= day ? sum + l.cents : sum), 0);
     const unbookedCents = days.reduce((sum, d) => (d.date <= day && (startedOn === null || d.date >= startedOn) ? sum + d.unbookedCents : sum), 0);
     return { bankCents, ledgerCents, unbookedCents, differenceCents: bankCents === null ? null : bankCents - ledgerCents - unbookedCents };
   };
-  const result = { date, ...on(date) };
+  const balances = on(date);
+  const result = { date, ...balances, ...(files && balances.bankCents !== null && date > files.connectedThrough && { confirmedAfter: files.connectedThrough }) };
   if (!files || !result.differenceCents) return { ...result, since: null, firstDay: null };
   const start = startedOn !== null && startedOn > files.firstDay ? startedOn : files.firstDay;
   const firstDay = start < date ? start : date;

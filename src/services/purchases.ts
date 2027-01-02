@@ -10,6 +10,7 @@ import {
   type PurchaseLineDraft,
   type PurchaseWarning,
   type Reading,
+  archivedCodeWarnings,
   atRateOf,
   isConvertedVat,
   isImportCode,
@@ -34,7 +35,8 @@ import { closedServiceDateText, correctedReversalText, movedReversalText, undone
 import { IMPORTED_DATE } from '@/core/split-quarter';
 import { isSettled } from '@/core/document-credit';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
-import { type VatPeriod, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, vatClosedOn, vatPeriodOn } from '@/core/vat-period';
+import { vatCalendar } from '@/core/vat-correction';
+import { type VatPeriod, type VatSetting, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, vatClosedOn, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { BusyError, inTurn } from '@/db/turns';
@@ -296,7 +298,7 @@ function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSe
 }
 
 /** Creditors balance per document, as owed to the supplier (positive). */
-async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
+export async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
   if (ids.length === 0) return new Map();
   const rows = await tx
     .select({ id: journalLines.purchaseDocumentId, open: sql<number>`coalesce(-sum(${journalLines.amountCents}), 0)::bigint` })
@@ -410,6 +412,9 @@ async function bookingOf(tx: Tx, ctx: Ctx, id: string): Promise<{ entry: EntryRo
   return { entry, hasVat: (await vatOfEntry(tx, ctx, entry.id)) === 'return', reversal: entries.find((e) => e.reversesEntryId === entry.id) ?? null };
 }
 
+/** The first quarter without a return, for the texts about VAT that lands in a later one. */
+const nextReturnOf = async (tx: Tx, ctx: Ctx, { vatExemptFrom }: VatSetting) => vatCalendar(await loadClosedVatRanges(tx, ctx.administrationId), vatExemptFrom).nextReturn;
+
 /** The VAT dates of the document that a draft replaces and of its reversal. Null without one, or without VAT. */
 async function replacedVatDates(tx: Tx, ctx: Ctx, d: Pick<DocRow, 'replacesId'>): Promise<{ vatDate: string; reversalVatDate: string; correction: { belongs: QuarterRef; corrected: QuarterRef; undone: { reopened: boolean } | null } | null } | null> {
   const booked = d.replacesId ? await bookingOf(tx, ctx, d.replacesId) : null;
@@ -499,6 +504,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     if (stillProposed('4b')) warnings.push(...proposal.warnings.filter((w) => w.code === 'supplier_country_unknown'));
     if (stillProposed('2a')) warnings.push(...proposal.warnings.filter((w) => w.code === 'supplier_country_assumed'));
   }
+  if (d.status === 'draft') warnings.push(...archivedCodeWarnings(lineRows.map((l) => books.codeById.get(l.vatCodeId)!.code), books.offered));
   const lines = lineRows.map((l) => ({
     id: l.id,
     position: l.position,
@@ -544,7 +550,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
   const replaced = d.status === 'draft' ? await replacedVatDates(tx, ctx, d) : null;
   const correction = replaced?.correction;
   const reversedCorrection = correction && (correction.undone ? undoneCorrectionText(correction.corrected, correction.undone.reopened) : correctedReversalText(correction.belongs, correction.corrected));
-  const moved = replaced && (reversedCorrection ?? movedReversalText(replaced.vatDate, replaced.reversalVatDate));
+  const moved = replaced && (reversedCorrection ?? movedReversalText(replaced.vatDate, replaced.reversalVatDate, await nextReturnOf(tx, ctx, books.vatSetting)));
   if (moved) warnings.push({ code: 'replaces_filed_document', message: moved });
   const booked = d.status === 'booked' && !d.isImported ? await bookingOf(tx, ctx, id) : null;
 
@@ -867,7 +873,7 @@ export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: 
         uploadUrl: signed.url,
         method: 'POST' as const,
         expiresAt: signed.expiresAt,
-        instructions: `POST de bytes van de pdf, foto of e-factuur (UBL) als body naar deze URL, met de bestandsnaam in de query-parameter filename. ${target ? `Het bestand komt bij de ${'manualEntryId' in target ? 'memoriaalboeking' : 'banktransactie'} en wordt niet uitgelezen of geboekt. Het antwoord bevat het stuk.` : 'Het antwoord bevat het inkoopstuk.'} De URL werkt voor één bestand.`,
+        instructions: `POST de bytes van de pdf, foto of e-factuur (UBL)${target ? ", of van de xlsx, docx, ods of odt zonder macro's," : ''} als body naar deze URL, met de bestandsnaam in de query-parameter filename. ${target ? `Het bestand komt bij de ${'manualEntryId' in target ? 'memoriaalboeking' : 'banktransactie'} en wordt niet uitgelezen of geboekt. Het antwoord bevat het stuk.` : 'Het antwoord bevat het inkoopstuk.'} De URL werkt voor één bestand.`,
       },
       summary: { expiresAt: signed.expiresAt, ...target },
     };
@@ -1007,20 +1013,23 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         const chosen = await contactOf(contactId);
         const remembers = rememberedFor(chosen, books) ? chosen : before;
         const earlier = propose({ ...parsed, currency: d.currency }, before, books, d.invoiceDate);
+        // What was proposed before a code was archived is no change by hand either (B298).
+        const beforeArchiving = propose({ ...parsed, currency: d.currency }, before, { ...books, offered: books.defs }, d.invoiceDate);
         const now = propose({ ...parsed, currency }, chosen, books, invoiceDate, remembers);
         const again = proposalRows(now.lines, currency, fxRateE6, books);
-        if (sameLines(current, proposalRows(earlier.lines, d.currency, d.fxRateE6, books))) {
+        if ([earlier, beforeArchiving].some((p) => sameLines(current, proposalRows(p.lines, d.currency, d.fxRateE6, books)))) {
           if (!sameLines(current, again)) rows = again;
         } else if (!otherProposal && earlier.warnings.some((w) => w.code === 'supplier_country_unknown')) {
           // Lines that were changed stay, but the code that assumed another EU country follows the country of the supplier (B275).
           const reverseCharge = (p: typeof now) => p.lines.map((l) => l.vatCode).find((c) => books.defs.get(c)?.mechanism === 'reverse_charge');
           // Goods from outside the EU are an import, without reverse charge unless the supplier is remembered with a permit (B286).
           const imported = now.warnings.some((w) => w.code === 'import_of_goods');
-          const [assumed, known] = [reverseCharge(earlier), reverseCharge(now) ?? (imported ? codeWithoutVat(books.defs.values(), 'purchase')?.code : undefined)];
-          if (assumed && known && assumed !== known) {
+          const assumed = [earlier, beforeArchiving].flatMap((p) => reverseCharge(p) ?? []);
+          const known = reverseCharge(now) ?? (imported ? codeWithoutVat(books.defs.values(), 'purchase')?.code : undefined);
+          if (assumed.length > 0 && known && !assumed.includes(known)) {
             // The low rate that was chosen for it stays (B285).
-            const ofAssumed = [assumed, lowRateCodeFor(assumed, books.defs)?.code].filter((c) => c !== undefined);
-            const codes = new Map(ofAssumed.map((c) => [books.codeIdByCode.get(c)!, books.codeIdByCode.get(atRateOf(c, known, books.defs))!]));
+            const ofAssumed = assumed.flatMap((a) => [a, ...[lowRateCodeFor(a, books.defs, books.offered)?.code, lowRateCodeFor(a, books.defs)?.code].filter((c) => c !== undefined)]);
+            const codes = new Map(ofAssumed.map((c) => [books.codeIdByCode.get(c)!, books.codeIdByCode.get(atRateOf(c, known, books.defs, books.offered))!]));
             if (current.some((l) => codes.has(l.vatCodeId))) replacedCodes = codes;
           }
         }
@@ -1094,7 +1103,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     const placement = await placeVat(tx, ctx, { vatDate, bookingDate: d.invoiceDate, lines: entryLines, vatCorrection });
     const closed = placement.corrects || vatDate === d.invoiceDate ? null : vatClosedOn(await loadClosedVatRanges(tx, ctx.administrationId), vatDate);
     if (closed) {
-      throw new ServiceError('conflict', closedServiceDateText(vatDate, closed, await replacedVatDates(tx, ctx, d)));
+      throw new ServiceError('conflict', closedServiceDateText(vatDate, closed, await replacedVatDates(tx, ctx, d), { invoiceDate: d.invoiceDate, nextReturn: await nextReturnOf(tx, ctx, books.vatSetting), returnFollows: vatPeriodOn(books.vatSetting, d.invoiceDate) === 'quarter' }));
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');

@@ -3,13 +3,14 @@
 import { useState, useTransition } from 'react';
 import { useCan } from '@/components/access-provider';
 import { Field, FieldSheet, FormError, FormSuccess } from '@/components/form-bits';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Choice } from '@/components/ui/choice';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { RUBRIC_LABELS } from '@/core/reports';
 import type { ErrorDetail } from '@/lib/action';
-import { DIRECTION_LABELS, EMPTY_VAT_CODE, MECHANISMS, type NewVatCode, type RubricChoice, change, mechanismLabel, missesReverseChargeText, rubricChoices } from '@/lib/vat-code-form';
+import { DIRECTION_LABELS, EMPTY_VAT_CODE, MECHANISMS, type NewVatCode, type RubricChoice, change, mechanismLabel, missesReverseChargeText, rubricChoices, rubricWarning } from '@/lib/vat-code-form';
 import { addVatCode } from './actions';
 
 const rubricLabel = (r: RubricChoice) => (r ? `${r}: ${RUBRIC_LABELS[r]}` : 'Niet in de aangifte (vrijgesteld of zonder btw)');
@@ -24,6 +25,7 @@ export function NewVatCodeForm() {
 
   const set = (patch: Partial<NewVatCode>) => setV((before) => change(before, patch));
   const rubrics = rubricChoices(v.direction, v.mechanism);
+  const warning = rubricWarning(v);
   const missesText = missesReverseChargeText({ direction: v.direction, baseRubric: v.rubric || null, requiresCustomerVatId: v.requiresCustomerVatId, invoiceNote: v.invoiceNote });
 
   function submit(e: React.FormEvent) {
@@ -86,6 +88,7 @@ export function NewVatCodeForm() {
             Btw-id van de klant is verplicht{v.rubric === '1e' && ' (bij btw die naar de klant is verlegd)'}{v.rubric === '3b' && ' (altijd bij rubriek 3b)'}
           </label>
         )}
+        {warning && <Alert data-testid="rubric-warning"><AlertDescription className="hyphens-auto wrap-anywhere">{warning}</AlertDescription></Alert>}
         {error && <FormError error={error.message} details={error.details} />}
         <FormSuccess message={saved} />
         <Button type="submit" disabled={pending}>Btw-code toevoegen</Button>

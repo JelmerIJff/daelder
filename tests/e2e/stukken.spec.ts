@@ -1,5 +1,6 @@
 import { type Page, expect, test } from './test';
 import { FIXTURE_IBAN, ingCsv } from '../helpers/bank';
+import { OFFICE_MIME, officeFile } from '../helpers/office';
 import { pdfBytes } from '../helpers/purchases';
 import { addVirtualAuthenticator, createUserWithAdministration, registerAndSignIn } from './helpers';
 
@@ -37,6 +38,8 @@ test('a document with a memoriaal goes with the draft, and stays once it is post
 
   // What was typed and not saved yet stays there.
   await page.getByLabel('Omschrijving', { exact: true }).fill('Correctie volgens contract');
+  await expect(page.getByTestId('entry-documents')).toContainText("Excel, Word of LibreOffice (xlsx, docx, ods, odt), zonder macro's");
+  await expect(page.getByTestId('entry-document-input')).toHaveAttribute('accept', /\.xlsx.*\.docx.*\.ods.*\.odt/);
   await page.getByTestId('entry-document-input').setInputFiles(pdf('verkeerd.pdf'));
   await expect(shown(page)).toHaveText(['verkeerd.pdf']);
   await expect(page.getByLabel('Omschrijving', { exact: true })).toHaveValue('Correctie volgens contract');
@@ -48,6 +51,16 @@ test('a document with a memoriaal goes with the draft, and stays once it is post
   await expectOpens(page, 'contract.pdf');
   await page.getByTestId('entry-document-input').setInputFiles({ name: 'brief.docx', mimeType: 'application/octet-stream', buffer: Buffer.from('geen pdf, geen foto') });
   await expect(page.getByTestId('entry-documents').getByTestId('form-error')).toContainText('een pdf, een foto');
+  // An Office file is saved, never opened here; one with macros is refused.
+  await page.getByTestId('entry-document-input').setInputFiles({ name: 'macro.xlsx', mimeType: OFFICE_MIME.xlsx, buffer: Buffer.from(officeFile('xlsx', { 'xl/vbaProject.bin': 'x' })) });
+  await expect(page.getByTestId('entry-documents').getByTestId('form-error')).toContainText("Een bestand met macro's kan niet als stuk worden bewaard.");
+  await page.getByTestId('entry-document-input').setInputFiles({ name: 'berekening.xlsx', mimeType: OFFICE_MIME.xlsx, buffer: Buffer.from(officeFile('xlsx')) });
+  await expect(shown(page)).toHaveText(['contract.pdf', 'berekening.xlsx']);
+  const sheet = await page.request.get((await page.getByRole('link', { name: 'berekening.xlsx' }).getAttribute('href'))!);
+  expect([sheet.status(), sheet.headers()['content-type'], sheet.headers()['content-disposition'], sheet.headers()['x-content-type-options']]).toEqual([200, OFFICE_MIME.xlsx, expect.stringMatching(/^attachment/), 'nosniff']);
+  await page.getByRole('button', { name: 'berekening.xlsx weghalen' }).click();
+  await page.getByRole('button', { name: 'Ja, weghalen' }).click();
+  await expect(shown(page)).toHaveCount(1);
 
   await page.getByRole('button', { name: 'Definitief maken' }).click();
   await expect(page.getByTestId('entry-posted')).toBeVisible({ timeout: 20_000 });

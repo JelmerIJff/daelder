@@ -1,12 +1,19 @@
-import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   type CreditedVat,
   type InvoiceLineInput,
-  type InvoiceVatTiming,
   type LateInvoice,
   addDays,
+  DRAFT_TO_SPLIT,
+  DRAFT_VAT_REASONS,
   buildSalesInvoiceEntry,
+  codesApartText,
+  creditNoteVatId,
+  creditVatIdNotice,
+  draftInQuarterText,
+  draftVatElsewhere,
+  draftsToSplitInQuarter,
   draftsWithVatInQuarter,
   formatInvoiceNumber,
   icpVatIdNotice,
@@ -29,10 +36,12 @@ import { directReceiptMessage, directReceiptWindow, findDirectReceipt } from '@/
 import { MAKE_PDFS_MS } from '@/core/missing-pdfs';
 import { printedPaymentLink } from '@/core/payment-link';
 import { isSettled } from '@/core/document-credit';
+import { formatEuro } from '@/core/money';
 import { type VatCodeDef, type VatTotal, saleHasRate, vatCodeMap } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
 import { termPassedText, vatCalendar } from '@/core/vat-correction';
 import { CREDIT_LINES_WITHOUT_VAT, type VatPeriod, belongsInVatReturn, bookedWithoutVatText, creditWithoutVatText, vatPeriodOn } from '@/core/vat-period';
+import { archivedProductCodeNotices, defaultSalesCode } from '@/core/vat-code-choice';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
 import {
@@ -120,8 +129,9 @@ export const salesInvoiceSchema = salesInvoiceSummarySchema.extend({
     .nullable()
     .describe('Alleen bij een factuur die zo laat is dat de btw in een eerder kwartaal hoort dan dat van de factuurdatum; anders null. De uitleg staat in notices.'),
   correctsQuarter: quarterSchema.nullable().describe('Het btw-kwartaal waarvan de aangifte al is afgesloten en waarop de factuur een correctie is. Bij een concept: waarop ze een correctie wordt als ze nu definitief wordt gemaakt. Null als dat niet zo is.'),
-  notices: z.array(z.string()).describe('Wat de gebruiker moet weten: over een te late factuur of een correctie op een afgesloten aangifte, en bij een concept ook over een datum in of voor de geïmporteerde periode, waarmee het niet definitief kan worden, over een levering van voor de dag vanaf wanneer er geen btw-aangifte meer is, waarvan de btw in geen aangifte kan, over een creditfactuur zonder btw op een factuur met btw, en over een btw-id uit een ander EU-land dan dat van de klant. De app toont dezelfde teksten voor het definitief maken. Leeg als er niets is.'),
+  notices: z.array(z.string()).describe('Wat de gebruiker moet weten: over een te late factuur of een correctie op een afgesloten aangifte, en bij een concept ook over een datum in of voor de geïmporteerde periode, waarmee het niet definitief kan worden, over btw-codes die niet samen op een factuur kunnen, over een levering van voor de dag vanaf wanneer er geen btw-aangifte meer is, waarvan de btw in geen aangifte kan, over een creditfactuur zonder btw op een factuur met btw, over een creditfactuur met een ander btw-id dan nu bij de klant staat, over een product waarvan de btw-code is gearchiveerd, en over een btw-id uit een ander EU-land dan dat van de klant. De app toont dezelfde teksten voor het definitief maken. Leeg als er niets is.'),
   creditedInvoiceNumber: z.string().nullable(),
+  customerVatId: z.string().nullable().describe('Het btw-id van de klant dat op de factuur staat, of bij een concept: dat erop komt. Op een creditfactuur is dat het btw-id van de factuur die ze crediteert; had die er geen, dan dat van het contact.'),
   /** Draft credit note: the VAT that final credit notes for the same invoice already credited (B73). */
   creditedBefore: z.array(z.object({ vatCode: z.string(), rateBps: z.number().int(), baseCents: z.number().int(), vatCents: z.number().int() })),
   journalEntryId: z.uuid().nullable(),
@@ -221,8 +231,11 @@ const printedWithoutVat = (adm: Pick<typeof administrations.$inferSelect, 'korNo
   return { withoutVat: true, ...(adm.korNoteOnInvoice && exempt ? { korNote: true } : {}) };
 };
 
-/** What an invoice shows of the customer; kept by a final invoice as well. */
-function buyerOf(adm: typeof administrations.$inferSelect, contact: typeof contacts.$inferSelect): BuyerSnapshot {
+/** The VAT id that was kept with the invoice that a credit note is for, or null. */
+const storedVatId = (credited: { buyerSnapshot: unknown } | null | undefined): string | null => (credited?.buyerSnapshot as BuyerSnapshot | null | undefined)?.vatId ?? null;
+
+/** What an invoice shows of the customer; kept by a final invoice as well. A credit note has the VAT id of the invoice it credits (B301). */
+function buyerOf(adm: typeof administrations.$inferSelect, contact: typeof contacts.$inferSelect, credited: { buyerSnapshot: unknown } | null | undefined): BuyerSnapshot {
   return {
     companyName: contact.companyName,
     attention: contact.attention,
@@ -231,7 +244,7 @@ function buyerOf(adm: typeof administrations.$inferSelect, contact: typeof conta
     postalCode: contact.postalCode,
     city: contact.city,
     countryCode: contact.countryCode,
-    vatId: contact.vatId,
+    vatId: creditNoteVatId(storedVatId(credited), contact.vatId),
     kvkNumber: contact.kvkNumber,
     ...(adm.customerNumberOnInvoice && contact.customerNumber ? { customerNumber: contact.customerNumber } : {}),
   };
@@ -291,22 +304,34 @@ async function loadContact(tx: Tx, administrationId: string, id: string) {
 
 type InvoiceDates = { kind: string; invoiceDate: string; deliveryDate: string | null };
 
-/** Whether an invoice with these dates and codes has VAT for a return (B270): see `invoiceVatPeriod`. */
-async function vatPeriodOf(tx: Tx, administrationId: string, inv: InvoiceDates, lines: readonly { vatCode: string }[], codes: ReadonlyMap<string, VatCodeDef>): Promise<VatPeriod> {
+/** Whether an invoice with these dates has VAT for a return with these codes (B270): see `invoiceVatPeriod`. */
+async function loadVatPeriodOf(tx: Tx, administrationId: string, inv: InvoiceDates, codes: ReadonlyMap<string, VatCodeDef>): Promise<(lines: readonly { vatCode: string }[]) => VatPeriod> {
   const setting = await loadVatSetting(tx, administrationId);
-  if (setting.vatPeriod === 'none' || setting.vatExemptFrom === null) return setting.vatPeriod;
+  if (setting.vatPeriod === 'none' || setting.vatExemptFrom === null) return () => setting.vatPeriod;
   const calendar = vatCalendar(await loadClosedVatRanges(tx, administrationId), setting.vatExemptFrom);
   const dated = { ...inv, kind: inv.kind as 'invoice' | 'credit_note' };
-  try {
-    return invoiceVatPeriod(dated, invoiceVatTiming({ ...dated, lines, codes }, calendar), setting);
-  } catch {
-    // VAT codes that cannot be on one invoice: making it final refuses that.
-    return invoiceVatPeriod(dated, { vatDate: inv.invoiceDate, corrects: null }, setting);
-  }
+  return (lines) => {
+    try {
+      return invoiceVatPeriod(dated, invoiceVatTiming({ ...dated, lines, codes }, calendar), setting);
+    } catch {
+      // VAT codes that cannot be on one invoice: making it final refuses that.
+      return invoiceVatPeriod(dated, { vatDate: inv.invoiceDate, corrects: null }, setting);
+    }
+  };
 }
 
-/** Fills in product, VAT code and revenue account defaults and computes the line totals. */
-async function resolveLines(tx: Tx, administrationId: string, contact: typeof contacts.$inferSelect, inv: InvoiceDates, inputs: z.output<typeof invoiceLineInput>[]) {
+/** The VAT codes on the lines that an invoice has now, one for each line. */
+async function codesOnLines(tx: Tx, administrationId: string, invoiceId: string): Promise<string[]> {
+  const rows = await tx.select({ vatCodeId: salesInvoiceLines.vatCodeId }).from(salesInvoiceLines).where(and(eq(salesInvoiceLines.administrationId, administrationId), eq(salesInvoiceLines.invoiceId, invoiceId)));
+  return rows.map((r) => r.vatCodeId);
+}
+
+/**
+ * Fills in product, VAT code and revenue account defaults and computes the line totals. `kept`: the VAT codes that the
+ * lines already have. An archived code is refused on a new line (B298), and stays where it was chosen before (B239); the
+ * lines of a credit note have the codes of its invoice (B233).
+ */
+async function resolveLines(tx: Tx, administrationId: string, contact: typeof contacts.$inferSelect, inv: InvoiceDates, inputs: z.output<typeof invoiceLineInput>[], kept: readonly string[] = []) {
   if (inputs.length === 0) return [];
   const codes = await loadVatCodes(tx, administrationId);
   const { vatPeriod } = await loadVatSetting(tx, administrationId);
@@ -315,19 +340,34 @@ async function resolveLines(tx: Tx, administrationId: string, contact: typeof co
   const prods = productIds.length ? await tx.select().from(products).where(and(eq(products.administrationId, administrationId), inArray(products.id, productIds))) : [];
   const productOf = (l: (typeof inputs)[number]) => (l.productId ? prods.find((p) => p.id === l.productId) : undefined);
   const accountOf = (l: (typeof inputs)[number]) => l.revenueAccountId ?? productOf(l)?.revenueAccountId;
-  // Without VAT returns every line has the code without VAT; the stored defaults do not count.
-  const codeIdOf = (l: (typeof inputs)[number], period: VatPeriod) =>
-    period === 'none' ? (l.vatCodeId ?? noVatCode(codes, 'sales').id) : l.vatCodeId ?? productOf(l)?.vatCodeId ?? contact.defaultSalesVatCodeId ?? accounts.find((a) => a.id === accountOf(l))?.defaultVatCodeId ?? codes.find((c) => c.code === 'V21' && !c.archivedAt)?.id;
-  const usual = inputs.map((l) => ({ vatCode: codes.find((c) => c.id === codeIdOf(l, vatPeriod))?.code ?? '?' }));
-  const period = await vatPeriodOf(tx, administrationId, inv, usual, vatCodeMap(codes.map(toDef)));
+  const choosable = codes.map((c) => ({ ...c, archived: c.archivedAt !== null }));
+  const periodOf = await loadVatPeriodOf(tx, administrationId, inv, vatCodeMap(codes.map(toDef)));
+  const given = inputs.map((l) => ({ vatCode: codes.find((c) => c.id === l.vatCodeId)?.code }));
+  /** The code for a line that has none (B297). Without VAT returns that is the one without VAT; the stored defaults do not count. */
+  const defaultCodeId = (l: (typeof inputs)[number], i: number) => {
+    if (vatPeriod === 'none') return noVatCode(codes, 'sales').id;
+    const others = given.flatMap(({ vatCode }, j) => (vatCode && j !== i ? [{ vatCode }] : []));
+    const defaults = { product: productOf(l)?.vatCodeId, contact: contact.defaultSalesVatCodeId, account: accounts.find((a) => a.id === accountOf(l))?.defaultVatCodeId };
+    const found = defaultSalesCode(choosable, defaults, (c) => periodOf([...others, { vatCode: c.code }]) !== 'none');
+    given[i] = { vatCode: found?.code };
+    return found?.id;
+  };
+  const left = [...kept];
+  /** Whether the line can have this archived code: it takes the place of a line that had it. */
+  const wasThere = (id: string) => {
+    const at = left.indexOf(id);
+    if (at >= 0) left.splice(at, 1);
+    return at >= 0;
+  };
   return inputs.map((l, i) => {
     const product = productOf(l);
     if (l.productId && !product) throw new ServiceError('validation', `Regel ${i + 1}: het product bestaat niet in deze administratie.`);
     const explicitAccount = accountOf(l);
-    const vatCodeId = codeIdOf(l, period);
+    const vatCodeId = l.vatCodeId ?? defaultCodeId(l, i);
     const code = codes.find((c) => c.id === vatCodeId);
     if (!code) throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code.`);
     if (code.direction !== 'sales') throw new ServiceError('validation', `Regel ${i + 1}: kies een btw-code voor verkoop.`);
+    if (code.archivedAt && inv.kind === 'invoice' && !wasThere(code.id)) throw new ServiceError('validation', `Regel ${i + 1}: btw-code ${code.code} is gearchiveerd. Kies een andere btw-code.`);
     checkCodeFits(vatPeriod, code, `Regel ${i + 1}: `);
     const revenue = accounts.filter((a) => a.type === 'revenue' && !a.archivedAt);
     const revenueAccountId = explicitAccount ?? revenue.find((a) => a.defaultVatCodeId === code.id)?.id ?? revenue[0]?.id;
@@ -482,16 +522,14 @@ async function vatTimingView(
   const calendar = booked
     ? { closedOn: (date: string) => (booked.vatDate === date ? null : ''), correctionOn: (date: string) => (inCorrected(date) ? booked.vatDate : null) }
     : vatCalendar(await loadClosedVatRanges(tx, ctx.administrationId), setting.vatExemptFrom);
+  const nextReturn = 'nextReturn' in calendar ? calendar.nextReturn : null;
   const input = { ...inv, kind: inv.kind as 'invoice' | 'credit_note', lines, codes };
   const icpNotice = final ? null : icpVatIdNotice(input);
   if (importedNotice) return { ...none, notices: [importedNotice, icpNotice].filter((n) => n !== null) };
-  let timing: InvoiceVatTiming;
-  try {
-    timing = invoiceVatTiming(input, calendar);
-  } catch {
-    // A draft with VAT codes that cannot be on one invoice: making it final refuses that.
-    return { ...none, notices: icpNotice ? [icpNotice] : [] };
-  }
+  // Making it final refuses that, so its VAT has no date yet (B300).
+  const apart = codesApartText(input);
+  if (apart) return { ...none, notices: [apart, icpNotice].filter((n) => n !== null) };
+  const timing = invoiceVatTiming(input, calendar);
   // From the day without returns it has no VAT, so there is no VAT date either (B270).
   if (invoiceVatPeriod(input, timing, setting) === 'none') {
     const from = setting.vatExemptFrom!;
@@ -508,34 +546,44 @@ async function vatTimingView(
     vatDate: booked?.vatDate ?? timing.vatDate,
     lateInvoice: timing.late && lateFacts(timing.late),
     correctsQuarter: booked ? booked.corrects : timing.corrects,
-    notices: [vatTimingText(timing, final ? 'final' : 'draft', { returnFollows }), linesWithoutVat ? CREDIT_LINES_WITHOUT_VAT : null, icpNotice].filter((n) => n !== null),
+    notices: [vatTimingText(timing, final ? 'final' : 'draft', { returnFollows, nextReturn }), linesWithoutVat ? CREDIT_LINES_WITHOUT_VAT : null, icpNotice].filter((n) => n !== null),
   };
 }
 
 const lateFacts = (l: LateInvoice) => ({ deliveryDate: l.deliveryDate, latestInvoiceDate: l.latestInvoiceDate, belongsIn: l.belongsIn, moved: l.closedReason === null });
 
-/** Drafts dated after a quarter whose VAT belongs in it (B240): a warning before closing, not a blocker. */
+const namedDraft = {
+  id: z.uuid(),
+  contactName: z.string(),
+  invoiceDate: z.string(),
+  deliveryDate: z.string(),
+  totalCents: z.number().int(),
+};
+const shownCount = z.number().int().describe('Hoeveel het er zijn; items bevat hooguit de eerste 20.');
+
+/** Drafts dated outside a quarter whose VAT belongs in it, and drafts to split of which a part can (B240, B300): a warning before closing, not a blocker. */
 export const lateDraftSalesInvoicesSchema = z.object({
-  count: z.number().int().describe('Hoeveel het er zijn; items bevat hooguit de eerste 20.'),
+  count: shownCount,
   items: z.array(
     z.object({
-      id: z.uuid(),
-      contactName: z.string(),
-      invoiceDate: z.string(),
-      deliveryDate: z.string(),
+      ...namedDraft,
       latestInvoiceDate: z.string().describe('De laatste dag waarop de factuur op tijd verstuurd kon worden: de 15e van de maand na de levering.'),
       vatDate: z.string().describe('De btw-datum als het concept nu definitief wordt. Die valt in dit kwartaal.'),
-      totalCents: z.number().int(),
+      reason: z.enum(DRAFT_VAT_REASONS).describe('late: de factuur is te laat, dus de btw hoort in het kwartaal waarin ze uiterlijk verstuurd had moeten zijn. delivery_date: de btw-code volgt de leverdatum; de factuurdatum kan dan ook voor dit kwartaal liggen.'),
+      message: z.string().describe('Het concept en waarom de btw in dit kwartaal hoort.'),
     }),
   ),
   advice: z.string().nullable().describe('Wat de gebruiker moet doen voor het afsluiten, en wat er anders gebeurt. Null als er geen zijn.'),
+  toSplit: z
+    .object({ count: shownCount, items: z.array(z.object({ ...namedDraft, message: z.string().describe('Het concept en wat de gebruiker ermee doet.') })) })
+    .describe('Conceptfacturen met een factuurdatum of leverdatum in dit kwartaal en btw-codes die niet samen op een factuur kunnen. Ze tellen niet mee in count.'),
 });
 export type LateDraftSalesInvoices = z.infer<typeof lateDraftSalesInvoicesSchema>;
 
 const LATE_DRAFTS_SHOWN = 20;
 
-/** Per quarter that ends on or after `firstEnd`, the drafts dated after it whose VAT belongs in it (B240). A closed quarter has none. */
-export async function loadLateDrafts(tx: Tx, ctx: Ctx, firstEnd: string): Promise<(quarter: { year: number; quarter: number }) => LateDraftSalesInvoices> {
+/** The draft invoices with a delivery date that have a date from `from` on, and what decides where their VAT goes. */
+async function loadDraftsWithDelivery(tx: Tx, ctx: Ctx, from: string) {
   const rows = await tx
     .select({
       id: salesInvoices.id,
@@ -550,10 +598,10 @@ export async function loadLateDrafts(tx: Tx, ctx: Ctx, firstEnd: string): Promis
     .innerJoin(contacts, and(eq(contacts.administrationId, salesInvoices.administrationId), eq(contacts.id, salesInvoices.contactId)))
     .innerJoin(salesInvoiceLines, and(eq(salesInvoiceLines.administrationId, salesInvoices.administrationId), eq(salesInvoiceLines.invoiceId, salesInvoices.id)))
     .innerJoin(vatCodes, and(eq(vatCodes.administrationId, salesInvoiceLines.administrationId), eq(vatCodes.id, salesInvoiceLines.vatCodeId)))
-    .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.status, 'draft'), eq(salesInvoices.kind, 'invoice'), isNotNull(salesInvoices.deliveryDate), gt(salesInvoices.invoiceDate, firstEnd)))
+    .where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.status, 'draft'), eq(salesInvoices.kind, 'invoice'), isNotNull(salesInvoices.deliveryDate), gte(sql`greatest(${salesInvoices.invoiceDate}, ${salesInvoices.deliveryDate})`, from)))
     .groupBy(salesInvoices.id, contacts.companyName)
     .orderBy(asc(salesInvoices.invoiceDate), asc(contacts.companyName), asc(salesInvoices.id));
-  if (rows.length === 0) return () => ({ count: 0, items: [], advice: null });
+  if (rows.length === 0) return null;
   const drafts = rows.map(({ vatCodes: used, totalCents, ...r }) => ({ ...r, kind: r.kind as 'invoice', deliveryDate: r.deliveryDate!, totalCents: totalCents ?? 0, lines: used.map((vatCode) => ({ vatCode })) }));
   const closed = await loadClosedVatRanges(tx, ctx.administrationId);
   const setting = await loadVatSetting(tx, ctx.administrationId);
@@ -562,12 +610,46 @@ export async function loadLateDrafts(tx: Tx, ctx: Ctx, firstEnd: string): Promis
     vatPeriod: setting.vatPeriod,
     calendar: vatCalendar(closed, setting.vatExemptFrom),
   };
+  return { drafts, setting, administration };
+}
+
+/** Per quarter from the one that starts on `from`, the drafts dated outside it whose VAT belongs in it, and those to split (B240, B300). A closed quarter has none. */
+export async function loadLateDrafts(tx: Tx, ctx: Ctx, from: string): Promise<(quarter: { year: number; quarter: number }) => LateDraftSalesInvoices> {
+  const loaded = await loadDraftsWithDelivery(tx, ctx, from);
   return (quarter) => {
     const { start, end } = quarterRange(quarter.year, quarter.quarter);
-    const found = vatPeriodOn(setting, start) === 'none' ? [] : draftsWithVatInQuarter(quarter, drafts, administration);
-    const items = found.slice(0, LATE_DRAFTS_SHOWN).map(({ kind: _kind, lines: _lines, ...d }) => d);
-    return { count: found.length, items, advice: lateDraftsAdvice(found, { returnFollows: vatPeriodOn(setting, addDays(end, 1)) === 'quarter' }) };
+    if (!loaded || vatPeriodOn(loaded.setting, start) === 'none') return { count: 0, items: [], advice: null, toSplit: { count: 0, items: [] } };
+    const { drafts, setting, administration } = loaded;
+    const found = draftsWithVatInQuarter(quarter, drafts, administration);
+    const toSplit = draftsToSplitInQuarter(quarter, drafts, administration);
+    const named = (d: (typeof drafts)[number], text: string) => `${d.contactName}, ${formatEuro(d.totalCents)}: ${text}`;
+    return {
+      count: found.length,
+      items: found.slice(0, LATE_DRAFTS_SHOWN).map(({ kind: _kind, lines: _lines, ...d }, i) => ({ ...d, message: named(found[i]!, draftInQuarterText(d)) })),
+      advice: lateDraftsAdvice(found, { returnFollows: vatPeriodOn(setting, addDays(end, 1)) === 'quarter' }),
+      toSplit: { count: toSplit.length, items: toSplit.slice(0, LATE_DRAFTS_SHOWN).map(({ kind: _kind, lines: _lines, ...d }, i) => ({ ...d, message: named(toSplit[i]!, DRAFT_TO_SPLIT) })) },
+    };
   };
+}
+
+/** How many drafts dated in this period, within one quarter, have their VAT in another quarter that a return follows over (B300). */
+export async function countDraftsWithVatElsewhere(tx: Tx, ctx: Ctx, { start, end }: { start: string; end: string }): Promise<number> {
+  const loaded = await loadDraftsWithDelivery(tx, ctx, start);
+  if (!loaded) return 0;
+  const { drafts, setting, administration } = loaded;
+  return drafts.filter((d) => {
+    const vatDate = start <= d.invoiceDate && d.invoiceDate <= end ? draftVatElsewhere(d, administration) : null;
+    return vatDate !== null && vatPeriodOn(setting, vatDate) === 'quarter';
+  }).length;
+}
+
+/** What a draft says about a product on it whose VAT code is archived (B298). */
+async function archivedProductNotices(tx: Tx, ctx: Ctx, lines: { productId: string | null; vatCodeId: string }[]): Promise<string[]> {
+  const ids = lines.flatMap((l) => l.productId ?? []);
+  if (ids.length === 0 || (await loadVatSetting(tx, ctx.administrationId)).vatPeriod === 'none') return [];
+  const used = await tx.select({ id: products.id, name: products.name, vatCodeId: products.vatCodeId }).from(products).where(and(eq(products.administrationId, ctx.administrationId), inArray(products.id, ids)));
+  const codes = (await loadVatCodes(tx, ctx.administrationId)).map((c) => ({ id: c.id, code: c.code, archived: c.archivedAt !== null }));
+  return archivedProductCodeNotices(lines.map((l) => ({ product: used.find((p) => p.id === l.productId) ?? null, vatCodeId: l.vatCodeId })), codes);
 }
 
 async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> {
@@ -605,20 +687,30 @@ async function loadInvoice(tx: Tx, ctx: Ctx, id: string): Promise<SalesInvoice> 
     .where(and(eq(documents.administrationId, ctx.administrationId), eq(documents.salesInvoiceId, id), eq(documents.kind, 'sales_pdf')));
   let creditedInvoiceNumber: string | null = null;
   let creditedVatCents = 0;
+  let customerVatId = row.status === 'final' ? storedVatId(row) : row.buyer.vatId;
+  let otherVatId: string | null = null;
   if (row.creditedInvoiceId) {
-    const [orig] = await tx.select({ number: salesInvoices.number, vatCents: salesInvoices.vatCents }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, row.creditedInvoiceId)));
+    const [orig] = await tx.select({ number: salesInvoices.number, vatCents: salesInvoices.vatCents, buyerSnapshot: salesInvoices.buyerSnapshot }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, row.creditedInvoiceId)));
     creditedInvoiceNumber = orig?.number ?? null;
     creditedVatCents = orig?.vatCents ?? 0;
+    if (row.status === 'draft') {
+      customerVatId = creditNoteVatId(storedVatId(orig), row.buyer.vatId);
+      otherVatId = creditVatIdNotice({ vatId: customerVatId, contactVatId: row.buyer.vatId, invoiceNumber: creditedInvoiceNumber ?? '', customer: row.contactName });
+    }
   }
   const open = await openAmounts(tx, ctx.administrationId, [id]);
   const { notes, paymentLink, version, ...summary } = row;
+  const timing = await vatTimingView(tx, ctx, { ...row, creditedVatCents }, lines, entry ? { vatDate: entry.vatDate, corrects: await correctedQuarterOf(tx, ctx.administrationId, entry.id) } : null);
+  const archivedCodes = row.status === 'draft' && row.kind === 'invoice' ? await archivedProductNotices(tx, ctx, lines) : [];
   return salesInvoiceSchema.parse({
     ...toSummary(summary as SummaryRow, open),
     notes,
     paymentLink,
     version,
-    ...(await vatTimingView(tx, ctx, { ...row, creditedVatCents }, lines, entry ? { vatDate: entry.vatDate, corrects: await correctedQuarterOf(tx, ctx.administrationId, entry.id) } : null)),
+    ...timing,
+    notices: [...timing.notices, ...(otherVatId ? [otherVatId] : []), ...archivedCodes],
     creditedInvoiceNumber,
+    customerVatId,
     creditedBefore: row.status === 'draft' ? await loadCreditedBefore(tx, ctx.administrationId, row.creditedInvoiceId) : [],
     journalEntryId: entry?.id ?? null,
     pdfDocumentId: pdf?.id ?? null,
@@ -742,7 +834,7 @@ export async function updateSalesInvoiceDraft(ctx: Ctx, input: z.input<typeof up
     await requireLanguageOn(tx, ctx.administrationId, data.language, current.language);
     const language = data.language ?? (contact.id === current.contactId ? undefined : await languageForCustomer(tx, ctx.administrationId, contact.language));
     if (language !== undefined) set.language = language;
-    if (lineInputs) Object.assign(set, await writeLines(tx, ctx.administrationId, id, current.creditedInvoiceId, await resolveLines(tx, ctx.administrationId, contact, { ...current, ...set }, lineInputs)));
+    if (lineInputs) Object.assign(set, await writeLines(tx, ctx.administrationId, id, current.creditedInvoiceId, await resolveLines(tx, ctx.administrationId, contact, { ...current, ...set }, lineInputs, await codesOnLines(tx, ctx.administrationId, id))));
     if (Object.keys(set).length) await tx.update(salesInvoices).set(set).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, id)));
     return { result: await loadInvoice(tx, ctx, id), entityId: id, summary: { fields: Object.keys(set) } };
   });
@@ -775,7 +867,7 @@ async function creditLines(tx: Tx, administrationId: string, note: InvoiceDates,
   const rows = await loadVatCodes(tx, administrationId);
   const codes = vatCodeMap(rows.map(toDef));
   const used = lines.map((l) => rows.find((c) => c.id === l.vatCodeId)!);
-  if (!used.some(belongsInVatReturn) || (await vatPeriodOf(tx, administrationId, note, used.map((c) => ({ vatCode: c.code })), codes)) !== 'none') return lines;
+  if (!used.some(belongsInVatReturn) || (await loadVatPeriodOf(tx, administrationId, note, codes))(used.map((c) => ({ vatCode: c.code }))) !== 'none') return lines;
   const included = linesWithVatIncluded(origLines.map((l, i) => ({ amountCents: l.lineTotalCents, vatCode: used[i]!.code, vatCents: null })), codes);
   const withoutVat = noVatCode(rows, 'sales').id;
   return lines.map((l, i) => {
@@ -874,7 +966,7 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     let creditedBefore: CreditedVat[] = [];
     let originalOpenCents = 0;
     let creditedRef: VatSnapshot['credited'] = null;
-    let creditedInvoice: { vatSnapshot: unknown } | null = null;
+    let creditedInvoice: { vatSnapshot: unknown; buyerSnapshot: unknown } | null = null;
     if (inv.kind === 'credit_note' && inv.creditedInvoiceId) {
       const [orig] = await tx.select().from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, inv.creditedInvoiceId))).for('update');
       if (!orig) throw notFound('Oorspronkelijke factuur');
@@ -899,10 +991,10 @@ export async function finalizeSalesInvoice(ctx: Ctx, input: { id: string; expect
     }
 
     const seller = sellerOf(adm, inv.language);
-    const buyer = buyerOf(adm, contact);
+    const buyer = buyerOf(adm, contact, creditedInvoice);
     // Checked as they will be printed. The number follows only when nothing is wrong.
     const preliminary = textValues(inv, draftNumber(inv.language), contact, adm);
-    const vatPeriod = await vatPeriodOf(tx, ctx.administrationId, inv, coreLines, defs);
+    const vatPeriod = (await loadVatPeriodOf(tx, ctx.administrationId, inv, defs))(coreLines);
     if (vatPeriod !== adm.vatPeriod) for (const l of lineRows) checkCodeFitsOn(adm, adm.vatExemptFrom, codeById.get(l.vatCodeId)!);
     const errors = validateFinalization({
       kind: inv.kind as 'invoice' | 'credit_note',
@@ -1140,19 +1232,19 @@ async function invoiceView(tx: Tx, ctx: Ctx, id: string): Promise<InvoiceView> {
     if (!adm) throw notFound('Administratie');
     texts = textValues(inv, draftNumber(inv.language), contact, adm);
     seller = { ...sellerOf(adm, inv.language), invoiceFooter: fillOrNull(footerIn(inv.language, adm), texts) };
-    buyer = buyerOf(adm, contact);
     const codes = vatCodeMap(lineRows.map((r) => toDef(r.code)));
     const totals = invoiceTotals(lines, codes, await loadCreditedBefore(tx, ctx.administrationId, inv.creditedInvoiceId));
-    const period = await vatPeriodOf(tx, ctx.administrationId, inv, lines, codes);
+    const period = (await loadVatPeriodOf(tx, ctx.administrationId, inv, codes))(lines);
     // The stored totals of a draft are from its last save; another credit note may be final since.
     amounts = totals;
     let credited: VatSnapshot['credited'] = null;
-    let creditedInvoice: { vatSnapshot: unknown } | undefined;
+    let creditedInvoice: { vatSnapshot: unknown; buyerSnapshot: unknown } | undefined;
     if (inv.creditedInvoiceId) {
-      const [orig] = await tx.select({ number: salesInvoices.number, invoiceDate: salesInvoices.invoiceDate, vatSnapshot: salesInvoices.vatSnapshot }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, inv.creditedInvoiceId)));
+      const [orig] = await tx.select({ number: salesInvoices.number, invoiceDate: salesInvoices.invoiceDate, vatSnapshot: salesInvoices.vatSnapshot, buyerSnapshot: salesInvoices.buyerSnapshot }).from(salesInvoices).where(and(eq(salesInvoices.administrationId, ctx.administrationId), eq(salesInvoices.id, inv.creditedInvoiceId)));
       if (orig?.number) credited = { number: orig.number, invoiceDate: orig.invoiceDate };
       creditedInvoice = orig;
     }
+    buyer = buyerOf(adm, contact, creditedInvoice);
     vat = {
       perCode: printedVat(totals.perCode, codes),
       credited,

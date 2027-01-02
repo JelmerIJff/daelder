@@ -21,6 +21,7 @@ import {
   buildTransactionEntries,
   deriveOpenItems,
   hasYearEndClosing,
+  incompleteOpeningBalance,
   missingOpeningBalance,
   movesResultOfEarlierYears,
   parseXaf,
@@ -441,7 +442,8 @@ async function buildPreview(tx: Tx, ctx: Ctx, doc: typeof documents.$inferSelect
   const roleOf = (xafAccountId: string) => targetRoles.get(accounts.get(xafAccountId) ?? '') ?? null;
   const problems = validateMapping(file, mapping);
   const missingOpening = missingOpeningBalance(file);
-  warnings.unshift(...(missingOpening ? [missingOpening.warning] : []), ...closingWarnings(file, mapping, profile.words.result), ...splitQuarter(file, withoutVat === null));
+  const incompleteOpening = incompleteOpeningBalance(file, mapping, (code) => accountByCode.get(code)?.closesAtYearEnd ?? closesAtYearEnd(profile, targetTypes.get(code)!), (code) => bankLedgers.has(accountByCode.get(code)?.id ?? ''));
+  warnings.unshift(...(missingOpening ? [missingOpening.warning] : []), ...(incompleteOpening ? [incompleteOpening] : []), ...closingWarnings(file, mapping, profile.words.result), ...splitQuarter(file, withoutVat === null));
   warnings.push(...firstOf(problems.map((p) => `Voorstel: ${p.message}`)));
   let openItems: LedgerImportPreview['openItems'] = [];
   if (problems.length === 0) {

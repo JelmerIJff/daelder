@@ -13,11 +13,13 @@ import { insertJournalEntry } from '@/db/journal-store';
 import { fiscalYearClosings, journalEntries, ownVatSettlements, periodLocks, profitDistributions, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx, ServiceError, notFound } from './context';
+import { type WaitingCorrections, quarterCorrectionsSchema, waitingCorrectionsSchema, waitingView, withAfterTerm } from './correction-advice';
 import { loadImports, toProcess } from './imported-periods';
 import { loadProfile } from './legal-form';
 import { type Partner, loadDistribution, loadPartnerAccounts, loadPartners, loadYearShares } from './partners';
 import { loadPriorProposal, priorFiguresSchema, priorFiguresView, vatBalanceLeft } from './prior-figures';
 import { mutate, parseInput, read } from './run';
+import { countDraftsWithVatElsewhere } from './sales-invoices';
 import { userNames } from './user-names';
 import {
   type ChosenCorrections,
@@ -32,7 +34,6 @@ import {
   firstQuarterWithoutReturn,
   loadDeclaredCorrections,
   loadOpenCorrections,
-  openCorrectionGroupSchema,
   quarterLabel,
   toClosingLine,
 } from './vat-corrections';
@@ -63,7 +64,7 @@ export const closingBlockersSchema = z.object({
   beforeBookkeepingStart: z.boolean(),
   /** Postings on the VAT accounts without rubric: the return would not match the ledger. */
   vatAccountsMismatch: z.boolean(),
-  /** Not blocking (B40): draft sales invoices dated in the period; they can still be re-dated. */
+  /** Not blocking (B40): draft sales invoices dated in the period; they can still be re-dated. Without those whose VAT goes to another quarter (B300). */
   draftSalesInvoices: z.number().int(),
   /** Not blocking (B40): draft memoriaal entries dated in the period. */
   draftManualEntries: z.number().int(),
@@ -126,10 +127,10 @@ export const vatQuarterSchema = z.object({
   bookkeepingStart: z.string().nullable(),
   parts: vatReturnPartsSchema.nullable().describe('Exact per rubriek: het kwartaal zelf en de meegenomen correcties op eerdere kwartalen, samen met prior vatReturn. Null als er geen aangifte is, of als ze is afgesloten voordat Daelder correcties bijhield.'),
   waitingCorrections: z
-    .array(openCorrectionGroupSchema.extend({ choiceNeeded: z.boolean().describe('Bij het afsluiten kiest de gebruiker of deze correcties meegaan.') }))
+    .array(waitingCorrectionsSchema)
     .describe('Alleen bij het eerste kwartaal zonder aangifte: de open correcties per eerder, afgesloten kwartaal. Ze gaan per kwartaal allemaal mee of geen: telt een correctie op een kwartaal pas na de laatste dag van dit kwartaal, dan wachten ze samen op de aangifte over dat latere kwartaal en staat dat kwartaal hier niet. Met choiceNeeded tellen ze niet mee in vatReturn zolang er niet is gekozen.'),
   includedCorrections: z.array(correctionGroupSchema).describe('Alleen bij een afgesloten kwartaal: de correcties op eerdere kwartalen die in deze aangifte zijn meegenomen.'),
-  openCorrections: openCorrectionGroupSchema.nullable().describe('Alleen bij een afgesloten kwartaal: de correcties op dit kwartaal die nog in geen aangifte of suppletie staan. Null als die er niet zijn, of als er niets van aan te geven is en er geen aangifte meer volgt.'),
+  openCorrections: quarterCorrectionsSchema.nullable().describe('Alleen bij een afgesloten kwartaal: de correcties op dit kwartaal die nog in geen aangifte of suppletie staan. Null als die er niet zijn, of als er niets van aan te geven is en er geen aangifte meer volgt.'),
   supplement: openSupplementSchema.nullable().describe('Alleen bij een afgesloten kwartaal met openCorrections waarvan iets in een aangifte komt (verdict supplement of may_join): de cijfers voor het suppletieformulier als de suppletie nu wordt gemaakt, met al die correcties. Nog niet vastgelegd.'),
   supplements: z.array(vatSupplementSchema).describe('De suppleties over dit kwartaal die zijn afgesloten, oudste eerst.'),
   rubric3b: rubric3bSchema.nullable().describe('Alleen als een correctie rubriek 3b van dit kwartaal verandert: 3b zoals aangegeven en zoals het moet zijn, voor de brief aan het Central Liaison Office. Een 3b-bedrag komt nooit in een latere aangifte.'),
@@ -294,6 +295,8 @@ async function computeQuarter(tx: Tx, ctx: Ctx, books: QuarterBooks, y: number, 
   const prior = await computePrior(tx, ctx, books, { start, end }, entered);
   const accounts = await loadVatAccounts(tx, ctx);
   const counts = await periodCounts(tx, ctx, books, start, end);
+  // A draft counts in the quarter where its VAT goes: that one names it (B300).
+  const vatElsewhere = counts.draftSales === 0 ? 0 : await countDraftsWithVatElsewhere(tx, ctx, { start: workFrom(books, start), end });
   const prev = quarterOf(shiftDate(start, -1));
   const previousOpen = books.start !== null && quarterState(prev, books) === 'open';
 
@@ -336,7 +339,7 @@ async function computeQuarter(tx: Tx, ctx: Ctx, books: QuarterBooks, y: number, 
       notEnded: end >= today(),
       beforeBookkeepingStart: quarterState({ start, end }, books) === 'before_start',
       vatAccountsMismatch: mismatch,
-      draftSalesInvoices: counts.draftSales,
+      draftSalesInvoices: counts.draftSales - vatElsewhere,
       draftManualEntries: counts.draftManual,
     },
   };
@@ -350,6 +353,12 @@ async function computePrior(tx: Tx, ctx: Ctx, books: QuarterBooks, range: { star
   return { through, rubrics: entered ?? rubrics, source, onAccounts };
 }
 
+/** The first day of a period that can still have work in it: after an import. */
+function workFrom(books: QuarterBooks, periodStart: string): string {
+  const from = bookableFrom(books.imports);
+  return from !== null && from > periodStart ? from : periodStart;
+}
+
 /**
  * What blocks closing a period (B32, B40): unprocessed bank transactions in it (also of archived bank
  * accounts) and draft purchase documents dated in it or without any date. Draft sales invoices and
@@ -358,8 +367,7 @@ async function computePrior(tx: Tx, ctx: Ctx, books: QuarterBooks, range: { star
  * nothing can be booked on them, so what is dated there is no work that is left.
  */
 async function periodCounts(tx: Tx, ctx: Ctx, books: QuarterBooks, periodStart: string, end: string): Promise<{ bank: number; drafts: number; draftSales: number; draftManual: number }> {
-  const from = bookableFrom(books.imports);
-  const start = from !== null && from > periodStart ? from : periodStart;
+  const start = workFrom(books, periodStart);
   const r = await tx.execute<{ bank: number; drafts: number; draft_sales: number; draft_manual: number }>(sql`
     select
       (select count(*)::int from bank_transactions t
@@ -430,7 +438,7 @@ async function closedView(tx: Tx, ctx: Ctx, r: VatReturnRow): Promise<VatQuarter
     parts: parts ?? null,
     waitingCorrections: [],
     includedCorrections: await loadDeclaredCorrections(tx, ctx.administrationId, r.id),
-    openCorrections: open && correctionsWait(open.group) ? open.group : null,
+    openCorrections: open && correctionsWait(open.group) ? await withAfterTerm(tx, ctx.administrationId, open.group) : null,
     ...(await loadSupplementState(tx, ctx, r, open)),
   };
 }
@@ -462,6 +470,8 @@ export async function getVatQuarter(ctx: Ctx, input: z.input<typeof vatQuarterIn
     // Nothing to compute for an imported quarter: its return is not here, and nothing in it can be solved. Nor without a return any more.
     const c = state === 'imported' || isWithoutReturn(start, books) ? null : await computeQuarter(tx, ctx, books, q.year, q.quarter, q.corrections);
     const figures = c?.prior ? priorFiguresView({ ...c.prior, proposal: true }) : null;
+    const waiting: WaitingCorrections[] = [];
+    for (const { group } of c?.waiting ?? []) waiting.push(await waitingView(tx, ctx.administrationId, group));
     return {
       year: q.year,
       quarter: q.quarter,
@@ -483,7 +493,7 @@ export async function getVatQuarter(ctx: Ctx, input: z.input<typeof vatQuarterIn
       ownVatNotDeclared: state === 'imported' ? await loadOwnVat(tx, ctx.administrationId, { start, end }) : null,
       bookkeepingStart: books.start,
       parts: c?.closing?.parts ?? null,
-      waitingCorrections: (c?.waiting ?? []).map(({ group }) => ({ ...group, choiceNeeded: group.verdict === 'may_join' })),
+      waitingCorrections: waiting,
       includedCorrections: [],
       openCorrections: null,
       supplement: null,

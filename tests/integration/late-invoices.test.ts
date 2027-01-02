@@ -4,8 +4,8 @@ import { updateAdministration } from '../../src/services/administration';
 import { closeFiscalYear, closeVatQuarter, getVatQuarter } from '../../src/services/closing';
 import { getJournalEntry } from '../../src/services/journal';
 import { getBalanceSheet, getPeriodStatus, getVatReport } from '../../src/services/reports';
-import { type SalesInvoice, deleteSalesInvoiceDraft, finalizeSalesInvoice, getSalesInvoice } from '../../src/services/sales-invoices';
-import { asOwner, createTenant } from '../helpers/db';
+import { type SalesInvoice, createSalesInvoiceDraft, deleteSalesInvoiceDraft, finalizeSalesInvoice, getSalesInvoice } from '../../src/services/sales-invoices';
+import { asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startWith } from '../helpers/opening-balance';
 import { completeSeller, draft, dutchCustomer, finalInvoice, germanCustomer } from '../helpers/sales';
 
@@ -110,8 +110,17 @@ describe('a late invoice from before the books in Daelder (B232)', () => {
   });
 });
 
+it('before the first return, a draft whose VAT lands in a later one says so (B232)', async () => {
+  const t = await tenant('Eerste aangifte later');
+  await updateAdministration(t.ctx, { bookkeepingStartDate: '2025-04-01' });
+  const notice = async (invoiceDate: string) => (await draft(t.ctx, t.customer, { invoiceDate, deliveryDate: '2025-01-10' })).notices[0]!;
+  const note = 'Let op: de eerstvolgende aangifte is die over het tweede kwartaal van 2025, en deze btw komt in die over het derde kwartaal van 2025.';
+  expect(await notice('2025-08-05')).toContain(note);
+  expect(await notice('2025-04-02')).not.toContain('Let op');
+});
+
 describe('closing a quarter names the later drafts whose VAT belongs in it (B240)', () => {
-  const NONE = { count: 0, items: [], advice: null };
+  const NONE = { count: 0, items: [], advice: null, toSplit: { count: 0, items: [] } };
   const lateDrafts = async (t: Tenant, year = 2025) => (await getPeriodStatus(t.ctx, { year })).quarters.map((q) => q.lateDraftSalesInvoices);
 
   it('until the draft is final; its VAT is then in the return', async () => {
@@ -121,8 +130,8 @@ describe('closing a quarter names the later drafts whose VAT belongs in it (B240
     await draft(T.ctx, T.customer, { invoiceDate: '2025-04-10', deliveryDate: '2025-03-31' });
     await draft(T.ctx, T.customer, { invoiceDate: '2025-04-10' });
     await draft(T.ctx, T.customer, { invoiceDate: '2025-03-20', deliveryDate: '2025-01-10' });
-    const item = { id: d.id, contactName: 'Klant BV', invoiceDate: '2025-04-10', deliveryDate: '2025-02-20', latestInvoiceDate: '2025-03-15', vatDate: '2025-03-15', totalCents: 12100 };
-    expect(await lateDrafts(T)).toEqual([{ count: 1, items: [item], advice: expect.stringMatching(/^Maak dit concept definitief voordat je dit kwartaal afsluit\..*een correctie op dit kwartaal.*EUR 1\.000.*suppletie/) }, NONE, NONE, NONE]);
+    const item = { id: d.id, contactName: 'Klant BV', invoiceDate: '2025-04-10', deliveryDate: '2025-02-20', latestInvoiceDate: '2025-03-15', vatDate: '2025-03-15', totalCents: 12100, reason: 'late', message: 'Klant BV, EUR 121,00: geleverd op 20-02-2025, factuurdatum 10-04-2025, uiterlijk te versturen op 15-03-2025.' };
+    expect(await lateDrafts(T)).toEqual([{ count: 1, items: [item], advice: expect.stringMatching(/^Maak dit concept definitief voordat je dit kwartaal afsluit\..*een correctie op dit kwartaal.*EUR 1\.000.*suppletie/), toSplit: NONE.toSplit }, NONE, NONE, NONE]);
     expect(await getVatQuarter(T.ctx, { year: 2025, quarter: 1 })).toMatchObject({ canClose: true, blockers: { draftSalesInvoices: 1 } });
 
     expect(await finalizeSalesInvoice(T.ctx, { id: d.id })).toMatchObject({ vatDate: '2025-03-15' });
@@ -149,6 +158,51 @@ describe('closing a quarter names the later drafts whose VAT belongs in it (B240
     expect((await lateDrafts(T))[0]).toEqual(NONE);
     await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toMatchObject({ code: 'validation', details: { vatCorrection: { year: 2025, quarter: 1 } } });
     expect(await finalizeSalesInvoice(T.ctx, { id: d.id, vatCorrection: true })).toMatchObject({ vatDate: '2025-04-10', correctsQuarter: { year: 2025, quarter: 1 }, lateInvoice: null });
+  });
+
+  it('a draft counts once, in the quarter where its VAT goes: also when its invoice date is earlier (B300)', async () => {
+    const T = await tenant('Vroeg concept EU');
+    const d = await draft(T.ctx, (await germanCustomer(T.ctx)).id, { code: 'VEUD', invoiceDate: '2025-03-25', deliveryDate: '2025-04-10' });
+    const counted = async (quarter: number) => (await getVatQuarter(T.ctx, { year: 2025, quarter })).blockers!.draftSalesInvoices;
+    const [q1, q2] = await lateDrafts(T);
+    expect(q1).toEqual(NONE);
+    expect(q2).toMatchObject({ count: 1, items: [{ id: d.id, vatDate: '2025-04-10', reason: 'delivery_date', message: 'Kunde GmbH, EUR 100,00: de btw hoort in dit kwartaal door de leverdatum 10-04-2025; de factuurdatum is 25-03-2025.' }] });
+    expect([await counted(1), await counted(2)]).toEqual([0, 0]);
+    // Dated in the quarter with its VAT there too: counted as before.
+    await draft(T.ctx, T.customer, { invoiceDate: '2025-03-25' });
+    expect([await counted(1), await counted(2)]).toEqual([1, 0]);
+    await closeVatQuarter(T.ctx, { year: 2025, quarter: 1 });
+    expect((await lateDrafts(T))[1]).toMatchObject({ count: 1 });
+    expect(await finalizeSalesInvoice(T.ctx, { id: d.id })).toMatchObject({ vatDate: '2025-04-10', correctsQuarter: null });
+  });
+
+  it('a delivery before a start date halfway the quarter is named, and its VAT goes in that return (B300)', async () => {
+    const T = await tenant('Start halverwege het kwartaal');
+    await updateAdministration(T.ctx, { bookkeepingStartDate: '2025-03-01' });
+    const d = await draft(T.ctx, (await germanCustomer(T.ctx)).id, { code: 'VEUD', invoiceDate: '2025-04-10', deliveryDate: '2025-02-20' });
+    expect(await lateDrafts(T)).toMatchObject([{ count: 1, items: [{ id: d.id, vatDate: '2025-02-20', reason: 'delivery_date' }] }, NONE, NONE, NONE]);
+    expect(await finalizeSalesInvoice(T.ctx, { id: d.id })).toMatchObject({ vatDate: '2025-02-20' });
+    expect((await getVatReport(T.ctx, { year: 2025, quarter: 1 })).rubrics['3b'].baseCents).toBe(10000);
+  });
+
+  it('not before an opening balance that was imported: nothing can be booked there', async () => {
+    const T = await tenant('Beginbalans halverwege');
+    await startWith(T.ctx, 2025, { '1000': 10000, '0500': -10000 });
+    await draft(T.ctx, (await germanCustomer(T.ctx)).id, { code: 'VEUD', invoiceDate: '2025-01-20', deliveryDate: '2024-12-20' });
+    expect(await lateDrafts(T, 2024)).toEqual([NONE, NONE, NONE, NONE]);
+  });
+
+  it('names a draft to split in both its quarters, and the draft says so itself (B300)', async () => {
+    const T = await tenant('Te splitsen concept');
+    const german = await germanCustomer(T.ctx);
+    const line = async (code: string) => ({ description: 'Werk', quantityMilli: 1000, unitPriceCents: 10000, vatCodeId: await vatCodeId(T.administrationId, code) });
+    const d = await createSalesInvoiceDraft(T.ctx, { contactId: german.id, invoiceDate: '2025-04-10', deliveryDate: '2025-02-20', lines: [await line('V21'), await line('VEUD')] });
+    expect(d).toMatchObject({ vatDate: null, notices: ['EU-diensten en andere btw-codes met een afwijkende leverdatum kunnen niet op een factuur; maak twee facturen.'] });
+    await expect(finalizeSalesInvoice(T.ctx, { id: d.id })).rejects.toThrow('maak twee facturen');
+    const named = { ...NONE, toSplit: { count: 1, items: [{ id: d.id, contactName: 'Kunde GmbH', invoiceDate: '2025-04-10', deliveryDate: '2025-02-20', totalCents: 22100, message: 'Kunde GmbH, EUR 221,00: de btw-codes kunnen niet samen op een factuur. Splits het in twee facturen; een deel van de btw kan in dit kwartaal horen.' }] } };
+    expect(await lateDrafts(T)).toEqual([named, named, NONE, NONE]);
+    await closeVatQuarter(T.ctx, { year: 2025, quarter: 1 });
+    expect(await lateDrafts(T)).toEqual([NONE, named, NONE, NONE]);
   });
 
   it('over the turn of the year, the first 20 with the full count, and only of this administration', async () => {

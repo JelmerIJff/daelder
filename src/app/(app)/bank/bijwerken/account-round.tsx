@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { bankOfIban, longDate } from '@/core/bank-guides';
 import { dayStartUnclear } from '@/core/bank-statement';
-import type { UpdateReminder } from '@/core/bank-round';
+import { type UpdateReminder, confirmedBalanceText } from '@/core/bank-round';
 import { formatEuro } from '@/core/money';
 import type { BankRoundAccount } from '@/services/bank-round';
 import { confirmUpToDate, saveUpdateReminder } from '../actions';
@@ -91,6 +91,11 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
           )}
         </div>
       </div>
+      {ledger.status === 'ok' && ledger.confirmedAfter && (
+        <p className="text-xs wrap-anywhere hyphens-auto text-muted-foreground sm:ml-13" data-testid="round-confirmed">
+          Het saldo klopt op {longDate(ledger.date)}, {confirmedBalanceText(ledger.confirmedAfter)}.
+        </p>
+      )}
       {balance.status === 'mismatch' && (
         <Alert className="border-warning sm:ml-13 sm:w-auto" data-testid="round-mismatch">
           <AlertDescription>
@@ -136,7 +141,7 @@ export function AccountRound({ account }: { account: BankRoundAccount }) {
           <AlertDescription>
             <span className="font-semibold text-warning">Je boekhouding wijkt {formatEuro(Math.abs(ledger.differenceCents))} af van de bank.</span>{' '}
             Op {longDate(ledger.date)} staat er bij de bank {formatEuro(ledger.bankCents)} en in je boekhouding {formatEuro(ledger.ledgerCents)}
-            {ledger.unbookedCents !== 0 && `, met nog ${formatEuro(ledger.unbookedCents)} te verwerken`}. {ledger.advice}
+            {ledger.unbookedCents !== 0 && `, met nog ${formatEuro(ledger.unbookedCents)} te verwerken`}. {ledger.confirmedAfter && `Het saldo bij de bank geldt voor die dag ${confirmedBalanceText(ledger.confirmedAfter)}. `}{ledger.advice}
           </AlertDescription>
         </Alert>
       )}

@@ -147,17 +147,34 @@ describe('unappropriatedYears (B249)', () => {
     expect(years('2026-02-01', closed(2024, -700), appropriate('2025-05-01', -356), closed(2025, 100))).toEqual([null]);
   });
 
-  it('gives null for an amount that fits no year, as from an opening balance', () => {
+  it('gives null first for a result from before the start, which is the oldest one (B302)', () => {
+    const opening = (cents: number, date = '2025-01-01') => entry(date, [['bank', cents], ['result', -cents]], { sourceType: 'opening_balance' });
+    const old = opening(1000);
+    expect(years('2026-02-01', old, closed(2025, 300))).toEqual([null, 2025]);
+    expect(years('2026-02-01', old, profit(2025, 300))).toEqual([null, 2025]);
+    expect(years('2027-02-01', old, closed(2025, 300), closed(2026, -50))).toEqual([null, 2025, 2026]);
+    // The oldest result is appropriated first (B117): a part of it, all of it, and a part of the year after it.
+    const both = [old, closed(2025, 300)];
+    expect(years('2026-06-01', ...both, appropriate('2026-02-01', 400))).toEqual([null, 2025]);
+    expect(years('2026-06-01', ...both, appropriate('2026-02-01', 1000))).toEqual([2025]);
+    expect(years('2026-06-01', ...both, appropriate('2026-02-01', 1100))).toEqual([2025]);
+    expect(years('2026-06-01', ...both, appropriate('2026-02-01', 1300))).toEqual([]);
+    expect(years('2027-06-01', ...both, closed(2026, 200), appropriate('2026-02-01', 1000))).toEqual([2025, 2026]);
+    // A loss from before the start, next to a profit, and one that the profit takes away.
+    expect(years('2026-02-01', opening(-3000), closed(2025, 5000))).toEqual([null, 2025]);
+    expect(years('2026-02-01', opening(-3000), closed(2025, 3000))).toEqual([]);
+  });
+
+  it('gives only null for an amount that fits no year, as from an opening balance', () => {
     const opening = (lines: [string, number][]) => entry('2025-01-01', lines, { sourceType: 'opening_balance' });
     const old = opening([['bank', 1000], ['result', -1000]]);
     expect(years('2025-02-01', old)).toEqual([null]);
-    expect(years('2026-02-01', old, closed(2025, 300))).toEqual([null]);
     expect(years('2026-02-01', old, appropriate('2025-05-15', 1000), closed(2025, 300))).toEqual([2025]);
     expect(years('2026-06-01', old, closed(2025, 300), appropriate('2026-05-15', 1300))).toEqual([]);
     // An opening balance can also have it on revenue and expenses (B79); closing moves it with the result of the year.
     const onRevenue = opening([['bank', 1000], ['revenue', -1000]]);
     expect(years('2025-02-01', onRevenue)).toEqual([null]);
-    expect(years('2026-02-01', onRevenue, profit(2025, 300), close(2025, 1300))).toEqual([null]);
+    expect(years('2026-02-01', onRevenue, profit(2025, 300), close(2025, 1300))).toEqual([null, 2025]);
     expect(years('2026-06-01', onRevenue, profit(2025, 300), close(2025, 1300), appropriate('2026-05-15', 1300))).toEqual([]);
     // A loss from before the start.
     expect(years('2025-02-01', opening([['result', 3000], ['bank', -3000]]))).toEqual([null]);
@@ -230,6 +247,11 @@ describe('annualAccountsNotice (B249)', () => {
   it('names the later years in the same notice', () => {
     expect(message([2024, 2025], '2026-02-01')).toMatch(/^Het resultaat van 2024 is nog niet bestemd\. Dat van 2025 ook niet\. De termijnen voor de jaarrekening van 2024 zijn voorbij\./);
     expect(message([2023, 2024, 2025], '2026-02-01')).toContain('Dat van 2024 en 2025 ook niet.');
+  });
+
+  it('names a result from before the start next to the years, with the terms of the oldest year (B302)', () => {
+    expect(message([null, 2025], '2026-02-01')).toBe(message([2025], '2026-02-01')!.replace('Het resultaat van 2025 is nog niet bestemd.', 'Het resultaat van 2025 en een resultaat van voor de start zijn nog niet bestemd.'));
+    expect(message([null, 2024, 2025], '2026-02-01')).toMatch(/^Het resultaat van 2024 en een resultaat van voor de start zijn nog niet bestemd\. Dat van 2025 ook niet\. De termijnen voor de jaarrekening van 2024 zijn voorbij\./);
   });
 
   it('names no year and no dates when the year is not known', () => {

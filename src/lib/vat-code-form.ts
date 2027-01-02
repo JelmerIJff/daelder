@@ -1,5 +1,9 @@
 import { belongsInVatReturn } from '@/core/vat-period';
-import { type Rubric, type VatCodeDef, type VatDirection, type VatMechanism, isReverseCharged, isReverseChargedSale, saleHasRate } from '@/core/vat';
+import { type Rubric, type VatCodeDef, type VatDirection, type VatMechanism, HIGH_RATE_BPS, LOW_RATE_BPS, formatRate, isReverseCharged, isReverseChargedSale, saleHasRate } from '@/core/vat';
+import { vatRubricWarning } from '@/core/vat-validation';
+import type { VatCodeUses } from '@/services/vat-codes';
+
+export { formatRate };
 
 /** What the screen for VAT codes shows and asks. The rules themselves are in src/core/vat-validation.ts. */
 
@@ -14,11 +18,13 @@ export function parseRateBps(text: string): number {
   return bps;
 }
 
-/** 550 -> "5,5" */
-export function formatRate(bps: number): string {
-  const digits = String(bps).padStart(3, '0');
-  const decimals = digits.slice(-2).replace(/0+$/, '');
-  return `${digits.slice(0, -2)}${decimals && `,${decimals}`}`;
+/** The same, or null when the text is not a rate (yet). */
+function typedRate(text: string): number | null {
+  try {
+    return parseRateBps(text);
+  } catch {
+    return null;
+  }
 }
 
 /** The rate, or a dash where none applies, as on an invoice (B235). */
@@ -71,12 +77,21 @@ const REVERSE_CHARGE_NOTE = 'Btw verlegd';
 const ON_DELIVERY: readonly RubricChoice[] = ['3b', '4a', '4b'];
 const isReversed = (v: NewVatCode) => isReverseChargedSale({ direction: v.direction, baseRubric: v.rubric || null, requiresCustomerVatId: v.requiresCustomerVatId });
 
+/** The rubric that belongs to a rate on a sale with VAT (B299). */
+const RUBRIC_OF_RATE = new Map<number | null, RubricChoice>([[HIGH_RATE_BPS, '1a'], [LOW_RATE_BPS, '1b']]);
+const isChargedSale = (v: NewVatCode) => v.direction === 'sales' && v.mechanism === 'charged';
+
+/** What the form says about the rate and the rubric while they are filled in, or null (B299). It can be saved anyway. */
+export const rubricWarning = (v: Pick<NewVatCode, 'direction' | 'mechanism' | 'rubric' | 'rate'>): string | null =>
+  vatRubricWarning({ direction: v.direction, mechanism: v.mechanism, baseRubric: v.rubric || null, rateBps: typedRate(v.rate) ?? 0 });
+
 /** Applies a choice, and brings what depends on it in line, so that the form always holds a combination that is allowed. */
 export function change(before: NewVatCode, patch: Partial<NewVatCode>): NewVatCode {
   const v = { ...before, ...patch };
   if (!MECHANISMS[v.direction].includes(v.mechanism) || v.direction !== before.direction) v.mechanism = 'charged';
   const rubrics = rubricChoices(v.direction, v.mechanism);
   if (!rubrics.includes(v.rubric)) v.rubric = rubrics[0] ?? '';
+  if (patch.rubric === undefined && isChargedSale(v) && (v.rate !== before.rate || !isChargedSale(before))) v.rubric = RUBRIC_OF_RATE.get(typedRate(v.rate)) ?? v.rubric;
   if (v.rubric !== before.rubric) v.periodBasis = ON_DELIVERY.includes(v.rubric) ? 'delivery_date' : 'invoice_date';
   if (v.direction === 'purchase') v.requiresCustomerVatId = false;
   else if (v.rubric === '3b') v.requiresCustomerVatId = true;
@@ -122,4 +137,19 @@ export function lineCodeOptions<T extends { id: string; name: string; archived: 
     const fits = !belongsInVatReturn(c) || takesVat(c);
     return fits || c.id === chosen ? [{ id: c.id, code: c.code, label: `${codeLabel(c)}${fits ? '' : ' (niet op deze datum)'}` }] : [];
   });
+}
+
+const USE_LABELS: Record<keyof VatCodeUses, [one: string, more: string]> = {
+  products: ['product', 'producten'],
+  contacts: ['contact', 'contacten'],
+  ledgerAccounts: ['grootboekrekening', 'grootboekrekeningen'],
+  bookingRules: ['boekingsregel', 'boekingsregels'],
+  salesInvoiceDrafts: ['conceptfactuur', 'conceptfacturen'],
+  purchaseDocumentDrafts: ['inkoopconcept', 'inkoopconcepten'],
+};
+
+/** Where a code is still used (B298): "2 producten, 1 contact en 1 boekingsregel". Null when it is not. */
+export function usesText(uses: VatCodeUses | undefined): string | null {
+  const parts = (Object.keys(USE_LABELS) as (keyof VatCodeUses)[]).flatMap((use) => (uses?.[use] ? [`${uses[use]} ${USE_LABELS[use][uses[use] === 1 ? 0 : 1]}`] : []));
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} en ${parts.at(-1)}` : (parts[0] ?? null);
 }

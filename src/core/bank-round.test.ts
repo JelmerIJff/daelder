@@ -355,6 +355,48 @@ describe('compareWithLedger', () => {
     expect(compareWithLedger({ imports, days, ledger, date: '2026-03-31', startedOn: '2026-01-01' })).toMatchObject({ bankCents: null, differenceCents: null, since: null });
   });
 
+  describe('after the last file, as far as the user confirmed that there was nothing more (B219)', () => {
+    const on = (date: string, over: Partial<Parameters<typeof compareWithLedger>[0]> = {}) => compareWithLedger({ ...base, confirmedThrough: '2026-03-31', date, ...over });
+    const unknown = { bankCents: null, differenceCents: null, since: null, firstDay: null };
+
+    it('the last closing balance counts up to and including the confirmed day, and the outcome says after which day that is', () => {
+      for (const date of ['2026-02-01', '2026-03-30', '2026-03-31']) {
+        expect(on(date), date).toEqual({ date, bankCents: 12_500, ledgerCents: 12_500, unbookedCents: 0, differenceCents: 0, since: null, firstDay: null, confirmedAfter: '2026-01-31' });
+      }
+      expect(on('2026-04-01')).toMatchObject(unknown);
+      expect(on('2026-04-01').confirmedAfter).toBeUndefined();
+      // A day of the files themselves does not need it.
+      for (const date of ['2026-01-05', '2026-01-31']) expect(on(date).confirmedAfter, date).toBeUndefined();
+    });
+
+    it('a difference on the last day of the files is still one on the confirmed day', () => {
+      const start = { ledger: booked, startedOn: null };
+      expect(on('2026-03-31', start)).toMatchObject({ bankCents: 12_500, differenceCents: 10_000, since: 'start', firstDay: '2026-01-01', confirmedAfter: '2026-01-31' });
+      const twice = { ledger: [...booked, opening, { date: '2026-01-20', cents: -500 }] };
+      expect(on('2026-03-31', twice)).toMatchObject({ differenceCents: 500, since: 'later', confirmedAfter: '2026-01-31' });
+    });
+
+    it('is unknown without a confirmation, or with one from before the day', () => {
+      for (const confirmedThrough of [undefined, null, '2026-01-20', '2026-01-31', '2026-03-30']) expect(on('2026-03-31', { confirmedThrough }), String(confirmedThrough)).toMatchObject(unknown);
+    });
+
+    it('is unknown when a transaction is stored after the last file with a balance', () => {
+      const later = { days: [...days, { date: '2026-02-10', cents: -100, unbookedCents: -100 }] };
+      expect(on('2026-03-31', later)).toMatchObject(unknown);
+      // Also on a day before it, and when what came in and went out is equal.
+      expect(on('2026-02-05', later)).toMatchObject(unknown);
+      expect(on('2026-03-31', { days: [...days, { date: '2026-02-10', cents: 0, unbookedCents: 0 }] })).toMatchObject(unknown);
+    });
+
+    it('is unknown when the last file has no balance, when the files do not connect or the first day is unclear', () => {
+      expect(on('2026-03-31', { imports: [...imports, file('2026-02-01', '2026-02-20', null, null)] })).toMatchObject(unknown);
+      expect(on('2026-03-31', { imports: [...imports, file('2026-02-10', '2026-02-20', 12_000, 12_000)] })).toMatchObject(unknown);
+      expect(on('2026-03-31', { days: [days[0]!] })).toMatchObject(unknown);
+      const ring = [file('2026-01-31', '2026-01-31', 1000, 1050), file('2026-01-31', '2026-01-31', 1050, 1000)];
+      expect(on('2026-03-31', { imports: ring, days: [{ date: '2026-01-31', cents: 0, unbookedCents: 0 }] })).toMatchObject(unknown);
+    });
+  });
+
   it('without a balance of the bank there is only the ledger', () => {
     expect(compareWithLedger({ ...base, imports: [] })).toEqual({ date: '2026-01-31', bankCents: null, ledgerCents: 12_500, unbookedCents: 0, differenceCents: null, since: null, firstDay: null });
   });
@@ -376,6 +418,96 @@ describe('files that each hold a part of a day', () => {
       expect(checkBalance([...parts, later], stored(-50))).toEqual({ status: 'mismatch', from: DAY, to: DAY, differenceCents: -50 });
       expect(checkBalance([...parts, later], stored(-50, -50))).toEqual({ status: 'ok', date: '2026-11-30', balanceCents: 900 });
     }
+  });
+
+  it('once a later file shows that something is missing, the day itself is no longer known', () => {
+    const later = file('2026-11-03', '2026-11-30', 900, 900);
+    const days = stored(-50);
+    const ledger = [{ date: '2026-01-01', cents: 1000 }, ...days];
+    const compare = (imports: RoundImport[], date: string) => compareWithLedger({ imports, days: [{ ...days[0]!, unbookedCents: 0 }], ledger, date, startedOn: '2026-01-01' });
+    for (const files of [[morning, evening, later], [later, evening, morning]]) {
+      expect(bankBalanceOn(files, days, DAY)).toBeNull();
+      expect(compare(files, DAY)).toMatchObject({ bankCents: null, ledgerCents: 950, differenceCents: null, since: null });
+      // The morning opened with the balance of the day before.
+      expect(bankBalanceOn(files, days, '2026-11-01')).toBe(1000);
+    }
+    // Everything stored: the day is known.
+    expect(bankBalanceOn([morning, evening, later], stored(-50, -50), DAY)).toBe(900);
+    // A later file that none of that day goes on to: the gap is after the day.
+    expect(bankBalanceOn([morning, file('2026-11-10', '2026-11-30', 900, 900)], days, DAY)).toBe(950);
+  });
+
+  it('a day before a gap stays known when the file that the later one goes on from ends with what is stored', () => {
+    // A file without balances has a payment of 5 February, and what came in on 8 February is missing.
+    const january = file('2026-01-01', '2026-01-31', 1000, 900);
+    const csv = file('2026-02-01', '2026-02-06', null, null);
+    const later = file('2026-02-11', '2026-02-28', 900, 900);
+    const days = [{ date: '2026-01-10', cents: -100 }, { date: '2026-02-05', cents: -50 }];
+    for (const files of [[january, csv, later], [later, csv, january]]) {
+      expect(checkBalance(files, days)).toEqual({ status: 'mismatch', from: '2026-01-31', to: '2026-02-10', differenceCents: 50 });
+      expect(['2026-01-09', '2026-01-15', '2026-01-31', '2026-02-01'].map((date) => bankBalanceOn(files, days, date))).toEqual([1000, 900, 900, null]);
+    }
+  });
+
+  describe('a day in parts before a gap (B246)', () => {
+    const [first, second] = [file('2026-03-10', '2026-03-10', 1000, 950), file('2026-03-10', '2026-03-10', 950, 900)];
+    const csv = file('2026-03-11', '2026-03-16', null, null);
+    const next = (opening: number) => file('2026-03-21', '2026-03-31', opening, opening);
+    const skipped = { date: '2026-03-10', cents: -50 };
+    const inAnyOrder = <T,>(list: readonly T[]): T[][] => (list.length < 2 ? [[...list]] : list.flatMap((x, i) => inAnyOrder([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest])));
+
+    it.each([
+      ['money that came in later in a file without balances', [csv, next(950)], [{ date: '2026-03-15', cents: 50 }]],
+      ['money that went out later in a file without balances', [csv, next(850)], [{ date: '2026-03-15', cents: -50 }]],
+      ['a next file that opens with another balance', [next(700)], []],
+      ['a next file that opens where the day ended', [next(900)], []],
+    ])('a part that ends with another balance than what is stored, and that no other part goes on from, leaves the day unknown: %s', (_name, later, more) => {
+      for (const files of inAnyOrder([first, second, ...later])) {
+        const on = (date: string) => bankBalanceOn(files, [skipped, ...more], date);
+        // The first part opened with the balance of the day before.
+        expect(['2026-03-09', '2026-03-10', '2026-03-11'].map(on)).toEqual([1000, null, null]);
+      }
+    });
+
+    it('with everything stored the day is known, whatever the next file opens with', () => {
+      const all = [{ date: '2026-03-10', cents: -100 }];
+      for (const files of inAnyOrder([first, second, next(700)])) {
+        expect(['2026-03-09', '2026-03-10', '2026-03-11'].map((date) => bankBalanceOn(files, all, date))).toEqual([1000, 900, null]);
+      }
+    });
+  });
+
+  describe('after the last file, on the confirmation that nothing came after it (B219)', () => {
+    const on = (files: RoundImport[], cents: number[], date = '2026-12-31') =>
+      compareWithLedger({
+        imports: files,
+        days: [{ ...stored(...cents)[0]!, unbookedCents: 0 }],
+        ledger: [{ date: '2026-01-01', cents: 1000 }, ...stored(...cents)],
+        date,
+        startedOn: '2026-01-01',
+        confirmedThrough: '2026-12-31',
+      });
+    const unknown = { bankCents: null, differenceCents: null, since: null, firstDay: null };
+
+    it('a part that ends with another balance than what is stored, and that no other part goes on from, leaves it unknown', () => {
+      for (const files of [[morning, evening], [evening, morning], [morning, evening, { ...evening }]]) {
+        expect(on(files, [-50])).toMatchObject(unknown);
+        expect(on(files, [-50]).confirmedAfter).toBeUndefined();
+        // The day itself is as it was: a balance cannot show whether it is from halfway the day (B246).
+        expect(on(files, [-50], DAY)).toMatchObject({ bankCents: 950, differenceCents: 0 });
+      }
+    });
+
+    it('two parts of which everything is stored still count up to the confirmed day', () => {
+      for (const files of [[morning, evening], [evening, morning]]) expect(on(files, [-50, -50])).toMatchObject({ bankCents: 900, differenceCents: 0, confirmedAfter: DAY });
+    });
+
+    it('three parts: the last one decides', () => {
+      const night = part(900, 850);
+      expect(on([morning, evening, night], [-50, -50, -50])).toMatchObject({ bankCents: 850, confirmedAfter: DAY });
+      // The second and the third payment are skipped.
+      expect(on([morning, evening, night], [-50])).toMatchObject(unknown);
+    });
   });
 
   it('two different amounts, or everything stored, connect', () => {

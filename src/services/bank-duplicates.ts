@@ -1,8 +1,9 @@
 import { sql } from 'drizzle-orm';
-import { type PossibleDuplicate, possibleDuplicates } from '@/core/bank-duplicates';
+import { type PossibleDuplicate, bookedTwiceNotice, possibleDuplicates } from '@/core/bank-duplicates';
 import { type bankTransactions } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
 import { type Ctx } from './context';
+import { loadImports } from './imported-periods';
 
 /**
  * Per transaction the other one it may be a duplicate of, oldest first: for one that is not booked (B231), and for one
@@ -26,6 +27,15 @@ export async function loadPossibleDuplicates(tx: Tx, ctx: Ctx, ids?: readonly st
     r.rows.map((t) => ({ id: t.id, importId: t.import_id, bankAccountId: t.bank_account_id, bookingDate: t.date, amountCents: Number(t.cents), counterpartyIban: t.iban, booked: t.booked })),
   );
   return ids ? new Map(ids.flatMap((id) => (hints.has(id) ? [[id, hints.get(id)!]] : []))) : hints;
+}
+
+/** Why a payment that may be booked twice cannot be reversed, for the day of the transaction (B241); null when it can. */
+export async function loadBookedTwiceNotice(tx: Tx, ctx: Ctx): Promise<(date: string) => string | null> {
+  const imports = await loadImports(tx, ctx.administrationId);
+  const years = await tx.execute<{ end_date: string }>(sql`
+    select end_date::text from period_locks where administration_id = ${ctx.administrationId} and kind = 'full' and released_at is null`);
+  const closed = { importedThrough: imports.map((i) => i.to).sort().at(-1) ?? null, closedYearEnds: years.rows.map((l) => l.end_date) };
+  return (date) => bookedTwiceNotice(date, closed);
 }
 
 export interface DuplicateCandidate {

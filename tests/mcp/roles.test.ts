@@ -208,6 +208,17 @@ describe('list_audit_log', () => {
     expect(await items()).toMatchObject([{ action: 'contact.update', source: 'mcp', actorName: 'MCP Historie', ...change('Utrecht', 'Gouda') }]);
     await asOwner(`update contacts set city = 'Delft' where id = $1`, [contact.id]);
     expect(await items()).toMatchObject([{ action: 'master_data.change', source: 'system', actorName: null, ...change('Gouda', 'Delft') }]);
+
+    // Only this contact: the ones about another are not there.
+    await client.callTool({ name: 'create_contact', arguments: { company_name: 'Ander', idempotency_key: randomUUID() } });
+    const filtered = async (args: Record<string, unknown>) => client.callTool({ name: 'list_audit_log', arguments: args });
+    const of = { table: 'contacts', record_id: contact.id };
+    expect((await filtered(of)).structuredContent).toMatchObject({ items: [{ action: 'master_data.change' }, { action: 'contact.update' }, { action: 'contact.create' }], nextCursor: null });
+    for (const wrong of [{ ...of, table: 'journal_entries' }, { ...of, record_id: 'x' }, { table: 'contacts' }, { record_id: contact.id }]) expect((await filtered(wrong)).isError, JSON.stringify(wrong)).toBe(true);
+    const elsewhere = await createTenant('MCP Historie elders');
+    const stranger = await connect(elsewhere, elsewhere.administrationId);
+    expect((await stranger.callTool({ name: 'list_audit_log', arguments: of })).structuredContent).toEqual({ items: [], nextCursor: null });
+    await stranger.close();
     await client.close();
   });
 });

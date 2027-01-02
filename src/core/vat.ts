@@ -24,6 +24,17 @@ export interface VatCodeDef {
   invoiceNote: string | null;
 }
 
+/** The Dutch rates: high and low. */
+export const HIGH_RATE_BPS = 2100;
+export const LOW_RATE_BPS = 900;
+
+/** 550 -> "5,5" */
+export function formatRate(bps: number): string {
+  const digits = String(bps).padStart(3, '0');
+  const decimals = digits.slice(-2).replace(/0+$/, '');
+  return `${digits.slice(0, -2)}${decimals && `,${decimals}`}`;
+}
+
 /** Whether the text of a VAT code says that the VAT is reverse charged. A code of the user can say something else, such as an exemption. */
 export const isReverseCharged = (note: string | null | undefined): boolean => /verlegd|reverse charge|steuerschuldnerschaft|autoliquidation/i.test(note ?? '');
 

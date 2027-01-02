@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { ChangesLink } from '@/components/changes-link';
 import { PageHeader } from '@/components/form-bits';
 import { allLedgerAccounts, allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx } from '@/lib/session';
@@ -28,7 +29,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   ]);
   return (
     <div>
-      <PageHeader title={product.name} />
+      <PageHeader title={product.name} actions={<ChangesLink table="products" id={product.id} />} />
       <ProductForm revenueWord={words.result.revenue} key={product.id} product={product} vatCodes={vatCodes} withVat={vatPeriod !== 'none'} accounts={accounts} numbered={numbering.product.enabled} />
     </div>
   );

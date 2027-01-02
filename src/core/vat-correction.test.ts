@@ -4,6 +4,8 @@ import { quarterRange } from './vat-closing';
 import {
   correctableThrough,
   correctionQuarter,
+  afterTermText,
+  choiceNotices,
   correctionTerm,
   correctionVatDate,
   correctionVerdict,
@@ -232,7 +234,7 @@ describe('rubricEffectText', () => {
 const TERM_PASSED =
   'De Belastingdienst neemt correcties aan tot en met vijf jaar na het jaar van het kwartaal. Voor Q1 2026 was dat 31-12-2031, en die dag is voorbij. ' +
   'De Belastingdienst zegt niet duidelijk of een correctie dan nog mee kan in een aangifte of een suppletie. Vraag dat aan de BelastingTelefoon voordat je iets aangeeft.';
-const REVERSE = ' Kan het niet meer, boek dan tegen wat hier open staat.';
+const OTHERWISE = ' Kan het niet meer, dan staat op de pagina Periodes bij elke open correctie wat je dan doet.';
 
 describe('the term of a correction that is not declared yet (B250)', () => {
   it('says nothing up to and including the last day', () => {
@@ -240,12 +242,69 @@ describe('the term of a correction that is not declared yet (B250)', () => {
   });
 
   it('after that day says what to ask and what to do otherwise', () => {
-    expect(correctionTerm('2026-03-31', '2032-01-01')).toEqual({ correctableThrough: '2031-12-31', termPassed: true, termNotice: TERM_PASSED + REVERSE });
-    expect(correctionTerm('2026-03-31', '2032-01-01', 'closed_supplement').termNotice).toBe(`${TERM_PASSED} Kan het niet meer, laat de suppletie dan heropenen en boek de correcties tegen.`);
+    expect(correctionTerm('2026-03-31', '2032-01-01')).toEqual({ correctableThrough: '2031-12-31', termPassed: true, termNotice: TERM_PASSED + OTHERWISE });
+    expect(correctionTerm('2026-03-31', '2032-01-01', 'closed_supplement').termNotice).toBe(`${TERM_PASSED} Kan het niet meer, laat de suppletie dan heropenen. Op de pagina Periodes staat daarna bij elke correctie wat je ermee doet.`);
   });
 
   it('has no notice when there is nothing left to declare', () => {
     expect(correctionTerm('2026-03-31', '2032-01-01', 'nothing')).toEqual({ correctableThrough: '2031-12-31', termPassed: true, termNotice: null });
+  });
+});
+
+describe('what can be done with an open correction that cannot be declared any more (O37)', () => {
+  it('a memoriaal, and a purchase that is not paid: reverse, and book again without VAT', () => {
+    expect(afterTermText({ kind: 'manual' })).toBe("Kan deze btw niet meer worden aangegeven, boek deze memoriaalboeking dan tegen. Boek haar daarna opnieuw zonder btw-code, en kies geen kwartaal bij 'Verbetert de btw-aangifte over'.");
+    expect(afterTermText({ kind: 'purchase', paid: false })).toBe('Kan deze btw niet meer worden aangegeven, boek dit stuk dan tegen. Kies in het concept dat daarna klaarstaat de code zonder btw en boek het opnieuw.');
+  });
+
+  it('a paid purchase: the payment first', () => {
+    expect(afterTermText({ kind: 'purchase', paid: true })).toBe('Kan deze btw niet meer worden aangegeven, draai dan eerst de betaling van dit stuk terug. Boek het stuk daarna tegen, kies in het concept dat klaarstaat de code zonder btw en boek het opnieuw.');
+  });
+
+  it('a purchase paid in a closed fiscal year: the payment only after the owner reopened it', () => {
+    const text = (closedYears: number[]) => afterTermText({ kind: 'purchase', paid: true, closedYears });
+    const start = 'Kan deze btw niet meer worden aangegeven, draai dan eerst de betaling van dit stuk terug. ';
+    const end = ' Boek het stuk daarna tegen, kies in het concept dat klaarstaat de code zonder btw en boek het opnieuw.';
+    expect(text([2024])).toBe(`${start}De betaling staat in het afgesloten boekjaar 2024; maak haar ongedaan nadat de eigenaar dat jaar heeft heropend.${end}`);
+    expect(text([2024, 2025])).toBe(`${start}De betaling staat in het afgesloten boekjaar 2024; maak haar ongedaan nadat de eigenaar de boekjaren 2024 en 2025 heeft heropend, het laatste jaar eerst.${end}`);
+    expect(text([])).toBe(afterTermText({ kind: 'purchase', paid: true }));
+  });
+
+  it('a sales invoice cannot be reversed, and a credit note does something else (B254)', () => {
+    expect(afterTermText({ kind: 'sales' })).toBe('Een verkoopfactuur kun je niet tegenboeken. Een creditfactuur haalt deze btw uit een latere aangifte, terwijl ze nooit is aangegeven. Vraag de BelastingTelefoon wat je moet doen.');
+  });
+
+  it('a bank booking: in a closed fiscal year only after the owner reopened it', () => {
+    expect(afterTermText({ kind: 'bank', closedYear: null })).toBe('Kan deze btw niet meer worden aangegeven, boek deze bankboeking dan tegen en verwerk de transactie opnieuw zonder btw-code.');
+    expect(afterTermText({ kind: 'bank', closedYear: 2025 })).toBe('Kan deze btw niet meer worden aangegeven, dan moet de eigenaar eerst boekjaar 2025 heropenen, en elk later jaar dat ook is afgesloten. Boek deze bankboeking daarna tegen en verwerk de transactie opnieuw zonder btw-code.');
+  });
+
+  it('a reversal cannot be reversed itself', () => {
+    expect(afterTermText({ kind: 'reversal' })).toBe('Een tegenboeking kun je niet zelf weer tegenboeken. Vraag de BelastingTelefoon wat je moet doen.');
+  });
+});
+
+describe('what to know before the choice at closing (O34, O36)', () => {
+  const q = { year: 2026, quarter: 1 };
+  const joined = (joinedEarlierCents: number, netVatCents: number, filedByObjection = false) => choiceNotices({ ...q, joinedEarlierCents, netVatCents, filedByObjection });
+  const DOUBT = ' Samen is het meer dan EUR 1.000. De Belastingdienst zegt niet of de grens per correctie of per kwartaal geldt; bij twijfel maak je een suppletie.';
+
+  it('nothing went along and no supplement was filed: nothing to say', () => {
+    expect(joined(0, 70000)).toEqual([]);
+  });
+
+  it('names what went along before, and the doubt once it is more than EUR 1.000 together', () => {
+    expect(joined(60000, 40000)).toEqual(['Op Q1 2026 ging eerder al EUR 600,00 (te betalen) mee.']);
+    expect(joined(60000, 40001)).toEqual([`Op Q1 2026 ging eerder al EUR 600,00 (te betalen) mee.${DOUBT}`]);
+    expect(joined(-60000, -70000)).toEqual([`Op Q1 2026 ging eerder al EUR 600,00 (terug) mee.${DOUBT}`]);
+    // One to pay and one to get back: the balance counts (B251).
+    expect(joined(-60000, 70000)).toEqual(['Op Q1 2026 ging eerder al EUR 600,00 (terug) mee.']);
+  });
+
+  it('after a supplement that was filed: the objection', () => {
+    const filed = 'Over Q1 2026 is al een suppletie ingediend. De Belastingdienst zegt dat je een ingediende suppletie wijzigt met een bezwaar, en ook dat een klein bedrag mee mag in de volgende aangifte.';
+    expect(joined(0, 20000, true)).toEqual([filed]);
+    expect(joined(60000, 20000, true)).toEqual(['Op Q1 2026 ging eerder al EUR 600,00 (te betalen) mee.', filed]);
   });
 });
 
@@ -265,7 +324,7 @@ describe('openCorrectionsText (B256)', () => {
 
   it('after the last day it ends with what to ask first', () => {
     const late = openCorrectionsText({ ...group, ...correctionTerm('2026-03-31', '2032-01-01') });
-    expect(late).toBe(`${openCorrectionsText(group)} ${TERM_PASSED}${REVERSE}`);
+    expect(late).toBe(`${openCorrectionsText(group)} ${TERM_PASSED}${OTHERWISE}`);
   });
 
   it('no return follows any more: a supplement for a small amount too, without the eight weeks (B270)', () => {
@@ -305,6 +364,15 @@ describe('where VAT can still go (B250)', () => {
     expect([calendar.closedOn('2026-07-01'), calendar.correctionOn('2026-07-01', '2026-07-01')]).toEqual([null, null]);
     expect([calendar.closedOn('2025-11-01'), calendar.correctionOn('2025-11-01', '2026-07-01')]).toEqual(['voor de start', null]);
     expect(vatCalendar([]).correctionOn('2026-02-01', '2026-02-01')).toBeNull();
+  });
+
+  it('the next return is over the first quarter after everything that is closed, imported or before the start', () => {
+    const next = (to: string[], vatExemptFrom: string | null = null) => vatCalendar(to.map((t) => ({ from: '', to: t, reason: 'dicht' })), vatExemptFrom).nextReturn;
+    expect(next([])).toBeNull();
+    expect(next(['2026-03-31', '2025-12-31'])).toEqual({ year: 2026, quarter: 2 });
+    // Halfway a quarter: the rest of it is still declared here.
+    expect(next(['2026-02-28'])).toEqual({ year: 2026, quarter: 1 });
+    expect(next(['2026-03-31'], '2026-04-01')).toBeNull();
   });
 
   it('after a year that was closed without returns, a correction goes in the next year (B270)', () => {

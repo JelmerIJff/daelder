@@ -95,7 +95,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     {
       title: 'Upload-URL aanvragen',
       description:
-        'Geeft een eenmalige upload-URL (15 minuten geldig). Zonder manual_entry_id en bank_transaction_id is die voor een bon of inkoopfactuur groter dan 5 MB, en is het resultaat van de upload een concept, zoals bij upload_purchase_document. Met een van de twee komt het bestand als stuk bij die memoriaalboeking of banktransactie, bijvoorbeeld een contract, een brief of een berekening: het wordt niet uitgelezen en er wordt niets geboekt. Dat kan altijd, ook als er al is geboekt of de periode is afgesloten.',
+        'Geeft een eenmalige upload-URL (15 minuten geldig). Zonder manual_entry_id en bank_transaction_id is die voor een bon of inkoopfactuur groter dan 5 MB, en is het resultaat van de upload een concept, zoals bij upload_purchase_document. Met een van de twee komt het bestand als stuk bij die memoriaalboeking of banktransactie, bijvoorbeeld een contract, een brief of een berekening. Dat mag behalve een pdf, foto of xml ook een xlsx, docx, ods of odt zonder macro\'s zijn. Het wordt niet uitgelezen en er wordt niets geboekt. Dat kan altijd, ook als er al is geboekt of de periode is afgesloten.',
       inputSchema: z
         .object({
           manual_entry_id: uuid.optional().describe('De memoriaalboeking waar het stuk bij hoort, concept of definitief.'),
