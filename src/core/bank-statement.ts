@@ -161,15 +161,65 @@ export function continuityWarning(input: {
 }
 
 /**
+ * Whether a file connects to the other imports of its account: from the oldest file to this one, or from this one to
+ * the next when it is the oldest itself. A file that does not fit on the stored transactions before its first day still
+ * connects when it goes on where another one ended, in the middle of that day, and that one connects (B277), unless the
+ * first day has files that do not fit together. `others` in
+ * the order in which they were read; `storedBetween` adds up what is stored from a day up to another one.
+ */
+export function connectionWarning(file: FileBalances, others: readonly FileBalances[], storedBetween: (from: string, before: string) => Cents): StatementWarning | null {
+  if (file.openingBalanceCents === null) return null;
+  const files = [...others, file].filter((f) => f.openingBalanceCents !== null);
+  const endsWhere = (f: FileBalances) => files.filter((g) => !sameFile(g, f) && goesOn(f, g));
+  /** The oldest file; of several with that first day one that does not go on from another. */
+  const oldest = (list: readonly FileBalances[]) => {
+    const day = list.reduce((d, f) => (f.periodStart < d ? f.periodStart : d), list[0]!.periodStart);
+    const ofDay = list.filter((f) => f.periodStart === day);
+    return ofDay.find((f) => endsWhere(f).length === 0) ?? ofDay[0]!;
+  };
+  const first = oldest(files);
+  const rest = files.filter((f) => f !== file);
+  if (rest.length === 0) return null;
+  const later = file.periodStart > first.periodStart ? file : oldest(rest);
+  if (later.periodStart === first.periodStart) return null;
+  // Files of the first day that start from another balance and do not go on from each other: which of them starts the
+  // day cannot be told, so a file that goes on from one of them proves nothing. Then only the stored transactions count.
+  const starts = files.filter((f) => f.periodStart === first.periodStart && endsWhere(f).length === 0);
+  if (new Set(starts.map((f) => f.openingBalanceCents)).size > 1) {
+    return continuityWarning({ earlier: first, storedSumBetweenCents: storedBetween(first.periodStart, later.periodStart), later });
+  }
+  const seen = new Set<FileBalances>();
+  const gapBefore = (f: FileBalances): StatementWarning | null => {
+    seen.add(f);
+    const own = continuityWarning({ earlier: first, storedSumBetweenCents: storedBetween(first.periodStart, f.periodStart), later: f });
+    if (!own) return null;
+    let gap: StatementWarning | null = null;
+    for (const g of endsWhere(f)) {
+      if (seen.has(g)) continue;
+      const before = gapBefore(g);
+      if (!before) return null;
+      gap ??= before;
+    }
+    return gap ?? own;
+  };
+  return gapBefore(later);
+}
+
+/**
  * The days over which the stored transactions can be checked against a file, and the net amount they
- * must add up to. A CAMT statement covers whole days (FrDtTm-ToDtTm): its whole period. A CSV may start
+ * must add up to. `partial` are the days of which another import holds a part: the file says nothing about the total
+ * of those (B246, B277). A CAMT statement covers whole days (FrDtTm-ToDtTm): its whole period. A CSV may start
  * or end in the middle of a day, so only the days strictly between its first and last day count, from
  * the running balance at the end of the first day to the one at the end of the day before the last.
  */
-export function storedCheckWindow(s: ParsedStatement): { from: string; to: string; expectedNetCents: Cents } | null {
+export function storedCheckWindow(s: ParsedStatement, partial: readonly string[] = []): { from: string; to: string; expectedNetCents: Cents } | null {
   if (s.openingBalanceCents === null || s.closingBalanceCents === null) return null;
   if (s.transactions.every((t) => t.balanceAfterCents === null)) {
-    return { from: s.periodStart, to: s.periodEnd, expectedNetCents: s.closingBalanceCents - s.openingBalanceCents };
+    const from = partial.includes(s.periodStart) ? addDays(s.periodStart, 1) : s.periodStart;
+    const to = partial.includes(s.periodEnd) ? addDays(s.periodEnd, -1) : s.periodEnd;
+    if (from > to) return null;
+    const outside = sum(s.transactions.filter((t) => t.bookingDate < from || t.bookingDate > to).map((t) => t.amountCents));
+    return { from, to, expectedNetCents: s.closingBalanceCents - s.openingBalanceCents - outside };
   }
   if (s.transactions.some((t) => t.balanceAfterCents === null)) return null;
   const first = s.transactions[0]!.bookingDate;
@@ -204,20 +254,24 @@ export function sameFile(a: FileBalances, b: FileBalances): boolean {
   return a.periodStart === b.periodStart && a.periodEnd === b.periodEnd && a.openingBalanceCents === b.openingBalanceCents && a.closingBalanceCents === b.closingBalanceCents;
 }
 
+/** Whether a file opens in the middle of a day, or on the evening of it, with the balance that another one ends that day with. */
+const goesOn = (later: FileBalances, earlier: FileBalances) => later.openingBalanceCents !== null && later.periodStart === earlier.periodEnd && later.openingBalanceCents === earlier.closingBalanceCents;
+
 /**
- * The days of which a file and another import of the account seem to hold a part each: one ends on the day the other
- * starts, its closing balance is the opening balance of the other, and both have a transaction on that day (B246). A
- * file without a transaction on the day holds no part of it: its balance is that of the morning or of the evening.
- * Not the same file again. It is no proof: with a balance that comes back to an earlier value of that day the files
- * can overlap after all.
+ * The days of which a file holds at most a part, because another import has the rest: one ends on the day the other
+ * starts, its closing balance is the opening balance of the other, and the other import has a transaction on that day
+ * (B246, B277). An import without a transaction on the day holds no part of it: its balance is that of the morning or
+ * of the evening. Not the same file again. It is no proof: with a balance that comes back to an earlier value of that
+ * day the files can overlap after all.
  */
-export function sharedDays(file: FilePart, others: readonly FilePart[]): string[] {
-  const goesOn = (later: FilePart, earlier: FilePart) => {
-    const day = later.periodStart;
-    return later.openingBalanceCents !== null && day === earlier.periodEnd && later.openingBalanceCents === earlier.closingBalanceCents && later.days.includes(day) && earlier.days.includes(day);
-  };
-  const days = others.filter((o) => !sameFile(o, file)).flatMap((o) => [...(goesOn(file, o) ? [file.periodStart] : []), ...(goesOn(o, file) ? [file.periodEnd] : [])]);
+export function partialDays(file: FilePart, others: readonly FilePart[]): string[] {
+  const days = others.filter((o) => !sameFile(o, file)).flatMap((o) => [...(goesOn(file, o) ? [file.periodStart] : []), ...(goesOn(o, file) ? [file.periodEnd] : [])].filter((day) => o.days.includes(day)));
   return [...new Set(days)].sort();
+}
+
+/** The partial days on which the file has a transaction too: both hold a part, so a payment can be in each of them (B246). */
+export function sharedDays(file: FilePart, others: readonly FilePart[]): string[] {
+  return partialDays(file, others).filter((day) => file.days.includes(day));
 }
 
 /**

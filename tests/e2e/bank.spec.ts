@@ -2,6 +2,7 @@ import { type Page, expect, test } from './test';
 import { CAMT_FIXTURE, ingCsv } from '../helpers/bank';
 import { camtBytes } from '../helpers/camt';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
+import { shot } from './mail/helpers';
 
 // Bank: from an imported file to a booked journal entry with only the keyboard, then the other keys
 // (private, reversing) and the import of a CAMT.053 file. Only anonymised or invented data.
@@ -109,6 +110,138 @@ test('from import to a booked journal entry with only the keyboard', async ({ pa
   // The invoice is paid
   await page.goto(`/verkoop/${invoiceId}`);
   await expect(page.getByTestId('open-amount')).toHaveText('Betaald');
+});
+
+/** Makes the draft on screen final and returns the id of the invoice. */
+async function finalize(page: Page): Promise<string> {
+  await page.getByRole('button', { name: 'Definitief maken' }).click();
+  await page.getByRole('button', { name: 'Ja, definitief maken' }).click();
+  await expect(page.getByTestId('invoice-number')).toBeVisible({ timeout: 20_000 });
+  return page.url().split('/').pop()!;
+}
+
+test('choosing yourself: an invoice of 100 and a credit note of 20 against a receipt of 80', async ({ page }) => {
+  const administration = await signUp(page);
+  await page.goto('/instellingen');
+  await page.getByLabel('Adres', { exact: true }).fill('Dorpsstraat 1');
+  await page.getByLabel('Postcode', { exact: true }).fill('1234 AB');
+  await page.getByLabel('Plaats', { exact: true }).fill('Utrecht');
+  await page.getByLabel('KVK-nummer').fill('12345678');
+  await page.getByLabel('Btw-id').fill('NL123456789B01');
+  await page.getByRole('button', { name: 'Bedrijfsgegevens opslaan' }).click();
+  await expect(page.getByTestId('form-success').first()).toHaveText('Bedrijfsgegevens opgeslagen.');
+  await page.goto('/contacten/nieuw');
+  await page.getByLabel('Bedrijfsnaam').fill('Verzekeringsadviesmaatschappij Noordoost BV');
+  await page.getByLabel('Adres', { exact: true }).fill('Kerkstraat 2');
+  await page.getByLabel('Postcode', { exact: true }).fill('5678 CD');
+  await page.getByLabel('Plaats', { exact: true }).fill('Amsterdam');
+  await page.getByRole('button', { name: 'Contact aanmaken' }).click();
+  await expect(page).toHaveURL(/\/contacten$/);
+
+  const invoice = async (price: string) => {
+    await page.goto('/verkoop/nieuw');
+    await page.getByLabel('Klant').selectOption({ index: 1 });
+    await page.getByLabel('Factuurdatum').fill(`${YEAR - 1}-06-15`);
+    await page.getByRole('button', { name: 'Concept maken' }).click();
+    await expect(page).toHaveURL(/\/verkoop\/[0-9a-f-]{36}$/);
+    await page.getByRole('button', { name: 'Regel toevoegen' }).click();
+    await page.getByLabel('Omschrijving regel 1').fill('Advieswerk');
+    await page.getByLabel('Aantal regel 1').fill('1');
+    await page.getByLabel('Prijs regel 1').fill(price);
+    await page.getByLabel('Btw-code regel 1').selectOption({ label: 'V0 - Verkoop 0% binnenland' });
+    await page.getByLabel('Omzetrekening regel 1').selectOption({ label: '8000 - Omzet' });
+    await page.getByRole('button', { name: 'Opslaan', exact: true }).click();
+    await expect(page.getByTestId('form-success')).toHaveText('Concept opgeslagen.');
+    return finalize(page);
+  };
+  const small = await invoice('20,00');
+  const big = await invoice('100,00');
+
+  // The small one is paid first, so that its credit note is open on its own.
+  const account = 'NL61TEST0009999999';
+  const book = async (csv: Uint8Array) => {
+    await importFile(page, 'ing.csv', 'text/csv', csv);
+    await page.goto('/bank/verwerken');
+    await expect(page.getByTestId('tx-row')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Zelf kiezen' }).click();
+  };
+  const items = page.getByTestId('picker-item');
+  const total = page.getByTestId('picker-total');
+  await book(ingCsv(account, [{ date: `${YEAR - 1}-07-01`, amountCents: 2000, name: 'Iemand anders' }], 0));
+  await expect(items).toHaveCount(2);
+  await page.getByLabel('Zoeken in openstaande facturen en bonnen').fill('20,00');
+  await expect(items).toHaveCount(1);
+  await items.getByRole('checkbox').check();
+  await expect(total).toContainText('precies het bedrag van de transactie');
+  await expect(page.getByRole('button', { name: /^Boek op/ })).toBeEnabled();
+  await shot(page, 'bank-zelf-kiezen');
+  await page.getByRole('button', { name: /^Boek op/ }).click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+  await page.goto(`/verkoop/${small}`);
+  await expect(page.getByTestId('open-amount')).toHaveText('Betaald');
+  await page.getByRole('button', { name: 'Creditfactuur maken' }).click();
+  await expect(page).not.toHaveURL(new RegExp(small));
+  const credit = await finalize(page);
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv(account, [{ date: `${YEAR - 1}-07-08`, amountCents: 8000, name: 'Verzekeringsadviesmaatschappij Noordoost BV' }], 2000));
+  await page.goto('/bank/verwerken');
+  await page.getByTestId('tx-row').first().click();
+  await page.getByRole('button', { name: 'Zelf kiezen' }).click();
+  await expect(items).toHaveCount(2);
+  const submit = page.getByRole('button', { name: /^(Kies eerst|Boek op)/ });
+  await expect(submit).toBeDisabled();
+  const creditItem = items.filter({ hasText: 'Creditfactuur' });
+  await creditItem.getByRole('checkbox').check();
+  await expect(total).toContainText('samen moet er iets te ontvangen zijn');
+  await expect(submit).toBeDisabled();
+  await creditItem.getByRole('checkbox').uncheck();
+  await items.filter({ hasText: 'Verkoopfactuur' }).getByRole('checkbox').check();
+  await expect(page.getByTestId('picker-stays-open')).toHaveText('Blijft open: EUR 20,00');
+  await expect(page.getByTestId('difference')).toContainText('Restant open laten');
+  await creditItem.getByRole('checkbox').check();
+  await expect(page.getByTestId('difference')).toHaveCount(0);
+  await expect(total).toContainText('Gekozen: EUR 80,00 van EUR 80,00.');
+  await expect(page.getByRole('button', { name: 'Boek op 2 stukken' })).toBeEnabled();
+  await shot(page, 'bank-zelf-kiezen-telefoon');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  // No key books while the list is open, and Escape goes back to the suggestions.
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('item-picker')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Zelf kiezen' }).click();
+  await expect(items).toHaveCount(2);
+  for (const box of await items.getByRole('checkbox').all()) await box.check();
+  await page.getByRole('button', { name: 'Boek op 2 stukken' }).click();
+  await expect(page.getByTestId('tx-empty')).toHaveText('Alles is verwerkt.');
+
+  for (const [id, open] of [[big, 'Betaald'], [credit, 'EUR 0,00']] as const) {
+    await page.goto(`/verkoop/${id}`);
+    await expect(page.getByTestId('open-amount')).toHaveText(open);
+  }
+  const rows = await ownerQuery<{ amount: number }>(
+    `select l.amount_cents::int as amount from journal_lines l join bank_transactions t on t.journal_entry_id = l.entry_id where t.amount_cents = 8000 and t.administration_id = (select id from administrations where name = $1) order by l.amount_cents`,
+    [administration],
+  );
+  expect(rows.map((r) => r.amount)).toEqual([-10_000, 2000, 8000]);
+});
+
+test('the bank page shows the last files with the warnings of their import', async ({ page }) => {
+  await signUp(page);
+  const account = 'NL61TEST0009999999';
+  await importFile(page, 'januari.xml', 'application/xml', camtBytes({ account, from: `${YEAR}-01-01`, openingCents: 100 }));
+  await importFile(page, 'een-bestand-met-een-heel-lange-naam-zonder-spaties-van-de-bank.xml', 'application/xml', camtBytes({ account, from: `${YEAR}-01-02`, openingCents: 250 }));
+  await page.goto('/bank');
+  const files = page.getByTestId('recent-import');
+  const toggle = page.getByRole('button', { name: 'Laatst ingelezen bestanden (1 met een waarschuwing)' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(files).toHaveCount(0);
+  await toggle.click();
+  await expect(files).toHaveCount(2);
+  await expect(files.first()).toContainText('een-bestand-met-een-heel-lange-naam');
+  await expect(files.first().getByTestId('recent-import-warnings')).toContainText('er ontbreken transacties');
+  await expect(files.nth(1).getByTestId('recent-import-warnings')).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 test('CAMT.053 import, duplicates, private booking with p and reversing', async ({ page }) => {

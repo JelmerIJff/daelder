@@ -12,6 +12,7 @@ import {
   importBankFile,
   listBankAccounts,
   listBankTransactions,
+  listPickableItems,
   listBookingRules,
   reverseBankBooking,
   updateBankAccount,
@@ -390,6 +391,10 @@ describe('booking: a journal entry for every type', () => {
     await bookBankTransaction(T.ctx, { id: pay.items[0]!.id, booking: { type: 'match', items: [{ kind: 'sales_invoice', id: small.id }] } });
     const credit = await finalizeSalesInvoice(T.ctx, { id: (await createCreditNoteDraft(T.ctx, { invoiceId: small.id })).id });
     expect((await getSalesInvoice(T.ctx, credit.id)).openCents).toBe(-2420);
+    // Both are in the list to choose from, each in its own direction; what is paid is not.
+    const open = (await listPickableItems(T.ctx)).items.filter((i) => [big.id, small.id, credit.id].includes(i.id));
+    expect(open.map((i) => [i.id, i.openCents, i.creditNote])).toEqual(expect.arrayContaining([[big.id, 12100, false], [credit.id, -2420, true]]));
+    expect(open).toHaveLength(2);
     const { items } = await importTxs(T, [{ date: '2026-10-03', amountCents: 12100 - 2420, name: 'Klant Alfa B.V.' }]);
     await bookBankTransaction(T.ctx, { id: items[0]!.id, booking: { type: 'match', items: [{ kind: 'sales_invoice', id: big.id }, { kind: 'sales_invoice', id: credit.id }] } });
     const lines = await asOwner<{ amount: number; ref: string | null }>(

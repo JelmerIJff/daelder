@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { BankBookingError, type BankBookingSpec, type DifferenceHandling, allocatePayment, bankBookingWarnings, buildBankBookingEntry, directCodeRefusal } from '@/core/bank-booking';
 import { parseBankFiles } from '@/core/bank-file';
@@ -9,11 +9,12 @@ import {
   type ParsedStatement,
   type ParsedTransaction,
   type StatementWarning,
-  continuityWarning,
+  connectionWarning,
   dedupeKeyMaterial,
   normalizeIban,
   pairWithStored,
   partDayWarnings,
+  partialDays,
   sameFile,
   sharedDays,
   statementWarnings,
@@ -76,6 +77,8 @@ const uuid = z.uuid();
 
 // ===== Schemas =====
 
+const warningSchema = z.object({ code: z.string(), message: z.string() });
+
 export const bankAccountSchema = z.object({
   id: z.uuid(),
   iban: z.string(),
@@ -87,10 +90,26 @@ export const bankAccountSchema = z.object({
   transactionCount: z.number().int(),
   lastBookingDate: z.string().nullable(),
   archived: z.boolean(),
+  recentImports: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        filename: z.string().nullable(),
+        importedOn: z.string(),
+        periodStart: z.string(),
+        periodEnd: z.string(),
+        insertedCount: z.number().int(),
+        duplicateCount: z.number().int(),
+        skippedCount: z.number().int(),
+        warnings: z.array(warningSchema),
+      }),
+    )
+    .describe('De laatste vijf ingelezen bestanden, nieuwste eerst, met de waarschuwingen van dat moment. Een later bestand kan ze hebben opgelost; hoe het nu staat, zegt get_bank_round.'),
 });
 export type BankAccount = z.infer<typeof bankAccountSchema>;
 
-const warningSchema = z.object({ code: z.string(), message: z.string() });
+/** How many imports of an account are shown. */
+const RECENT_IMPORTS = 5;
 
 export const bankImportResultSchema = z.object({
   importId: z.uuid(),
@@ -399,13 +418,13 @@ function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeo
 }
 
 /** Open sales invoices and purchase documents, in bank direction (sum of the debtors or creditors lines). */
-async function openItems(tx: Tx, administrationId: string, only?: { sales?: string[]; purchases?: string[] }): Promise<OpenItem[]> {
+async function openItems(tx: Tx, administrationId: string, only?: { sales?: string[]; purchases?: string[] }): Promise<(OpenItem & { creditNote: boolean })[]> {
   const salesFilter = only ? (only.sales?.length ? sql`and l.sales_invoice_id in (${sql.join(only.sales.map((id) => sql`${id}::uuid`), sql`, `)})` : sql`and false`) : sql``;
   const purchaseFilter = only ? (only.purchases?.length ? sql`and l.purchase_document_id in (${sql.join(only.purchases.map((id) => sql`${id}::uuid`), sql`, `)})` : sql`and false`) : sql``;
-  const rows = await tx.execute<{ kind: OpenItem['kind']; id: string; number: string | null; contact_id: string | null; contact_name: string | null; open: string; date: string; due_date: string | null }>(sql`
+  const rows = await tx.execute<{ kind: OpenItem['kind']; id: string; number: string | null; contact_id: string | null; contact_name: string | null; open: string; date: string; due_date: string | null; credit_note: boolean }>(sql`
     select 'sales_invoice' as kind, s.id, s.number, s.contact_id,
            coalesce(s.buyer_snapshot->>'companyName', c.company_name) as contact_name,
-           o.open::text as open, s.invoice_date::text as date, s.due_date::text as due_date
+           o.open::text as open, s.invoice_date::text as date, s.due_date::text as due_date, s.kind = 'credit_note' as credit_note
       from (select l.sales_invoice_id as id, sum(l.amount_cents) as open
               from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
              where l.administration_id = ${administrationId} and l.sales_invoice_id is not null and a.system_role = 'debtors' ${salesFilter}
@@ -415,7 +434,7 @@ async function openItems(tx: Tx, administrationId: string, only?: { sales?: stri
      where o.open <> 0 or ${only ? sql`true` : sql`false`}
     union all
     select 'purchase_document' as kind, d.id, d.invoice_number, d.contact_id, c.company_name,
-           o.open::text, d.invoice_date::text, d.due_date::text
+           o.open::text, d.invoice_date::text, d.due_date::text, false
       from (select l.purchase_document_id as id, sum(l.amount_cents) as open
               from journal_lines l join ledger_accounts a on a.administration_id = l.administration_id and a.id = l.ledger_account_id
              where l.administration_id = ${administrationId} and l.purchase_document_id is not null and a.system_role = 'creditors' ${purchaseFilter}
@@ -423,7 +442,31 @@ async function openItems(tx: Tx, administrationId: string, only?: { sales?: stri
       join purchase_documents d on d.administration_id = ${administrationId} and d.id = o.id
       left join contacts c on c.administration_id = d.administration_id and c.id = d.contact_id
      where o.open <> 0 or ${only ? sql`true` : sql`false`}`);
-  return rows.rows.map((r) => ({ kind: r.kind, id: r.id, number: r.number, contactId: r.contact_id, contactName: r.contact_name, openCents: Number(r.open), date: r.date, dueDate: r.due_date }));
+  return rows.rows.map((r) => ({ kind: r.kind, id: r.id, number: r.number, contactId: r.contact_id, contactName: r.contact_name, openCents: Number(r.open), date: r.date, dueDate: r.due_date, creditNote: r.credit_note }));
+}
+
+export interface PickableItem {
+  kind: OpenItem['kind'];
+  id: string;
+  number: string | null;
+  contactName: string | null;
+  /** In the direction of the bank: positive is to be received, negative to be paid. */
+  openCents: number;
+  date: string;
+  dueDate: string | null;
+  creditNote: boolean;
+}
+
+/**
+ * Every open sales invoice, credit note and purchase document, newest first, to choose from when processing a bank
+ * transaction. Through MCP `list_open_items` gives the same ones.
+ */
+export async function listPickableItems(ctx: Ctx): Promise<{ items: PickableItem[] }> {
+  return read(ctx, async (tx) => ({
+    items: (await openItems(tx, ctx.administrationId))
+      .map(({ kind, id, number, contactName, openCents, date, dueDate, creditNote }) => ({ kind, id, number, contactName, openCents, date, dueDate, creditNote }))
+      .sort((a, b) => b.date.localeCompare(a.date) || (b.number ?? '').localeCompare(a.number ?? '', 'nl', { numeric: true }) || a.id.localeCompare(b.id)),
+  }));
 }
 
 async function contactIbanMap(tx: Tx, administrationId: string): Promise<Map<string, string>> {
@@ -535,6 +578,7 @@ export async function listBankAccounts(ctx: Ctx, input: { includeArchived?: bool
       .innerJoin(ledgerAccounts, and(eq(ledgerAccounts.administrationId, bankAccounts.administrationId), eq(ledgerAccounts.id, bankAccounts.ledgerAccountId)))
       .where(and(eq(bankAccounts.administrationId, ctx.administrationId), includeArchived ? undefined : isNull(bankAccounts.archivedAt)))
       .orderBy(asc(ledgerAccounts.code));
+    const imports = await loadRecentImports(tx, ctx.administrationId);
     return {
       items: rows.map((r) => ({
         id: r.a.id,
@@ -547,9 +591,27 @@ export async function listBankAccounts(ctx: Ctx, input: { includeArchived?: bool
         transactionCount: Number(r.total),
         lastBookingDate: r.last,
         archived: r.a.archivedAt !== null,
+        recentImports: imports.get(r.a.id) ?? [],
       })),
     };
   });
+}
+
+/** The last imports per account, newest first, with the warnings that were given then. */
+async function loadRecentImports(tx: Tx, administrationId: string): Promise<Map<string, BankAccount['recentImports']>> {
+  const { rows } = await tx.execute<{ account: string } & BankAccount['recentImports'][number]>(sql`
+    select i.bank_account_id as account, i.id, d.original_filename as filename,
+           (i.created_at at time zone 'Europe/Amsterdam')::date::text as "importedOn",
+           i.period_start::text as "periodStart", i.period_end::text as "periodEnd",
+           i.inserted_count as "insertedCount", i.duplicate_count as "duplicateCount", i.skipped_count as "skippedCount", i.warnings
+      from (select *, row_number() over (partition by bank_account_id order by created_at desc, id desc) as n
+              from bank_imports where administration_id = ${administrationId}) i
+      left join documents d on d.administration_id = i.administration_id and d.id = i.document_id
+     where i.n <= ${RECENT_IMPORTS}
+     order by i.n`);
+  const byAccount = new Map<string, BankAccount['recentImports']>();
+  for (const { account, ...i } of rows) byAccount.set(account, [...(byAccount.get(account) ?? []), i]);
+  return byAccount;
 }
 
 /** The ledger account for a new bank account: 1000 Bank if still free, else a new account 1010, 1020, ... */
@@ -854,47 +916,29 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
           (correctable ? 'zonder btw boek je ze gewoon, en met een btw-code wordt de boeking een correctie op die aangifte. Dat vraagt Daelder je dan per transactie te bevestigen.' : 'die kunnen alleen zonder btw worden geboekt.'),
       });
     }
-    const [earliest] = await tx
-      .select()
-      .from(bankImports)
-      .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id), isNotNull(bankImports.openingBalanceCents)))
-      .orderBy(asc(bankImports.periodStart), asc(bankImports.createdAt))
-      .limit(1);
-    if (earliest && s.openingBalanceCents !== null && earliest.periodStart !== s.periodStart) {
-      const [earlier, later] = earliest.periodStart < s.periodStart ? [earliest, s] : [s, earliest];
-      const [{ total }] = (await tx
-        .select({ total: sql<string>`coalesce(sum(${bankTransactions.amountCents}), 0)::text` })
-        .from(bankTransactions)
-        .where(
-          and(
-            eq(bankTransactions.administrationId, ctx.administrationId),
-            eq(bankTransactions.bankAccountId, account.id),
-            isNull(bankTransactions.duplicateOfId),
-            gte(bankTransactions.bookingDate, earlier.periodStart),
-            lt(bankTransactions.bookingDate, later.periodStart),
-          ),
-        )) as [{ total: string }];
-      const w = continuityWarning({ earlier, storedSumBetweenCents: Number(total), later });
-      if (w) warnings.push(w);
-    }
-
     const others = await tx
       .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents })
       .from(bankImports)
-      .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id)));
+      .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id)))
+      .orderBy(asc(bankImports.createdAt), asc(bankImports.id));
+    const perDay = await tx
+      .select({ date: bankTransactions.bookingDate, cents: sql<string>`sum(${bankTransactions.amountCents})::text` })
+      .from(bankTransactions)
+      .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), isNull(bankTransactions.duplicateOfId)))
+      .groupBy(bankTransactions.bookingDate);
+    const connection = connectionWarning(s, others, (from, before) => perDay.reduce((sum, d) => (d.date >= from && d.date < before ? sum + Number(d.cents) : sum), 0));
+    if (connection) warnings.push(connection);
+
     // Which import stored a transaction on the first or the last day of this file.
     const storedOn = await tx
       .selectDistinct({ importId: bankTransactions.importId, bookingDate: bankTransactions.bookingDate })
       .from(bankTransactions)
       .where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.bankAccountId, account.id), inArray(bankTransactions.bookingDate, [s.periodStart, s.periodEnd])));
-    const shared = sharedDays(
-      { ...s, days: rows.map((r) => r.t.bookingDate) },
-      others.map((o) => ({ ...o, days: storedOn.filter((r) => r.importId === o.id).map((r) => r.bookingDate) })),
-    );
-    // Everything now stored in the (whole) days of the file must add up to what the file says. A file with a part of
-    // one day says nothing about the total of that day (B246).
-    const partOfDay = s.periodStart === s.periodEnd && shared.length > 0;
-    const window = warnings.length === 0 && !partOfDay ? storedCheckWindow(s) : null;
+    const file = { ...s, days: rows.map((r) => r.t.bookingDate) };
+    const parts = others.map((o) => ({ ...o, days: storedOn.filter((r) => r.importId === o.id).map((r) => r.bookingDate) }));
+    // Everything now stored in the whole days of the file must add up to what the file says. About a day of which it
+    // holds a part it says nothing (B246, B277).
+    const window = warnings.length === 0 ? storedCheckWindow(s, partialDays(file, parts)) : null;
     if (window) {
       const [{ total }] = (await tx
         .select({ total: sql<string>`coalesce(sum(${bankTransactions.amountCents}), 0)::text` })
@@ -913,7 +957,7 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
     }
     // What an earlier import of this same file stored is no other payment.
     const again = new Set(others.filter((o) => sameFile(o, s)).map((o) => o.id));
-    warnings.push(...partDayWarnings(shared, rows.filter((r) => r.isStored && !(r.storedByImportId && again.has(r.storedByImportId))).map((r) => r.t)));
+    warnings.push(...partDayWarnings(sharedDays(file, parts), rows.filter((r) => r.isStored && !(r.storedByImportId && again.has(r.storedByImportId))).map((r) => r.t)));
 
     const document = await storeDocument(tx, ctx, {
       kind: 'bank_file',

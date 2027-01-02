@@ -8,6 +8,7 @@ import {
   normalizeIban,
 } from './bank-statement';
 import { type Cents } from './money';
+import { addDays } from './sales-invoice';
 import { XmlError, type XmlElement, child, children, parseXml, textAt } from './xml';
 
 /**
@@ -38,11 +39,18 @@ function signed(amount: Cents, indicator: string | null, label: string): Cents {
   throw new BankFileError(`Ongeldige credit/debet-aanduiding bij ${label}.`);
 }
 
+/**
+ * The day of a date with a time: the day as the bank writes it, also with a zone (B278). The balances and the period of a
+ * statement are in the days of the bank, and a transaction that was read before keeps its date when it is read again.
+ */
+const dayOf = (dateTime: string, label: string): string => assertBankDate(dateTime.slice(0, 10), label);
+
 /** A date element: <Dt>yyyy-mm-dd</Dt> or <DtTm>yyyy-mm-ddThh:mm:ss</DtTm>. */
 function dateOf(el: XmlElement | undefined, label: string): string | null {
   if (!el) return null;
-  const dt = textAt(el, 'Dt') ?? textAt(el, 'DtTm')?.slice(0, 10) ?? null;
-  return assertBankDate(dt, label);
+  const dateTime = textAt(el, 'DtTm');
+  const date = textAt(el, 'Dt');
+  return date === null && dateTime !== null ? dayOf(dateTime, label) : assertBankDate(date, label);
 }
 
 function statusOf(entry: XmlElement): string | null {
@@ -89,6 +97,7 @@ function balances(stmt: XmlElement) {
     opening: byType.get(openingType)!,
     // PRCD is the closing balance of the previous day: the period starts the day after.
     openingDate: openingType === 'OPBD' ? (dates.get('OPBD') ?? null) : null,
+    previousDate: openingType === 'PRCD' ? (dates.get('PRCD') ?? null) : null,
     closing: byType.get('CLBD')!,
     closingDate: dates.get('CLBD') ?? null,
   };
@@ -121,7 +130,7 @@ function transactionOf(entry: XmlElement, amount: Cents, ownIban: string): Parse
   const bookingDate = dateOf(child(entry, 'BookgDt'), 'boekdatum');
   if (!bookingDate) throw new BankFileError('Een boeking zonder boekdatum.');
   const valueDate = dateOf(child(entry, 'ValDt'), 'valutadatum') ?? bookingDate;
-  const details = children(child(entry, 'NtryDtls'), 'TxDtls');
+  const details = children(entry, 'NtryDtls').flatMap((block) => children(block, 'TxDtls'));
   const first = details[0];
   // The counterparty is the debtor of a receipt and the creditor of a payment. When that side is our own
   // account or has no account while the other side has one (a returned direct debit), the other side is.
@@ -179,6 +188,12 @@ function transactionOf(entry: XmlElement, amount: Cents, ownIban: string): Parse
   };
 }
 
+/** The first day of a statement that has only balances: the day after PRCD, at most the day of CLBD (B278). */
+function quietSince({ previousDate, closingDate }: ReturnType<typeof balances>): string | null {
+  const next = previousDate && addDays(previousDate, 1);
+  return next && closingDate && next > closingDate ? closingDate : next;
+}
+
 function parseStatement(stmt: XmlElement): ParsedStatement {
   const acct = child(stmt, 'Acct');
   const iban = accountIban(acct);
@@ -192,10 +207,12 @@ function parseStatement(stmt: XmlElement): ParsedStatement {
   const transactions = entries.flatMap((e, i) => (statusOf(e) === 'BOOK' ? [transactionOf(e, amounts[i]!, iban)] : []));
   transactions.sort((a, b) => (a.bookingDate < b.bookingDate ? -1 : a.bookingDate > b.bookingDate ? 1 : 0));
   const range = child(stmt, 'FrToDt');
-  const from = textAt(range, 'FrDtTm')?.slice(0, 10) ?? bal.openingDate ?? transactions[0]?.bookingDate ?? null;
-  const to = textAt(range, 'ToDtTm')?.slice(0, 10) ?? bal.closingDate ?? transactions.at(-1)?.bookingDate ?? from;
-  const periodStart = assertBankDate(from, 'begindatum van het afschrift');
-  const periodEnd = assertBankDate(to, 'einddatum van het afschrift');
+  const [fromTime, toTime] = [textAt(range, 'FrDtTm'), textAt(range, 'ToDtTm')];
+  const [fromLabel, toLabel] = ['begindatum van het afschrift', 'einddatum van het afschrift'];
+  const from = (fromTime === null ? null : dayOf(fromTime, fromLabel)) ?? bal.openingDate ?? transactions[0]?.bookingDate ?? quietSince(bal);
+  const to = (toTime === null ? null : dayOf(toTime, toLabel)) ?? bal.closingDate ?? transactions.at(-1)?.bookingDate ?? from;
+  const periodStart = assertBankDate(from, fromLabel);
+  const periodEnd = assertBankDate(to, toLabel);
   if (periodEnd < periodStart) throw new BankFileError('De einddatum van het afschrift ligt voor de begindatum.');
   return { format: 'camt053', accountIban: iban, currency: 'EUR', periodStart, periodEnd, openingBalanceCents: bal.opening, closingBalanceCents: bal.closing, transactions };
 }

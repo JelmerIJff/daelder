@@ -11,6 +11,7 @@ import {
   listBankAccounts,
   listBankTransactions,
   listBookingRules,
+  listPickableItems,
   reverseBankBooking,
   updateBankAccount,
   updateBookingRule,
@@ -59,6 +60,12 @@ describe('bank services: A sees and changes nothing of B', () => {
     expect(txs.map((t) => t.counterpartyName)).toEqual(['Klant van A']);
     expect((await listBankTransactions(A.ctx, { bankAccountId: b.account })).items).toEqual([]);
     expect((await listBookingRules(A.ctx)).items).toEqual([]);
+  });
+
+  it('the last imports and the open items to choose from are only those of A', async () => {
+    expect((await listBankAccounts(A.ctx, { includeArchived: true })).items.map((x) => x.recentImports.map((i) => i.filename))).toEqual([['a.csv']]);
+    expect((await listPickableItems(A.ctx)).items).toEqual([]);
+    expect((await listPickableItems(B.ctx)).items.map((i) => i.id).sort()).toEqual([b.invoice, b.purchase].sort());
   });
 
   it('getBankTransaction of B is not found, and suggestions never show invoices of B', async () => {

@@ -3,10 +3,12 @@ import camtXml from '../../tests/fixtures/bank/ing-camt053.xml?raw';
 import camtExpected from '../../tests/fixtures/bank/ing-camt053.verwacht.json';
 import ingCsv from '../../tests/fixtures/bank/ing.csv?raw';
 import csvExpected from '../../tests/fixtures/bank/ing-csv.verwacht.json';
+import { type CamtStatement, camtXml as camtOf } from '../../tests/helpers/camt';
 import {
   BankFileError,
   type ParsedStatement,
   assignDedupeSequence,
+  connectionWarning,
   continuityWarning,
   storedCheckWindow,
   storedPeriodWarning,
@@ -14,6 +16,7 @@ import {
   dedupeKeyMaterial,
   detectBankFormat,
   partDayWarnings,
+  partialDays,
   sharedDays,
   statementWarnings,
   withoutTransactionsBefore,
@@ -234,6 +237,68 @@ describe('CAMT.053 variants and broken files', () => {
   });
 });
 
+describe('CAMT.053 as other banks write it (B278)', () => {
+  const ACCOUNT = 'NL13TEST0123456789';
+  const A = 'NL02XBNK0000000001';
+  const B = 'NL02XBNK0000000002';
+  const read = (s: Partial<CamtStatement>) => parseCamt053(camtOf([{ account: ACCOUNT, from: '2026-11-02', openingCents: 1000, ...s }]));
+
+  it('reads every NtryDtls block of an entry, not only the first', () => {
+    const entry = (ibans: [string, string]) =>
+      read({ txs: [{ date: '2026-11-02', amountCents: -300, blocks: [[{ amountCents: 100, name: 'Huur BV', iban: ibans[0], description: 'Huur' }], [{ amountCents: 200, name: 'Huur BV', iban: ibans[1], description: 'Service' }]] }] }).transactions[0]!;
+    // One counterparty when both blocks have the same account, as with two parts in one block.
+    expect(entry([A, A])).toMatchObject({ amountCents: -300, counterpartyName: 'Huur BV', counterpartyIban: A, description: 'Huur; Service', raw: { details: '2' } });
+    expect(entry([A, B])).toMatchObject({ amountCents: -300, counterpartyName: null, counterpartyIban: null, description: 'Huur; Service' });
+  });
+
+  // The balances and the period of a statement are in the days of the bank, so a time with a zone is not converted (B278).
+  it.each([
+    ['UTC, late in the evening', '2026-11-02T23:30:00Z', '2026-11-02'],
+    ['UTC, with milliseconds', '2026-07-01T22:30:00.000Z', '2026-07-01'],
+    ['the offset of the Netherlands', '2026-11-02T00:30:00+01:00', '2026-11-02'],
+    ['another offset', '2026-11-02T20:00:00-05:00', '2026-11-02'],
+    ['no zone', '2026-11-02T23:30:00', '2026-11-02'],
+  ])('a booking date with a time gives the day as the bank writes it: %s', (_n, dateTime, expected) => {
+    const s = read({ from: '2026-07-01', to: '2026-11-30', txs: [{ date: '2026-11-02', dateTime, amountCents: 100 }] });
+    expect(s.transactions[0]!.bookingDate).toBe(expected);
+  });
+
+  it('a period with a time gives the days as the bank writes them', () => {
+    const s = read({ from: '2026-10-01', to: '2026-10-31', period: { from: '2026-10-01T00:00:00+02:00', to: '2026-10-31T23:59:59+01:00' } });
+    expect([s.periodStart, s.periodEnd]).toEqual(['2026-10-01', '2026-10-31']);
+    expect(read({ period: { from: '2026-11-02T00:00:00Z', to: '2026-11-02T23:59:59Z' } })).toMatchObject({ periodStart: '2026-11-02', periodEnd: '2026-11-02' });
+  });
+
+  it.each(['2026-02-30T10:00:00Z', '2026-13-01T10:00:00'])('refuses a date with a time that does not exist: %s', (dateTime) => {
+    expect(() => read({ txs: [{ date: '2026-11-02', dateTime, amountCents: 100 }] })).toThrow(/Ongeldige boekdatum/);
+  });
+
+  it('a statement with PRCD and CLBD, without entries or a period, has no transactions', () => {
+    const empty = (previous: string, closing: string) => read({ from: previous, to: closing, period: null, opening: { code: 'PRCD', date: previous } });
+    expect(empty('2026-10-30', '2026-11-02')).toMatchObject({ periodStart: '2026-10-31', periodEnd: '2026-11-02', openingBalanceCents: 1000, closingBalanceCents: 1000, transactions: [] });
+    // Both balances of the same day: that day.
+    expect(empty('2026-11-02', '2026-11-02')).toMatchObject({ periodStart: '2026-11-02', periodEnd: '2026-11-02' });
+  });
+
+  it('a batch whose parts do not add up to the entry counts for the amount of the entry', () => {
+    const s = read({ txs: [{ date: '2026-11-02', amountCents: 300, blocks: [[{ amountCents: 100, iban: A, description: 'Een' }, { amountCents: 150, iban: B, description: 'Twee' }]] }] });
+    expect(s.transactions).toHaveLength(1);
+    expect(s.transactions[0]).toMatchObject({ amountCents: 300, counterpartyIban: null, description: 'Een; Twee' });
+    expect(statementWarnings(s)).toEqual([]);
+  });
+
+  it('the direction of a reversal is that of CdtDbtInd, not turned around by RvslInd', () => {
+    const s = read({ txs: [{ date: '2026-11-02', amountCents: 2500, name: 'Energie NV', iban: A, reversal: true }] });
+    expect(s.transactions[0]).toMatchObject({ amountCents: 2500 });
+    expect(statementWarnings(s)).toEqual([]);
+  });
+
+  it('without FrToDt the period runs from the date of OPBD to that of CLBD', () => {
+    const s = read({ from: '2026-11-01', to: '2026-11-30', period: null, txs: [{ date: '2026-11-05', amountCents: 100 }] });
+    expect(s).toMatchObject({ periodStart: '2026-11-01', periodEnd: '2026-11-30', openingBalanceCents: 1000, closingBalanceCents: 1100 });
+  });
+});
+
 describe('decoding and detection', () => {
   it('reads UTF-8 with or without BOM and falls back to Windows-1252', () => {
     expect(decodeBankFile(bytes('\uFEFFabc'))).toBe('abc');
@@ -372,6 +437,91 @@ describe('files that each hold a part of a day (B246)', () => {
     // Money in and out is not added up, and a long list is cut off.
     const many = [5000, -5000, 100, 200, 300, 400].map((amountCents) => ({ bookingDate: DAY, amountCents }));
     expect(partDayWarnings([DAY], many)[0]!.message).toContain('zijn 6 transacties overgeslagen als dubbel (EUR 50,00, EUR -50,00, EUR 1,00, EUR 2,00 en nog 2), maar');
+  });
+});
+
+describe('a file that goes on where another one stopped, in the middle of a day (B277)', () => {
+  const file = (periodStart: string, periodEnd: string, openingBalanceCents: number | null, closingBalanceCents: number | null) => ({ periodStart, periodEnd, openingBalanceCents, closingBalanceCents });
+  /** What is stored, as [day, amount]. */
+  const stored = (...list: [string, number][]) => (from: string, before: string) => list.reduce((a, [day, cents]) => (day >= from && day < before ? a + cents : a), 0);
+  // October stops halfway 31 October, after a payment of 50 on that day; November has another 20 on it.
+  const october = file('2026-10-01', '2026-10-31', 1000, 850);
+  const november = file('2026-10-31', '2026-11-30', 850, 800);
+  const all = stored(['2026-10-05', -100], ['2026-10-31', -50], ['2026-10-31', -20], ['2026-11-10', -30]);
+
+  it('connects when the balance is the closing balance of a file that ends on that day, read in either order', () => {
+    expect(connectionWarning(november, [october], all)).toBeNull();
+    expect(connectionWarning(october, [november], all)).toBeNull();
+    // Also over several files that go on from each other.
+    const december = file('2026-11-30', '2026-12-31', 800, 790);
+    const more = stored(['2026-10-05', -100], ['2026-10-31', -50], ['2026-10-31', -20], ['2026-11-10', -25], ['2026-11-30', -5], ['2026-12-03', -10]);
+    expect(connectionWarning(december, [october, november], more)).toBeNull();
+    expect(connectionWarning(october, [december, november], more)).toBeNull();
+  });
+
+  it('warns when nothing ends there with that balance', () => {
+    expect(connectionWarning(file('2026-10-31', '2026-11-30', 840, 790), [october], all)).toMatchObject({ code: 'continuity_mismatch', differenceCents: -60 });
+    // The balance is right and the day is not.
+    expect(connectionWarning(file('2026-11-04', '2026-11-30', 850, 800), [october], stored(['2026-10-05', -100], ['2026-10-31', -50], ['2026-11-02', -40]))).toMatchObject({ code: 'continuity_mismatch', differenceCents: 40 });
+  });
+
+  it('names the gap before a file that the new one goes on from', () => {
+    const september = file('2026-09-01', '2026-09-10', 2000, 1900);
+    const w = connectionWarning(november, [september, october], stored(['2026-09-05', -100], ['2026-10-05', -100], ['2026-10-31', -50]));
+    expect(w).toMatchObject({ code: 'continuity_mismatch', differenceCents: -900 });
+    expect(w!.message).toContain('tussen 2026-09-01 en 2026-10-01');
+  });
+
+  it('starts at the file of the first day that does not go on from another one', () => {
+    const [morning, evening] = [file('2026-11-02', '2026-11-02', 1000, 950), file('2026-11-02', '2026-11-02', 950, 900)];
+    const later = file('2026-11-03', '2026-11-30', 900, 900);
+    const day = stored(['2026-11-02', -50], ['2026-11-02', -50]);
+    for (const others of [[morning, evening], [evening, morning]]) {
+      expect(connectionWarning(later, others, day)).toBeNull();
+      expect(connectionWarning(later, others, stored(['2026-11-02', -50]))).toMatchObject({ code: 'continuity_mismatch', differenceCents: -50 });
+    }
+    // Two files that go on from each other are no proof for a later one.
+    const back = [file('2026-11-02', '2026-11-02', 1000, 950), file('2026-11-02', '2026-11-02', 950, 1000)];
+    expect(connectionWarning(file('2026-11-05', '2026-11-30', 700, 700), back, stored(['2026-11-02', 0]))).toMatchObject({ code: 'continuity_mismatch' });
+  });
+
+  it('two files of the first day that start from another balance and do not connect are no start for a later one', () => {
+    // The morning ends at 4030.93 and the other file opens at 4134.41 on the same day: what lies between is not there.
+    const morning = file('2026-11-02', '2026-11-02', 400_000, 403_093);
+    const rest = file('2026-11-02', '2026-11-03', 413_441, 413_000);
+    const later = file('2026-11-03', '2026-11-30', 413_000, 412_000);
+    const day = stored(['2026-11-02', 3093], ['2026-11-02', -441]);
+    for (const others of [[morning, rest], [rest, morning]]) expect(connectionWarning(later, others, day)).toMatchObject({ code: 'continuity_mismatch' });
+  });
+
+  it('two files that start on the first day with the same balance are one start', () => {
+    const short = file('2026-10-01', '2026-10-15', 1000, 900);
+    for (const others of [[short, october], [october, short]]) expect(connectionWarning(november, others, all)).toBeNull();
+  });
+
+  it('says nothing without a balance, or about files of the same first day', () => {
+    expect(connectionWarning(file('2026-11-01', '2026-11-30', null, null), [october], all)).toBeNull();
+    expect(connectionWarning(november, [file('2026-10-01', '2026-10-31', null, null)], all)).toBeNull();
+    expect(connectionWarning(october, [file('2026-10-01', '2026-10-15', 7, 7)], all)).toBeNull();
+    expect(connectionWarning(october, [], all)).toBeNull();
+  });
+
+  it('only a day of which the other file has a transaction is a part in this one', () => {
+    const quiet = { ...november, days: ['2026-11-10'] };
+    const busy = { ...october, days: ['2026-10-31'] };
+    // An opening balance with the date of the previous closing balance: the day is in the file of October.
+    expect(partialDays(quiet, [busy])).toEqual(['2026-10-31']);
+    expect(sharedDays(quiet, [busy])).toEqual([]);
+    expect(partialDays(busy, [quiet])).toEqual([]);
+    expect(partialDays(busy, [{ ...quiet, days: ['2026-10-31'] }])).toEqual(['2026-10-31']);
+  });
+
+  it('a day that is in part in another file is left out of the stored check, and the other days are not', () => {
+    const s = parseCamt053(camtOf([{ account: 'NL13TEST0123456789', from: '2026-10-31', to: '2026-11-30', openingCents: 850, txs: [{ date: '2026-10-31', amountCents: -20 }, { date: '2026-11-10', amountCents: -30 }] }]));
+    expect(storedCheckWindow(s)).toEqual({ from: '2026-10-31', to: '2026-11-30', expectedNetCents: -50 });
+    expect(storedCheckWindow(s, ['2026-10-31'])).toEqual({ from: '2026-11-01', to: '2026-11-30', expectedNetCents: -30 });
+    expect(storedCheckWindow(s, ['2026-11-30'])).toEqual({ from: '2026-10-31', to: '2026-11-29', expectedNetCents: -50 });
+    expect(storedCheckWindow({ ...s, periodEnd: '2026-10-31' }, ['2026-10-31'])).toBeNull();
   });
 });
 

@@ -24,6 +24,12 @@ describe('parseBankFiles', () => {
     expect(parseBankFiles([daily[2]!, daily[0]!, daily[1]!])).toEqual([s]);
   });
 
+  it('a day without transactions that only has PRCD and CLBD does not stop the rest (B278)', () => {
+    const daily = files(dailyFiles(A, 100_000, days));
+    const quiet = { name: 'stil.xml', bytes: camtBytes({ account: A, from: '2026-11-02', to: '2026-11-03', openingCents: 112_100, period: null, opening: { code: 'PRCD', date: '2026-11-02' } }) };
+    expect(parseBankFiles([daily[0]!, quiet, daily[1]!, daily[2]!])).toEqual(parseBankFiles(daily));
+  });
+
   it('joins statements of the same day by their balances', () => {
     const day = '2026-11-02';
     const first = camtBytes({ account: A, from: day, openingCents: 0, txs: [{ date: day, amountCents: 100 }] });
