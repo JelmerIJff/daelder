@@ -136,6 +136,18 @@ test('a bank balance that differs from the books is shown before closing, and do
   await expect(page.getByTestId('quarter-status-1')).toHaveText('Btw afgesloten', { timeout: 20_000 });
   // The files end in April: for the next quarter the user has to look at the statement.
   await expect(page.getByTestId('bank-balances-2')).toContainText('vergelijk het zelf met je bankafschrift');
+
+  // After the confirmation that nothing came after the files, their last balance counts for it, and the page says so (B219).
+  await page.goto('/bank/bijwerken');
+  await page.getByRole('button', { name: /^Geen transacties meer na/ }).click();
+  await expect(page.getByTestId('round-standing')).toHaveText('Bij t/m gisteren');
+  const confirmed = `volgens je bevestiging dat er na 10 april ${YEAR} geen transacties meer waren`;
+  await expect(page.getByTestId('round-ledger-mismatch')).toContainText(`Het saldo bij de bank geldt voor die dag ${confirmed}.`);
+  await page.goto(`/rapporten/periodes?jaar=${YEAR}`);
+  await expect(page.getByTestId('bank-balances-2')).toContainText(`Bij de bank EUR 1.000,00 (${confirmed}), in je boekhouding EUR 0,00.`);
+  await expect(page.getByTestId('bank-balances-1')).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoSidewaysScroll(page);
 });
 
 test('what stays on Kruisposten is named before closing a quarter and the year, with a link, and does not stop it (B247)', async ({ page }) => {

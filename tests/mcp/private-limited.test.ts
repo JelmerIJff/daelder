@@ -9,6 +9,7 @@ import holding from '../fixtures/verwacht/bv-holding.json';
 import operating from '../fixtures/verwacht/bv-werkmaatschappij.json';
 import { accountId, createTenant } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
+import { startWith } from '../helpers/opening-balance';
 import { HOLDING, OPERATING, bookPrivateLimitedYear, closeQuarters, createPrivateLimited, decisionArgs } from '../helpers/private-limited';
 import { signAccessToken } from '../helpers/tokens';
 import { callTool } from '../helpers/without-vat';
@@ -121,6 +122,20 @@ describe('the notice of get_dashboard about the annual accounts (B249)', () => {
     }
     const { notices } = await callTool<DashboardView>(client, 'get_dashboard', { date: '2026-02-01' });
     expect(notices).toEqual([{ code: 'annual_accounts', message: expect.stringMatching(/^Het resultaat van 2024 is nog niet bestemd\. Dat van 2025 ook niet\. De termijnen voor de jaarrekening van 2024 zijn voorbij\. .*31 juli 2025.*8 juni 2025.*8 november 2025.*31 december 2025/) }]);
+    await client.close();
+  });
+});
+
+describe('the notice of get_dashboard with a result from before the start (B302)', () => {
+  it('names the later year with its terms, and the old result next to it', async () => {
+    const ctx = await createPrivateLimited({ name: 'Oud resultaat', vatPeriod: 'none' });
+    await startWith(ctx, 2025, { '1000': 300000, '0660': -300000 });
+    const client = await connect(ctx);
+    const draft = await callTool<ManualEntry>(client, 'create_manual_entry_draft', { date: '2025-06-01', description: 'Winst', lines: [{ ledger_account_id: await accountId(ctx.administrationId, '1000'), amount_cents: 100000 }, { ledger_account_id: await accountId(ctx.administrationId, '8900'), amount_cents: -100000 }], idempotency_key: 'w-2025' });
+    await postManualEntry(ctx, { id: draft.id });
+    await closeFiscalYear(ctx, { year: 2025 });
+    const { notices } = await callTool<DashboardView>(client, 'get_dashboard', { date: '2026-02-01' });
+    expect(notices).toEqual([{ code: 'annual_accounts', message: expect.stringMatching(/^Het resultaat van 2025 en een resultaat van voor de start zijn nog niet bestemd\. Zonder uitstel moet de jaarrekening uiterlijk 31 juli 2026 /) }]);
     await client.close();
   });
 });

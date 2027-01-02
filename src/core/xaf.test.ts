@@ -13,6 +13,7 @@ import {
   buildOpeningEntry,
   buildTransactionEntries,
   deriveOpenItems,
+  incompleteOpeningBalance,
   missingOpeningBalance,
   movesResultOfEarlierYears,
   parseXaf,
@@ -504,7 +505,7 @@ describe('an auditfile without an opening balance (B248)', () => {
       warning: 'In deze auditfile staat geen beginbalans. Staat die er ook niet als gewone boeking in, dan beginnen na de import alle saldi op de balans op nul, ook die van de bank, debiteuren, crediteuren en het eigen vermogen. Dat klopt alleen als er aan het begin van boekjaar 2024 niets op de balans stond, bijvoorbeeld omdat je in dat jaar bent begonnen. Bestond je onderneming of organisatie al eerder, exporteer de auditfile dan opnieuw uit je vorige pakket, met de beginbalans erbij.',
       confirmation,
       refusal: `In deze auditfile staat geen beginbalans. Vink eerst aan: "${confirmation}" Bestond je onderneming of organisatie al eerder, exporteer de auditfile dan opnieuw uit je vorige pakket, met de beginbalans erbij.`,
-      afterImport: 'In deze auditfile staat geen beginbalans. Stond die er ook niet als gewone boeking in, dan zijn alle saldi op de balans op nul begonnen, ook die van de bank, debiteuren, crediteuren en het eigen vermogen. Dat klopt alleen als er aan het begin van boekjaar 2024 niets op de balans stond, bijvoorbeeld omdat je in dat jaar bent begonnen. De import is niet ongedaan te maken. Ontbreekt er een saldo, dan kun je dat alleen nog met een memoriaalboeking toevoegen, en bij een bankrekening kan dat niet.',
+      afterImport: 'In deze auditfile staat geen beginbalans. Stond die er ook niet als gewone boeking in, dan zijn alle saldi op de balans op nul begonnen, ook die van de bank, debiteuren, crediteuren en het eigen vermogen. Dat klopt alleen als er aan het begin van boekjaar 2024 niets op de balans stond, bijvoorbeeld omdat je in dat jaar bent begonnen. De import is niet ongedaan te maken. Ontbreekt er een saldo, dan kun je dat alleen nog met een memoriaalboeking toevoegen. Bij een bankrekening kan dat niet. Bij debiteuren en crediteuren ook niet: daar kan een memoriaalboeking een bedrag zonder factuur of bon alleen dichter bij nul brengen.',
     });
     expect(missingOpeningBalance(parseXaf(yearFile({ year: 2025, txs: [{ ...sale, date: '2025-05-20' }] })))!.warning).toContain('van boekjaar 2025');
   });
@@ -556,5 +557,75 @@ describe('an auditfile without an opening balance (B248)', () => {
     expect(missing(undefined, [{ date: day, lines: [['4000', 500], ['8000', -500]], journalType: 'O' }, sale])!.warning).toMatch(zero);
     // Taken back in the same journal.
     expect(missing(undefined, [{ date: day, lines: [['1300', 500], ['0500', -500]], journalType: 'O' }, { date: day, lines: [['1300', -500], ['0500', 500]], journalType: 'O' }, sale])!.warning).toMatch(zero);
+  });
+});
+
+describe('an opening balance that leaves out an account (B248)', () => {
+  type Lines = [string, number][];
+  const closes = (code: string) => STANDARD_CHART.find((a) => a.code === code)?.closesAtYearEnd ?? true;
+  /** `onBank`: accounts of the file that the mapping puts on the ledger account of a bank account. */
+  const check = (file: XafFile, onBank: string[] = []) => {
+    const mapping = suggestedMapping(file);
+    return incompleteOpeningBalance(file, { ...mapping, accounts: new Map([...mapping.accounts, ...onBank.map((id) => [id, '1190'] as const)]) }, closes, (code) => code === '1190');
+  };
+  /** With the accounts of `extra` next to those of the file: id, description and RGS code. */
+  const incomplete = (opening: Lines | undefined, txs: Lines[], extra: [string, string, string?][] = [], onBank: string[] = []) => {
+    const accounts = extra.map(([id, name, rgs]) => `<ledgerAccount><accID>${id}</accID><accDesc>${name}</accDesc><accTp>B</accTp>${rgs ? `<RGScode>${rgs}</RGScode>` : ''}</ledgerAccount>`).join('');
+    return check(parseXaf(miniXaf({ opening, txs: txs.map((lines) => ({ date: '2025-03-01', lines })) }).replace('</generalLedger>', `${accounts}</generalLedger>`)), onBank);
+  };
+  const BANK = ' Na het inlezen is het saldo van een bankrekening niet meer te verbeteren.';
+  const ITEMS = ' Op debiteuren en crediteuren kan na het inlezen alleen nog een regel zonder factuur of bon richting nul.';
+  const text = (names: string, after = BANK) => `De beginbalans in dit bestand noemt geen saldo voor: ${names}. Klopt dat niet, maak dan in je vorige pakket een auditfile met de hele beginbalans.${after}`;
+  const debtors: Lines = [['1300', 500], ['0500', -500]];
+  const received: Lines = [['1000', 500], ['1300', -500]];
+
+  it('names a bank account that has entries and no balance', () => {
+    expect(incomplete(debtors, [received])).toBe(text('1000 Bank'));
+  });
+
+  it('names debtors, creditors and equity too, in the order of the file', () => {
+    expect(incomplete([['1000', 500], ['8000', -500]], [received, [['4000', 100], ['1600', -100]], [['0500', 50], ['1000', -50]]])).toBe(text('1300 Debiteuren, 1600 Crediteuren en 0500 Kapitaal', ITEMS));
+  });
+
+  it('says what cannot be put right afterwards, for the kinds of account it names', () => {
+    const owed: Lines = [['4000', 100], ['1600', -100]];
+    expect(incomplete(debtors, [received, owed])).toBe(text('1600 Crediteuren en 1000 Bank', `${BANK}${ITEMS}`));
+    expect(incomplete([['1300', 500], ['8000', -500]], [[['0500', 50], ['8000', -50]]])).toBe(text('0500 Kapitaal', ''));
+  });
+
+  it('is quiet when every such account that is used has a balance, or is named with zero', () => {
+    expect(incomplete([...debtors, ['1000', 0]], [received])).toBeNull();
+    expect(incomplete([['1000', 100], ['1300', 400], ['0500', -500]], [received])).toBeNull();
+    // Creditors are not used.
+    expect(incomplete(debtors, [[['1300', 100], ['8000', -100]]])).toBeNull();
+    for (const xaf of [xaf40, xaf32]) expect(check(parseXaf(xaf))).toBeNull();
+  });
+
+  it('leaves a file without an opening balance to the message of its own', () => {
+    expect(incomplete(undefined, [received])).toBeNull();
+    expect(incomplete([['1300', 0], ['0500', 0]], [received])).toBeNull();
+  });
+
+  it('leaves out accounts of which the kind says nothing about a missing balance', () => {
+    // A cash account, and a private account: that one is emptied at the end of every year.
+    expect(incomplete(debtors, [[['0520', 50], ['1020', -50]]], [['0520', 'Privé-opnamen', 'BEivKapPoc'], ['1020', 'Kas', 'BLimKas']])).toBeNull();
+  });
+
+  it('knows a bank account without an RGS code by an IBAN or the word bank', () => {
+    const used: Lines[] = [[['1010', 50], ['1300', -50]]];
+    expect(incomplete(debtors, used, [['1010', 'Zakelijk NL13TEST0123456789']])).toBe(text('1010 Zakelijk NL13TEST0123456789'));
+    expect(incomplete(debtors, used, [['1010', 'Rabobank']])).toBe(text('1010 Rabobank'));
+    for (const other of ['Betaalrekening', 'Kruisposten bank', 'Bankgarantie']) expect(incomplete(debtors, used, [['1010', other]]), other).toBeNull();
+  });
+
+  it('counts an account that the mapping puts on the ledger account of a bank account as one', () => {
+    expect(incomplete(debtors, [[['1010', 50], ['1300', -50]]], [['1010', 'Betaalrekening']], ['1010'])).toBe(text('1010 Betaalrekening'));
+  });
+
+  it('counts an opening balance that is booked as an entry', () => {
+    const sale: MiniTx = { date: '2025-05-20', lines: [['1600', 1000], ['1300', -1000]] };
+    const booked = (lines: MiniTx['lines']) => check(parseXaf(yearFile({ txs: [{ date: '2025-01-01', lines, journalType: 'O' }, sale] })));
+    expect(booked([['1300', 500], ['0500', -500]])).toBe(text('1600 Crediteuren', ITEMS));
+    expect(booked([['1300', 500], ['1600', -300], ['0500', -200]])).toBeNull();
   });
 });

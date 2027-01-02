@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { type Page, expect, test } from './test';
 import { extractText } from 'unpdf';
-import { addVirtualAuthenticator, createUserWithAdministration, registerAndSignIn } from './helpers';
+import { confirmOpeningBalance } from '../../src/services/opening-balance';
+import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
 
 // What bv.spec.ts leaves out (phase 11): the yearly PDF, a stale draft of the appropriation, a result that
 // can only be appropriated through a later year, and no such page for an eenmanszaak. Invented data.
@@ -26,16 +28,8 @@ async function postEntry(page: Page, date: string, debit: string, credit: string
   await expect(page.getByTestId('entry-posted')).toBeVisible({ timeout: 20_000 });
 }
 
-async function closeYear(page: Page, year: number): Promise<void> {
-  await page.goto(`/rapporten/periodes?jaar=${year}`);
-  await page.getByTestId('close-year').click();
-  await page.getByRole('button', { name: 'Ja, jaar afsluiten' }).click();
-  await expect(page.getByTestId('year-status')).toContainText('Jaar afgesloten', { timeout: 20_000 });
-}
-
-test('a bv: the yearly pdf, a stale draft and appropriating through a later year', async ({ page }) => {
-  // Many screens, which the dev server may still have to compile.
-  test.setTimeout(240_000);
+/** Signs up with a bv without VAT returns that starts on 1 January of YEAR; returns the name of the administration. */
+async function startBv(page: Page): Promise<string> {
   const { administration, registrationPath } = createUserWithAdministration();
   await addVirtualAuthenticator(page);
   await page.goto(registrationPath);
@@ -49,6 +43,20 @@ test('a bv: the yearly pdf, a stale draft and appropriating through a later year
   await page.getByLabel('Startdatum').fill(`${YEAR}-01-01`);
   await page.getByRole('button', { name: 'Naar mijn boekhouding' }).click();
   await expect(page.getByTestId('administration-name')).toHaveText(administration, { timeout: 20_000 });
+  return administration;
+}
+
+async function closeYear(page: Page, year: number): Promise<void> {
+  await page.goto(`/rapporten/periodes?jaar=${year}`);
+  await page.getByTestId('close-year').click();
+  await page.getByRole('button', { name: 'Ja, jaar afsluiten' }).click();
+  await expect(page.getByTestId('year-status')).toContainText('Jaar afgesloten', { timeout: 20_000 });
+}
+
+test('a bv: the yearly pdf, a stale draft and appropriating through a later year', async ({ page }) => {
+  // Many screens, which the dev server may still have to compile.
+  test.setTimeout(240_000);
+  await startBv(page);
 
   // Turnover of 5.000,00 and 190,00 corporate income tax
   await postEntry(page, `${YEAR}-04-01`, '1000', '8000', '5000,00');
@@ -115,6 +123,25 @@ test('a bv: the yearly pdf, a stale draft and appropriating through a later year
   await expect(page).toHaveURL(new RegExp(`/rapporten/resultaatbestemming\\?jaar=${NEXT}$`), { timeout: 20_000 });
   await expect(page.getByTestId('appropriation-result')).toHaveText('EUR 310,00');
   await expect(page.getByTestId('appropriation-form')).toBeVisible();
+});
+
+test('a bv with a result from before the start: the dashboard names the later year with its terms, and the old result (B302)', async ({ page }) => {
+  test.setTimeout(120_000);
+  const administration = await startBv(page);
+  const accounts = await ownerQuery<{ id: string; code: string; administration_id: string; user_id: string }>(
+    `select l.id, l.code, l.administration_id, m.user_id from ledger_accounts l join administrations a on a.id = l.administration_id join memberships m on m.administration_id = a.id where a.name = $1 and l.code in ('1000', '0660')`,
+    [administration],
+  );
+  const { administration_id: administrationId, user_id: userId } = accounts[0]!;
+  const balances = accounts.map((a) => ({ ledgerAccountId: a.id, amountCents: a.code === '1000' ? 300_000 : -300_000 }));
+  await confirmOpeningBalance({ administrationId, userId, source: 'ui', requestId: randomUUID() }, { startYear: YEAR, balances });
+  await postEntry(page, `${YEAR}-04-01`, '1000', '8000', '5000,00');
+  await closeYear(page, YEAR);
+
+  await page.goto('/');
+  const notices = page.getByTestId('company-notices');
+  await expect(notices).toContainText(`Het resultaat van ${YEAR} en een resultaat van voor de start zijn nog niet bestemd. De termijnen voor de jaarrekening van ${YEAR} zijn voorbij.`);
+  await expect(notices).toContainText(`31 december ${NEXT}`);
 });
 
 test('an eenmanszaak has no page to appropriate a result', async ({ page }) => {

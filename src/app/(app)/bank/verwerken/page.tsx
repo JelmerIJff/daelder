@@ -55,6 +55,7 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
     .filter((q) => q.isReturn && isCorrectable(q.to, today()) && !closedVatRanges.some((r) => !r.isReturn && r.from <= q.from && q.to <= r.to))
     // Nor can anything up to the end of an import that stops inside the quarter; only an imported period has a first day.
     .map((q) => ({ from: [q.from, ...closedVatRanges.filter((r) => !r.isReturn && r.from && q.from <= r.to && r.to < q.to).map((r) => shiftDate(r.to, 1))].sort().at(-1)!, to: q.to }));
+  const usable = vatCodes.filter((v) => !directCodeRefusal(v, 'any'));
   return (
     <ProcessFlow
       // A link from one transaction to another starts again with that one.
@@ -68,7 +69,8 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
       partners={partners.items.map((p) => ({ id: p.id, position: p.position, name: p.name }))}
       people={people}
       ledgerAccounts={direct.map((a) => ({ id: a.id, code: a.code, name: a.name, type: a.type, defaultVatCodeId: a.defaultVatCodeId }))}
-      vatCodes={vatCodes.filter((v) => !directCodeRefusal(v, 'any')).map((v) => ({ id: v.id, code: v.code, name: v.name, direction: v.direction, archived: v.archived, inReturn: belongsInVatReturn(v) }))}
+      vatCodes={usable.map((v) => ({ id: v.id, code: v.code, name: v.name, direction: v.direction, archived: v.archived, inReturn: belongsInVatReturn(v) }))}
+      refusedVatCodes={vatCodes.filter((v) => !usable.includes(v)).map((v) => ({ id: v.id, code: v.code, direction: v.direction, baseRubric: v.baseRubric, requiresCustomerVatId: v.requiresCustomerVatId, periodBasis: v.periodBasis }))}
       closedQuarters={correctable}
     />
   );

@@ -6,8 +6,9 @@ import { CloseIcon } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MAX_SPLIT_LINES, MIN_SPLIT_LINES, splitRest } from '@/core/bank-booking';
+import type { AccountType } from '@/core/ledger-chart';
 import { type Cents, formatEuro, parseEuro } from '@/core/money';
-import { type DirectVat, WITHOUT_VAT, archivedDirectVatText, directVatOfAccount } from '@/core/vat-code-choice';
+import { type DirectVat, type RefusedDirectCode, WITHOUT_VAT, accountVatDirection, directVatNote, directVatOfAccount } from '@/core/vat-code-choice';
 import type { BankBookingInput } from '@/services/bank';
 import { Combobox } from './combobox';
 
@@ -17,7 +18,7 @@ export interface SplitAccount {
   id: string;
   code: string;
   name: string;
-  type: string;
+  type: AccountType;
   defaultVatCodeId: string | null;
 }
 
@@ -48,10 +49,11 @@ function restOf(amountCents: Cents, amounts: readonly (Cents | null | 'invalid')
 }
 
 /** Divides one transaction over several ledger accounts, each with its own VAT code (B283). */
-export function SplitForm({ amountCents, accounts, vatCodes, withVat, defaultVat, first, busy, onBook, onClose }: {
+export function SplitForm({ amountCents, accounts, vatCodes, refusedVatCodes, withVat, defaultVat, first, busy, onBook, onClose }: {
   amountCents: Cents;
   accounts: readonly SplitAccount[];
   vatCodes: readonly { id: string; code: string; name: string; direction: 'sales' | 'purchase'; archived: boolean }[];
+  refusedVatCodes: readonly RefusedDirectCode[];
   /** False without VAT returns: the lines have no VAT code. */
   withVat: boolean;
   /** False from the day that no return is filed: no code is filled in (B270). */
@@ -65,10 +67,7 @@ export function SplitForm({ amountCents, accounts, vatCodes, withVat, defaultVat
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const accountOptions = accounts.map((a) => ({ value: a.id, label: `${a.code} - ${a.name}` }));
   /** The codes that fit the account, whatever way the money goes: a payout has costs in it too. */
-  const directionOf = (accountId: string) => {
-    const type = accountById.get(accountId)?.type;
-    return type === 'revenue' ? 'sales' : type === 'expense' || type === 'asset' ? 'purchase' : null;
-  };
+  const directionOf = (accountId: string) => accountVatDirection(accountById.get(accountId)?.type);
   const vatOptions = (accountId: string) => [{ value: '', label: 'Geen btw' }, ...vatCodes.filter((v) => !v.archived && v.direction === directionOf(accountId)).map((v) => ({ value: v.id, label: `${v.code} - ${v.name}` }))];
   /** What was chosen before, without a code that does not fit the account. A choice that is still to be made stays so. */
   const firstVat = ({ accountId, vat }: typeof first) => (vat.vatCodeId === null || vatOptions(accountId).some((o) => o.value === vat.vatCodeId) ? vat : WITHOUT_VAT);
@@ -141,7 +140,7 @@ export function SplitForm({ amountCents, accounts, vatCodes, withVat, defaultVat
                     onCommit={() => (withVat ? focus(id('vat')) : toAmount())}
                   />
                 </div>
-                {withVat && <Combobox id={id('vat')} label={`Btw-code regel ${n + 1}`} options={vatOptions(r.accountId)} value={r.vat.vatCodeId} note={r.vat.archived ? archivedDirectVatText(r.vat.archived) : undefined} onChange={(vatCodeId) => change(r.key, { vat: { vatCodeId, archived: null } })} onCommit={toAmount} />}
+                {withVat && <Combobox id={id('vat')} label={`Btw-code regel ${n + 1}`} options={vatOptions(r.accountId)} value={r.vat.vatCodeId} note={directVatNote(r.vat, refusedVatCodes, amountCents < 0 ? 'out' : 'in')} onChange={(vatCodeId) => change(r.key, { vat: { vatCodeId, archived: null } })} onCommit={toAmount} />}
                 <Field label={`Bedrag regel ${n + 1}`} htmlFor={id('amount')}>
                   {/* No inputMode: the number pad of a phone has no minus. */}
                   <Input id={id('amount')} className="text-right tabular-nums" autoComplete="off" autoFocus={r.key === 0 && !!first.accountId} placeholder="0,00" aria-invalid={amounts[n] === 'invalid' || undefined} value={r.amount} onChange={(e) => change(r.key, { amount: e.target.value })} />

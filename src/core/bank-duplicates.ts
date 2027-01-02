@@ -1,5 +1,6 @@
 import { counterIban } from './bank-statement';
 import { type Cents } from './money';
+import { closedYearsFrom, yearsText } from './vat-closing';
 
 /**
  * A payment that may be stored twice (B231). The import sees the same payment by its counter account (dedupeKeyMaterial),
@@ -54,4 +55,20 @@ export function possibleDuplicates(stored: readonly StoredTransaction[]): Map<st
     if (t.booked ? other.booked && earlier : other.booked || earlier) out.set(t.id, { other, bookedTwice: t.booked });
   }
   return out;
+}
+
+/**
+ * What the user reads with a payment that may be booked twice (B241) on a day on which nothing can be reversed: in an
+ * imported period or in a closed fiscal year. Null on any other day. `importedThrough` is the last imported day, and
+ * `closedYearEnds` has the last day of every closed fiscal year. Every one from the day on is named: they are reopened
+ * from the last one back (B75).
+ */
+export function bookedTwiceNotice(date: string, { importedThrough, closedYearEnds }: { importedThrough: string | null; closedYearEnds: readonly string[] }): string | null {
+  const nothing = 'Zijn het twee echte betalingen, dan hoef je niets te doen.';
+  if (importedThrough !== null && date <= importedThrough) return `Deze transactie valt in een geïmporteerde periode; daar boekt Daelder niets tegen. ${nothing}`;
+  const years = closedYearsFrom(date, closedYearEnds);
+  if (years.length === 0) return null;
+  return years.length === 1
+    ? `Het boekjaar ${years[0]} is afgesloten. Tegenboeken kan pas nadat de eigenaar het jaar heeft heropend. ${nothing}`
+    : `De boekjaren ${yearsText(years)} zijn afgesloten. Tegenboeken kan pas nadat de eigenaar ze heeft heropend, het laatste jaar eerst. ${nothing}`;
 }

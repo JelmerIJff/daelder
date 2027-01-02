@@ -336,8 +336,8 @@ describe('the import of a bv auditfile', () => {
     const preview = await uploadLedgerFile(ctx, { filename: 'bv.xaf', bytes });
     await confirmLedgerImport(ctx, { documentId: preview.documentId, ...suggestedMapping(preview) });
     await closeFiscalYear(ctx, { year: 2025 });
-    // The profit in the opening balance is not of 2025, and the file does not say which year it is of (B249).
-    expect((await getDashboardView(ctx, { date: '2026-02-01' })).notices).toMatchObject([{ code: 'annual_accounts', message: expect.stringMatching(/^Op Onverdeeld resultaat blijft een bedrag staan/) }]);
+    // The profit in the opening balance is not of 2025, and the file does not say which year it is of (B302).
+    expect((await getDashboardView(ctx, { date: '2026-02-01' })).notices).toMatchObject([{ code: 'annual_accounts', message: expect.stringMatching(/^Het resultaat van 2025 en een resultaat van voor de start zijn nog niet bestemd\. Zonder uitstel moet de jaarrekening uiterlijk 31 juli 2026/) }]);
     const b = await getBalanceSheet(ctx, { date: '2025-12-31' });
     expect(Object.fromEntries(b.equity.map((r) => [r.code, r.amountCents]))).toEqual({ '0600': 10000, '0650': 12000, '0660': 3700 });
     expect(b.balances['1200']).toBe(-5000);

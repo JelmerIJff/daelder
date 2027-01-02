@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type StoredTransaction, possibleDuplicates } from './bank-duplicates';
+import { type StoredTransaction, bookedTwiceNotice, possibleDuplicates } from './bank-duplicates';
 
 const X = 'NL02XBNK0000000001';
 const Y = 'NL02XBNK0000000002';
@@ -89,5 +89,31 @@ describe('possibleDuplicates of a pair that is booked twice (B241)', () => {
     // The first one is of the same import: the next one from another import, if that was stored earlier.
     expect(twice(tx('1', 'a', x), tx('2', 'b', x), tx('3', 'a', none))).toEqual({ 3: '2' });
     expect(twice(tx('1', 'a', x), tx('2', 'a', none), tx('3', 'b', x))).toEqual({ 3: '2' });
+  });
+});
+
+describe('bookedTwiceNotice', () => {
+  const closed = { importedThrough: '2023-12-31', closedYearEnds: ['2025-12-31', '2024-12-31'] };
+
+  it('names the closed fiscal year, and who can reopen it', () => {
+    const text = (year: number) => `Het boekjaar ${year} is afgesloten. Tegenboeken kan pas nadat de eigenaar het jaar heeft heropend. Zijn het twee echte betalingen, dan hoef je niets te doen.`;
+    expect(bookedTwiceNotice('2025-02-03', closed)).toBe(text(2025));
+    expect(bookedTwiceNotice('2025-12-31', closed)).toBe(text(2025));
+    expect(bookedTwiceNotice('2024-12-31', { ...closed, closedYearEnds: ['2024-12-31'] })).toBe(text(2024));
+  });
+
+  it('names every closed year from that of the transaction on: the last one has to be reopened first', () => {
+    const text = (years: string) => `De boekjaren ${years} zijn afgesloten. Tegenboeken kan pas nadat de eigenaar ze heeft heropend, het laatste jaar eerst. Zijn het twee echte betalingen, dan hoef je niets te doen.`;
+    expect(bookedTwiceNotice('2024-12-31', closed)).toBe(text('2024 en 2025'));
+    expect(bookedTwiceNotice('2024-06-01', { ...closed, closedYearEnds: ['2026-12-31', ...closed.closedYearEnds] })).toBe(text('2024, 2025 en 2026'));
+  });
+
+  it('says of an imported period that nothing is reversed there', () => {
+    for (const date of ['2022-05-01', '2023-12-31']) expect(bookedTwiceNotice(date, closed)).toBe('Deze transactie valt in een geïmporteerde periode; daar boekt Daelder niets tegen. Zijn het twee echte betalingen, dan hoef je niets te doen.');
+  });
+
+  it('is null on a day on which the payment can be reversed', () => {
+    expect(bookedTwiceNotice('2026-01-01', closed)).toBeNull();
+    expect(bookedTwiceNotice('2023-01-01', { importedThrough: null, closedYearEnds: [] })).toBeNull();
   });
 });

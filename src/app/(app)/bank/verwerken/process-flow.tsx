@@ -24,7 +24,7 @@ import { formatEuro } from '@/core/money';
 import type { LegalFormWords } from '@/core/legal-form-profiles';
 import { formatDateNl } from '@/core/sales-invoice';
 import { quarterOf } from '@/core/vat-closing';
-import { type DirectVat, WITHOUT_VAT, archivedDirectVatText, directVatOfAccount, directVatOfRule } from '@/core/vat-code-choice';
+import { type DirectVat, type RefusedDirectCode, WITHOUT_VAT, accountVatDirection, directVatNote, directVatOfAccount, directVatOfRule } from '@/core/vat-code-choice';
 import type { BankBookingInput, BankTransaction, BankTransactionSummary, PickableItem } from '@/services/bank';
 import type { QuarterRef } from '@/services/vat-corrections';
 import { EntryDocuments } from '../../stukken/entry-documents';
@@ -47,6 +47,8 @@ export interface FlowProps {
   linked: { id: string; tab: Tab } | null;
   ledgerAccounts: SplitAccount[];
   vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase'; /** Not to choose: only to say that a rule or an account brings it. */ archived: boolean; /** It puts VAT or an amount in a return. */ inReturn: boolean }[];
+  /** The codes that a direct booking refuses (B245): only to say why the one of an account is not filled in. */
+  refusedVatCodes: RefusedDirectCode[];
   /** The quarters with a closed VAT return that can be corrected: a booking with VAT in one is a correction (B250). */
   closedQuarters: { from: string; to: string }[];
   words: LegalFormWords;
@@ -140,7 +142,7 @@ const HEAD = 'h-auto px-3 pb-2 align-bottom first:pl-3';
 const DUPLICATE_BOX = 'flex focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground';
 const ACTION = 'max-md:h-12 max-md:px-2 max-md:whitespace-normal';
 
-export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, canBookPrivate, partners, people, withVat, vatExemptFrom, closedQuarters }: FlowProps) {
+export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, refusedVatCodes, words, canBookPrivate, partners, people, withVat, vatExemptFrom, closedQuarters }: FlowProps) {
   const may = useCan();
   // Without these the transactions can still be looked at, with nothing to click or press that books.
   const canBook = may('bank_transaction.book');
@@ -488,8 +490,10 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   function chooseAccount(id: string) {
     if (id === directAccount) return;
     setDirectAccount(id);
-    const brought = withoutVatFrom ? null : (ledgerAccounts.find((a) => a.id === id)?.defaultVatCodeId ?? null);
-    setDirectVat((before) => directVatOfAccount(before, brought, vatCodes, vatDirection));
+    const account = ledgerAccounts.find((a) => a.id === id);
+    const brought = withoutVatFrom ? null : (account?.defaultVatCodeId ?? null);
+    const direction = accountVatDirection(account?.type) && vatDirection;
+    setDirectVat((before) => directVatOfAccount(before, brought, vatCodes, direction));
   }
 
   const vatDirection = detail && detail.amountCents < 0 ? 'purchase' : 'sales';
@@ -712,14 +716,13 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     <Badge variant="outline">Mogelijk dubbel geboekt</Badge> Deze betaling lijkt twee keer te zijn ingelezen en geboekt. Uit een ander bestand is ook geboekt:{' '}
                     <Link className="underline underline-offset-4 hover:decoration-2" href={`/bank/verwerken?transactie=${other.id}`}>{nameOf(other)}</Link>.
                   </p>
-                  <p>
-                    {detail.duplicateMarkIsFinal
-                      ? 'Deze transactie valt in een afgesloten of geïmporteerde periode. Tegenboeken kan daar niet.'
-                      : 'Is het dezelfde betaling? Boek deze boeking dan tegen. Daarna staat de transactie bij Onverwerkt en kun je haar als dubbel markeren. Zijn het twee betalingen, dan hoef je niets te doen.'}
+                  <p className="wrap-anywhere hyphens-auto">
+                    {detail.bookedTwiceNotice
+                      ?? 'Is het dezelfde betaling? Boek deze boeking dan tegen. Daarna staat de transactie bij Onverwerkt en kun je haar als dubbel markeren. Zijn het twee betalingen, dan hoef je niets te doen.'}
                   </p>
                 </section>
               )}
-              {!canReverse ? null : !reversing ? (
+              {!canReverse || detail.bookedTwiceNotice ? null : !reversing ? (
                 <div><Button type="button" variant="outline" className="max-md:h-12 max-md:w-full" disabled={busy} onClick={() => setReversing(true)}>Tegenboeken</Button></div>
               ) : correctionQuestion || (
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="reverse-form">
@@ -897,6 +900,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     amountCents={detail.amountCents}
                     accounts={ledgerAccounts}
                     vatCodes={vatCodes}
+                    refusedVatCodes={refusedVatCodes}
                     withVat={withVat}
                     defaultVat={!withoutVatFrom}
                     first={{ accountId: directAccount, vat: directVat }}
@@ -944,7 +948,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     onChange={chooseAccount}
                     onCommit={(v) => (withVat ? setTimeout(() => document.getElementById('direct-vat')?.focus(), 0) : submitDirect(v, ''))}
                   />
-                  {withVat && <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat.vatCodeId} note={directVat.archived ? archivedDirectVatText(directVat.archived) : undefined} onChange={(v) => setDirectVat({ vatCodeId: v, archived: null })} onCommit={(v) => submitDirect(directAccount, v)} />}
+                  {withVat && <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat.vatCodeId} note={directVatNote(directVat, refusedVatCodes, detail.amountCents < 0 ? 'out' : 'in')} onChange={(v) => setDirectVat({ vatCodeId: v, archived: null })} onCommit={(v) => submitDirect(directAccount, v)} />}
                 </form>
               )}
 

@@ -517,14 +517,14 @@ export interface MissingOpeningBalance {
 }
 
 /**
- * The lines of the opening balance that a package books as entries, in a journal of type O or in period 0, instead of
+ * The opening balance that a package books as entries, in a journal of type O or in period 0, instead of
  * in the element openingBalance (B248). Only entries dated on the first day of the year: a journal of type O can
  * hold other entries. A package without periods puts every entry in period 0, and then the period says nothing.
  */
-function openingEntryLines(file: XafFile): XafLine[] {
+function openingEntries(file: XafFile): XafTransaction[] {
   const journals = new Set(file.journals.filter((j) => j.type === 'O').map((j) => j.id));
   const usesPeriods = file.transactions.some((t) => t.period !== 0);
-  return file.transactions.filter((t) => t.date === file.header.startDate && ((usesPeriods && t.period === 0) || journals.has(t.journalId))).flatMap((t) => t.lines);
+  return file.transactions.filter((t) => t.date === file.header.startDate && ((usesPeriods && t.period === 0) || journals.has(t.journalId)));
 }
 
 /**
@@ -534,7 +534,7 @@ function openingEntryLines(file: XafFile): XafLine[] {
  * ordinary entry, which cannot be told from other entries: the texts name that case.
  */
 export function missingOpeningBalance(file: XafFile): MissingOpeningBalance | null {
-  const booked = openingEntryLines(file);
+  const booked = openingEntries(file).flatMap((t) => t.lines);
   const balanceSheet = new Set(file.accounts.filter((a) => a.kind === 'balance').map((a) => a.id));
   const hasBalance = (lines: readonly { accountId: string; amountCents: Cents }[]) => {
     const sums = new Map<string, bigint>();
@@ -552,8 +552,50 @@ export function missingOpeningBalance(file: XafFile): MissingOpeningBalance | nu
     warning: `${what}. Staat die er ook niet als gewone boeking in, dan beginnen na de import alle saldi op de balans op nul, ${which}. ${right} ${again}`,
     confirmation,
     refusal: `${what}. Vink eerst aan: "${confirmation}" ${again}`,
-    afterImport: `${what}. Stond die er ook niet als gewone boeking in, dan zijn alle saldi op de balans op nul begonnen, ${which}. ${right} De import is niet ongedaan te maken. Ontbreekt er een saldo, dan kun je dat alleen nog met een memoriaalboeking toevoegen, en bij een bankrekening kan dat niet.`,
+    afterImport: `${what}. Stond die er ook niet als gewone boeking in, dan zijn alle saldi op de balans op nul begonnen, ${which}. ${right} De import is niet ongedaan te maken. Ontbreekt er een saldo, dan kun je dat alleen nog met een memoriaalboeking toevoegen. Bij een bankrekening kan dat niet. Bij debiteuren en crediteuren ook niet: daar kan een memoriaalboeking een bedrag zonder factuur of bon alleen dichter bij nul brengen.`,
   };
+}
+
+/** A bank account without an RGS code or an IBAN in its description: "Rabobank", "ING Bank zakelijk", "Bankrekening". */
+const BANK_NAME = /bank(rekening)?\b/i;
+
+/**
+ * The warning about an opening balance that leaves out accounts that are used in the year: a bank account, debtors,
+ * creditors or equity (adds to B248). Only a warning, because such an account can have started at zero. An account that
+ * the opening balance names with an amount of zero is not left out. Null for a file without an opening balance: that has
+ * `missingOpeningBalance`. The RGS code and the description say what a bank account is, and so does a mapping onto the
+ * ledger account of a bank account (`isBankAccount`); the mapping says the other kinds. The last sentences say what cannot
+ * be put right after the import, for the kinds that are named (B248, B280). `closesAtYearEnd` tells of a target account whether it goes to zero at the end of every year, as a private account
+ * does: no balance is then what it should be.
+ */
+export function incompleteOpeningBalance(file: XafFile, mapping: Pick<ImportMapping, 'accounts' | 'targetRoles' | 'targetTypes'>, closesAtYearEnd: (target: string) => boolean, isBankAccount: (target: string) => boolean = () => false): string | null {
+  if (missingOpeningBalance(file)) return null;
+  const opening = new Set(openingEntries(file));
+  const named = new Set([...(file.opening?.lines ?? []), ...[...opening].flatMap((t) => t.lines)].map((l) => l.accountId));
+  const used = new Set(file.transactions.filter((t) => !opening.has(t)).flatMap((t) => t.lines.filter((l) => l.amountCents !== 0).map((l) => l.accountId)));
+  const withIban = new Set(bankAccountsOf(file).map((b) => b.accountId));
+  const kindOf = (a: XafLedgerAccount): 'bank' | 'open_items' | 'equity' | null => {
+    if (a.rgsCode?.startsWith('BLimBan') || withIban.has(a.id)) return 'bank';
+    const target = mapping.accounts.get(a.id);
+    if (target === undefined) return null;
+    if (isBankAccount(target)) return 'bank';
+    const [role, type] = [mapping.targetRoles.get(target) ?? null, mapping.targetTypes.get(target)];
+    if (role === 'debtors' || role === 'creditors') return 'open_items';
+    if (type === 'equity') return closesAtYearEnd(target) ? null : 'equity';
+    return !a.rgsCode && type === 'asset' && role === null && BANK_NAME.test(a.description) ? 'bank' : null;
+  };
+  const left = file.accounts.filter((a) => a.kind === 'balance' && used.has(a.id) && !named.has(a.id)).flatMap((a) => {
+    const kind = kindOf(a);
+    return kind ? [{ kind, name: `${a.id} ${a.description}` }] : [];
+  });
+  if (left.length === 0) return null;
+  const has = (kind: (typeof left)[number]['kind']) => left.some((l) => l.kind === kind);
+  return [
+    `De beginbalans in dit bestand noemt geen saldo voor: ${new Intl.ListFormat('nl').format(left.map((l) => l.name))}.`,
+    'Klopt dat niet, maak dan in je vorige pakket een auditfile met de hele beginbalans.',
+    ...(has('bank') ? ['Na het inlezen is het saldo van een bankrekening niet meer te verbeteren.'] : []),
+    ...(has('open_items') ? ['Op debiteuren en crediteuren kan na het inlezen alleen nog een regel zonder factuur of bon richting nul.'] : []),
+  ].join(' ');
 }
 
 /** Accounts with a non-zero opening balance or at least one transaction line. */

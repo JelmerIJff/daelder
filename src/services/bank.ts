@@ -25,7 +25,7 @@ import {
   storedPeriodWarning,
   withoutTransactionsBefore,
 } from '@/core/bank-statement';
-import { UPDATE_REMINDERS, importConnection } from '@/core/bank-round';
+import { UPDATE_REMINDERS, disprovedConfirmation, disprovedConfirmationText, importConnection } from '@/core/bank-round';
 import { type BookingRuleDef, type RuleDirection, ruleFinder, sortRules, validateBookingRule } from '@/core/booking-rules';
 import { type LegalFormProfile, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { UnbalancedEntryError } from '@/core/journal';
@@ -56,12 +56,13 @@ import {
 import { type Tx } from '@/db/types';
 import { ZipError, isZip, readZip } from '@/lib/zip';
 import { type Person, advancesAccount, loadPerson, owedTo } from './advances';
+import { importedDays } from './bank-balance';
 import { type Ctx, ServiceError, notFound } from './context';
 import { storeDocument } from './documents';
 import { entryDocumentSchema, loadEntryDocuments } from './entry-documents';
 import { beforeStart, loadBookableFrom, toProcess } from './imported-periods';
 import { loadProfile, missingAccount } from './legal-form';
-import { loadDuplicateCandidates, loadPossibleDuplicates } from './bank-duplicates';
+import { loadBookedTwiceNotice, loadDuplicateCandidates, loadPossibleDuplicates } from './bank-duplicates';
 import { ownerAccounts, requirePartner } from './partners';
 import { fixedDateReversalOf, fixedDateReversalSchema, vatOfEntry } from './reversals';
 import { type QuarterRef, correctedQuarterOf, placeReversal, placeVat, quarterLabel, quarterRef, quarterSchema, recordVatCorrection, unconfirmedCorrection } from './vat-corrections';
@@ -159,6 +160,7 @@ export const bankTransactionSummarySchema = z.object({
   journalEntryId: z.uuid().nullable(),
   duplicateOfId: z.uuid().nullable().describe('Gevuld als de transactie als dubbel is gemarkeerd: de transactie die wel telt. Deze telt dan nergens mee.'),
   possibleDuplicateOfId: z.uuid().nullable().describe('Een aanwijzing, geen besluit: een andere transactie van dezelfde rekening, dag en bedrag uit een ander bestand, waarbij maar een van de twee een IBAN van de tegenpartij heeft. Het kunnen ook twee echte betalingen zijn. Is deze transactie zelf geboekt (journalEntryId gevuld), dan is de andere dat ook: de betaling is misschien twee keer geboekt.'),
+  bookedTwiceNotice: z.string().nullable().describe('Gevuld als de betaling misschien twee keer is geboekt en tegenboeken niet kan, omdat de transactie in een afgesloten boekjaar of een geïmporteerde periode valt: waarom, en wat de gebruiker dan doet. Geef het zo door.'),
   ruleProposal: ruleProposalSchema.nullable(),
 });
 export type BankTransactionSummary = z.infer<typeof bankTransactionSummarySchema>;
@@ -412,8 +414,9 @@ function proposalFor(t: TxRow, ruleOf: RuleFinder) {
 /** Text of transactions imported before there was a limit (bank-file.ts). */
 const cut = (s: string | null) => s?.slice(0, 500) ?? null;
 
-function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeof loadPossibleDuplicates>>, from: string | null): BankTransactionSummary {
+function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeof loadPossibleDuplicates>>, from: string | null, noticeOn: (date: string) => string | null): BankTransactionSummary {
   const status = statusOf(t, from);
+  const hint = hints.get(t.id);
   return {
     id: t.id,
     bankAccountId: t.bankAccountId,
@@ -427,7 +430,8 @@ function summaryOf(t: TxRow, ruleOf: RuleFinder, hints: Awaited<ReturnType<typeo
     status,
     journalEntryId: t.journalEntryId,
     duplicateOfId: t.duplicateOfId,
-    possibleDuplicateOfId: hints.get(t.id)?.other.id ?? null,
+    possibleDuplicateOfId: hint?.other.id ?? null,
+    bookedTwiceNotice: hint?.bookedTwice ? noticeOn(t.bookingDate) : null,
     ruleProposal: status === 'unprocessed' ? proposalFor(t, ruleOf) : null,
   };
 }
@@ -541,7 +545,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string, warnings: { code: string; 
   const hints = await loadPossibleDuplicates(tx, ctx, [t.id]);
   const otherId = t.duplicateOfId ?? hints.get(t.id)?.other.id;
   const [other] = otherId ? await tx.select().from(bankTransactions).where(and(eq(bankTransactions.administrationId, ctx.administrationId), eq(bankTransactions.id, otherId))) : [];
-  const summary = summaryOf(t, ruleOf, hints, await loadBookableFrom(tx, ctx.administrationId));
+  const summary = summaryOf(t, ruleOf, hints, await loadBookableFrom(tx, ctx.administrationId), await loadBookedTwiceNotice(tx, ctx));
   let suggestions: BankTransaction['suggestions'] = [];
   let twice: BankTransaction['paidTwice'] = null;
   if (summary.status === 'unprocessed') {
@@ -977,10 +981,16 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       });
     }
     const others = await tx
-      .select({ id: bankImports.id, periodStart: bankImports.periodStart, periodEnd: bankImports.periodEnd, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents, held: bankImports.days })
+      .select({ id: bankImports.id, periodStart: bankImports.periodStart, ...importedDays, openingBalanceCents: bankImports.openingBalanceCents, closingBalanceCents: bankImports.closingBalanceCents, held: bankImports.days })
       .from(bankImports)
       .where(and(eq(bankImports.administrationId, ctx.administrationId), eq(bankImports.bankAccountId, account.id)))
       .orderBy(asc(bankImports.createdAt), asc(bankImports.id));
+    // A transaction on a day of which the user confirmed that there was nothing more ends that confirmation (B219).
+    const disproved = disprovedConfirmation(others, account.confirmedThrough, rows.map((r) => r.t.bookingDate));
+    if (disproved) {
+      await tx.update(bankAccounts).set({ confirmedThrough: null }).where(and(eq(bankAccounts.administrationId, ctx.administrationId), eq(bankAccounts.id, account.id)));
+      periodWarnings.push({ code: 'confirmation_ended', message: disprovedConfirmationText(disproved) });
+    }
     const perDay = await tx
       .select({ date: bankTransactions.bookingDate, cents: sql<string>`sum(${bankTransactions.amountCents})::text`, count: sql<number>`count(*)::int` })
       .from(bankTransactions)
@@ -1077,7 +1087,7 @@ async function storeStatement(ctx: Ctx, data: Omit<z.output<typeof importBankFil
       createdByUserId: ctx.userId,
       createdVia: ctx.source,
     });
-    return { result, entityId: importId, summary: { format: s.format, inserted, duplicates: result.duplicateCount, skipped: result.skippedCount, warnings: warnings.length } };
+    return { result, entityId: importId, summary: { format: s.format, inserted, duplicates: result.duplicateCount, skipped: result.skippedCount, warnings: warnings.length, ...(disproved ? { confirmationEnded: account.confirmedThrough } : {}) } };
   });
 }
 
@@ -1129,7 +1139,8 @@ export async function listBankTransactions(ctx: Ctx, input: z.input<typeof listB
     const last = pageRows.at(-1);
     const hints = await loadPossibleDuplicates(tx, ctx, pageRows.filter((t) => !t.duplicateOfId).map((t) => t.id));
     const from = await loadBookableFrom(tx, ctx.administrationId);
-    return { items: pageRows.map((t) => summaryOf(t, ruleOf, hints, from)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
+    const noticeOn = await loadBookedTwiceNotice(tx, ctx);
+    return { items: pageRows.map((t) => summaryOf(t, ruleOf, hints, from, noticeOn)), nextCursor: rows.length > q.limit && last ? `${last.bookingDate}|${last.id}` : null };
   });
 }
 

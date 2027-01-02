@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
+import { confirmedBalanceText } from '@/core/bank-round';
 import { appropriatesResult, hasPrivateBooking } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { formatSharePercentage } from '@/core/partners';
@@ -154,25 +155,31 @@ function NamedDrafts({ testId, title, count, items, children }: { testId: string
   );
 }
 
-/** The balance of the bank against the ledger on the last day (B230): only what differs or has to be compared by hand. */
+/**
+ * The balance of the bank against the ledger on the last day (B230): only what differs, has to be compared by hand, or
+ * rests on the confirmation that nothing came after the last file (B219).
+ */
 function BankBalances({ items, testId }: { items: PeriodBankBalance[]; testId: string }) {
   // An archived account that is empty in the books needs no statement every quarter.
-  const shown = items.filter((b) => (b.differenceCents === null ? !b.archived || b.ledgerCents !== 0 || b.unbookedCents !== 0 : b.differenceCents !== 0));
+  const shown = items.filter((b) => (b.differenceCents === null || (b.confirmedAfter && b.differenceCents === 0) ? !b.archived || b.ledgerCents !== 0 || b.unbookedCents !== 0 : b.differenceCents !== 0));
   if (shown.length === 0) return null;
   return (
     <div className="text-sm" data-testid={testId}>
       <p className="font-medium">Banksaldo op {formatDateNl(shown[0]!.date)}:</p>
       <ul className="mt-1 list-disc pl-5 text-muted-foreground">
         {shown.map((b) => {
+          const confirmed = b.confirmedAfter && ` (${confirmedBalanceText(b.confirmedAfter)})`;
           const booked = `${formatEuro(b.ledgerCents)}${b.unbookedCents !== 0 ? `, met nog ${formatEuro(b.unbookedCents)} te verwerken` : ''}`;
           return (
             <li key={b.bankAccountId} className="wrap-anywhere">
               {b.name} ({b.iban}):{' '}
               {b.bankCents === null || b.differenceCents === null ? (
                 <>in je boekhouding {booked}. Het saldo bij de bank is niet bekend: vergelijk het zelf met je bankafschrift.</>
+              ) : b.differenceCents === 0 ? (
+                <>het saldo klopt{confirmed}. In je boekhouding {booked}.</>
               ) : (
                 <>
-                  <span className="font-semibold text-warning">verschil van {formatEuro(Math.abs(b.differenceCents))}.</span> Bij de bank {formatEuro(b.bankCents)}, in je boekhouding {booked}. {b.cause?.advice} Dit houdt het afsluiten niet tegen.
+                  <span className="font-semibold text-warning">verschil van {formatEuro(Math.abs(b.differenceCents))}.</span> Bij de bank {formatEuro(b.bankCents)}{confirmed}, in je boekhouding {booked}. {b.cause?.advice} Dit houdt het afsluiten niet tegen.
                 </>
               )}
             </li>

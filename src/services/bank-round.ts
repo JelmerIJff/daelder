@@ -8,7 +8,7 @@ import { addDays } from '@/core/sales-invoice';
 import { today as todayInNl } from '@/core/today';
 import { bankAccounts, bankImports, ledgerAccounts } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
-import { type BankBooks, differenceCauseShape, loadBankBooks } from './bank-balance';
+import { type BankBooks, confirmedAfterSchema, differenceCauseShape, importedDays, loadBankBooks } from './bank-balance';
 import { countProposals, lockedThroughDate } from './bank';
 import { loadPossibleDuplicates } from './bank-duplicates';
 import { type Ctx, ServiceError, notFound } from './context';
@@ -46,16 +46,16 @@ export const bankRoundAccountSchema = z.object({
     .describe('Of alles aansluit op de saldi van de bank. Bij mismatch is from t/m to de periode die opnieuw gedownload moet worden, in één bestand met hele dagen of als zip van de bank. Bij unclear gaan alle bestanden van de eerste dag (date) verder waar een ander bestand van die dag eindigt: met welk saldo die dag begon is niet te zien, en ook niet of er op die dag of vlak erna een transactie ontbreekt. De gebruiker vergelijkt dan het saldo van de dag erna met de bank; een bestand dat eerder begint kan het ook duidelijk maken.'),
   ledger: z
     .discriminatedUnion('status', [
-      z.object({ status: z.literal('ok'), date, ledgerCents: z.number().int(), unbookedCents: z.number().int() }),
-      z.object({ status: z.literal('mismatch'), date, bankCents: z.number().int(), ledgerCents: z.number().int(), unbookedCents: z.number().int(), differenceCents: z.number().int(), ...differenceCauseShape }),
+      z.object({ status: z.literal('ok'), date, ledgerCents: z.number().int(), unbookedCents: z.number().int(), confirmedAfter: confirmedAfterSchema }),
+      z.object({ status: z.literal('mismatch'), date, bankCents: z.number().int(), ledgerCents: z.number().int(), unbookedCents: z.number().int(), differenceCents: z.number().int(), ...differenceCauseShape, confirmedAfter: confirmedAfterSchema }),
       z.object({ status: z.literal('unknown') }),
     ])
-    .describe('Of het saldo van de bank gelijk is aan dat van haar grootboekrekening (ledgerCents) plus de transacties die nog niet zijn geboekt (unbookedCents). differenceCents is wat de bank meer heeft. unknown zolang balance niet ok is, of als het laatste bestand eindigt voor de start van de boekhouding.'),
+    .describe('Of het saldo van de bank gelijk is aan dat van haar grootboekrekening (ledgerCents) plus de transacties die nog niet zijn geboekt (unbookedCents). differenceCents is wat de bank meer heeft. date is de laatste dag van de bestanden, of de dag t/m welke de gebruiker heeft bevestigd dat er geen transacties meer waren (confirmedAfter). unknown zolang balance niet ok is, of als die dag voor de start van de boekhouding ligt.'),
   unprocessedCount: z.number().int(),
   proposalCount: z.number().int().nullable().describe('Onverwerkte transacties met een voorstel (boekingsregel of open factuur of bon); null als het er te veel zijn om te tellen.'),
-  possibleDuplicateCount: z.number().int().describe('Onverwerkte transacties die misschien dubbel zijn ingelezen (possibleDuplicateOfId in list_bank_transactions). Kijk daar bij een mismatch eerst naar.'),
+  possibleDuplicateCount: z.number().int().describe('Onverwerkte transacties die misschien dubbel zijn ingelezen (possibleDuplicateOfId in list_bank_transactions). Bij een mismatch alleen die van from t/m to: kijk daar dan eerst naar.'),
   firstPossibleDuplicateId: z.uuid().nullable().describe('De oudste daarvan.'),
-  bookedTwiceCount: z.number().int().describe('Geboekte transacties die misschien dubbel zijn ingelezen, terwijl de andere ook is geboekt: de betaling staat dan twee keer in de boekhouding. Kijk ook daar bij een mismatch eerst naar.'),
+  bookedTwiceCount: z.number().int().describe('Geboekte transacties die misschien dubbel zijn ingelezen, terwijl de andere ook is geboekt: de betaling staat dan twee keer in de boekhouding. Bij een mismatch alleen die van from t/m to: kijk ook daar dan eerst naar.'),
   firstBookedTwiceId: z.uuid().nullable().describe('De oudste daarvan; get_bank_transaction geeft de andere in otherTransaction.'),
   guide: z.object({ name: z.string(), steps: z.array(z.string()), note: z.string().nullable(), url: z.string().nullable() }).describe('Hoe je het bestand bij deze bank downloadt.'),
 });
@@ -65,13 +65,6 @@ export const bankRoundSchema = z.object({ items: z.array(bankRoundAccountSchema)
 
 type AccountRow = typeof bankAccounts.$inferSelect;
 type ImportRow = RoundImport & ImportedDays & { bankAccountId: string };
-
-/** The day on which a file was imported, and whether everything in it was from before the start (see `ImportedDays`). */
-const importedDays = {
-  periodEnd: bankImports.periodEnd,
-  importedOn: sql<string>`(${bankImports.createdAt} at time zone 'Europe/Amsterdam')::date::text`,
-  onlyBefore: sql<boolean>`${bankImports.periodStart} = ${bankImports.periodEnd} and ${bankImports.skippedCount} > 0 and ${bankImports.insertedCount} + ${bankImports.duplicateCount} = 0`,
-};
 
 function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
   const groups = new Map<string, T[]>();
@@ -123,13 +116,16 @@ async function loadRound(tx: Tx, ctx: Ctx): Promise<{ accounts: AccountRow[]; im
   return { accounts: rows.map((r) => r.a), importsOf, dueOf };
 }
 
-/** On the day up to which the files connect (B230). */
-function ledgerCheck(books: BankBooks, id: string, files: readonly ImportRow[], balance: BalanceCheck): BankRoundAccount['ledger'] {
-  const c = balance.status === 'ok' ? books.compare(id, files, balance.date) : null;
+/** On the day up to which the files connect (B230), or the later day that the user confirmed when that balance still counts then (B219). */
+function ledgerCheck(books: BankBooks, { id, confirmedThrough }: AccountRow, files: readonly ImportRow[], balance: BalanceCheck): BankRoundAccount['ledger'] {
+  if (balance.status !== 'ok') return { status: 'unknown' };
+  const confirmed = confirmedThrough !== null && confirmedThrough > balance.date ? books.compare(id, files, confirmedThrough, confirmedThrough) : null;
+  const c = confirmed && confirmed.bankCents !== null ? confirmed : books.compare(id, files, balance.date, confirmedThrough);
   if (!c || c.bankCents === null || c.differenceCents === null) return { status: 'unknown' };
   const { date, bankCents, ledgerCents, unbookedCents, differenceCents } = c;
   const cause = books.causeOf(c);
-  return cause ? { status: 'mismatch', date, bankCents, ledgerCents, unbookedCents, differenceCents, ...cause } : { status: 'ok', date, ledgerCents, unbookedCents };
+  const rest = c.confirmedAfter ? { confirmedAfter: c.confirmedAfter } : {};
+  return cause ? { status: 'mismatch', date, bankCents, ledgerCents, unbookedCents, differenceCents, ...cause, ...rest } : { status: 'ok', date, ledgerCents, unbookedCents, ...rest };
 }
 
 export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[] }> {
@@ -147,7 +143,8 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
       const through = updatedThrough(files, a.confirmedThrough);
       const fileThrough = updatedThrough(files, null);
       const balance: BalanceCheck = checkBalance(files, books.daysOf(a.id));
-      const duplicates = duplicatesOf.get(a.id) ?? [];
+      // With a balance that does not match only the pairs in the period in which the difference arose can explain it.
+      const duplicates = (duplicatesOf.get(a.id) ?? []).filter((d) => balance.status !== 'mismatch' || (balance.from <= d.date && d.date <= balance.to));
       // Both are of the same day. One from before the start is not to be processed (B271).
       const unprocessed = duplicates.filter((d) => !d.bookedTwice && (books.startedOn === null || d.date >= books.startedOn));
       const bookedTwice = duplicates.filter((d) => d.bookedTwice);
@@ -161,7 +158,7 @@ export async function getBankRound(ctx: Ctx): Promise<{ items: BankRoundAccount[
         reminder: a.updateReminder as UpdateReminder,
         due: dueOf(a),
         balance,
-        ledger: ledgerCheck(books, a.id, files, balance),
+        ledger: ledgerCheck(books, a, files, balance),
         unprocessedCount: books.daysOf(a.id).reduce((n, d) => n + d.unbookedCount, 0),
         proposalCount: proposals ? (proposals.get(a.id) ?? 0) : null,
         possibleDuplicateCount: unprocessed.length,

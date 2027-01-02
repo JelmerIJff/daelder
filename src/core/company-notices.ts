@@ -42,8 +42,9 @@ export function annualAccountsDates(year: number): AnnualAccountsDates {
 }
 
 /**
- * The years before that of `date` whose result is not appropriated yet, oldest first (B249). `[null]` when there is
- * an amount that cannot be put on a year.
+ * The years before that of `date` whose result is not appropriated yet, oldest first (B249). `null` comes before the
+ * years for a result from before the start, which is the oldest one (B302), and alone for an amount that cannot be
+ * put on a year.
  *
  * Counts what stays on Onverdeeld resultaat (the account with the role `equity`) once every earlier year is closed:
  * the results of those years and everything booked on the account but closings, on whatever day. A closing only moves
@@ -58,7 +59,7 @@ export function unappropriatedYears(accounts: readonly ReportAccount[], lines: r
   // Credit positive.
   const perYear = new Map<number, bigint>();
   let left = 0n;
-  // From an opening balance: a result of a year that is not in the books.
+  // From an opening balance: a result of years that are not in the books.
   let fromBefore = 0n;
   let booked = false;
   for (const l of lines) {
@@ -71,19 +72,20 @@ export function unappropriatedYears(accounts: readonly ReportAccount[], lines: r
       left += cents;
     } else if (onResult.has(l.accountId) || l.accountId === unappropriated) {
       left += cents;
-      booked = true;
       if (l.sourceType === 'opening_balance') fromBefore += cents;
+      else booked = true;
     }
   }
   if (left === 0n) return [];
 
-  const latestFirst = [...perYear].filter(([, cents]) => cents !== 0n).sort(([a], [b]) => b - a);
+  const latestFirst: [number | null, bigint][] = [...perYear].filter(([, cents]) => cents !== 0n).sort(([a], [b]) => b - a);
+  if (fromBefore !== 0n) latestFirst.push([null, fromBefore]);
   const yearsOf = (count: number) => latestFirst.slice(0, count).map(([year]) => year).reverse();
-  // Nothing but closings ever came on the account, so every result is still there.
+  // Nothing but an opening balance and closings ever came on the account, so every result is still there.
   if (!booked) return yearsOf(latestFirst.length);
   // A debit amount without a loss behind it: more was appropriated or paid out than there was, as with a dividend in
   // advance. That is no result that waits.
-  if (left < 0n && fromBefore >= 0n && !latestFirst.some(([, cents]) => cents < 0n)) return [];
+  if (left < 0n && !latestFirst.some(([, cents]) => cents < 0n)) return [];
   let sum = 0n;
   const sums = latestFirst.map(([, cents]) => (sum += cents));
   const exact = sums.indexOf(left);
@@ -98,17 +100,17 @@ export function unappropriatedYears(accounts: readonly ReportAccount[], lines: r
 
 /** The notice about the oldest of those years, with the terms for its accounts (B87, B119, B249); null when there is none. */
 export function annualAccountsNotice(years: readonly (number | null)[], date: string): CompanyNotice | null {
-  const [year, ...later] = years;
-  if (year === undefined) return null;
+  if (years.length === 0) return null;
+  const [year, ...later] = years.filter((y) => y !== null);
   const notice = (...sentences: string[]) => ({ code: 'annual_accounts', message: sentences.filter(Boolean).join(' ') });
-  // From an opening balance or an auditfile, or an amount that fits no year.
-  if (year === null) {
+  // From an opening balance or an auditfile without a later result, or an amount that fits no year.
+  if (year === undefined) {
     return notice('Op Onverdeeld resultaat blijft een bedrag staan dat bij geen jaar in de boeken past. Daelder kan daarom niet zien van welk jaar er nog een resultaat moet worden bestemd, en noemt geen termijnen voor de jaarrekening.');
   }
   const d = annualAccountsDates(year);
   const [adoptBy, allDirectors, allDirectorsExtended, latest] = [d.adoptBy, d.fileByAllDirectorsWithoutExtension, d.fileByAllDirectors, d.latestFileBy].map(longDate);
-  const others = later.filter((y) => y !== null).map(String);
-  const start = [`Het resultaat van ${year} is nog niet bestemd.`, others.length > 0 ? `Dat van ${new Intl.ListFormat('nl').format(others)} ook niet.` : ''];
+  const others = later.map(String);
+  const start = [years.includes(null) ? `Het resultaat van ${year} en een resultaat van voor de start zijn nog niet bestemd.` : `Het resultaat van ${year} is nog niet bestemd.`, others.length > 0 ? `Dat van ${new Intl.ListFormat('nl').format(others)} ook niet.` : ''];
   const statutes = 'Je statuten kunnen anders bepalen.';
   // Each date in the present tense up to and including the day itself.
   const allOver = date > d.latestFileBy;

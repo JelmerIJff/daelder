@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeVatQuarter } from '../../src/services/closing';
+import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
 import { createSalesInvoiceDraft, finalizeSalesInvoice } from '../../src/services/sales-invoices';
 import { type Page, expect, test } from './test';
 import { CAMT_FIXTURE, ingCsv } from '../helpers/bank';
@@ -770,6 +770,28 @@ test('a VAT code that asks the VAT id of the customer is not offered for a recei
   await vat.focus();
   await expect(option('V21')).toBeVisible();
   for (const code of ['VEUD', 'VVERL']) await expect(option(code)).toHaveCount(0);
+
+  // An account with such a code of its own: a choice to make, and why. It goes with the account that brought it.
+  const form = page.getByTestId('direct-form');
+  const account = form.getByRole('combobox', { name: 'Grootboekrekening' });
+  const choose = async (code: string) => {
+    await account.click();
+    await page.keyboard.type(code);
+    await page.keyboard.press('Enter');
+    await expect(vat).toBeFocused();
+  };
+  await choose('8100');
+  await expect(vat).toHaveValue('');
+  await expect(form).toContainText('Btw-code VEUD vraagt het btw-id van de klant, en een banktransactie heeft geen klant.');
+  await shot(page, 'bank-geweigerde-btw-code');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.keyboard.press('Enter');
+  await expect(form).toBeVisible();
+  await choose('1690');
+  await expect(vat).toHaveValue('Geen btw');
+  await expect(form).not.toContainText('VEUD');
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
@@ -1129,4 +1151,32 @@ test('a payment that is booked twice: the round and the transaction say so, and 
   await page.goto('/bank/bijwerken');
   await expect(page.getByTestId('round-balance')).toHaveText('Saldo klopt');
   await expect(mismatch).toHaveCount(0);
+});
+
+test('a payment that is booked twice in a closed year: the screen says that it cannot be reversed, without a button (B241)', async ({ page }) => {
+  const ctx = await ctxOf(await signUp(page));
+  const account = 'NL61TEST0009999999';
+  const year = YEAR - 1;
+  const payment = { date: `${year}-02-03`, amountCents: -2500, name: 'Cloudhost Noord', description: 'Hosting februari' };
+  await importFile(page, 'feb.csv', 'text/csv', ingCsv(account, [{ ...payment, iban: 'NL02XBNK0000000001' }], 0));
+  await importFile(page, 'feb.xml', 'application/xml', camtBytes({ account, from: `${year}-02-01`, to: `${year}-02-28`, openingCents: 0, txs: [payment] }));
+  await page.goto('/bank/verwerken');
+  const rows = page.getByTestId('tx-row');
+  await expect(rows).toHaveCount(2);
+  for (const left of [1, 0]) {
+    await page.getByRole('button', { name: /^Privé/ }).click();
+    await expect(rows).toHaveCount(left);
+  }
+  for (const quarter of [1, 2, 3, 4]) await closeVatQuarter(ctx, { year, quarter });
+  await closeFiscalYear(ctx, { year });
+
+  await page.goto('/bank/bijwerken');
+  await page.getByTestId('round-mismatch').getByRole('link').click();
+  const notice = page.getByTestId('booked-twice');
+  await expect(notice).toContainText(`Het boekjaar ${year} is afgesloten. Tegenboeken kan pas nadat de eigenaar het jaar heeft heropend. Zijn het twee echte betalingen, dan hoef je niets te doen.`);
+  await expect(notice).not.toContainText('Boek deze boeking dan tegen.');
+  await expect(page.getByTestId('journal-entry')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tegenboeken' })).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });

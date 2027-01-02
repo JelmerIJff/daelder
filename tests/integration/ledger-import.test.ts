@@ -1,6 +1,6 @@
 import '../helpers/storage';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { bookBankTransaction, getBankTransaction, importBankFile, listBankAccounts, listBankTransactions } from '../../src/services/bank';
+import { bookBankTransaction, createBankAccount, getBankTransaction, importBankFile, listBankAccounts, listBankTransactions } from '../../src/services/bank';
 import { closeFiscalYear, listFiscalYearClosings } from '../../src/services/closing';
 import { vatOnBase } from '../../src/core/vat';
 import { ServiceError } from '../../src/services/context';
@@ -601,6 +601,34 @@ describe('an auditfile without an opening balance (B248)', () => {
     for (const w of [preview.warnings, result.warnings]) expect(w.join(' ')).not.toContain('op nul');
     const audit = await asOwner<{ summary: Record<string, unknown> }>("select summary from audit_log where administration_id = $1 and action = 'ledger_import.confirm'", [T.administrationId]);
     expect(audit.rows[0]!.summary).not.toHaveProperty('startsAtZero');
+  });
+});
+
+describe('an auditfile with an opening balance that leaves out an account (B248)', () => {
+  const txs = [{ date: '2025-03-01', lines: [['4000', 12100], ['1600', -12100]] as [string, number, string?][] }];
+
+  it('warns in the preview with the name of the account, and blocks nothing', async () => {
+    const T = await createTenant('XAF halve beginbalans');
+    const { preview, result } = await importAuditfile(T.ctx, miniXaf({ opening: [['1300', 2000], ['0500', -2000]], txs }));
+    expect(preview.warnings[0]).toBe('De beginbalans in dit bestand noemt geen saldo voor: 1600 Crediteuren. Klopt dat niet, maak dan in je vorige pakket een auditfile met de hele beginbalans. Op debiteuren en crediteuren kan na het inlezen alleen nog een regel zonder factuur of bon richting nul.');
+    expect(preview).toMatchObject({ blockers: [], missingOpeningBalance: null });
+    expect(result).toMatchObject({ openingEntryId: expect.any(String), entryCount: 1 });
+  });
+
+  it('counts an account on the ledger account of a bank account as a bank account', async () => {
+    const T = await createTenant('XAF beginbalans zonder bank');
+    const xaf = new TextDecoder().decode(miniXaf({ opening: [['1300', 2000], ['1600', -500], ['0500', -1500]], txs: [{ date: '2025-03-01', lines: [['1150', 500], ['1300', -500]] }] }));
+    const bytes = new TextEncoder().encode(xaf.replace('<generalLedger>', '<generalLedger><ledgerAccount><accID>1150</accID><accDesc>Betaalrekening</accDesc><accTp>B</accTp><RGScode>BVorOvr</RGScode></ledgerAccount>'));
+    const warnings = async () => (await uploadLedgerFile(T.ctx, { filename: 'a.xaf', bytes })).warnings.join(' ');
+    expect(await warnings()).not.toContain('noemt geen saldo');
+    await createBankAccount(T.ctx, { iban: 'NL13TEST0123456789', name: 'Zakelijk', ledgerAccountId: await accountId(T.administrationId, '1190') });
+    expect(await warnings()).toContain('noemt geen saldo voor: 1150 Betaalrekening. Klopt dat niet, maak dan in je vorige pakket een auditfile met de hele beginbalans. Na het inlezen is het saldo van een bankrekening niet meer te verbeteren.');
+  });
+
+  it('says nothing when the balance is there', async () => {
+    const T = await createTenant('XAF hele beginbalans');
+    const preview = await uploadLedgerFile(T.ctx, { filename: 'a.xaf', bytes: miniXaf({ opening: [['1300', 2000], ['1600', -500], ['0500', -1500]], txs }) });
+    expect(preview.warnings.join(' ')).not.toContain('noemt geen saldo');
   });
 });
 

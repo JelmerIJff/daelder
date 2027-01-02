@@ -82,6 +82,7 @@ test('start with an opening balance and open invoices', async ({ page }) => {
   await expect(page.getByTestId('check-debtors')).toContainText('250,00');
   await expect(page.getByTestId('opening-warnings')).toContainText('kasstelsel');
   await expect(page.getByTestId('opening-final')).toContainText('behalve bij een bankrekening');
+  await expect(page.getByTestId('opening-final')).toContainText('Bij debiteuren en crediteuren kan een memoriaalboeking een bedrag zonder factuur of bon alleen dichter bij nul brengen');
   await expect(page.getByTestId('opening-confirm')).toBeDisabled();
   await page.getByLabel(/EUR 250,00 debet op Debiteuren heeft geen factuur/).check();
   await page.getByTestId('opening-confirm').click();
