@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useCan } from '@/components/access-provider';
+import { ChangesLink } from '@/components/changes-link';
 import { Field, FieldSheet, FormError } from '@/components/form-bits';
 import { RemoveIcon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
@@ -75,7 +76,7 @@ export function LedgerTable({ accounts, labels = {} }: { accounts: LedgerAccount
             <TableHead>Code</TableHead>
             <TableHead>Naam</TableHead>
             <TableHead className="@max-2xl/main:hidden">Type</TableHead>
-            {(canUpdate || canDelete) && <TableHead><span className="sr-only">Acties</span></TableHead>}
+            <TableHead><span className="sr-only">Acties</span></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody className="@max-2xl/main:block">
@@ -104,16 +105,17 @@ export function LedgerTable({ accounts, labels = {} }: { accounts: LedgerAccount
                 )}
               </TableCell>
               <TableCell className="@max-2xl/main:hidden">{typeLabel(a.type)}</TableCell>
-              {(canUpdate || canDelete) && <TableCell className="@max-2xl/main:w-full @max-2xl/main:px-0 @max-2xl/main:py-0">
-                {/* The accounts of a partner follow the partner and stay. */}
-                {!a.partnerId && <div className="flex flex-wrap items-center gap-1 @max-2xl/main:-ml-2.5 @2xl/main:flex-nowrap @2xl/main:justify-end">
-                  {canUpdate && <>
+              <TableCell className="@max-2xl/main:w-full @max-2xl/main:px-0 @max-2xl/main:py-0">
+                <div className="flex flex-wrap items-center gap-1 @max-2xl/main:-ml-2.5 @2xl/main:flex-nowrap @2xl/main:justify-end">
+                  <ChangesLink table="ledger_accounts" id={a.id} rowLabel={`rekening ${a.code}`} />
+                  {/* The accounts of a partner follow the partner and stay. */}
+                  {canUpdate && !a.partnerId && <>
                     <Button variant="ghost" size="sm" className="text-sm font-medium max-md:h-10" disabled={pending} onClick={() => { setEditing(a.id); setEditName(a.name); }}>Naam wijzigen</Button>
                     <Button variant="ghost" size="sm" className="text-sm font-medium max-md:h-10" disabled={pending} onClick={() => run(() => setAccountArchived(a.id, !a.archived))}>{a.archived ? 'Herstellen' : 'Archiveren'}</Button>
                   </>}
-                  {canDelete && <Button variant="remove" size="icon-sm" className="px-0 max-md:size-10" aria-label="Verwijderen" title="Verwijderen" disabled={pending} onClick={() => run(() => removeAccount(a.id))}><RemoveIcon className="size-4.5" /></Button>}
-                </div>}
-              </TableCell>}
+                  {canDelete && !a.partnerId && <Button variant="remove" size="icon-sm" className="px-0 max-md:size-10" aria-label="Verwijderen" title="Verwijderen" disabled={pending} onClick={() => run(() => removeAccount(a.id))}><RemoveIcon className="size-4.5" /></Button>}
+                </div>
+              </TableCell>
             </TableRow>
           ))}
         </TableBody>

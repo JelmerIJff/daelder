@@ -21,7 +21,8 @@ import { requestExport } from '../../src/services/export';
 import { inviteMember } from '../../src/services/members';
 import { createProduct } from '../../src/services/products';
 import { getBalanceSheet, getProfitAndLoss, getVatReport } from '../../src/services/reports';
-import { accountId, appClient, asOwner, createTenant, createUser, inAppTransaction, ownerUrl, vatCodeId } from '../helpers/db';
+import { getSalesInvoicePdf } from '../../src/services/sales-invoices';
+import { accountId, appClient, asOwner, createTenant, createUser, forgetInvoicePdfs, inAppTransaction, ownerUrl, vatCodeId } from '../helpers/db';
 import { startFakeS3 } from '../helpers/fake-s3';
 import { startAppServer } from '../helpers/http-server';
 import { importAuditfile } from '../helpers/ledger-import';
@@ -31,6 +32,7 @@ import { miniXaf } from '../helpers/mini-xaf';
 import { TWO_PARTNERS, bookPartnershipYear, closeQuartersOf, createPartnership, partnerIds } from '../helpers/partnership';
 import { pdfBytes } from '../helpers/purchases';
 import { switchReadOnly } from '../helpers/read-only';
+import { completeSeller, draft, dutchCustomer, finalInvoice } from '../helpers/sales';
 import { signAccessToken } from '../helpers/tokens';
 import { addCorrection, keep, purchase } from '../helpers/vat-corrections';
 import { callTool } from '../helpers/without-vat';
@@ -195,7 +197,7 @@ describe('deleting one of two full administrations', () => {
     const n = async (t: string) => (await asOwner(`select 1 from ${t} where administration_id = $1`, [A.administrationId])).rowCount;
     expect(p).toEqual({
       name: 'Weg Vof', readOnlySince: null, journalEntries: await n('journal_entries'), salesInvoices: await n('sales_invoices'), purchaseDocuments: await n('purchase_documents'),
-      documents: await n('documents'), files: await n('documents'), members: 4, removedUsers: 3,
+      documents: await n('documents'), files: await n('documents'), invoicesWithoutPdf: expect.any(Number), members: 4, removedUsers: 3,
     });
     expect((await asOwner('select 1 from administrations where id = $1', [A.administrationId])).rowCount).toBe(1);
   });
@@ -526,6 +528,27 @@ describe('scripts/delete-administration.ts', () => {
     expect(await exists()).toBe(false);
     // Without a question: there is no name any more.
     expect(await script(target)).toMatchObject({ code: 0, out: expect.stringContaining('was al verwijderd op') });
+  });
+
+  it('says before the question of how many final invoices no pdf is stored, without those of the previous package', async () => {
+    const t = await createTenant('Zonder Pdf BV');
+    await startWith(t.ctx, 2026, { '1100': 12100, '0500': -12100 }, { sales: [typedInvoice('OUD-1', 12100)] });
+    await completeSeller(t.ctx);
+    const contact = (await dutchCustomer(t.ctx)).id;
+    await draft(t.ctx, contact);
+    const invoice = await finalInvoice(t.ctx, contact);
+    await forgetInvoicePdfs(t.administrationId);
+    const count = async () => (await withOwner((db) => previewDeletion(db, getStorage(), t.administrationId)))!.invoicesWithoutPdf;
+    expect(await count()).toBe(1);
+    const out = async () => (await script(['--administration', t.administrationId])).out;
+    expect(await out()).toMatch(/Van 1 definitieve factuur is nog geen pdf opgeslagen\. Maak eerst de export van alle stukken: die maakt de pdf's\.[^]*Typ de naam/);
+    await finalInvoice(t.ctx, contact);
+    await forgetInvoicePdfs(t.administrationId);
+    expect(await out()).toContain("Van 2 definitieve facturen is nog geen pdf opgeslagen. Maak eerst de export van alle stukken: die maakt de pdf's.");
+    for (const i of (await asOwner<{ id: string }>(`select id from sales_invoices where administration_id = $1 and status = 'final' and not is_imported`, [t.administrationId])).rows) await getSalesInvoicePdf(t.ctx, i.id);
+    expect(invoice.status).toBe('final');
+    expect(await count()).toBe(0);
+    expect(await out()).not.toContain('pdf');
   });
 
   it('refuses half a question and an unknown id', async () => {

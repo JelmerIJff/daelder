@@ -9,6 +9,7 @@ import { FIXTURE_IBAN, ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { addPerson } from '../helpers/members';
+import { OFFICE_MIME, officeFile } from '../helpers/office';
 import { pdfBytes } from '../helpers/purchases';
 import { signAccessToken } from '../helpers/tokens';
 
@@ -97,6 +98,22 @@ describe('a document with a booking through MCP', () => {
 
     expect(await call('remove_entry_document', { id: added.id, ...key() })).toEqual({ id: added.id });
     expect((await call<WithDocuments>('get_manual_entry', { id })).documents).toEqual([]);
+  });
+
+  it('may be an Office file without macros, which the description and the instructions say; a receipt may not', async () => {
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === 'request_document_upload')!.description).toMatch(/xlsx, docx, ods of odt zonder macro's/);
+    const id = await draft(A);
+    const asked = await call<Upload>('request_document_upload', { manual_entry_id: id, ...key() });
+    expect(asked.instructions).toContain("xlsx, docx, ods of odt zonder macro's");
+    expect((await post(new URL(asked.uploadUrl), 'berekening.xlsx', officeFile('xlsx'))).status).toBe(201);
+    expect((await call<WithDocuments>('get_manual_entry', { id })).documents).toMatchObject([{ filename: 'berekening.xlsx', mimeType: OFFICE_MIME.xlsx }]);
+    const refused = await post(await urlFor({ manual_entry_id: id }), 'berekening.xlsx', officeFile('xlsx', { 'xl/vbaProject.bin': 'x' }));
+    expect([refused.status, await refused.json()]).toEqual([400, { error: "Een bestand met macro's kan niet als stuk worden bewaard. Sla het op zonder macro's." }]);
+
+    const receipt = await call<Upload>('request_document_upload', key());
+    expect(receipt.instructions).not.toContain('xlsx');
+    expect((await post(new URL(receipt.uploadUrl), 'bon.xlsx', officeFile('xlsx'))).status).toBe(400);
   });
 
   it('stays with a posted entry and a booked transaction, where one can still be added', async () => {

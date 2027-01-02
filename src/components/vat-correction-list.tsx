@@ -6,7 +6,7 @@ import type { CorrectionGroup } from '@/services/vat-corrections';
 
 /** How the screens list the corrections on a VAT quarter and name their amounts (B250, B251, B256). */
 
-type CorrectionEntry = CorrectionGroup['entries'][number];
+type CorrectionEntry = CorrectionGroup['entries'][number] & { afterTerm?: string | null };
 
 /** An amount of VAT with its direction, without a minus: "EUR 84,00 terug". */
 export function netVatText(cents: number): string {
@@ -33,7 +33,7 @@ export function TermNotice({ text }: { text: string | null }) {
   );
 }
 
-/** The bookings of a group: date, description and what each changes per rubric. `along`: in the return of a later quarter, which leaves 3b out (B253). */
+/** The bookings of a group: date, description, what each changes per rubric, and what can be done with it once the term has passed (O37). `along`: in the return of a later quarter, which leaves 3b out (B253). */
 export function CorrectionEntries({ entries, along = false }: { entries: readonly CorrectionEntry[]; along?: boolean }) {
   return (
     <ul className="border-t text-sm">
@@ -55,6 +55,7 @@ export function CorrectionEntries({ entries, along = false }: { entries: readonl
                 {rubricEffectText(r, along ? e.countsFrom : undefined)}
               </span>
             ))}
+            {e.afterTerm && <span className="mt-1 block" data-testid="after-term">{e.afterTerm}</span>}
           </li>
         );
       })}

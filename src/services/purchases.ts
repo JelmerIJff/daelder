@@ -298,7 +298,7 @@ function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSe
 }
 
 /** Creditors balance per document, as owed to the supplier (positive). */
-async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
+export async function openAmounts(tx: Tx, administrationId: string, ids: string[]): Promise<Map<string, number>> {
   if (ids.length === 0) return new Map();
   const rows = await tx
     .select({ id: journalLines.purchaseDocumentId, open: sql<number>`coalesce(-sum(${journalLines.amountCents}), 0)::bigint` })
@@ -873,7 +873,7 @@ export async function requestDocumentUpload(ctx: Ctx, input: { idempotencyKey?: 
         uploadUrl: signed.url,
         method: 'POST' as const,
         expiresAt: signed.expiresAt,
-        instructions: `POST de bytes van de pdf, foto of e-factuur (UBL) als body naar deze URL, met de bestandsnaam in de query-parameter filename. ${target ? `Het bestand komt bij de ${'manualEntryId' in target ? 'memoriaalboeking' : 'banktransactie'} en wordt niet uitgelezen of geboekt. Het antwoord bevat het stuk.` : 'Het antwoord bevat het inkoopstuk.'} De URL werkt voor één bestand.`,
+        instructions: `POST de bytes van de pdf, foto of e-factuur (UBL)${target ? ", of van de xlsx, docx, ods of odt zonder macro's," : ''} als body naar deze URL, met de bestandsnaam in de query-parameter filename. ${target ? `Het bestand komt bij de ${'manualEntryId' in target ? 'memoriaalboeking' : 'banktransactie'} en wordt niet uitgelezen of geboekt. Het antwoord bevat het stuk.` : 'Het antwoord bevat het inkoopstuk.'} De URL werkt voor één bestand.`,
       },
       summary: { expiresAt: signed.expiresAt, ...target },
     };
@@ -1103,7 +1103,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
     const placement = await placeVat(tx, ctx, { vatDate, bookingDate: d.invoiceDate, lines: entryLines, vatCorrection });
     const closed = placement.corrects || vatDate === d.invoiceDate ? null : vatClosedOn(await loadClosedVatRanges(tx, ctx.administrationId), vatDate);
     if (closed) {
-      throw new ServiceError('conflict', closedServiceDateText(vatDate, closed, await replacedVatDates(tx, ctx, d), { invoiceDate: d.invoiceDate, nextReturn: await nextReturnOf(tx, ctx, books.vatSetting) }));
+      throw new ServiceError('conflict', closedServiceDateText(vatDate, closed, await replacedVatDates(tx, ctx, d), { invoiceDate: d.invoiceDate, nextReturn: await nextReturnOf(tx, ctx, books.vatSetting), returnFollows: vatPeriodOn(books.vatSetting, d.invoiceDate) === 'quarter' }));
     }
 
     const duplicates = (await duplicatesOf(tx, ctx, d)).filter((m) => m.kind === 'number' && m.document.status === 'booked');

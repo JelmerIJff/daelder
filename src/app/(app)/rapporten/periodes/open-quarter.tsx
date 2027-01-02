@@ -53,6 +53,11 @@ function WaitingGroup({ group: g, closing, lastReturn, answer, missing, onAnswer
       <CorrectionEntries entries={g.entries} along />
       <p className="font-semibold">Per saldo {netVatText(g.netVatCents)}.</p>
       <TermNotice text={g.termNotice} />
+      {g.choiceNotices.map((text) => (
+        <p key={text} data-testid="choice-notice">
+          <span className="font-semibold text-warning">Let op.</span> {text}
+        </p>
+      ))}
       {g.verdict === 'supplement' ? (
         <p>
           {supplementText(g)}{' '}

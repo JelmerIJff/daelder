@@ -111,7 +111,7 @@ describe('a forgotten receipt from a closed quarter (the example of the design)'
     const open = {
       ...Q1, periodStart: '2026-01-01', periodEnd: '2026-03-31', netVatCents: -8400, verdict: 'may_join', joinsQuarter: Q3, supplementDueDate: supplementDueDate(today()), correctableThrough: '2031-12-31', termPassed: false, termNotice: null,
       rubrics: [{ rubric: '5b', baseCents: 40000, vatCents: 8400 }],
-      entries: [expect.objectContaining({ journalEntryId: doc.journalEntryId, date: '2026-02-12', vatDate: '2026-07-01', description: expect.stringContaining('Voorbeeld Hosting'), sourceType: 'purchase_document', purchaseDocumentId: doc.id, manualEntryId: null, bookedOn: today(), netVatCents: -8400 })],
+      entries: [expect.objectContaining({ journalEntryId: doc.journalEntryId, date: '2026-02-12', vatDate: '2026-07-01', description: expect.stringContaining('Voorbeeld Hosting'), sourceType: 'purchase_document', purchaseDocumentId: doc.id, manualEntryId: null, bookedOn: today(), netVatCents: -8400, afterTerm: null })],
     };
     const first = await quarter(t, Q1);
     // The base of a domestic purchase is in no rubric.
@@ -122,7 +122,7 @@ describe('a forgotten receipt from a closed quarter (the example of the design)'
     expect((await quarter(t, Q2)).openCorrections).toBeNull();
     // Q3 shows it apart: it is not in the figures while nobody has chosen.
     const third = await quarter(t, Q3);
-    expect(third.waitingCorrections).toEqual([{ ...open, rubrics, choiceNeeded: true }]);
+    expect(third.waitingCorrections).toEqual([{ ...open, rubrics, choiceNeeded: true, joinedEarlierCents: 0, filedBefore: null, choiceNotices: [] }]);
     expect(third).toMatchObject({ closed: false, canClose: true, payableCents: 0, openCorrections: null, includedCorrections: [] });
     expect((await getVatQuarter(t.ctx, { ...Q3, corrections: [{ ...Q1, include: true }] })).payableCents).toBe(-8400);
     // A later quarter is not the one it can join.

@@ -1,7 +1,10 @@
 import '../helpers/storage';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { GET as documentRoute } from '../../src/app/(app)/stukken/[id]/route';
+import { GET as signedRoute } from '../../src/app/api/documenten/[id]/route';
 import { closePools } from '../../src/db/pools';
+import { createZip } from '../../src/lib/zip';
 import { listAuditLog } from '../../src/services/audit-log';
 import { bookBankTransaction, getBankTransaction, importBankFile, listBankTransactions, reverseBankBooking } from '../../src/services/bank';
 import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
@@ -16,12 +19,15 @@ import { FIXTURE_IBAN, ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, inAppTransaction } from '../helpers/db';
 import { tenantWithRoles } from '../helpers/members';
 import { pdfBytes } from '../helpers/purchases';
+import { OFFICE_MIME, type OfficeKind, officeFile } from '../helpers/office';
 import { switchReadOnly } from '../helpers/read-only';
 import { parseCsv, readZip } from '../helpers/zip';
 
 // PLAN.md fase 27, punt 9 (B238): the contract, letter or calculation behind a manual entry or a bank transaction.
 // Invented data only.
 
+const session = vi.hoisted(() => ({ ctx: null as unknown }));
+vi.mock('@/lib/session', () => ({ requireSessionCtx: async () => session.ctx as Ctx }));
 afterAll(() => closePools());
 
 const file = (filename = 'contract.pdf', bytes = pdfBytes()) => ({ filename, bytes });
@@ -163,7 +169,64 @@ describe('the file', () => {
     expect(await uploadPurchaseDocument(ctx, { filename: 'bon2.pdf', bytes: letter, extract: false })).toMatchObject({ documentId: added.documentId, duplicate: false });
   });
 
-  it('is a pdf, photo or xml, needs a booking, and is one per key', async () => {
+  it.each(Object.keys(OFFICE_MIME) as OfficeKind[])('may be a %s, whatever it is called, and then is no receipt', async (kind) => {
+    const { ctx } = await createTenant(`Stukken ${kind}`);
+    const entry = await draft(ctx);
+    const bytes = officeFile(kind);
+    const added = await attachEntryDocument(ctx, { target: { manualEntryId: entry.id }, filename: 'Berekening.pdf', bytes });
+    expect(added).toMatchObject({ filename: `Berekening.${kind}`, mimeType: OFFICE_MIME[kind], sizeBytes: bytes.byteLength });
+    expect(Buffer.from((await readDocument(ctx, added.documentId)).bytes).equals(Buffer.from(bytes))).toBe(true);
+    const [row] = (await asOwner<{ storage_key: string }>('select storage_key from documents where id = $1', [added.documentId])).rows;
+    expect(row!.storage_key).toMatch(new RegExp(`\\.${kind}$`));
+    await expect(uploadPurchaseDocument(ctx, { filename: `bon.${kind}`, bytes, extract: false })).rejects.toMatchObject({ code: 'validation', message: 'Upload een pdf, een foto (jpeg, png, webp of heic) of een e-factuur (UBL, xml).' });
+
+    // Only as a file to save, also through a signed link.
+    session.ctx = ctx;
+    const screen = await documentRoute(new Request('http://localhost/stukken/x'), { params: Promise.resolve({ id: added.documentId }) });
+    const signed = new Request((await getDocument(ctx, added.documentId)).downloadUrl);
+    const link = await signedRoute(signed, { params: Promise.resolve({ id: added.documentId }) });
+    for (const res of [screen, link]) {
+      expect([res.status, res.headers.get('content-type'), res.headers.get('x-content-type-options')]).toEqual([200, OFFICE_MIME[kind], 'nosniff']);
+      expect(res.headers.get('content-disposition')).toMatch(/^attachment; .*Berekening/);
+    }
+
+    // The export has it with its own name and kind.
+    const zip = readZip((await readDocument(ctx, (await requestExport(ctx, { kind: 'documents_zip' })).id)).bytes);
+    const [name] = [...zip.keys()].filter((n) => n.startsWith('documenten/attachment/'));
+    expect(name).toMatch(new RegExp(`Berekening\\.${kind}$`));
+    expect(zip.get(name!)!.equals(Buffer.from(bytes))).toBe(true);
+    expect(parseCsv(zip.get('documenten.csv')!.toString('utf8')).rows[0]).toEqual(expect.arrayContaining([OFFICE_MIME[kind], `Berekening.${kind}`, name]));
+  });
+
+  it('has no macros, and a zip that only says it is a document is refused without unpacking it', async () => {
+    const { ctx, administrationId } = await createTenant('Stukken macro');
+    const target = { manualEntryId: (await draft(ctx)).id };
+    const attach = (bytes: Uint8Array<ArrayBuffer>, filename = 'berekening.xlsx') => attachEntryDocument(ctx, { target, filename, bytes });
+    for (const bytes of [officeFile('xlsx', { 'xl/vbaProject.bin': 'x' }), officeFile('ods', { 'Basic/Standard/Module1.xml': '<x/>' })]) {
+      await expect(attach(bytes)).rejects.toMatchObject({ code: 'validation', message: "Een bestand met macro's kan niet als stuk worden bewaard. Sla het op zonder macro's." });
+    }
+    const unknown = { code: 'validation', message: expect.stringContaining('xlsx, docx, ods of odt') };
+    // A list of parts of 200 MB in a few hundred KB, one that lies about its size, and half a file.
+    const large = officeFile('xlsx', { '[Content_Types].xml': Buffer.alloc(200 * 1024 * 1024, 0x20) });
+    expect(large.byteLength).toBeLessThan(1024 * 1024);
+    const before = process.memoryUsage().arrayBuffers;
+    await expect(attach(large)).rejects.toMatchObject(unknown);
+    expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(50 * 1024 * 1024);
+    const liar = Buffer.from(large);
+    const central = liar.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    liar.writeUInt32LE(1000, central + 24);
+    await expect(attach(new Uint8Array(liar))).rejects.toMatchObject(unknown);
+    await expect(attach(officeFile('docx').subarray(0, 200))).rejects.toMatchObject(unknown);
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      await expect(attach(officeFile('xlsx', { '[Content_Types].xml': `<Types><Override PartName="/main.xml" ContentType="${name}"/></Types>` })), name).rejects.toMatchObject(unknown);
+    }
+    // Any other zip, whatever its name says.
+    await expect(attach(new Uint8Array(createZip([{ name: 'a.txt', data: Buffer.from('tekst') }])))).rejects.toMatchObject(unknown);
+    expect(await linksOf(administrationId)).toEqual([]);
+    expect((await asOwner('select 1 from documents where administration_id = $1', [administrationId])).rowCount).toBe(0);
+  });
+
+  it('is a file of a kind that is taken, needs a booking, and is one per key', async () => {
     const { ctx, administrationId } = await createTenant('Stukken weigeren');
     const entry = await draft(ctx);
     const target = { manualEntryId: entry.id };

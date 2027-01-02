@@ -3,9 +3,9 @@ import Link from 'next/link';
 import { PageHeader } from '@/components/form-bits';
 import { Button } from '@/components/ui/button';
 import { formatMoment } from '@/lib/moment';
-import { type SearchParams, dateParam, uuidParam } from '@/lib/query-params';
+import { type SearchParams, dateParam, param, uuidParam } from '@/lib/query-params';
 import { requireSessionCtx } from '@/lib/session';
-import { type AuditLogItem, listAuditLog } from '@/services/audit-log';
+import { type AuditLogItem, auditRecordName, listAuditLog, recordFilter } from '@/services/audit-log';
 import { DateInput, FilterForm, NextPageLink, qs } from '../../rapporten/shared';
 
 export const metadata: Metadata = { title: 'Wie deed wat' };
@@ -53,7 +53,9 @@ export default async function ActiviteitPage({ searchParams }: { searchParams: P
   // A period that ends before it starts is ignored as a whole.
   const [van, tot] = from && to && from > to ? [undefined, undefined] : [from, to];
   const cursor = uuidParam(sp);
-  const { items, nextCursor } = await listAuditLog(ctx, { from: van, to: tot, cursor });
+  const only = recordFilter(param(sp, 'tabel'), param(sp, 'gegeven'));
+  const [{ items, nextCursor }, name] = await Promise.all([listAuditLog(ctx, { from: van, to: tot, cursor, ...only }), only ? auditRecordName(ctx, only) : null]);
+  const filter = { tabel: only?.table, gegeven: only?.recordId };
   return (
     <div className="flex max-w-4xl flex-col gap-4">
       <PageHeader
@@ -62,9 +64,16 @@ export default async function ActiviteitPage({ searchParams }: { searchParams: P
         actions={<Button variant="outline" nativeButton={false} render={<Link href="/instellingen" />}>Terug naar instellingen</Button>}
       />
       <FilterForm testId="activity-filter">
+        {only && <><input type="hidden" name="tabel" value={only.table} /><input type="hidden" name="gegeven" value={only.recordId} /></>}
         <DateInput label="Van" name="van" value={van ?? ''} />
         <DateInput label="Tot en met" name="tot" value={tot ?? ''} />
       </FilterForm>
+      {only && (
+        <p className="text-sm wrap-anywhere" data-testid="activity-record">
+          Je ziet alleen wat er is gebeurd met: <span className="font-semibold">{name ?? 'een gegeven zonder naam in deze administratie'}</span>.{' '}
+          <Link href={`/instellingen/activiteit${qs({ van, tot })}`} className="underline underline-offset-4">Alle wijzigingen tonen</Link>
+        </p>
+      )}
       {items.length === 0 ? (
         <p className="text-sm text-muted-foreground">Geen wijzigingen gevonden.</p>
       ) : (
@@ -83,7 +92,7 @@ export default async function ActiviteitPage({ searchParams }: { searchParams: P
           ))}
         </ul>
       )}
-      {nextCursor && <NextPageLink href={`/instellingen/activiteit${qs({ van, tot, cursor: nextCursor })}`} />}
+      {nextCursor && <NextPageLink href={`/instellingen/activiteit${qs({ van, tot, ...filter, cursor: nextCursor })}`} />}
     </div>
   );
 }

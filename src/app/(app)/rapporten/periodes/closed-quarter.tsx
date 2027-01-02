@@ -5,7 +5,7 @@ import { CorrectionEntries, TermNotice, bookings, netVatText } from '@/component
 import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
-import { supplementOnlyText } from '@/core/vat-correction';
+import { filedSupplementText, supplementOnlyText } from '@/core/vat-correction';
 import type { VatQuarter } from '@/services/closing';
 import { SetFiledOnButton } from './close-buttons';
 import { MakeSupplement } from './make-supplement';
@@ -40,7 +40,7 @@ function OpenStatus({ open, supplement }: { open: NonNullable<VatQuarter['openCo
       </p>
       {supplement?.filedBefore?.byObjection && (
         <p>
-          <span className="font-semibold text-warning">Let op.</span> Over dit kwartaal is al een suppletie ingediend. De Belastingdienst zegt dat je een ingediende suppletie wijzigt met een bezwaar, en ook dat een klein bedrag mee mag in de volgende aangifte.
+          <span className="font-semibold text-warning">Let op.</span> {filedSupplementText(open)}
         </p>
       )}
     </>

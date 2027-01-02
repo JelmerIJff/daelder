@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Page, expect, test } from './test';
 import { E2E_BACKUP_DIR } from '../../playwright.config';
@@ -106,6 +106,17 @@ test('a private payment can be taken back', async ({ page }) => {
   await expect(form).toHaveCount(0);
   await expect(undo).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Privé betaald', exact: true })).toBeVisible();
+});
+
+test('Instellingen shows the version, and the login page and the health check do not', async ({ page }) => {
+  const { version } = JSON.parse(await readFile('package.json', 'utf8')) as { version: string };
+  await page.goto('/login');
+  await expect(page.getByRole('button').first()).toBeVisible();
+  expect(await page.content()).not.toContain(version);
+  expect(await (await page.request.get('/api/health')).text()).not.toContain(version);
+  await signUp(page);
+  await page.goto('/instellingen');
+  await expect(page.getByTestId('version')).toHaveText(`Daelder ${version}`);
 });
 
 test('Instellingen tells when the last backup was made', async ({ page }) => {

@@ -95,7 +95,7 @@ export interface SupplementState {
 // ===== Reading =====
 
 /** The supplements over the quarter of this return that count, in the order of closing. */
-async function loadSupplementRows(tx: Tx, ret: VatReturnRow): Promise<VatReturnRow[]> {
+async function loadSupplementRows(tx: Tx, ret: Pick<VatReturnRow, 'administrationId' | 'periodStart'>): Promise<VatReturnRow[]> {
   return tx
     .select()
     .from(vatReturns)
@@ -114,6 +114,15 @@ async function load3bLines(tx: Tx, ret: VatReturnRow): Promise<VatClosingLineInp
   return rows.map(toClosingLine);
 }
 
+/** The last of these supplements that was filed: a change of it can go by objection (B252). */
+function lastFiled(forms: readonly VatReturnRow[]): SupplementFigures['filedBefore'] {
+  const filed = forms.filter((f) => f.kind === 'supplement' && f.filedOn).at(-1);
+  return filed ? { supplementNo: filed.supplementNo!, filedOn: filed.filedOn!, byObjection: filed.payableCents !== 0 } : null;
+}
+
+/** The last supplement over the quarter that starts on `periodStart` that was filed. */
+export const loadFiledSupplement = async (tx: Tx, administrationId: string, periodStart: string): Promise<SupplementFigures['filedBefore']> => lastFiled(await loadSupplementRows(tx, { administrationId, periodStart }));
+
 const rounded3b = (r: Pick<SupplementFigures, 'vatReturn'>) => r.vatReturn.rubrics['3b'].rounded.baseCents;
 
 /** The figures with what follows from the return and the supplements before it: `forms`, oldest first. `what`: see `correctionTerm`. */
@@ -124,14 +133,13 @@ function withContext(
   what: 'open' | 'closed_supplement' | 'nothing',
   dueDate: string | null,
 ): SupplementFigures {
-  const filed = forms.filter((f) => f.kind === 'supplement' && f.filedOn).at(-1);
   return {
     ...figures,
     dueDate,
     ...correctionTerm(corrections.periodEnd, today(), what),
     interestFreeThrough: interestFreeThrough(corrections.periodEnd),
     rubric3bChanges: rounded3b(figures) !== rounded3b(storedReturn(forms.at(-1)!)),
-    filedBefore: filed ? { supplementNo: filed.supplementNo!, filedOn: filed.filedOn!, byObjection: filed.payableCents !== 0 } : null,
+    filedBefore: lastFiled(forms),
   };
 }
 

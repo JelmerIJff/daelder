@@ -8,14 +8,14 @@ import { closeFiscalYear, closeVatQuarter, getVatQuarter } from '../../src/servi
 import { confirmLedgerImport, previewLedgerImport, uploadLedgerFile } from '../../src/services/ledger-import';
 import { createManualEntryDraft, getManualEntry, postManualEntry, reverseManualEntry } from '../../src/services/manual-entries';
 import { confirmOpeningBalance, previewOpeningBalance } from '../../src/services/opening-balance';
-import { bookPurchaseDocument, reversePurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
+import { bookPurchaseDocument, getPurchaseDocument, reversePurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
 import { getDashboard, getPeriodStatus, getVatReport, getYearOverview } from '../../src/services/reports';
 import { createCreditNoteDraft, createSalesInvoiceDraft, finalizeSalesInvoice, getSalesInvoice, updateSalesInvoiceDraft } from '../../src/services/sales-invoices';
 import { mapDbError } from '../../src/services/run';
 import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, inAppTransaction, vatCodeId } from '../helpers/db';
-import { suggestedMapping } from '../helpers/ledger-import';
+import { importAuditfile, suggestedMapping } from '../helpers/ledger-import';
 import { miniXaf } from '../helpers/mini-xaf';
 import { balancesOf } from '../helpers/opening-balance';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
@@ -411,6 +411,24 @@ describe('an administration that stops after the third quarter', () => {
   });
 });
 
+it('a reversal after that day of VAT in a period that is closed without a return: says beforehand why it is refused', async () => {
+  const t = await createTenant('Tegenboeken zonder aangifte');
+  await completeSeller(t.ctx, 'Tegenboeken zonder aangifte');
+  await updateAdministration(t.ctx, { bookkeepingStartDate: '2025-01-01' });
+  const { id } = await memo(t, '2025-11-10', due(2100));
+  const purchase = await purchaseDraft(t, '2025-11-12', 'P-dicht');
+  await bookPurchaseDocument(t.ctx, { id: purchase.id });
+  await updateAdministration(t.ctx, { vatExemptFrom: '2026-01-01' });
+  await asOwner(`insert into period_locks (administration_id, kind, start_date, end_date) values ($1, 'full', '2025-01-01', '2025-12-31')`, [t.administrationId]);
+
+  const message = 'Vanaf 01-01-2026 doe je geen btw-aangifte meer. De tegenboeking zou btw op die datum zetten, en dat kan niet meer. Herstel de kosten of de omzet met een memoriaalboeking zonder btw-code.';
+  const { reversal } = await getManualEntry(t.ctx, id);
+  expect(reversal).toMatchObject({ correctsQuarter: null, notice: message });
+  await expect(reverseManualEntry(t.ctx, { id, date: reversal!.date })).rejects.toMatchObject({ code: 'validation', message });
+  expect((await getPurchaseDocument(t.ctx, purchase.id)).reversal).toMatchObject({ notice: message });
+  await expect(reversePurchaseDocument(t.ctx, { id: purchase.id })).rejects.toMatchObject({ code: 'validation', message });
+});
+
 it('a correction with nothing to declare is not in the open list: no return follows to count it in (B253)', async () => {
   const t = await books('Correctie heft op', 3);
   const open = async () => [(await getVatQuarter(t.ctx, Q3)).openCorrections, (await getPeriodStatus(t.ctx, { year: 2026 })).quarters[2]!.openCorrections];
@@ -530,6 +548,68 @@ describe('a service from abroad around the day (B166)', () => {
     const booked = await bookPurchaseDocument(t.ctx, { id: d.id, vatCorrection: true });
     expect(booked.correctsQuarter).toEqual(Q3);
     expect(await vatDateOf(booked.journalEntryId)).toBe('2026-10-05');
+  });
+});
+
+describe('a service delivered in a period that is closed without a return in Daelder, invoiced from the day', () => {
+  const DAY = '2026-07-01';
+  const INVOICED = '2026-08-10';
+  const closeYear = (t: Tenant) => asOwner(`insert into period_locks (administration_id, kind, start_date, end_date) values ($1, 'full', '2025-01-01', '2025-12-31')`, [t.administrationId]);
+  const withCode = async (t: Tenant, id: string, code: string) => {
+    const { lines } = await getPurchaseDocument(t.ctx, id);
+    return updatePurchaseDocumentDraft(t.ctx, { id, lines: [{ ledgerAccountId: lines[0]!.ledgerAccountId, description: 'Advies', vatCodeId: await vat(t, code), amountCents: 10000 }] });
+  };
+  const service = async (t: Tenant, invoiceDate: string, deliveryDate: string) => {
+    const d = await purchaseDraft(t, invoiceDate, 'EU-dicht');
+    await updatePurchaseDocumentDraft(t.ctx, { id: d.id, deliveryDate });
+    return withCode(t, d.id, 'IEUD');
+  };
+  const years = async (name: string) => {
+    const t = await createTenant(name);
+    await updateAdministration(t.ctx, { bookkeepingStartDate: '2025-01-01', vatExemptFrom: DAY });
+    return t;
+  };
+  const supplement = (quarter: string) =>
+    `op de factuurdatum doe je geen btw-aangifte meer, dus die btw gaat met een suppletie bij de Belastingdienst, ook als het om EUR 1.000 of minder gaat. Die maak je buiten Daelder, want de aangifte over ${quarter} is niet in Daelder afgesloten. Kies daarna in dit concept de code zonder btw: de btw staat dan in de suppletie en komt niet nog eens in Daelder.`;
+
+  /** Booking is refused with this text, emptying the delivery date does not help, and the code without VAT does. */
+  async function expectOnlyWithoutVat(t: Tenant, id: string, deliveryDate: string, message: string) {
+    await expect(bookPurchaseDocument(t.ctx, { id })).rejects.toMatchObject({ code: 'conflict', message });
+    await updatePurchaseDocumentDraft(t.ctx, { id, deliveryDate: null });
+    await withCode(t, id, 'IEUD');
+    await expect(bookPurchaseDocument(t.ctx, { id })).rejects.toMatchObject({ code: 'validation', message: expect.stringMatching(/^Vanaf 01-07-2026 doe je geen btw-aangifte meer\./) });
+    await updatePurchaseDocumentDraft(t.ctx, { id, deliveryDate });
+    await withCode(t, id, 'IGEEN');
+    const booked = await bookPurchaseDocument(t.ctx, { id });
+    expect(booked).toMatchObject({ status: 'booked', invoiceDate: INVOICED, deliveryDate, vatCents: 0, totalCents: 10000, correctsQuarter: null });
+    expect((await entryLines(booked.journalEntryId)).map(([, cents, rubric]) => [cents, rubric])).toEqual([[10000, null], [-10000, null]]);
+  }
+
+  it('in an imported quarter: a supplement outside Daelder, and then the code without VAT', async () => {
+    const t = await createTenant('Dienst geimporteerd kwartaal');
+    await importAuditfile(t.ctx, miniXaf({ startDate: '2026-01-01', endDate: '2026-03-31', opening: [['1300', 2000], ['0500', -2000]], txs: [{ date: '2026-02-10', lines: [['1300', 10000, 'A'], ['8000', -10000]] }] }));
+    await updateAdministration(t.ctx, { vatExemptFrom: DAY });
+    const d = await service(t, INVOICED, '2026-03-31');
+    await expectOnlyWithoutVat(t, d.id, '2026-03-31', `De btw van dit stuk hoort bij de leverdatum 31-03-2026, en die periode is geïmporteerd uit een auditfile. Is die btw al aangegeven, kies dan de code zonder btw. Zo niet: ${supplement('het eerste kwartaal van 2026')}`);
+  });
+
+  it('in a closed fiscal year: the same', async () => {
+    const t = await years('Dienst dicht boekjaar');
+    await closeYear(t);
+    const d = await service(t, INVOICED, '2025-12-31');
+    await expectOnlyWithoutVat(t, d.id, '2025-12-31', `De btw van dit stuk hoort bij de leverdatum 31-12-2025, en de btw van die periode is al afgesloten. Is die btw al aangegeven, kies dan de code zonder btw. Zo niet: ${supplement('het vierde kwartaal van 2025')}`);
+  });
+
+  it('in place of a document that was reversed in that quarter: the same', async () => {
+    const t = await years('Dienst vervangt stuk');
+    const first = await service(t, '2026-01-10', '2025-12-31');
+    await bookPurchaseDocument(t.ctx, { id: first.id });
+    const again = await reversePurchaseDocument(t.ctx, { id: first.id });
+    await closeYear(t);
+    await updatePurchaseDocumentDraft(t.ctx, { id: again.id, invoiceDate: INVOICED });
+    await withCode(t, again.id, 'IEUD');
+    const text = supplement('het vierde kwartaal van 2025');
+    await expectOnlyWithoutVat(t, again.id, '2025-12-31', `De btw van dit stuk hoort bij de leverdatum 31-12-2025, en de btw van die periode is al afgesloten. De tegenboeking van het vorige stuk heeft de btw uit de aangifte gehaald. ${text[0]!.toUpperCase()}${text.slice(1)}`);
   });
 });
 

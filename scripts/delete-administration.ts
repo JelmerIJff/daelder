@@ -65,6 +65,7 @@ async function confirmed(administrationId: string): Promise<boolean> {
   if (p.removedUsers > 0) console.log(`- ${plural(p.removedUsers, 'account dat', 'accounts die')} nergens anders bij ${p.removedUsers === 1 ? 'hoort' : 'horen'}, met passkeys en sessies`);
   if (p.files < p.documents) console.log(`\nLet op: de database kent ${plural(p.documents, 'document', 'documenten')}, maar in de opslag staan er minder. Controleer of dit de goede opslag is.`);
   console.log('\nEen ondernemer moet de administratie zeven jaar bewaren. Zorg dat die eerst is gedownload.');
+  if (p.invoicesWithoutPdf > 0) console.log(`Van ${plural(p.invoicesWithoutPdf, 'definitieve factuur', 'definitieve facturen')} is nog geen pdf opgeslagen. Maak eerst de export van alle stukken: die maakt de pdf's.`);
   console.log('In oude backups blijft ze staan tot die zijn opgeruimd.\n');
   if (typed(await ask('Typ de naam van de administratie over om te verwijderen: ')) === typed(p.name)) return true;
   console.log('\nDat is niet de naam. Er is niets gewijzigd.');

@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import pg from 'pg';
 import { today as todayNl } from '../../src/core/today';
 import { ownerDb } from '../../src/db/admin';
 import { reopenPeriod } from '../../src/services/reopen';
 import { bookInvoice, createEuCustomer, draftInvoice, prepareInvoicing } from './bookkeeping';
 import { addVirtualAuthenticator, createUserWithAdministration, ownerQuery, registerAndSignIn } from './helpers';
+import { addEntry, insertCorrection, sale as saleLines } from '../helpers/vat-corrections';
 import { shot } from './mail/helpers';
 import { type Page, expect, test } from './test';
 
@@ -293,4 +295,50 @@ test('a correction on rubric 3b alone gives the amounts for the letter and a lin
   await expect(line).toContainText('DE123456789');
   await expect(line.getByRole('cell').last()).toHaveText('+EUR 125,00');
   await bothWidths(page, 'opgaaf-icp');
+});
+
+test('the choice at closing says what went along before, and stays a choice (O34)', async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page);
+  const sale = (amount: string, vat: string, total: string) => [['0510 - Privéstortingen', 'Debet', total], ['8000 - Omzet', 'Credit', amount, 'V21 - Verkoop 21%'], ['1500 - Te betalen btw', 'Credit', vat, 'V21 - Verkoop 21%']] as [string, 'Debet' | 'Credit', string, string?][];
+  await page.goto(periods);
+  await confirmClosing(page, 1);
+  await postMemoriaal(page, `${YEAR}-04-10`, sale('3000,00', '630,00', '3630,00'), Q1);
+  await page.goto(periods);
+  const waiting = page.getByTestId(`waiting-${YEAR}-1`);
+  await expect(waiting.getByRole('radio')).toHaveCount(2);
+  await expect(waiting.getByTestId('choice-notice')).toHaveCount(0);
+  await waiting.getByRole('radio', { name: 'Meenemen in deze aangifte' }).check();
+  await confirmClosing(page, 2);
+
+  await postMemoriaal(page, `${YEAR}-07-10`, sale('2000,00', '420,00', '2420,00'), Q1);
+  await page.goto(periods);
+  await expect(waiting.getByTestId('choice-notice')).toHaveText(`Let op. Op ${Q1} ging eerder al EUR 630,00 (te betalen) mee. Samen is het meer dan EUR 1.000. De Belastingdienst zegt niet of de grens per correctie of per kwartaal geldt; bij twijfel maak je een suppletie.`);
+  // It stays the user's choice.
+  await expect(waiting.getByRole('radio', { name: 'Meenemen in deze aangifte' })).toBeEnabled();
+  await bothWidths(page, 'eerder-meegenomen');
+});
+
+test('open corrections of a quarter that is too long ago say per booking what can be done', async ({ page }) => {
+  const old = new Date().getFullYear() - 6;
+  const { administration } = await signUp(page);
+  await page.goto(`/rapporten/periodes?jaar=${old}`);
+  await confirmClosing(page, 1);
+  // The app takes no new correction on it any more, so these are rows as they were booked in time.
+  const [adm] = await ownerQuery<{ id: string }>('select id::text from administrations where name = $1', [administration]);
+  const books = { administrationId: adm!.id, userId: '' };
+  const c = new pg.Client({ connectionString: process.env.DATABASE_OWNER_URL });
+  await c.connect();
+  try {
+    await c.query('begin');
+    await insertCorrection(c, books, await addEntry(c, books, { date: `${old}-04-01`, lines: saleLines(2100) }), `${old}-01-01`);
+    await c.query('commit');
+  } finally {
+    await c.end();
+  }
+  await page.reload();
+  const open = page.getByTestId('open-corrections-1');
+  await expect(open).toContainText('Vraag dat aan de BelastingTelefoon voordat je iets aangeeft.');
+  await expect(open.getByTestId('after-term')).toContainText('boek deze memoriaalboeking dan tegen');
+  await bothWidths(page, 'termijn-voorbij');
 });

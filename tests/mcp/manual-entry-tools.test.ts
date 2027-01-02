@@ -126,7 +126,12 @@ describe('manual entry tools with the real MCP client', () => {
     const { tools } = await client.listTools();
     expect(tools.find((t) => t.name === 'create_manual_entry_draft')!.description).toMatch(/zonder corrects_quarter niet definitief te maken\. Vraag de gebruiker dan eerst/);
     await postManualEntry(C.ctx, { id: d.id });
-    expect(await call(client, 'get_vat_quarter', q2)).toMatchObject({ payableCents: 0, waitingCorrections: [{ ...q1, entries: [{ manualEntryId: d.id }], choiceNeeded: true }] });
+    expect(await call(client, 'get_vat_quarter', q2)).toMatchObject({ payableCents: 0, waitingCorrections: [{ ...q1, entries: [{ manualEntryId: d.id, afterTerm: null }], choiceNeeded: true, joinedEarlierCents: 0, filedBefore: null, choiceNotices: [] }] });
+    // What went along before comes with the next ones, with the sentence for the user (O34).
+    await closeVatQuarter(C.ctx, { ...q2, corrections: [{ ...q1, include: true }] });
+    const more = await call<Corrects>(client, 'create_manual_entry_draft', { ...args, date: '2026-07-01', corrects_quarter: q1, idempotency_key: 'me-c6' });
+    await postManualEntry(C.ctx, { id: more.id });
+    expect(await call(client, 'get_vat_quarter', { year: 2026, quarter: 3 })).toMatchObject({ waitingCorrections: [{ ...q1, joinedEarlierCents: -2100, choiceNotices: ['Op Q1 2026 ging eerder al EUR 21,00 (terug) mee.'] }] });
     await client.close();
   });
 

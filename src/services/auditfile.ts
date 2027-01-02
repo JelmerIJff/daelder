@@ -1,10 +1,10 @@
 import { type AnyColumn, type SQL, and, asc, eq, isNull, lte, sql } from 'drizzle-orm';
-import packageJson from '../../package.json';
 import { AuditfileError, type Auditfile, type AuditfileEntry, type AuditfileSourceType, buildAuditfile } from '@/core/auditfile';
 import { type AccountType, type SystemRole } from '@/core/seed-data';
 import { type Rubric, type VatCodeDef, type VatComponent } from '@/core/vat';
 import { administrations, bankAccounts, bankTransactions, contacts, fiscalYearClosings, journalEntries, journalLines, ledgerAccounts, purchaseDocuments, salesInvoices, vatCodes } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
+import { VERSION } from '@/lib/version';
 import { type Ctx, ServiceError } from './context';
 import { todayInNetherlands } from './reports';
 import { userNames } from './user-names';
@@ -141,7 +141,7 @@ export async function buildAdministrationAuditfile(tx: Tx, ctx: Ctx, year: numbe
     const file = buildAuditfile({
       year,
       createdOn: today,
-      softwareVersion: packageJson.version,
+      softwareVersion: VERSION,
       withVat: (await loadVatPeriod(tx, ctx.administrationId)) !== 'none',
       company: { ...administration, name: administration.legalName ?? administration.name },
       accounts: accounts.map((a) => ({ ...a, type: a.type as AccountType, systemRole: a.systemRole as SystemRole | null })),

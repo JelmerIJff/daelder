@@ -2,7 +2,7 @@ import { type Cents, formatEuro, sumCents } from './money';
 import { type IcpLine, type IcpList, type IcpRow, type Period, icpList } from './reports';
 import { formatDateNl } from './sales-invoice';
 import { RUBRICS, type Rubric, rubricBaseWord } from './vat';
-import { quarterOf, quarterRange, shiftDate } from './vat-closing';
+import { quarterOf, quarterRange, shiftDate, yearsText } from './vat-closing';
 import { type ClosedVatRange, vatClosedOn } from './vat-period';
 import { type RubricLine, sumByRubric } from './vat-report';
 
@@ -57,11 +57,55 @@ export function correctionTerm(periodEnd: string, today: string, what: 'open' | 
   const last = correctableThrough(periodEnd);
   const termPassed = !isCorrectable(periodEnd, today);
   const { year, quarter } = quarterOf(periodEnd);
-  const otherwise = what === 'closed_supplement' ? 'laat de suppletie dan heropenen en boek de correcties tegen' : 'boek dan tegen wat hier open staat';
+  const otherwise =
+    what === 'closed_supplement'
+      ? 'laat de suppletie dan heropenen. Op de pagina Periodes staat daarna bij elke correctie wat je ermee doet'
+      : 'dan staat op de pagina Periodes bij elke open correctie wat je dan doet';
   const termNotice =
     `De Belastingdienst neemt correcties aan tot en met vijf jaar na het jaar van het kwartaal. Voor Q${quarter} ${year} was dat ${formatDateNl(last)}, en die dag is voorbij. ` +
     `De Belastingdienst zegt niet duidelijk of een correctie dan nog mee kan in een aangifte of een suppletie. Vraag dat aan de BelastingTelefoon voordat je iets aangeeft. Kan het niet meer, ${otherwise}.`;
   return { correctableThrough: last, termPassed, termNotice: termPassed && what !== 'nothing' ? termNotice : null };
+}
+
+/** What an open correction was booked with, as far as it decides how it can be undone. */
+export type CorrectionSource =
+  | { kind: 'manual' }
+  /** `closedYears`: the closed fiscal years from that of a payment from the bank on, which can only be undone on its own date (B28). */
+  | { kind: 'purchase'; paid: boolean; closedYears?: readonly number[] }
+  | { kind: 'sales' }
+  /** `closedYear`: the closed fiscal year the booking is in; it is always reversed on its own date (B28). */
+  | { kind: 'bank'; closedYear: number | null }
+  /** The reversal of an entry that is not open itself: it took VAT back that was declared (B254). */
+  | { kind: 'reversal' };
+
+function closedPaymentText(years: readonly number[]): string {
+  if (years.length === 0) return '';
+  const reopened = years.length === 1 ? 'dat jaar heeft heropend' : `de boekjaren ${yearsText(years)} heeft heropend, het laatste jaar eerst`;
+  return `De betaling staat in het afgesloten boekjaar ${years[0]}; maak haar ongedaan nadat de eigenaar ${reopened}. `;
+}
+
+/**
+ * What can be done with an open correction that cannot be declared any more (O37). Not every booking can be reversed, and
+ * a credit note is no correction (B254): it would take VAT out of a return that never had it.
+ */
+export function afterTermText(source: CorrectionSource): string {
+  const lead = 'Kan deze btw niet meer worden aangegeven,';
+  switch (source.kind) {
+    case 'manual':
+      return `${lead} boek deze memoriaalboeking dan tegen. Boek haar daarna opnieuw zonder btw-code, en kies geen kwartaal bij 'Verbetert de btw-aangifte over'.`;
+    case 'purchase':
+      return source.paid
+        ? `${lead} draai dan eerst de betaling van dit stuk terug. ${closedPaymentText(source.closedYears ?? [])}Boek het stuk daarna tegen, kies in het concept dat klaarstaat de code zonder btw en boek het opnieuw.`
+        : `${lead} boek dit stuk dan tegen. Kies in het concept dat daarna klaarstaat de code zonder btw en boek het opnieuw.`;
+    case 'sales':
+      return 'Een verkoopfactuur kun je niet tegenboeken. Een creditfactuur haalt deze btw uit een latere aangifte, terwijl ze nooit is aangegeven. Vraag de BelastingTelefoon wat je moet doen.';
+    case 'bank':
+      return source.closedYear === null
+        ? `${lead} boek deze bankboeking dan tegen en verwerk de transactie opnieuw zonder btw-code.`
+        : `${lead} dan moet de eigenaar eerst boekjaar ${source.closedYear} heropenen, en elk later jaar dat ook is afgesloten. Boek deze bankboeking daarna tegen en verwerk de transactie opnieuw zonder btw-code.`;
+    case 'reversal':
+      return 'Een tegenboeking kun je niet zelf weer tegenboeken. Vraag de BelastingTelefoon wat je moet doen.';
+  }
 }
 
 /** Where VAT can still go. */
@@ -164,6 +208,31 @@ export interface OpenCorrections extends CorrectionBalance, CorrectionTerm {
   joinsQuarter: { year: number; quarter: number } | null;
   /** The last day for a supplement; null for `nothing_to_declare`, and for a `supplement` of up to EUR 1,000 because no return follows: the eight weeks are for larger ones. */
   supplementDueDate: string | null;
+}
+
+const quarterText = ({ year, quarter }: { year: number; quarter: number }) => `Q${quarter} ${year}`;
+
+/** For a small correction on a quarter of which a supplement was filed that came to an amount (O36). */
+export const filedSupplementText = (q: { year: number; quarter: number }) =>
+  `Over ${quarterText(q)} is al een suppletie ingediend. De Belastingdienst zegt dat je een ingediende suppletie wijzigt met een bezwaar, en ook dat een klein bedrag mee mag in de volgende aangifte.`;
+
+/**
+ * What to know before choosing whether the corrections on a quarter go along (B251). `joinedEarlierCents` is the net VAT
+ * of corrections on that quarter in returns that are closed. The limit does not count it: the tax authority does not say
+ * whether it should, so this only says so (O34). `filedByObjection`: a supplement over the quarter was filed and came to
+ * an amount (O36).
+ */
+export function choiceNotices(c: { year: number; quarter: number; netVatCents: Cents; joinedEarlierCents: Cents; filedByObjection: boolean }): string[] {
+  const out: string[] = [];
+  if (c.joinedEarlierCents !== 0) {
+    const together = Math.abs(sumCents([c.joinedEarlierCents, c.netVatCents])) > CORRECTION_LIMIT_CENTS;
+    out.push(
+      `Op ${quarterText(c)} ging eerder al ${formatEuro(Math.abs(c.joinedEarlierCents))} (${c.joinedEarlierCents > 0 ? 'te betalen' : 'terug'}) mee.` +
+        (together ? ' Samen is het meer dan EUR 1.000. De Belastingdienst zegt niet of de grens per correctie of per kwartaal geldt; bij twijfel maak je een suppletie.' : ''),
+    );
+  }
+  if (c.filedByObjection) out.push(filedSupplementText(c));
+  return out;
 }
 
 /** Whether open corrections still wait for something: not when there is nothing to declare and no return follows that they count as processed in (B253, B270). */

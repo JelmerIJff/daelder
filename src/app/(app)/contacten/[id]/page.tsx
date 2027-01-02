@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { ChangesLink } from '@/components/changes-link';
 import { PageHeader } from '@/components/form-bits';
 import { allVatCodes } from '@/lib/lookups';
 import { requireSessionCtx } from '@/lib/session';
@@ -27,7 +28,7 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
   ]);
   return (
     <div>
-      <PageHeader title={contact.companyName} />
+      <PageHeader title={contact.companyName} actions={<ChangesLink table="contacts" id={contact.id} />} />
       <ContactForm key={contact.id} contact={contact} vatCodes={codes} withVat={vatPeriod !== 'none'} numbered={numbering.customer.enabled} languagesOn={administration.invoiceLanguages} />
     </div>
   );

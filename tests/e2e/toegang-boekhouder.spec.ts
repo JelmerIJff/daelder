@@ -38,6 +38,51 @@ test('a changed contact shows the old and the new value in "Wie deed wat"', asyn
   await expectNoSidewaysScroll(page);
 });
 
+test('a contact, a product and a ledger account each lead to what happened to them', async ({ page }) => {
+  const { administration } = await newOwner(page);
+  const add = async (table: string, columns: string, select: string) =>
+    (await ownerQuery<{ id: string }>(`insert into ${table} (administration_id, ${columns}) select a.id, ${select} from administrations a where a.name = $1 returning id::text`, [administration]))[0]!.id;
+  const contact = await add('contacts', 'company_name', `'Bakkerij Voorbeeld'`);
+  await add('contacts', 'company_name', `'Ander Voorbeeld'`);
+  const product = await add('products', 'name, unit_price_cents, vat_code_id, revenue_account_id', `'Advies per uur', 10000, (select id from vat_codes where administration_id = a.id and code = 'V21'), (select id from ledger_accounts where administration_id = a.id and code = '8000')`);
+  await ownerQuery(`update contacts c set city = 'Gouda' from administrations a where a.id = c.administration_id and a.name = $1`, [administration]);
+  await ownerQuery('update products set unit_price_cents = 12000 where id = $1', [product]);
+
+  const items = page.getByTestId('activity-item');
+  const filtered = page.getByTestId('activity-record');
+  await page.goto(`/contacten/${contact}`);
+  await page.getByRole('link', { name: 'Wijzigingen' }).click();
+  await expect(filtered).toContainText('Je ziet alleen wat er is gebeurd met: Contact Bakkerij Voorbeeld.');
+  // Two contacts changed at once; only this one is shown, unfolded.
+  await expect(items).toHaveCount(1);
+  await expect(page.getByTestId('activity-change')).toHaveText(/Contact Bakkerij Voorbeeld.*Plaats: leeg .*Gouda/);
+  await expectNoSidewaysScroll(page);
+  // A period keeps it.
+  await page.getByLabel('Tot en met').fill('2020-01-01');
+  await page.getByRole('button', { name: 'Tonen' }).click();
+  await expect(page.getByText('Geen wijzigingen gevonden.')).toBeVisible();
+  await expect(filtered).toContainText('Contact Bakkerij Voorbeeld');
+  await page.goBack();
+  await filtered.getByRole('link', { name: 'Alle wijzigingen tonen' }).click();
+  await expect(filtered).toHaveCount(0);
+  await expect(items.filter({ hasText: 'Product Advies per uur' })).toHaveCount(1);
+
+  await page.goto(`/producten/${product}`);
+  await page.getByRole('link', { name: 'Wijzigingen' }).click();
+  await expect(filtered).toContainText('Product Advies per uur');
+  await expect(items).toHaveCount(1);
+
+  await page.goto('/instellingen/grootboekschema');
+  await page.getByRole('link', { name: 'Wijzigingen van rekening 4220' }).click();
+  await expect(filtered).toContainText('Grootboekrekening 4220');
+  await expect(page.getByText('Geen wijzigingen gevonden.')).toBeVisible();
+
+  // A table that is not one counts as no filter.
+  await page.goto(`/instellingen/activiteit?tabel=journal_entries&gegeven=${contact}`);
+  await expect(items.first()).toBeVisible();
+  await expect(filtered).toHaveCount(0);
+});
+
 test('an owner invites a bookkeeper, who closes a VAT quarter, and sees that they did', async ({ page, browser }) => {
   test.slow();
   const { administration } = await newOwner(page);
@@ -75,6 +120,7 @@ test('an owner invites a bookkeeper, who closes a VAT quarter, and sees that the
 
   await bookkeeper.goto('/instellingen');
   await expect(bookkeeper.getByTestId('company-facts')).toContainText(administration);
+  await expect(bookkeeper.getByTestId('version')).toHaveText(/^Daelder \d+\.\d+\.\d+/);
   await expect(bookkeeper.getByRole('button', { name: /opslaan|uploaden/i })).toHaveCount(0);
   await expect(bookkeeper.getByRole('button', { name: 'Mensen met toegang' })).toHaveCount(0);
   await expect(bookkeeper.getByRole('button', { name: 'Grootboekschema' })).toBeVisible();

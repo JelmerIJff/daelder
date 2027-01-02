@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { PageHeader } from '@/components/form-bits';
 import { Button, ButtonGroup } from '@/components/ui/button';
 import { requireSessionCtx, sessionCan } from '@/lib/session';
+import { VERSION } from '@/lib/version';
 import { getAdministration } from '@/services/administration';
 import { invoiceMailAvailable } from '@/services/invoice-mails';
 import { listPartners } from '@/services/partners';
@@ -78,6 +79,7 @@ export default async function InstellingenPage() {
       {/* Only a vof or maatschap has partners. */}
       {partners.items.length > 0 && (mayChangePartners ? <PartnersForm partners={partners.items} /> : <ReadOnlyPartners partners={partners.items} frozen={frozen} />)}
       <BackupStatus />
+      <p className="mt-4 text-sm text-muted-foreground" data-testid="version">Daelder {VERSION}</p>
     </div>
   );
 }

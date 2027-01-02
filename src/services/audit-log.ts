@@ -4,7 +4,7 @@ import { auditLog } from '@/db/schema/public';
 import type { Ctx } from './context';
 import { loadProfile } from './legal-form';
 import { type Action, ROLES, ROLE_NAMES, type MembershipRole } from './permissions';
-import { changesOf, recordChangeSchema } from './record-changes';
+import { type RecordRef, auditIdsOf, changesOf, historyTable, isRecordId, recordChangeSchema, recordNameOf } from './record-changes';
 import { parseInput, read } from './run';
 import { userNames } from './user-names';
 
@@ -150,12 +150,17 @@ export const listAuditLogInput = z
     to: z.iso.date().optional(),
     limit: z.number().int().min(1).max(100).default(50),
     cursor: z.uuid().optional(),
+    /** Only what happened to this record of the master data: both or neither. */
+    table: historyTable.optional(),
+    recordId: z.string().min(1).max(200).optional(),
   })
-  .strict();
+  .strict()
+  .refine((q) => (q.table === undefined ? q.recordId === undefined : q.recordId !== undefined && isRecordId(q.table, q.recordId)));
 
 /** The changes in this administration, newest first; for every role, like everything there is to look at. */
 export async function listAuditLog(ctx: Ctx, input: z.input<typeof listAuditLogInput> = {}): Promise<{ items: AuditLogItem[]; nextCursor: string | null }> {
   const q = parseInput(listAuditLogInput, input);
+  const only = q.table && q.recordId ? { table: q.table, recordId: q.recordId } : undefined;
   return read(ctx, async (tx) => {
     const day = (d: string) => sql`(${d}::date::timestamp at time zone 'Europe/Amsterdam')`;
     const rows = await tx
@@ -167,13 +172,14 @@ export async function listAuditLog(ctx: Ctx, input: z.input<typeof listAuditLogI
           q.from ? gte(auditLog.occurredAt, day(q.from)) : undefined,
           q.to ? lt(auditLog.occurredAt, sql`((${q.to}::date + 1)::timestamp at time zone 'Europe/Amsterdam')`) : undefined,
           q.cursor ? lt(auditLog.id, q.cursor) : undefined,
+          only ? sql`${auditLog.id} in (${auditIdsOf(ctx.administrationId, only)})` : undefined,
         ),
       )
       .orderBy(desc(auditLog.id))
       .limit(q.limit + 1);
     const page = rows.slice(0, q.limit);
     const names = await userNames(tx, page.map((r) => r.actorUserId));
-    const changes = await changesOf(tx, ctx.administrationId, page.map((r) => r.id));
+    const changes = await changesOf(tx, ctx.administrationId, page.map((r) => r.id), only);
     const own = (await loadProfile(tx, ctx.administrationId)).advancesAccount ? ADVANCE_LABELS : {};
     const items = page.map((r) => ({
       id: r.id,
@@ -190,4 +196,16 @@ export async function listAuditLog(ctx: Ctx, input: z.input<typeof listAuditLogI
     }));
     return { items, nextCursor: rows.length > q.limit ? page.at(-1)!.id : null };
   });
+}
+
+/** The filter in an address, or undefined when it is not one that `listAuditLog` takes. */
+export function recordFilter(table: string | undefined, recordId: string | undefined): RecordRef | undefined {
+  const q = listAuditLogInput.safeParse({ table, recordId });
+  return q.success && q.data.table && q.data.recordId ? { table: q.data.table, recordId: q.data.recordId } : undefined;
+}
+
+/** What the record of a filter is called; null when this administration does not have it. */
+export async function auditRecordName(ctx: Ctx, input: RecordRef): Promise<string | null> {
+  const { table, recordId } = parseInput(listAuditLogInput, input);
+  return read(ctx, (tx) => recordNameOf(tx, ctx.administrationId, { table: table!, recordId: recordId! }));
 }

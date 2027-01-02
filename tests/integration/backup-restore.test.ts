@@ -14,13 +14,15 @@ import { UnsafeDatabaseRoleError, assertSafeAppRole } from '../../src/db/tenant'
 import { resetEnvForTests } from '../../src/env';
 import { LocalStorage, type Storage, getStorage, storageKey } from '../../src/lib/storage';
 import { type Ctx } from '../../src/services/context';
+import { attachEntryDocument } from '../../src/services/entry-documents';
 import { closeFiscalYear, closeVatQuarter } from '../../src/services/closing';
 import { listLedgerImports } from '../../src/services/ledger-import';
-import { createManualEntryDraft, postManualEntry } from '../../src/services/manual-entries';
+import { createManualEntryDraft, getManualEntry, postManualEntry } from '../../src/services/manual-entries';
 import { reopenPeriod } from '../../src/services/reopen';
 import { getBalanceSheet, getPeriodStatus, getVatReport, listOpenItems } from '../../src/services/reports';
 import { getSalesInvoice } from '../../src/services/sales-invoices';
-import { asOwner, createTenant, ownerUrl } from '../helpers/db';
+import { accountId, asOwner, createTenant, ownerUrl } from '../helpers/db';
+import { OFFICE_MIME, officeFile } from '../helpers/office';
 import { startWith, typedInvoice } from '../helpers/opening-balance';
 import { TEST_DATABASE, testRoleUrls } from '../helpers/urls';
 
@@ -99,6 +101,12 @@ describe('backup and restore', () => {
       [administrationId, key, bytes.byteLength, hash],
     );
 
+    // A spreadsheet with a manual entry is a stored file like any other (B238).
+    const sheet = officeFile('xlsx');
+    const lines = [{ ledgerAccountId: await accountId(administrationId, '4900'), amountCents: 1000 }, { ledgerAccountId: await accountId(administrationId, '0510'), amountCents: -1000 }];
+    const entry = await createManualEntryDraft(ctx, { date: '2026-12-01', description: 'Berekening', lines });
+    const attached = await attachEntryDocument(ctx, { target: { manualEntryId: entry.id }, filename: 'berekening.xlsx', bytes: sheet });
+
     const before = await reports(ctx);
     // The comparison only means something when there is something to compare.
     expect(before.vat.due5aCents).not.toBe(0);
@@ -106,6 +114,7 @@ describe('backup and restore', () => {
 
     const backup = await createBackup({ backupUrl: original.backupUrl, storage: getStorage(), dir: path.join(work, 'backups') });
     expect(backup.manifest.documents).toContainEqual({ key, sha256: hash, bytes: bytes.byteLength, mimeType: 'application/zip' });
+    expect(backup.manifest.documents).toContainEqual({ key: storageKey(administrationId, 'attachment', sha256(sheet), 'xlsx'), sha256: sha256(sheet), bytes: sheet.byteLength, mimeType: OFFICE_MIME.xlsx });
     await verifyBackup(backup.path);
 
     const restoredStorage = new LocalStorage(path.join(work, 'restored-storage'));
@@ -116,6 +125,7 @@ describe('backup and restore', () => {
     await expect(assertSafeAppRole()).resolves.toBeUndefined();
     const after = await reports(ctx);
     expect(after).toEqual(before);
+    expect((await getManualEntry(ctx, entry.id)).documents).toMatchObject([{ documentId: attached.documentId, filename: 'berekening.xlsx', mimeType: OFFICE_MIME.xlsx }]);
 
     for (const d of backup.manifest.documents) {
       expect(sha256(await restoredStorage.get(d.key))).toBe(d.sha256);

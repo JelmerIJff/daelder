@@ -187,12 +187,12 @@ export function registerReportTools(server: McpServer, ctx: Ctx, { words, advanc
     'list_audit_log',
     {
       title: 'Wie deed wat',
-      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Bij stamgegevens (contacten, producten, rekeningen, bedrijfsgegevens) staan de oude en de nieuwe waarde. Met from en to beperk je de periode.',
-      inputSchema: z.object({ from: date.optional(), to: date.optional().describe('Tot en met deze dag.'), limit: limit(100, 50), cursor: z.uuid().optional().describe('nextCursor van de vorige pagina.') }).strict(),
+      description: 'Alle wijzigingen in de administratie, nieuwste eerst: wanneer, door wie, via welk kanaal en wat. Bij stamgegevens (contacten, producten, rekeningen, bedrijfsgegevens) staan de oude en de nieuwe waarde. Met from en to beperk je de periode, met table en record_id (samen) zie je alleen wat er met één gegeven gebeurde: hoe het is aangemaakt en elke wijziging erna. In changes staat dan alleen dat gegeven, ook als er tegelijk meer veranderde.',
+      inputSchema: z.object({ from: date.optional(), to: date.optional().describe('Tot en met deze dag.'), limit: limit(100, 50), cursor: z.uuid().optional().describe('nextCursor van de vorige pagina.'), table: z.string().min(1).max(50).optional().describe('Soort gegeven, zoals table in changes: contacts, contact_ibans, products, ledger_accounts, vat_codes, partners, bank_accounts, booking_rules, memberships of invoice_email_texts. Alleen samen met record_id; een andere naam wordt geweigerd.'), record_id: z.string().min(1).max(200).optional().describe('Het id van dat gegeven, zoals recordId in changes.') }).strict(),
       outputSchema: page(auditLogItemSchema),
       annotations: readOnly,
     },
-    (a) => run(() => listAuditLog(ctx, { from: a.from, to: a.to, limit: a.limit, cursor: a.cursor })),
+    (a) => run(() => listAuditLog(ctx, { from: a.from, to: a.to, limit: a.limit, cursor: a.cursor, table: a.table, recordId: a.record_id })),
   );
 
   server.registerTool(

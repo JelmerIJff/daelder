@@ -5,7 +5,7 @@ import { readDocument } from '@/services/documents';
 
 export const dynamic = 'force-dynamic';
 
-/** What a browser shows by itself. The rest is a file to save: an xml would open as a page of this site. */
+/** What a browser shows by itself. The rest is a file to save: an xml would open as a page of this site, and an Office file never opens here. */
 const SHOWN = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 
 /** A document with a manual entry or bank transaction, or an imported auditfile, for the signed-in user. */
