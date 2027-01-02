@@ -386,6 +386,13 @@
       "when": 1798560000000,
       "tag": "0054_bank_import_days",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1798563600000,
+      "tag": "0056_low_rate_and_import_codes",
+      "breakpoints": true
     }
   ]
 }

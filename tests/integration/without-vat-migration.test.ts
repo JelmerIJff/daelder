@@ -66,6 +66,9 @@ describe.each(['0.1.0', '0.2.0', '0.3.0'])('an installation of %s', (version) =>
     const after = await rows();
     // 0038 gives the exempt code its text (B235).
     before.vat_codes = before.vat_codes!.map((c) => (c.code === 'VVRIJ' ? { ...c, invoice_note: 'Vrijgesteld van btw' } : c));
+    // 0056 adds standard codes (B285, B286); the ones that were there stay as they were.
+    const known = new Set(before.vat_codes.map((c) => c.id));
+    after.vat_codes = after.vat_codes!.filter((c) => known.has(c.id));
     for (const t of TABLES) expect(after[t], t).toMatchObject(before[t]!);
     expect(after.administrations!.map((a) => a.vat_period)).toEqual(before.administrations!.map(() => 'quarter'));
   });

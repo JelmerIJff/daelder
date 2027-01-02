@@ -396,10 +396,31 @@ describe('bankBookingWarnings', () => {
       expect(message(code)).toMatch(/ander kwartaal geleverd.*Inkoop.*leverdatum/);
       expect(message(code)).toContain('alleen aftrekbaar met een factuur');
     }
+    expect(message('IBEUD')).toContain('Is de dienst');
     // Goods from the EU and Dutch reverse charge follow the invoice date.
     for (const code of ['I21', 'IEUG', 'IVERL']) expect(message(code)).not.toContain('kwartaal van de betaling');
     const notDeductible = vatCodeMap([{ ...codes.get('IEUD')!, code: 'EIGEN', deductionRubric: null }]);
     expect(bankBookingWarnings({ type: 'direct', vatCode: 'EIGEN', codes: notDeductible })[0]!.message).not.toContain('5b');
+  });
+
+  it('both rates of a pair get the same text, also IBEUD in books from before 0.5.0, which have it on the invoice date (B166, B285)', () => {
+    const old = vatCodeMap(STANDARD_VAT_CODES.map((c) => (c.code === 'IBEUD' ? { ...c, periodBasis: 'invoice_date' as const } : c)));
+    for (const map of [codes, old]) {
+      const of = (vatCode: string) => bankBookingWarnings({ type: 'direct', vatCode, codes: map });
+      for (const code of ['IVERL', 'IEUD', 'IEUG', 'IBEUD', 'IINV']) expect([code, of(code)]).toEqual([code, of(`${code}9`)]);
+      expect(of('IBEUD')[0]!.message).toContain('Is de dienst in een ander kwartaal geleverd');
+    }
+  });
+
+  it('import with a permit under article 23: the VAT belongs to the quarter of the day of import (B286)', () => {
+    const own = vatCodeMap(STANDARD_VAT_CODES);
+    for (const vatCode of ['IINV', 'IINV9']) {
+      const direct = bankBookingWarnings({ type: 'direct', vatCode, codes: own });
+      expect(direct).toEqual([{ code: 'vat_without_document', message: expect.stringMatching(/rubriek 4a en 5b.*kwartaal van de betaling.*dag van invoer.*invoerdocument.*ander kwartaal.*Inkoop.*leverdatum/) }]);
+      expect(direct[0]!.message).not.toMatch(/dienst|geleverd/);
+      expect(bankBookingWarnings({ type: 'split', vatCodes: [vatCode, null], codes: own })).toEqual(direct);
+    }
+    expect(bankBookingWarnings({ type: 'split', vatCodes: ['IINV', 'IBEUD'], codes: own })).toHaveLength(2);
   });
 
   it.each([

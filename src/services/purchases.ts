@@ -10,7 +10,11 @@ import {
   type PurchaseLineDraft,
   type PurchaseWarning,
   type Reading,
+  atRateOf,
   isConvertedVat,
+  isImportCode,
+  lowRateCodeFor,
+  lowRateNote,
   matchSupplier,
   parseExtraction,
   parseReading,
@@ -30,7 +34,7 @@ import { closedServiceDateText, correctedReversalText, movedReversalText, undone
 import { IMPORTED_DATE } from '@/core/split-quarter';
 import { isSettled } from '@/core/document-credit';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
-import { type VatPeriod, belongsInVatReturn, bookedWithoutVatText, vatClosedOn, vatPeriodOn } from '@/core/vat-period';
+import { type VatPeriod, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, vatClosedOn, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import { contacts, documents, extractions, journalEntries, journalLines, ledgerAccounts, purchaseDocumentLines, purchaseDocuments, vatCodes } from '@/db/schema/public';
 import { BusyError, inTurn } from '@/db/turns';
@@ -98,6 +102,7 @@ export const extractionSummarySchema = z.object({
   /** The supplier as read from the document, to create or check the contact. */
   supplier: extractedSupplierSchema.nullable(),
   documentType: z.string().nullable(),
+  supplyType: z.enum(['goods', 'services', 'mixed', 'unknown']).nullable().describe('Of het stuk over goederen of diensten gaat, voor zover dat te lezen was.'),
   totalCents: z.number().int().nullable(),
   currency: z.string().nullable(),
 });
@@ -146,6 +151,7 @@ export const purchaseDocumentSchema = purchaseDocumentSummarySchema.extend({
     .describe('Wat tegenboeken nu zou doen. Null als het stuk niet is geboekt of uit een vorig pakket komt.'),
   reversalCorrectsQuarter: quarterSchema.nullable().describe('Bij een tegengeboekt stuk: het btw-kwartaal op de afgesloten aangifte waarvan de tegenboeking een correctie is. Null bij een gewone tegenboeking of zonder tegenboeking.'),
   lines: z.array(purchaseLineSchema),
+  vatRateNote: z.string().nullable().describe('Bij een concept met verlegde btw of invoer tegen 21%: dat Daelder met 21% rekent, en welke btw-code er is voor 9%. Anders null.'),
   extraction: extractionSummarySchema.nullable(),
   warnings: z.array(purchaseWarningSchema),
 });
@@ -189,6 +195,8 @@ async function loadBooks(tx: Tx, administrationId: string) {
     codeById: new Map(codeRows.map((c) => [c.id, c])),
     codeIdByCode: new Map(codeRows.map((c) => [c.code, c.id])),
     defs: vatCodeMap(codeRows.map(toDef)),
+    /** The codes that can be chosen. */
+    offered: vatCodeMap(codeRows.filter((c) => !c.archivedAt).map(toDef)),
     accountRows,
     accountById: new Map(accountRows.map((a) => [a.id, a])),
     roles: { creditors: role('creditors'), vatPayable: role('vat_payable'), vatReceivable: role('vat_receivable') },
@@ -284,7 +292,7 @@ function rememberedFor(contact: typeof contacts.$inferSelect | undefined, books:
  */
 function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books, invoiceDate: string | null, remembers = contact) {
   if (!books.fallbackExpense || !books.prepayment) throw new ServiceError('validation', 'Er is geen kostenrekening of rekening voor vooruitbetalingen in het grootboekschema.');
-  return proposePurchase({ extraction, remembered: rememberedFor(remembers, books), contactCountryCode: contact?.countryCode, codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: vatPeriodOn(books.vatSetting, invoiceDate) });
+  return proposePurchase({ extraction, remembered: rememberedFor(remembers, books), contactCountryCode: contact?.countryCode, codes: books.defs, offered: books.offered, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: vatPeriodOn(books.vatSetting, invoiceDate) });
 }
 
 /** Creditors balance per document, as owed to the supplier (positive). */
@@ -476,13 +484,18 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     warnings.push({ code: 'lines_without_vat', message: LINES_WITHOUT_VAT });
   }
   if (proposal) {
-    const fromProposal = proposal.warnings.filter((w) => ['prepayment_settled', 'foreign_vat', 'unknown_rate', 'vat_not_found', 'import_of_goods'].includes(w.code));
+    const fromProposal = proposal.warnings.filter((w) => ['prepayment_settled', 'foreign_vat', 'unknown_rate', 'vat_not_found'].includes(w.code));
     warnings.push(...fromProposal);
-    // Only while the proposed code is still there: another code answers it, and so does a contact in another country (B275).
-    const stillProposed = (rubric: string) => d.status === 'draft' && lineRows.some((l) => {
+    const hasReverseChargeIn = (rubric: string) => lineRows.some((l) => {
       const code = books.codeById.get(l.vatCodeId);
       return code?.mechanism === 'reverse_charge' && code.baseRubric === rubric;
     });
+    // A code in rubric 4a answers it: import with a permit, or a service after all (B286). Not when the proposal itself brought
+    // the code for import: nobody has chosen it for this draft yet.
+    const importProposed = d.status === 'draft' && proposal.lines.some((l) => isImportCode(books.defs.get(l.vatCode)!)) && lineRows.some((l) => isImportCode(books.defs.get(books.codeById.get(l.vatCodeId)!.code)!));
+    if (importProposed || !hasReverseChargeIn('4a')) warnings.push(...proposal.warnings.filter((w) => w.code === 'import_of_goods'));
+    // Only while the proposed code is still there: another code answers it, and so does a contact in another country (B275).
+    const stillProposed = (rubric: string) => d.status === 'draft' && hasReverseChargeIn(rubric);
     if (stillProposed('4b')) warnings.push(...proposal.warnings.filter((w) => w.code === 'supplier_country_unknown'));
     if (stillProposed('2a')) warnings.push(...proposal.warnings.filter((w) => w.code === 'supplier_country_assumed'));
   }
@@ -556,6 +569,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     reversalCorrectsQuarter: await correctedQuarterOf(tx, ctx.administrationId, entries.find((e) => booking && e.reversesEntryId === booking.id)?.id ?? null),
     privatePaymentEntryIds: entries.filter((e) => e.sourceType === 'private_payment' && !e.reversesEntryId && !reversedPayments.has(e.id)).map((e) => e.id),
     lines,
+    vatRateNote: d.status === 'draft' && vatPeriod === 'quarter' ? lowRateNote(lines.map((l) => l.vatCode), books.defs, books.offered) : null,
     extraction: ext
       ? {
           id: ext.id,
@@ -564,6 +578,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
           error: ext.error,
           supplier: parsed?.supplier ?? null,
           documentType: parsed?.documentType ?? null,
+          supplyType: parsed?.supplyType ?? null,
           totalCents: parsed ? (parsed.amountDueCents ?? parsed.totalCents) : null,
           currency: parsed?.currency ?? null,
         }
@@ -980,7 +995,8 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         .where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, d.id)))
         .orderBy(asc(purchaseDocumentLines.position));
       const contactChanged = contactId !== d.contactId && contactId !== null;
-      let replacedCode: { from: string; to: string } | null = null;
+      /** The code to put for another one, by id. */
+      let replacedCodes: ReadonlyMap<string, string> | null = null;
       // From the day without returns the proposal is the whole amount without VAT (B270).
       const otherProposal = vatPeriod !== vatPeriodOn(books.vatSetting, d.invoiceDate);
       if ((contactChanged || otherProposal) && parsed) {
@@ -997,15 +1013,23 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
           if (!sameLines(current, again)) rows = again;
         } else if (!otherProposal && earlier.warnings.some((w) => w.code === 'supplier_country_unknown')) {
           // Lines that were changed stay, but the code that assumed another EU country follows the country of the supplier (B275).
-          const [assumed, known] = [earlier, now].map((p) => p.lines.map((l) => books.codeIdByCode.get(l.vatCode)!).find((id) => books.codeById.get(id)?.mechanism === 'reverse_charge'));
-          if (assumed && known && assumed !== known && current.some((l) => l.vatCodeId === assumed)) replacedCode = { from: assumed, to: known };
+          const reverseCharge = (p: typeof now) => p.lines.map((l) => l.vatCode).find((c) => books.defs.get(c)?.mechanism === 'reverse_charge');
+          // Goods from outside the EU are an import, without reverse charge unless the supplier is remembered with a permit (B286).
+          const imported = now.warnings.some((w) => w.code === 'import_of_goods');
+          const [assumed, known] = [reverseCharge(earlier), reverseCharge(now) ?? (imported ? codeWithoutVat(books.defs.values(), 'purchase')?.code : undefined)];
+          if (assumed && known && assumed !== known) {
+            // The low rate that was chosen for it stays (B285).
+            const ofAssumed = [assumed, lowRateCodeFor(assumed, books.defs)?.code].filter((c) => c !== undefined);
+            const codes = new Map(ofAssumed.map((c) => [books.codeIdByCode.get(c)!, books.codeIdByCode.get(atRateOf(c, known, books.defs))!]));
+            if (current.some((l) => codes.has(l.vatCodeId))) replacedCodes = codes;
+          }
         }
       }
-      if (!rows && (replacedCode || data.currency !== undefined || data.fxRateE6 !== undefined)) {
+      if (!rows && (replacedCodes || data.currency !== undefined || data.fxRateE6 !== undefined)) {
         rows = current.map((l) => ({
           description: l.description,
           ledgerAccountId: l.ledgerAccountId,
-          vatCodeId: l.vatCodeId === replacedCode?.from ? replacedCode.to : l.vatCodeId,
+          vatCodeId: replacedCodes?.get(l.vatCodeId) ?? l.vatCodeId,
           foreignAmountCents: currency === 'EUR' ? null : (l.foreignAmountCents ?? l.amountCents),
           amountCents: currency === 'EUR' ? (l.amountCents ?? l.foreignAmountCents) : fxRateE6 ? toEuroCents(l.foreignAmountCents ?? l.amountCents ?? 0, fxRateE6) : null,
           vatCents: vatAtRate(l.vatCents),
@@ -1055,7 +1079,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       .where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, id)))
       .orderBy(asc(purchaseDocumentLines.position));
     if (rows.length === 0 || rows.some((l) => l.amountCents === null)) throw new ServiceError('validation', 'Vul de bedragen van alle regels in.');
-    // A service from abroad counts on its delivery date, so that one can have VAT with a later invoice (B166).
+    // A service from abroad counts on its delivery date (B166) and an import on its day (B286), so those can have VAT with a later invoice.
     const vatDay = vatDayOf(d, rows, books);
     for (const l of rows) checkCodeFitsOn(books.vatSetting, vatDay, books.codeById.get(l.vatCodeId)!);
     let built: ReturnType<typeof buildBooking>;

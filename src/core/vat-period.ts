@@ -1,5 +1,6 @@
 import { type Cents } from './money';
-import { addDays, formatDateNl } from './sales-invoice';
+import { type Period, quarterOf, quarterPeriod } from './reports';
+import { addDays, formatDateNl, quarterName } from './sales-invoice';
 import { type VatDirection } from './vat';
 
 /**
@@ -80,6 +81,30 @@ export const supplyBeforeDayText = (from: string) =>
 /** What a credit note without VAT on an invoice with VAT says (B199, B270). */
 export const creditWithoutVatText = (from: string) =>
   `Deze creditfactuur heeft geen btw, omdat je vanaf ${formatDateNl(from)} geen btw-aangifte meer doet. De btw van de oorspronkelijke factuur vraag je zelf terug bij de Belastingdienst.`;
+
+const PRIVATE_USE = 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app. Controleer ze bij de aangifte over het laatste tijdvak van het jaar.';
+
+/**
+ * The reminder of private use in a VAT report over this period (O7, B287), or null. It belongs to the last return of each
+ * year: over the fourth quarter, and in the year of the day without returns over the quarter before that day. A year
+ * without any return has none. The quarters are named when one of them is not the fourth.
+ */
+export function privateUseNotice(period: Period, vatExemptFrom: string | null): string | null {
+  const lastReturn = vatExemptFrom === null ? null : quarterOf(addDays(vatExemptFrom, -1));
+  const quarters: { year: number; quarter: number }[] = [];
+  for (let year = Number(period.from.slice(0, 4)); year <= Number(period.to.slice(0, 4)); year++) {
+    if (lastReturn && year > lastReturn.year) break;
+    const last = lastReturn?.year === year ? lastReturn : { year, quarter: 4 };
+    const { from, to } = quarterPeriod(year, last.quarter);
+    if (period.from <= to && period.to >= from) quarters.push(last);
+  }
+  if (quarters.length === 0) return null;
+  if (quarters.every((q) => q.quarter === 4)) return PRIVATE_USE;
+  const names = quarters.map((q) => quarterName(q));
+  const noMore = `vanaf ${formatDateNl(vatExemptFrom!)} doe je geen btw-aangifte meer.`;
+  if (names.length === 1) return `${PRIVATE_USE} Dat is ${names[0]}, want ${noMore}`;
+  return `${PRIVATE_USE} Dat zijn ${names.slice(0, -1).join(', ')} en ${names.at(-1)}. V${noMore.slice(1)}`;
+}
 
 /** What a quarter from that day on says. */
 export const noReturnText = noReturnFrom;

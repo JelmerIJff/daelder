@@ -44,7 +44,7 @@ describe('a service whose VAT belongs on a delivery date in a closed quarter (B1
   const text = (replaced: Parameters<typeof closedServiceDateText>[2]) => closedServiceDateText('2026-03-31', CLOSED, replaced);
 
   it('a new document: the VAT may have been reported already', () => {
-    expect(text(null)).toMatch(/^De btw van deze dienst hoort bij de leverdatum 31-03-2026, en de btw van die periode is al afgesloten\. Is die btw al aangegeven, kies dan de code zonder btw\./);
+    expect(text(null)).toMatch(/^De btw van dit stuk hoort bij de leverdatum 31-03-2026, en de btw van die periode is al afgesloten\. Is die btw al aangegeven, kies dan de code zonder btw\./);
   });
 
   it('after a reversal in a later quarter: the VAT goes back into that one', () => {

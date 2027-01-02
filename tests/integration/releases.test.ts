@@ -104,7 +104,9 @@ describe.each(versions)('updating from %s', (version) => {
 
   it('keeps every row, the figures and the closed periods', async () => {
     const after = await counts();
-    for (const [table, n] of Object.entries(before)) expect([table, after[table]]).toEqual([table, n]);
+    // 0056 gives every administration six standard VAT codes (B285, B286), next to the ones that were there.
+    const addedCodes = fixture.migration.slice(0, 4) < '0056' ? 6 * before['public.administrations']! : 0;
+    for (const [table, n] of Object.entries(before)) expect([table, after[table]]).toEqual([table, table === 'public.vat_codes' ? n + addedCodes : n]);
     const reports = await import('../../src/services/reports');
     const closing = await import('../../src/services/closing');
     // A later version may show more, but everything the old one showed is still there and the same.

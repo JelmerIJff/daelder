@@ -53,6 +53,14 @@ test('from the day on, a quarter has no return, no amount and no date to file by
   await page.getByLabel('Btw-aangifte', { exact: true }).selectOption('none');
   await expect(page.getByLabel(DAY)).toHaveCount(0);
 
+  // Private use goes in the last return of the year, which is the one over the quarter before the day (B287).
+  await page.goto(`/rapporten/btw?jaar=${before.year}&kwartaal=${before.quarter}`);
+  await expect(page.getByTestId('vat-notices')).toContainText('Privégebruik (1d)');
+  if (before.quarter < 4) await expect(page.getByTestId('vat-notices')).toContainText(`want vanaf ${nl(from)} doe je geen btw-aangifte meer.`);
+  await page.goto(`/rapporten/btw?jaar=${year}&kwartaal=${quarter}`);
+  await expect(page.getByTestId('vat-notices')).toContainText(`Vanaf ${nl(from)} doe je geen btw-aangifte meer.`);
+  await expect(page.getByTestId('vat-notices')).not.toContainText('Privégebruik');
+
   await page.goto('/');
   await expect(page.getByTestId('dashboard')).toBeVisible();
   await expect(page.getByTestId('card-vat')).toHaveCount(0);

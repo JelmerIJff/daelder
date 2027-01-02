@@ -469,7 +469,11 @@ describe('the VAT report', () => {
     for (const q of [Q3, { year: 2026 }, { from: '2026-09-30', to: '2026-12-31' }]) expect((await getVatReport(t.ctx, q)).notices.map((n) => n.code)).not.toContain('no_vat_return');
     // Without a return there is none to check the yearly corrections with.
     expect((await getVatReport(t.ctx, Q4)).notices.map((n) => n.code)).not.toContain('year_end_corrections');
-    expect((await getVatReport(t.ctx, { year: 2026 })).notices.map((n) => n.code)).toContain('year_end_corrections');
+    // Private use goes in the last return of the year, which is the one over the third quarter (B287).
+    for (const q of [Q3, { year: 2026 }]) {
+      expect((await getVatReport(t.ctx, q)).notices.find((n) => n.code === 'year_end_corrections')?.message).toMatch(/Dat is het derde kwartaal van 2026, want vanaf 01-10-2026 doe je geen btw-aangifte meer\.$/);
+    }
+    expect((await getVatReport(t.ctx, { year: 2027 })).notices.map((n) => n.code)).not.toContain('year_end_corrections');
     await updateAdministration(t.ctx, { vatExemptFrom: null });
     expect((await getVatReport(t.ctx, Q4)).notices.map((n) => n.code)).not.toContain('no_vat_return');
   });

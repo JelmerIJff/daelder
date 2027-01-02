@@ -4,9 +4,15 @@ import { MAX_DOCUMENT_LINE_COUNT, StatedVatError, buildPurchaseEntry } from './p
 import {
   type ParsedExtraction,
   type PurchaseLineDraft,
+  atRateOf,
+  codeForCountry,
+  importOfGoodsWarning,
+  isImportOfGoods,
   decimalToCents,
   emptyExtraction,
   isConvertedVat,
+  lowRateCodeFor,
+  lowRateNote,
   matchSupplier,
   parseExtraction,
   percentToBps,
@@ -15,11 +21,13 @@ import {
   purchaseVatDate,
   purchaseWarnings,
   rememberedDefaults,
+  reverseChargeCodeFor,
   statedVatText,
   toEuroCents,
 } from './purchase';
 import { STANDARD_VAT_CODES } from './seed-data';
-import { vatCodeMap } from './vat';
+import { type VatCodeDef, vatCodeMap } from './vat';
+import { sumByRubric } from './vat-report';
 
 const codes = vatCodeMap(STANDARD_VAT_CODES);
 const accounts = { creditors: 'CRED', vatPayable: 'BTW_TB', vatReceivable: 'BTW_TV' };
@@ -313,17 +321,265 @@ describe('proposal: VAT code per treatment and the journal entry it books (PLAN.
             'Het stuk zegt niet uit welk land de leverancier komt. Daelder gaat uit van Nederland, het land bij de relatie, en stelt btw verlegd binnen Nederland voor (rubriek 2a). Een relatie waarbij geen land is ingevuld staat ook op Nederland. Komt de leverancier uit een ander EU-land, kies dan de code IEUD - Inkoop diensten EU, btw verlegd (rubriek 4b); van buiten de EU, kies dan de code IBEUD - Inkoop diensten buiten EU, btw verlegd (rubriek 4a). Pas dan ook het land van de relatie aan.',
         },
       ]);
-      expect(from('goods')[0]!.message).toContain('kies dan de code IEUG - Inkoop goederen EU (rubriek 4b); van buiten de EU, dan is het invoer, en die ondersteunt Daelder niet. Pas dan ook het land van de relatie aan.');
+      expect(from('goods')[0]!.message).toContain('kies dan de code IEUG - Inkoop goederen EU (rubriek 4b); van buiten de EU, dan is het invoer: kies dan de code IGEEN - Inkoop zonder aftrekbare btw, of met een vergunning artikel 23 de code IINV - Invoer goederen buiten EU, vergunning artikel 23 (rubriek 4a). Pas dan ook het land van de relatie aan.');
     });
 
     it('goods from outside the EU have no code: they are imported', () => {
       const p = propose({ supplier: { name: 'Voorbeeld', vat_id: null, kvk_number: null, country_code: null, iban: null }, total_amount: '100.00', vat_lines: [], vat_treatment: 'reverse_charge', supply_type: 'goods' });
       expect(p.lines).toMatchObject([{ vatCode: 'IEUG' }]);
-      expect(p.warnings[0]!.message).toContain('Komt de leverancier van buiten de EU, dan is het invoer, en die ondersteunt Daelder niet; uit Nederland, kies dan de code IVERL');
+      expect(p.warnings[0]!.message).toContain('Komt de leverancier van buiten de EU, dan is het invoer: kies dan de code IGEEN - Inkoop zonder aftrekbare btw, of met een vergunning artikel 23 de code IINV - Invoer goederen buiten EU, vergunning artikel 23 (rubriek 4a); uit Nederland, kies dan de code IVERL');
     });
 
     it('a document that says it is from another EU country needs no country', () => {
       expect(reverse(null, null, 'NL', { vat_treatment: 'intra_community', supply_type: 'goods' })).toEqual(['IEUG']);
+    });
+  });
+
+  describe('reverse charge at the low rate (B285)', () => {
+    const abroad = { supplier: { name: 'Voorbeeld', vat_id: 'DE123456789', kvk_number: null, country_code: 'DE', iban: null }, total_amount: '100.00', vat_lines: [], vat_treatment: 'reverse_charge' };
+
+    it.each([
+      ['IVERL9', '2a'],
+      ['IEUD9', '4b'],
+      ['IEUG9', '4b'],
+      ['IBEUD9', '4a'],
+    ] as const)('%s: the base and the VAT in %s, and the VAT in 5b', (vatCode, rubric) => {
+      const entry = book([{ accountId: 'KOSTEN', amountCents: 10000, vatCode }]);
+      expect(rows(entry)).toEqual([
+        ['KOSTEN', 10000, rubric, 'base'],
+        ['BTW_TV', 900, '5b', 'vat'],
+        ['BTW_TB', -900, rubric, 'vat'],
+        ['CRED', -10000, null, null],
+      ]);
+    });
+
+    it('both rates are together in one rubric', () => {
+      const r = sumByRubric(book([{ accountId: 'KOSTEN', amountCents: 10000, vatCode: 'IEUD' }, { accountId: 'KOSTEN', amountCents: 20000, vatCode: 'IEUD9' }]));
+      expect(r.rubrics['4b']).toEqual({ baseCents: 30000, vatCents: 2100 + 1800 });
+      expect(r).toMatchObject({ due5aCents: 3900, input5bCents: 3900, totalCents: 0 });
+    });
+
+    it('the proposal keeps 21%, without a warning', () => {
+      const p = propose(abroad);
+      expect(p.lines).toMatchObject([{ vatCode: 'IEUD' }]);
+      expect(p.warnings).toEqual([]);
+    });
+
+    it('a supplier that was booked at the low rate keeps it', () => {
+      const p = proposePurchase({ extraction: parsed(abroad), remembered: { accountId: 'KOSTEN', vatCode: 'IEUD9' }, codes, accounts: proposalAccounts });
+      expect(p.lines).toMatchObject([{ vatCode: 'IEUD9', amountCents: 10000 }]);
+    });
+
+    it('says which code is there for 9%, once per code', () => {
+      const text = 'Bij btw-code IEUD rekent Daelder met 21% btw. Het stuk zegt meestal niet welk tarief geldt. Geldt in Nederland 9% voor wat je hebt gekocht, kies dan IEUD9 - Inkoop diensten EU, btw verlegd 9%.';
+      expect(lowRateNote(['IEUD'], codes)).toBe(text);
+      expect(lowRateNote(['IEUD', 'IGEEN', 'IEUD'], codes)).toBe(text);
+      expect(lowRateNote(['IEUD', 'IVERL'], codes)).toContain('IVERL9 - ');
+      for (const none of [[], ['I21'], ['IGEEN'], ['IEUD9'], ['?']]) expect(lowRateNote(none, codes)).toBeNull();
+    });
+
+    it('finds the code of the same kind, also one that the user made, and never one for the other kind', () => {
+      for (const c of ['IVERL', 'IEUD', 'IEUG', 'IBEUD', 'IINV']) expect(lowRateCodeFor(c, codes)?.code).toBe(`${c}9`);
+      const without = (...gone: string[]) => STANDARD_VAT_CODES.filter((c) => !gone.includes(c.code));
+      const own: VatCodeDef = { ...codes.get('IEUD9')!, code: 'LAAG', name: 'EU laag' };
+      expect(lowRateCodeFor('IEUD', vatCodeMap([...without('IEUD9'), own]))?.code).toBe('LAAG');
+      expect(lowRateCodeFor('IEUD', vatCodeMap(without('IEUD9')))).toBeNull();
+      expect(lowRateCodeFor('IBEUD', vatCodeMap(without('IBEUD9')))).toBeNull();
+      // Books from before 0.5.0 have IBEUD on the invoice date; it is a service all the same (B166).
+      const old = without('IBEUD9').map((c) => (c.code === 'IBEUD' ? { ...c, periodBasis: 'invoice_date' as const } : c));
+      expect(lowRateCodeFor('IBEUD', vatCodeMap([...old, { ...codes.get('IBEUD9')!, code: 'LAAG' }]))?.code).toBe('LAAG');
+    });
+
+    describe('the proposal is a code at 21%, whatever the order of the codes', () => {
+      const from = (country_code: string, supply_type: string) => ({ ...abroad, supplier: { ...abroad.supplier, vat_id: null, country_code }, supply_type });
+      const both = (changed: readonly VatCodeDef[], ...own: VatCodeDef[]) => [vatCodeMap([...changed, ...own]), vatCodeMap([...own, ...changed])];
+      const change = (code: string, over: Partial<VatCodeDef>) => STANDARD_VAT_CODES.map((c) => (c.code === code ? { ...c, ...over } : c));
+      const proposed = (map: ReadonlyMap<string, VatCodeDef>, a: Record<string, unknown>) => proposePurchase({ extraction: parsed(a), remembered: null, codes: map, accounts: proposalAccounts }).lines[0]!.vatCode;
+      const own = (like: string, code: string, over: Partial<VatCodeDef> = {}): VatCodeDef => ({ ...codes.get(like)!, code, name: code, ...over });
+
+      it('another code of the user at 21% when the standard one has the low rate', () => {
+        for (const map of both(change('IEUD', { rateBps: 900 }), own('IEUD', 'EUD21'), own('IEUD', 'XEUD21'))) {
+          expect(proposed(map, from('DE', 'services'))).toBe('EUD21');
+          expect(lowRateNote(['EUD21'], map)).toContain('kies dan IEUD9 - ');
+          expect(proposed(map, from('DE', 'goods'))).toBe('IEUG');
+        }
+      });
+
+      it('the name of a code says nothing about import', () => {
+        for (const map of both(change('IBEUD', { name: 'Import diensten buiten EU' }), own('IBEUD', 'BEU21'))) {
+          expect(proposed(map, from('US', 'services'))).toBe('IBEUD');
+          expect(lowRateCodeFor('IBEUD', map)?.code).toBe('IBEUD9');
+          expect(importOfGoodsWarning(map).message).toContain('kies dan de code IINV - ');
+        }
+        for (const map of both(change('IBEUD', { name: 'Import diensten buiten EU', rateBps: 900 }), own('IBEUD', 'BEU21'))) expect(proposed(map, from('US', 'services'))).toBe('BEU21');
+      });
+
+      it('without any at 21% the one at 9%, and then there is nothing to say about the rate', () => {
+        for (const map of both(change('IEUD', { rateBps: 900 }))) {
+          const code = proposed(map, from('DE', 'services'));
+          expect(map.get(code)).toMatchObject({ baseRubric: '4b', rateBps: 900, periodBasis: 'delivery_date' });
+          expect(lowRateNote([code], map)).toBeNull();
+        }
+      });
+    });
+
+    it('a code at 21% that is archived still says which one there is for 9%', () => {
+      const offered = (...archived: string[]) => vatCodeMap(STANDARD_VAT_CODES.filter((c) => !archived.includes(c.code)));
+      expect(lowRateNote(['IEUD'], codes, offered('IEUD'))).toBe(lowRateNote(['IEUD'], codes));
+      expect(lowRateNote(['IEUD'], codes, offered('IEUD'))).toContain('kies dan IEUD9 - ');
+      expect(lowRateNote(['IEUD'], codes, offered('IEUD9'))).toBeNull();
+    });
+
+    it('another country of the supplier keeps the rate of the line', () => {
+      expect(atRateOf('IEUD9', 'IBEUD', codes)).toBe('IBEUD9');
+      expect(atRateOf('IEUD', 'IBEUD', codes)).toBe('IBEUD');
+      // Without a code at 9% it is the one at 21%.
+      expect(atRateOf('IEUD9', 'IBEUD', vatCodeMap(STANDARD_VAT_CODES.filter((c) => c.code !== 'IBEUD9')))).toBe('IBEUD');
+    });
+  });
+
+  describe('goods from outside the EU (B286)', () => {
+    const goods = { supplier: { name: 'Voorbeeld', vat_id: null, kvk_number: null, country_code: 'US', iban: null }, total_amount: '100.00', vat_lines: [], vat_treatment: 'none', supply_type: 'goods' };
+
+    it('are proposed without VAT, and the warning names both ways', () => {
+      const p = propose(goods);
+      expect(p.lines).toMatchObject([{ vatCode: 'IGEEN', amountCents: 10000 }]);
+      expect(p.warnings).toEqual([
+        {
+          code: 'import_of_goods',
+          message:
+            'Dit zijn goederen van buiten de EU: dat is invoer. Heb je een vergunning artikel 23, kies dan de code IINV - Invoer goederen buiten EU, vergunning artikel 23 (rubriek 4a), of bij een tarief van 9% de code IINV9 - Invoer goederen buiten EU 9%, vergunning artikel 23. ' +
+            'Vul dan als leverdatum de dag van invoer in, de datum op het invoerdocument: de btw valt in het kwartaal van die dag. ' +
+            'De btw gaat over de douanewaarde op de invoeraangifte, met de invoerrechten en de kosten tot de plaats van bestemming, zoals vervoer en verzekering. Is dat meer dan deze factuur, voeg dan een regel toe met het verschil en dezelfde code voor invoer, en op dezelfde rekening een regel met hetzelfde bedrag met een min ervoor met de code IGEEN - Inkoop zonder aftrekbare btw. Zo blijft wat je de leverancier betaalt het bedrag van de factuur. ' +
+            'Zonder die vergunning betaal je de btw aan de douane of de vervoerder en boek je deze factuur zonder btw, met de code IGEEN - Inkoop zonder aftrekbare btw. De btw trek je af met de factuur van de vervoerder of het invoerdocument. ' +
+            'Boek haar daar met twee regels op dezelfde rekening: het bedrag waarover de btw is berekend met de code I21 - Inkoop 21%, of bij een tarief van 9% met de code I9 - Inkoop 9%, en hetzelfde bedrag met een min ervoor met de code IGEEN - Inkoop zonder aftrekbare btw. Zo blijft alleen de btw over.',
+        },
+      ]);
+    });
+
+    it('the warning names the codes of the administration, and describes one that is archived or missing', () => {
+      const message = (offered: readonly VatCodeDef[]) => importOfGoodsWarning(vatCodeMap(offered)).message;
+      const without = (...gone: string[]) => STANDARD_VAT_CODES.filter((c) => !gone.includes(c.code));
+      // Codes of the user that do the same, by box and rate.
+      const own = message([
+        ...without('I21', 'I9', 'IINV', 'IINV9'),
+        { ...codes.get('I21')!, code: 'HOOG', name: 'Inkoop hoog' },
+        { ...codes.get('I9')!, code: 'LAAG', name: 'Inkoop laag' },
+        { ...codes.get('IINV')!, name: 'Import met vergunning' },
+      ]);
+      expect(own).toContain('kies dan de code IINV - Import met vergunning (rubriek 4a), of bij een tarief van 9% een code voor invoer met dat tarief.');
+      expect(own).toContain('met de code HOOG - Inkoop hoog, of bij een tarief van 9% met de code LAAG - Inkoop laag, en');
+      const none = message(without('I21', 'I9', 'IINV', 'IINV9'));
+      expect(none).toContain('kies dan een code voor invoer in rubriek 4a en 5b, of bij een tarief van 9% een code voor invoer met dat tarief.');
+      expect(none).toContain('met een code voor inkoop met 21% aftrekbare btw, of bij een tarief van 9% met een code voor inkoop met 9% aftrekbare btw, en');
+      for (const gone of ['I21', 'I9', 'IINV']) expect(none).not.toMatch(new RegExp(`\\b${gone}`));
+      // Only the one at 9% is there: it is not named for 21%.
+      expect(message(without('IINV'))).toContain('kies dan een code voor invoer in rubriek 4a en 5b, of bij een tarief van 9% de code IINV9 - ');
+      // A code of the user from before, with the same abbreviation, can count on the invoice date: nothing about the day of import then.
+      expect(message([...without('IINV', 'IINV9'), { ...codes.get('IINV')!, periodBasis: 'invoice_date' }])).not.toContain('de dag van invoer');
+    });
+
+    it('a proposal names only codes that can be chosen (B275)', () => {
+      const supplier = { name: 'Voorbeeld', vat_id: null, kvk_number: null, country_code: null, iban: null };
+      const warning = (a: object, ...archived: string[]) =>
+        proposePurchase({ extraction: parsed({ ...goods, ...a }), remembered: null, codes, offered: vatCodeMap(STANDARD_VAT_CODES.filter((c) => !archived.includes(c.code))), accounts: proposalAccounts }).warnings[0]!.message;
+      expect(warning({}, 'IINV', 'IINV9', 'I21')).not.toMatch(/IINV|I21/);
+      const unknown = warning({ supplier, vat_treatment: 'reverse_charge', supply_type: 'services' }, 'IBEUD', 'IVERL');
+      expect(unknown).not.toMatch(/IBEUD|IVERL/);
+      expect(unknown).toContain('kies dan een code voor verlegde btw van buiten de EU (rubriek 4a); uit Nederland, een code voor verlegde btw binnen Nederland (rubriek 2a).');
+    });
+
+    it('the code for a country follows the same rule as the proposal (B275)', () => {
+      const of = (country: string | null, isGoods: boolean) => codeForCountry(country, isGoods, codes);
+      expect(['US', 'GB', 'XI', 'DE', 'NL', null].map((c) => of(c, true))).toEqual(['IGEEN', 'IGEEN', 'IEUG', 'IEUG', 'IVERL', 'IEUG']);
+      expect(['US', 'GB', 'XI', 'DE', 'NL', null].map((c) => of(c, false))).toEqual(['IBEUD', 'IBEUD', 'IBEUD', 'IEUD', 'IVERL', 'IEUD']);
+      expect(['US', 'XI', 'DE', 'NL', null].map((c) => isImportOfGoods(c, true))).toEqual([true, false, false, false, false]);
+      expect(isImportOfGoods('US', false)).toBe(false);
+    });
+
+    it('with a permit the VAT counts on the day of import, and without that day on the invoice date (article 23 paragraph 2)', () => {
+      const on = (deliveryDate: string | null, vatCodes: string[], creditNote = false) => purchaseVatDate({ invoiceDate: '2026-03-28', deliveryDate, vatCodes, codes, creditNote });
+      for (const c of ['IINV', 'IINV9']) {
+        expect(on('2026-04-03', [c])).toBe('2026-04-03');
+        expect(on('2026-04-03', [c, 'IGEEN'])).toBe('2026-04-03');
+        expect(on(null, [c])).toBe('2026-03-28');
+      }
+      expect(() => on('2026-04-03', ['IINV', 'I21'])).toThrow(/invoer.*afwijkende leverdatum.*splits het stuk/i);
+    });
+
+    it('a remembered code is used for the same box and kind only', () => {
+      const proposed = (vatCode: string, country_code: string, supply_type: string, vat_treatment = 'reverse_charge') => {
+        const p = proposePurchase({ extraction: parsed({ ...goods, supplier: { ...goods.supplier, country_code }, supply_type, vat_treatment }), remembered: { accountId: 'KOSTEN', vatCode }, codes, accounts: proposalAccounts });
+        expect(p.lines).toMatchObject([{ accountId: 'KOSTEN', amountCents: 10000 }]);
+        return [p.lines[0]!.vatCode, ...p.warnings.map((w) => w.code)];
+      };
+      // Import with a permit: for goods from outside the EU, with the warning that names the day of import, and for nothing else.
+      for (const code of ['IINV', 'IINV9']) {
+        for (const treatment of ['none', 'reverse_charge']) expect(proposed(code, 'US', 'goods', treatment)).toEqual([code, 'import_of_goods']);
+        expect(proposed(code, 'US', 'services')).toEqual(['IBEUD']);
+        expect(proposed(code, 'US', 'unknown')).toEqual(['IBEUD']);
+        expect(proposed(code, 'DE', 'goods')).toEqual(['IEUG']);
+        expect(proposed(code, 'NL', 'goods')).toEqual(['IVERL']);
+      }
+      expect(proposed('IBEUD', 'US', 'goods')).toEqual(['IGEEN', 'import_of_goods']);
+      expect(proposed('IGEEN', 'US', 'goods')).toEqual(['IGEEN', 'import_of_goods']);
+      // The low rate of the same kind (B285), and no other kind when the document says which it is.
+      expect(proposed('IEUG9', 'DE', 'goods')).toEqual(['IEUG9']);
+      expect(proposed('IEUD9', 'DE', 'goods')).toEqual(['IEUG']);
+      expect(proposed('IEUG9', 'DE', 'services')).toEqual(['IEUD']);
+      expect(proposed('IBEUD9', 'DE', 'services')).toEqual(['IEUD']);
+      expect(proposed('IVERL9', 'NL', 'goods')).toEqual(['IVERL9']);
+      // A document that does not say it: what the supplier was booked with decides.
+      for (const supply of ['unknown', 'mixed']) expect(proposed('IEUG9', 'DE', supply)).toEqual(['IEUG9']);
+    });
+
+    it('with a permit the VAT goes over the customs value, and the supplier gets the amount of the invoice (Wet OB article 19)', () => {
+      const lines: PurchaseLineDraft[] = [
+        { accountId: 'KOSTEN', amountCents: 100000, vatCode: 'IINV' },
+        { accountId: 'KOSTEN', amountCents: 10000, vatCode: 'IINV' },
+        { accountId: 'KOSTEN', amountCents: -10000, vatCode: 'IGEEN' },
+      ];
+      expect(purchaseTotals(lines, codes)).toEqual({ subtotalCents: 100000, vatCents: 0, totalCents: 100000 });
+      const entry = book(lines);
+      expect(isBalanced(entry)).toBe(true);
+      const on = (account: string) => entry.filter((l) => l.accountId === account).reduce((a, l) => a + l.amountCents, 0);
+      expect(['KOSTEN', 'BTW_TV', 'BTW_TB', 'CRED'].map(on)).toEqual([100000, 23100, -23100, -100000]);
+      const r = sumByRubric(entry);
+      expect(r.rubrics['4a']).toEqual({ baseCents: 110000, vatCents: 23100 });
+      expect(r).toMatchObject({ due5aCents: 23100, input5bCents: 23100, totalCents: 0 });
+    });
+
+    it('a code for import does not take the place of the one for services', () => {
+      expect(reverseChargeCodeFor('US', false, vatCodeMap([codes.get('IINV')!, ...STANDARD_VAT_CODES]))).toBe('IBEUD');
+      expect(reverseChargeCodeFor('US', false, vatCodeMap(STANDARD_VAT_CODES.filter((c) => !c.code.startsWith('IBEUD'))))).toBeNull();
+    });
+
+    it.each([['IINV', 2100], ['IINV9', 900]] as const)('with a permit, %s declares the VAT in 4a and deducts it in 5b', (vatCode, vat) => {
+      const r = sumByRubric(book([{ accountId: 'KOSTEN', amountCents: 10000, vatCode }]));
+      expect(r.rubrics['4a']).toEqual({ baseCents: 10000, vatCents: vat });
+      expect(r).toMatchObject({ due5aCents: vat, input5bCents: vat, totalCents: 0 });
+    });
+
+    it('without one, two lines on the document of the carrier leave its VAT only: in 5b, without costs', () => {
+      const lines: PurchaseLineDraft[] = [
+        { accountId: 'VRACHT', amountCents: 5000, vatCode: 'I21', vatCents: 1050 },
+        { accountId: 'KOSTEN', amountCents: 100003, vatCode: 'I21', vatCents: 21001 },
+        { accountId: 'KOSTEN', amountCents: -100003, vatCode: 'IGEEN' },
+      ];
+      expect(purchaseTotals(lines, codes)).toEqual({ subtotalCents: 5000, vatCents: 22051, totalCents: 27051 });
+      const entry = book(lines);
+      expect(isBalanced(entry)).toBe(true);
+      const on = (account: string) => entry.filter((l) => l.accountId === account).reduce((a, l) => a + l.amountCents, 0);
+      expect(['VRACHT', 'KOSTEN', 'BTW_TV', 'BTW_TB', 'CRED'].map(on)).toEqual([5000, 0, 22051, 0, -27051]);
+      const r = sumByRubric(entry);
+      expect(Object.entries(r.rubrics).filter(([, v]) => v.baseCents !== 0 || v.vatCents !== 0).map(([k]) => k)).toEqual(['5b']);
+      expect(r).toMatchObject({ due5aCents: 0, input5bCents: 22051 });
+    });
+
+    it('from the day without returns nothing of this is offered (B270)', () => {
+      const p = proposePurchase({ extraction: parsed(goods), remembered: null, codes, accounts: proposalAccounts, vatPeriod: 'none' });
+      expect(p.lines).toMatchObject([{ vatCode: 'IGEEN' }]);
+      expect(p.warnings.map((w) => w.code)).not.toContain('import_of_goods');
     });
   });
 

@@ -43,7 +43,7 @@ const lineInput = z
   .object({
     description: z.string().max(2000).optional(),
     ledger_account_id: uuid.describe('Kosten- of activarekening (list_ledger_accounts).'),
-    vat_code_id: uuid.optional().describe('Btw-code voor inkoop (list_vat_codes, direction purchase). Verplicht, behalve in een administratie zonder btw-aangifte: laat hem daar weg en geef bedragen inclusief btw.'),
+    vat_code_id: uuid.optional().describe('Btw-code voor inkoop (list_vat_codes, direction purchase). Verplicht, behalve in een administratie zonder btw-aangifte: laat hem daar weg en geef bedragen inclusief btw. Bij invoer met een vergunning artikel 23 (IINV of IINV9) gaat de btw over de douanewaarde op de invoeraangifte, met de invoerrechten en de kosten tot de plaats van bestemming. Is dat meer dan de factuur, voeg dan een regel toe met het verschil en dezelfde code, en een regel met hetzelfde bedrag negatief en de code IGEEN: zo blijft wat de leverancier krijgt het bedrag van de factuur.'),
     amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in eurocent (zonder btw-aangifte: inclusief btw). Verplicht bij valuta EUR.'),
     foreign_amount_cents: z.number().int().optional().describe('Bedrag exclusief btw in centen van de valuta van het stuk, alleen bij vreemde valuta (zonder btw-aangifte: inclusief btw).'),
     vat_cents: z.number().int().nullable().optional().describe('Btw zoals op het stuk in eurocent; weglaten om te berekenen. Alleen bij berekende btw.'),
@@ -81,7 +81,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     'get_purchase_document',
     {
       title: 'Inkoopstuk',
-      description: 'Een inkoopstuk met regels, het voorstel van de extractie (leverancier zoals gelezen), waarschuwingen en de journaalpost. correctsQuarter zegt bij een concept op welke al afgesloten btw-aangifte het een correctie wordt als je het nu boekt: leg dat voor aan de gebruiker voordat je boekt met vat_correction. reversal zegt hetzelfde over tegenboeken, of waarom dat niet meer kan, en reversalCorrectsQuarter bij een tegengeboekt stuk op welke aangifte dat een correctie is.',
+      description: 'Een inkoopstuk met regels, het voorstel van de extractie (leverancier zoals gelezen), waarschuwingen en de journaalpost. vatRateNote zegt bij verlegde btw dat er met 21% is gerekend, en welke btw-code er is als in Nederland 9% geldt. correctsQuarter zegt bij een concept op welke al afgesloten btw-aangifte het een correctie wordt als je het nu boekt: leg dat voor aan de gebruiker voordat je boekt met vat_correction. reversal zegt hetzelfde over tegenboeken, of waarom dat niet meer kan, en reversalCorrectsQuarter bij een tegengeboekt stuk op welke aangifte dat een correctie is.',
       inputSchema: z.object({ id: uuid }).strict(),
       outputSchema: purchaseDocumentSchema,
       annotations: readOnly,
@@ -137,7 +137,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
     {
       title: 'Bon of inkoopfactuur uploaden',
       description:
-        'Uploadt een pdf, foto (jpeg, png, webp, heic) of e-factuur (UBL, xml); base64, tot 5 MB. De app leest het stuk uit en maakt een concept met een voorstel: leverancier, datum, regels met kostenrekening en btw-code. Is extraction null, of extraction.totalCents null, dan kon de app het stuk niet of niet helemaal lezen: vul de rest aan met update_purchase_document_draft. Er wordt niets geboekt; controleer het voorstel en boek met book_purchase_document. Hetzelfde bestand opnieuw geeft hetzelfde concept (duplicate: true).',
+        'Uploadt een pdf, foto (jpeg, png, webp, heic) of e-factuur (UBL, xml); base64, tot 5 MB. De app leest het stuk uit en maakt een concept met een voorstel: leverancier, datum, regels met kostenrekening en btw-code. Bij verlegde btw is dat de code voor 21%; vatRateNote noemt de code voor 9%. Is extraction null, of extraction.totalCents null, dan kon de app het stuk niet of niet helemaal lezen: vul de rest aan met update_purchase_document_draft. Er wordt niets geboekt; controleer het voorstel en boek met book_purchase_document. Hetzelfde bestand opnieuw geeft hetzelfde concept (duplicate: true).',
       inputSchema: z
         .object({
           filename: z.string().min(1).max(255),
@@ -177,7 +177,7 @@ export function registerPurchaseTools(server: McpServer, ctx: Ctx, { words, hasP
             .optional(),
           invoice_number: z.string().max(100).nullable().optional(),
           invoice_date: z.iso.date().nullable().optional(),
-          delivery_date: z.iso.date().nullable().optional(),
+          delivery_date: z.iso.date().nullable().optional().describe('Bij een dienst uit het buitenland valt de btw in het kwartaal van deze datum. Bij invoer met een vergunning artikel 23 (btw-code IINV of IINV9): de dag van invoer, de datum op het invoerdocument. Zonder leverdatum telt de factuurdatum.'),
           due_date: z.iso.date().nullable().optional(),
           description: z.string().max(500).nullable().optional(),
           currency: z.string().regex(/^[A-Z]{3}$/).optional().describe('ISO 4217, standaard EUR.'),

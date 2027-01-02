@@ -33,7 +33,7 @@ import {
 import { type AnnualAccountsDates, type CompanyNotice, annualAccountsDates, annualAccountsNotice, annualDocumentsNotice, excessiveLoan, foundationAccountsDates, unappropriatedYears } from '@/core/company-notices';
 import { type ResultWords, appropriatesResult } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
-import { noReturnText, vatPeriodOn } from '@/core/vat-period';
+import { noReturnText, privateUseNotice, vatPeriodOn } from '@/core/vat-period';
 import { QUARTER_STATES, type QuarterBooks, type QuarterState, isPartlyImportedToYearEnd } from '@/core/quarter-state';
 import { type AccountType } from '@/core/seed-data';
 import { importedDaysText, priorLeftOutText, priorTotals } from '@/core/prior-figures';
@@ -456,11 +456,6 @@ const IMPORTED_VAT = 'Wat uit de auditfile komt, zit niet in een aangifte die je
 /** Whether a part of the VAT report has an amount in any rubric, also when its VAT adds up to zero. */
 const hasAmounts = ({ rubrics }: RubricTotals): boolean => RUBRICS.some((r) => rubrics[r].baseCents !== 0 || rubrics[r].vatCents !== 0);
 
-function includesYearEnd(p: Period): boolean {
-  for (let y = Number(p.from.slice(0, 4)); y <= Number(p.to.slice(0, 4)); y++) if (p.from <= `${y}-12-31` && p.to >= `${y}-10-01`) return true;
-  return false;
-}
-
 /**
  * Btw-overzicht per period, exact per rubric, with the ICP list and optionally the drill-down of one rubric (paged).
  * An entry counts on its VAT date and a correction on a closed quarter in the return it went along in (B256): over a
@@ -482,9 +477,8 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     const { vatExemptFrom } = await loadVatSetting(tx, ctx.administrationId);
     const withoutReturn = vatExemptFrom !== null && p.from >= vatExemptFrom;
     if (withoutReturn) notices.push({ code: 'no_vat_return', message: noReturnText(vatExemptFrom) });
-    if (includesYearEnd(p) && !withoutReturn) {
-      notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app. Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
-    }
+    const privateUse = privateUseNotice(p, vatExemptFrom);
+    if (privateUse) notices.push({ code: 'year_end_corrections', message: privateUse });
     if (icp.missingVatIdCents !== 0 || icp.corrections.some((c) => !c.vatId)) {
       notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan bij het contact voor de ICP-opgave. Staat het bedrag in een memoriaalboeking zonder klant, boek die dan tegen en opnieuw met de klant.' });
     }

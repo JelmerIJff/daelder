@@ -13,7 +13,7 @@ describe('seed on an empty database', () => {
       'select code, rate_bps, base_rubric, vat_rubric, deduction_rubric from vat_codes where administration_id = $1',
       [TEST_ADMINISTRATION_ID],
     );
-    expect(codes.rows).toHaveLength(14);
+    expect(codes.rows).toHaveLength(20);
     for (const c of STANDARD_VAT_CODES) {
       expect(codes.rows.find((r) => r.code === c.code)).toEqual({ code: c.code, rate_bps: c.rateBps, base_rubric: c.baseRubric, vat_rubric: c.vatRubric, deduction_rubric: c.deductionRubric });
     }

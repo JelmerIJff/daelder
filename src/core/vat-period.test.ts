@@ -4,7 +4,7 @@ import { type ParsedExtraction, emptyExtraction, proposePurchase, purchaseLinesW
 import { type FinalizationInput, validateFinalization } from './sales-invoice';
 import { STANDARD_VAT_CODES } from './seed-data';
 import { vatCodeMap } from './vat';
-import { type ClosedVatRange, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, documentWithVatLeft, isStandardCodeWithoutVat, noVatAfterText, vatClosedOn, vatPeriodOn } from './vat-period';
+import { type ClosedVatRange, belongsInVatReturn, bookedWithoutVatText, codeWithoutVat, documentWithVatLeft, isStandardCodeWithoutVat, noVatAfterText, privateUseNotice, vatClosedOn, vatPeriodOn } from './vat-period';
 
 // PLAN.md fase 10 (B82, B83): an administration that files no VAT returns.
 
@@ -195,4 +195,52 @@ describe('vatClosedOn (B232)', () => {
   });
 
   it('nothing is closed without ranges', () => expect(vatClosedOn([], '2026-02-01')).toBeNull());
+});
+
+describe('privateUseNotice (B287): private use goes in the last return of the year', () => {
+  const START = 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app. Controleer ze bij de aangifte over het laatste tijdvak van het jaar.';
+  const period = (from: string, to: string) => ({ from, to });
+  const [Q1, Q2, Q3, Q4] = [period('2026-01-01', '2026-03-31'), period('2026-04-01', '2026-06-30'), period('2026-07-01', '2026-09-30'), period('2026-10-01', '2026-12-31')];
+  const YEAR = period('2026-01-01', '2026-12-31');
+
+  it('without such a day it is there for a period with days of the fourth quarter', () => {
+    for (const p of [Q4, YEAR, period('2026-09-30', '2026-10-01')]) expect(privateUseNotice(p, null)).toBe(START);
+    for (const p of [Q1, Q2, Q3]) expect(privateUseNotice(p, null)).toBeNull();
+  });
+
+  it('with the day on 1 July it names the second quarter, also in the report over the year', () => {
+    const text = `${START} Dat is het tweede kwartaal van 2026, want vanaf 01-07-2026 doe je geen btw-aangifte meer.`;
+    for (const p of [Q2, YEAR, period('2026-06-30', '2026-09-30')]) expect(privateUseNotice(p, '2026-07-01')).toBe(text);
+    for (const p of [Q1, Q3, Q4]) expect(privateUseNotice(p, '2026-07-01')).toBeNull();
+  });
+
+  it('with the day on 1 January that year has no return, and the year before is an ordinary one', () => {
+    for (const p of [Q1, Q2, Q3, Q4, YEAR, period('2027-01-01', '2027-12-31')]) expect(privateUseNotice(p, '2026-01-01')).toBeNull();
+    for (const p of [period('2025-10-01', '2025-12-31'), period('2025-01-01', '2026-12-31')]) expect(privateUseNotice(p, '2026-01-01')).toBe(START);
+  });
+
+  it('a report over two years names the last return of each', () => {
+    const over = period('2025-10-01', '2026-03-31');
+    expect(privateUseNotice(over, '2026-04-01')).toBe(`${START} Dat zijn het vierde kwartaal van 2025 en het eerste kwartaal van 2026. Vanaf 01-04-2026 doe je geen btw-aangifte meer.`);
+    expect(privateUseNotice(period('2024-01-01', '2026-12-31'), '2026-10-01')).toBe(
+      `${START} Dat zijn het vierde kwartaal van 2024, het vierde kwartaal van 2025 en het derde kwartaal van 2026. Vanaf 01-10-2026 doe je geen btw-aangifte meer.`,
+    );
+    // Ends before the last return of 2026: only that of 2025 is in it.
+    for (const day of ['2026-07-01', '2026-10-01', '2027-01-01', null]) expect(privateUseNotice(over, day)).toBe(START);
+    // The year of the day has no return.
+    expect(privateUseNotice(over, '2026-01-01')).toBe(START);
+  });
+
+  it('with the day on 1 April or 1 October it names the quarter before, and a report that ends earlier has none', () => {
+    const text = (quarter: string, day: string) => `${START} Dat is het ${quarter} kwartaal van 2026, want vanaf ${day} doe je geen btw-aangifte meer.`;
+    for (const p of [Q1, YEAR]) expect(privateUseNotice(p, '2026-04-01')).toBe(text('eerste', '01-04-2026'));
+    for (const p of [Q2, Q3, Q4]) expect(privateUseNotice(p, '2026-04-01')).toBeNull();
+    for (const p of [Q3, YEAR]) expect(privateUseNotice(p, '2026-10-01')).toBe(text('derde', '01-10-2026'));
+    for (const p of [Q1, Q2, Q4, period('2026-01-01', '2026-06-30')]) expect(privateUseNotice(p, '2026-10-01')).toBeNull();
+  });
+
+  it('a later day changes nothing about an earlier year', () => {
+    for (const p of [Q4, YEAR]) expect(privateUseNotice(p, '2027-04-01')).toBe(START);
+    expect(privateUseNotice(Q2, '2027-04-01')).toBeNull();
+  });
 });

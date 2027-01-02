@@ -1,6 +1,7 @@
 import { type JournalLineDraft, assertValidJournalLines, mergeLines } from './journal';
 import { type RuleDirection } from './booking-rules';
 import { type Cents, assertCents, formatEuro, sumCents } from './money';
+import { countsOnDeliveryDate, countsOnImportDay } from './purchase';
 import { bankDirectLines, buildBankDirectEntry, buildPrivateBankEntry, buildSettlementEntry } from './postings';
 import { type VatCodeDef, needsCustomerVatId } from './vat';
 
@@ -320,15 +321,17 @@ export function bankBookingWarnings(input: {
   if (!def || (def.mechanism === 'none' && !def.baseRubric)) return [];
   if (def.direction === 'purchase') {
     // A service from abroad: the VAT belongs to the quarter in which it was supplied, and this entry has only the day of
-    // the payment (B166, B232, B245).
-    if (def.mechanism === 'reverse_charge' && def.periodBasis === 'delivery_date') {
+    // the payment (B166, B232, B245). For import with a permit it is the quarter of the day of import (B286).
+    if (def.mechanism === 'reverse_charge' && countsOnDeliveryDate(def)) {
       const rubrics = [def.vatRubric ?? def.baseRubric, def.deductionRubric].filter((r) => r !== null).join(' en ');
       return [
         {
           code: 'vat_without_document',
           message:
             `Btw geboekt zonder factuur of bon. Deze btw (rubriek ${rubrics}) telt nu mee in het kwartaal van de betaling. ` +
-            'Is de dienst in een ander kwartaal geleverd, maak deze boeking dan ongedaan, zet het stuk bij Inkoop met de leverdatum en koppel de betaling daaraan. Voorbelasting is alleen aftrekbaar met een factuur.',
+            (countsOnImportDay(def)
+              ? 'Bij invoer hoort ze in het kwartaal van de dag van invoer, de datum op het invoerdocument. Is dat een ander kwartaal, maak deze boeking dan ongedaan, zet het stuk bij Inkoop met die dag als leverdatum en koppel de betaling daaraan.'
+              : 'Is de dienst in een ander kwartaal geleverd, maak deze boeking dan ongedaan, zet het stuk bij Inkoop met de leverdatum en koppel de betaling daaraan. Voorbelasting is alleen aftrekbaar met een factuur.'),
         },
       ];
     }

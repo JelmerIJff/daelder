@@ -98,8 +98,8 @@ describe('ledger accounts', () => {
 
 describe('VAT codes', () => {
   it('lists, creates and updates; a used code keeps its rate', async () => {
-    expect((await listVatCodes(T.ctx)).items).toHaveLength(14);
-    const created = await createVatCode(T.ctx, { code: 'IEUD9', name: 'Inkoop diensten EU 9% verlegd', direction: 'purchase', rateBps: 900, mechanism: 'reverse_charge', baseRubric: '4b', vatRubric: '4b', deductionRubric: '5b', periodBasis: 'delivery_date' });
+    expect((await listVatCodes(T.ctx)).items).toHaveLength(20);
+    const created = await createVatCode(T.ctx, { code: 'EIGEN9', name: 'Inkoop diensten EU 9% verlegd', direction: 'purchase', rateBps: 900, mechanism: 'reverse_charge', baseRubric: '4b', vatRubric: '4b', deductionRubric: '5b', periodBasis: 'delivery_date' });
     expect(created.rateBps).toBe(900);
     expect((await updateVatCode(T.ctx, { id: created.id, rateBps: 1000 })).rateBps).toBe(1000);
     const v21 = await vatCodeId(T.administrationId, 'V21');

@@ -156,27 +156,36 @@ export async function saveDraft(id: string, v: PurchaseDraftValues): Promise<Sav
   return result;
 }
 
+/** What another supplier or date leaves of the lines; null: unchanged. */
+export interface ProposedAgain {
+  lines: PurchaseLineValues[] | null;
+  /** Goods from outside the EU, which have no reverse charge (B286). */
+  importOfGoods: boolean;
+}
+
 /**
  * Links an existing supplier to the draft. With its remembered category and its country the server
  * proposes the lines again; those come back so the form can show them (null: lines unchanged).
  */
-export async function chooseSupplier(id: string, contactId: string): Promise<ActionResult<{ lines: PurchaseLineValues[] | null }>> {
+export async function chooseSupplier(id: string, contactId: string): Promise<ActionResult<ProposedAgain>> {
   return proposeAgain(await requireActionCtx(), id, { contactId: contactId || null });
 }
 
 /** The same for an invoice date on the other side of the day from which no VAT return is filed any more (B270). */
-export async function changeInvoiceDate(id: string, invoiceDate: string): Promise<ActionResult<{ lines: PurchaseLineValues[] | null }>> {
+export async function changeInvoiceDate(id: string, invoiceDate: string): Promise<ActionResult<ProposedAgain>> {
   return proposeAgain(await requireActionCtx(), id, { invoiceDate });
 }
 
-async function proposeAgain(ctx: Ctx, id: string, change: { contactId: string | null } | { invoiceDate: string }): Promise<ActionResult<{ lines: PurchaseLineValues[] | null }>> {
+async function proposeAgain(ctx: Ctx, id: string, change: { contactId: string | null } | { invoiceDate: string }): Promise<ActionResult<ProposedAgain>> {
   const result = await runAction(async () => {
     const before = await getPurchaseDocument(ctx, id);
     const after = await updatePurchaseDocumentDraft(ctx, { id, ...change });
     const key = (d: typeof before) => JSON.stringify(d.lines.map((l) => [l.ledgerAccountId, l.vatCodeId, l.amountCents, l.vatCents, l.foreignAmountCents, l.documentLineCount]));
-    if (key(before) === key(after)) return { lines: null };
+    const importOfGoods = after.warnings.some((w) => w.code === 'import_of_goods');
+    if (key(before) === key(after)) return { lines: null, importOfGoods };
     const plain = (cents: number | null) => (cents === null ? '' : formatEuro(cents).replace('EUR ', ''));
     return {
+      importOfGoods,
       lines: after.lines.map((l) => ({
         description: l.description,
         ledgerAccountId: l.ledgerAccountId,

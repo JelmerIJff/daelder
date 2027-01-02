@@ -56,13 +56,13 @@ export function movedReversalText(vatDate: string, reversalVatDate: string): str
 }
 
 /**
- * Why a service cannot be booked on a delivery date that takes no VAT any more (B166), and what to do. Only for a
+ * Why a service, or an import with a permit, cannot be booked on a delivery date that takes no VAT any more (B166, B286), and what to do. Only for a
  * quarter without a return closed in the app; otherwise the document is a correction (B250). `replaced` are
  * the VAT dates of the document this draft replaces and of its reversal: that VAT is out of the return, so leaving it
  * out of this draft would lose it.
  */
 export function closedServiceDateText(vatDate: string, closedReason: string, replaced: { vatDate: string; reversalVatDate: string } | null): string {
-  const start = `De btw van deze dienst hoort bij de leverdatum ${formatDateNl(vatDate)}, en ${closedReason}.`;
+  const start = `De btw van dit stuk hoort bij de leverdatum ${formatDateNl(vatDate)}, en ${closedReason}.`;
   if (!replaced) {
     return `${start} Is die btw al aangegeven, kies dan de code zonder btw. Zo niet, en scheelt het hooguit EUR 1.000 aan btw, maak de leverdatum dan leeg: de btw gaat dan mee in de aangifte van de factuurdatum. Scheelt het meer, dan is een suppletie bij de Belastingdienst nodig. Die maak je buiten Daelder, want de aangifte over dat kwartaal is niet in Daelder afgesloten.`;
   }
