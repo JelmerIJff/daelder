@@ -807,6 +807,92 @@ test('a rule from before with such a VAT code says what to do, is not booked, an
   await expect(row).toContainText('(V21)');
 });
 
+test('a direct booking never leaves the VAT out unnoticed when a code is archived (B298)', async ({ page }) => {
+  test.slow();
+  const administration = await signUp(page);
+  await page.goto('/bank/regels');
+  await page.getByLabel('Naam', { exact: true }).fill('Hosting');
+  await page.getByLabel('Waarde', { exact: true }).fill('Cloudhost');
+  await page.getByRole('combobox', { name: 'Grootboekrekening' }).selectOption({ label: '4220 - Hosting en domeinen' });
+  await page.getByRole('combobox', { name: 'Btw-code' }).selectOption({ label: 'I21 - Inkoop 21%' });
+  await page.getByRole('button', { name: 'Regel toevoegen' }).click();
+  const rule = page.getByTestId('rule-row').filter({ hasText: 'Hosting' });
+  await expect(rule).toHaveCount(1);
+  await ownerQuery(`update vat_codes v set archived_at = now() from administrations a where a.id = v.administration_id and a.name = $1 and v.code = 'I21'`, [administration]);
+
+  await importFile(page, 'ing.csv', 'text/csv', ingCsv('NL61TEST0009999993', [
+    { date: `${YEAR}-02-01`, amountCents: -1210, name: 'Cloudhost Noord B.V.', iban: 'NL02TEST0000000055' },
+    { date: `${YEAR}-02-02`, amountCents: -2420, name: 'Opleider', iban: 'NL02TEST0000000056' },
+  ]));
+  await page.getByRole('button', { name: /Transacties verwerken/ }).click();
+  const account = page.getByRole('combobox', { name: 'Grootboekrekening' });
+  const vat = page.getByRole('combobox', { name: 'Btw-code' });
+  const highlighted = page.getByRole('option', { selected: true });
+  const form = page.getByTestId('direct-form');
+
+  await page.getByTestId('tx-row').filter({ hasText: 'Cloudhost' }).click();
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR -12,10');
+  await expect(page.getByTestId('proposal-refusal')).toHaveText('Dit voorstel kan niet worden geboekt. Boekingsregel "Hosting" gebruikt btw-code I21, en die is gearchiveerd. Kies bij de boekingsregel een andere btw-code.');
+  await page.getByRole('button', { name: /Direct boeken/ }).click();
+  await expect(account).toHaveValue('4220 - Hosting en domeinen');
+  await expect(vat).toHaveValue('');
+  await expect(form).toContainText('Btw-code I21 van deze boekingsregel is gearchiveerd. Kies een btw-code.');
+  // The same account again and Enter on the empty field book nothing.
+  await account.focus();
+  await page.keyboard.press('Enter');
+  await expect(vat).toBeFocused();
+  await expect(highlighted).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(form).toBeVisible();
+  await expect(vat).toHaveValue('');
+  await shot(page, 'bank-gearchiveerde-btw-code');
+  await page.keyboard.press('ArrowDown');
+  await expect(highlighted).toHaveText('Geen btw');
+  await page.keyboard.type('I9');
+  await expect(highlighted).toHaveText('I9 - Inkoop 9%');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('tx-row')).toHaveCount(1);
+
+  // The default code of an account, also on a line of a divided booking.
+  await expect(page.getByTestId('tx-amount')).toHaveText('EUR -24,20');
+  await page.keyboard.press('d');
+  await expect(account).toBeFocused();
+  await page.keyboard.type('4600');
+  await page.keyboard.press('Enter');
+  await expect(vat).toBeFocused();
+  await expect(form).toContainText('Btw-code I21 van deze rekening is gearchiveerd. Kies een btw-code.');
+  await page.getByRole('button', { name: 'Verdelen over meer rekeningen' }).click();
+  const split = page.getByTestId('split-form');
+  await expect(split).toContainText('Btw-code I21 van deze rekening is gearchiveerd. Kies een btw-code.');
+  await split.getByLabel('Bedrag regel 1').fill('20,00');
+  const second = split.getByRole('combobox', { name: 'Rekening regel 2' });
+  await second.click();
+  await page.keyboard.type('bankkosten');
+  await page.keyboard.press('Enter');
+  await split.getByLabel('Bedrag regel 2').fill('4,20');
+  await expect(page.getByTestId('split-rest')).toHaveText('Nog te verdelen: EUR 0,00. Kies een btw-code bij regel 1.');
+  const book = split.getByRole('button', { name: 'Verdeling boeken' });
+  await expect(book).toBeDisabled();
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const first = split.getByRole('combobox', { name: 'Btw-code regel 1' });
+  await first.click();
+  await page.getByRole('option', { name: 'Geen btw' }).click();
+  await expect(split).not.toContainText('gearchiveerd');
+  await book.click();
+  await expect(page.getByTestId('tx-empty')).toBeVisible();
+
+  // The rule keeps its code when it is switched off.
+  await page.goto('/bank/regels');
+  await rule.getByRole('button', { name: 'Wijzigen' }).click();
+  await expect(page.getByRole('combobox', { name: 'Btw-code' }).locator('option:checked')).toHaveText('I21 - Inkoop 21% (gearchiveerd)');
+  await page.getByLabel('Naam', { exact: true }).fill('Hosting en domeinen');
+  await page.getByRole('button', { name: 'Regel opslaan' }).click();
+  await expect(page.getByTestId('rule-row').filter({ hasText: 'Hosting en domeinen' })).toContainText('(I21)');
+  await expect(page.getByTestId('form-error')).toHaveCount(0);
+});
+
 test('a rule proposes, "Bevestig alle voorstellen" books with the VAT warning, and an account can be archived', async ({ page }) => {
   await signUp(page);
   await page.goto('/bank/regels');

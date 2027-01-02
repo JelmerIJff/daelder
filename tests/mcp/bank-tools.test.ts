@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
 import { bookBankTransaction, createBankAccount, createBookingRule, importBankFile, listBankTransactions } from '../../src/services/bank';
 import { closeVatQuarter } from '../../src/services/closing';
+import { updateVatCode } from '../../src/services/vat-codes';
 import { BUNQ_FIXTURE, CAMT_FIXTURE, CSV_FIXTURE, FIXTURE_IBAN, ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
@@ -231,6 +232,30 @@ describe('bank tools with the real MCP client', () => {
     await asOwner('update booking_rules set vat_code_id = $1 where id = $2', [veud, made.id]);
     expect((await call<{ items: Tx[] }>(client, 'list_bank_transactions', { status: 'unprocessed' })).items[0]!.ruleProposal).toMatchObject({ refusal: expect.stringContaining('Maak een verkoopfactuur') });
     expect(await call(client, 'confirm_booking_proposals', { idempotency_key: 'veud-5' })).toEqual({ booked: [], failed: [{ id: t!.id, message: expect.stringContaining('Maak een verkoopfactuur') }] });
+    await client.close();
+  });
+
+  it('a rule with an archived code says so and is not booked, and keeps its code until another is chosen (B298)', async () => {
+    const T = await createTenant('MCP Bank archief');
+    const client = await connect(T);
+    await createBankAccount(T.ctx, { iban: 'NL13TEST0123456789', name: 'Zakelijk' });
+    await importBankFile(T.ctx, { filename: 'ing.csv', bytes: ingCsv('NL13TEST0123456789', [{ date: '2026-04-01', amountCents: 12_100, name: 'Klant BV' }]) });
+    await client.listTools();
+    const [t] = (await call<{ items: Tx[] }>(client, 'list_bank_transactions', { status: 'unprocessed' })).items;
+    const [ledger_account_id, v21, v9] = [await accountId(T.administrationId, '8000'), await vatCodeId(T.administrationId, 'V21'), await vatCodeId(T.administrationId, 'V9')];
+    const rule = { name: 'Klant', match_field: 'counterparty_name', match_value: 'Klant', ledger_account_id };
+    const made = await call<{ id: string }>(client, 'create_booking_rule', { ...rule, vat_code_id: v21, idempotency_key: 'arch-1' });
+    await updateVatCode(T.ctx, { id: v21, archived: true });
+    const refusal = 'Boekingsregel "Klant" gebruikt btw-code V21, en die is gearchiveerd. Kies bij de boekingsregel een andere btw-code.';
+    expect(await call(client, 'get_bank_transaction', { id: t!.id })).toMatchObject({ ruleProposal: { ruleId: made.id, refusal } });
+    expect(await call(client, 'confirm_booking_proposals', { idempotency_key: 'arch-2' })).toEqual({ booked: [], failed: [{ id: t!.id, message: refusal }] });
+    const given = /validation.*Btw-code V21 is gearchiveerd\. Kies een andere btw-code\./;
+    expect(await callError(client, 'book_bank_transaction', { id: t!.id, booking: { type: 'direct', ledger_account_id, vat_code_id: v21 }, idempotency_key: 'arch-3' })).toMatch(given);
+    expect(await callError(client, 'create_booking_rule', { ...rule, vat_code_id: v21, idempotency_key: 'arch-4' })).toMatch(given);
+    expect(await call(client, 'update_booking_rule', { id: made.id, name: 'Vaste klant', idempotency_key: 'arch-5' })).toMatchObject({ name: 'Vaste klant', vatCodeId: v21 });
+    expect(await call(client, 'update_booking_rule', { id: made.id, is_active: false, idempotency_key: 'arch-6' })).toMatchObject({ isActive: false, vatCodeId: v21 });
+    await call(client, 'update_booking_rule', { id: made.id, is_active: true, vat_code_id: v9, idempotency_key: 'arch-7' });
+    expect(await call(client, 'confirm_booking_proposals', { idempotency_key: 'arch-8' })).toMatchObject({ booked: [{ id: t!.id }], failed: [] });
     await client.close();
   });
 

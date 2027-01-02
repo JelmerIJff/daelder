@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MAX_SPLIT_LINES, MIN_SPLIT_LINES, splitRest } from '@/core/bank-booking';
 import { type Cents, formatEuro, parseEuro } from '@/core/money';
+import { type DirectVat, WITHOUT_VAT, archivedDirectVatText, directVatOfAccount } from '@/core/vat-code-choice';
 import type { BankBookingInput } from '@/services/bank';
 import { Combobox } from './combobox';
 
@@ -23,7 +24,7 @@ export interface SplitAccount {
 interface Row {
   key: number;
   accountId: string;
-  vatCodeId: string;
+  vat: DirectVat;
   amount: string;
 }
 
@@ -50,13 +51,13 @@ function restOf(amountCents: Cents, amounts: readonly (Cents | null | 'invalid')
 export function SplitForm({ amountCents, accounts, vatCodes, withVat, defaultVat, first, busy, onBook, onClose }: {
   amountCents: Cents;
   accounts: readonly SplitAccount[];
-  vatCodes: readonly { id: string; code: string; name: string; direction: 'sales' | 'purchase' }[];
+  vatCodes: readonly { id: string; code: string; name: string; direction: 'sales' | 'purchase'; archived: boolean }[];
   /** False without VAT returns: the lines have no VAT code. */
   withVat: boolean;
   /** False from the day that no return is filed: no code is filled in (B270). */
   defaultVat: boolean;
   /** What was chosen in the form for one account. */
-  first: { accountId: string; vatCodeId: string };
+  first: { accountId: string; vat: DirectVat };
   busy: boolean;
   onBook: (lines: SplitInput['lines']) => void;
   onClose: () => void;
@@ -64,17 +65,18 @@ export function SplitForm({ amountCents, accounts, vatCodes, withVat, defaultVat
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const accountOptions = accounts.map((a) => ({ value: a.id, label: `${a.code} - ${a.name}` }));
   /** The codes that fit the account, whatever way the money goes: a payout has costs in it too. */
-  const vatOptions = (accountId: string) => {
+  const directionOf = (accountId: string) => {
     const type = accountById.get(accountId)?.type;
-    const direction = type === 'revenue' ? 'sales' : type === 'expense' || type === 'asset' ? 'purchase' : null;
-    return [{ value: '', label: 'Geen btw' }, ...vatCodes.filter((v) => v.direction === direction).map((v) => ({ value: v.id, label: `${v.code} - ${v.name}` }))];
+    return type === 'revenue' ? 'sales' : type === 'expense' || type === 'asset' ? 'purchase' : null;
   };
-  const fits = (accountId: string, vatCodeId: string | null) => (vatCodeId && vatOptions(accountId).some((o) => o.value === vatCodeId) ? vatCodeId : '');
+  const vatOptions = (accountId: string) => [{ value: '', label: 'Geen btw' }, ...vatCodes.filter((v) => !v.archived && v.direction === directionOf(accountId)).map((v) => ({ value: v.id, label: `${v.code} - ${v.name}` }))];
+  /** What was chosen before, without a code that does not fit the account. A choice that is still to be made stays so. */
+  const firstVat = ({ accountId, vat }: typeof first) => (vat.vatCodeId === null || vatOptions(accountId).some((o) => o.value === vat.vatCodeId) ? vat : WITHOUT_VAT);
 
   const nextKey = useRef(MIN_SPLIT_LINES);
   const [rows, setRows] = useState<Row[]>(() => [
-    { key: 0, accountId: first.accountId, vatCodeId: fits(first.accountId, first.vatCodeId), amount: '' },
-    { key: 1, accountId: '', vatCodeId: '', amount: '' },
+    { key: 0, accountId: first.accountId, vat: withVat ? firstVat(first) : WITHOUT_VAT, amount: '' },
+    { key: 1, accountId: '', vat: WITHOUT_VAT, amount: '' },
   ]);
   const [added, setAdded] = useState<number | null>(null);
   const change = (key: number, to: Partial<Row>) => setRows((all) => all.map((r) => (r.key === key ? { ...r, ...to } : r)));
@@ -84,24 +86,27 @@ export function SplitForm({ amountCents, accounts, vatCodes, withVat, defaultVat
   const amounts = rows.map((r) => amountOf(r.amount));
   const rest = restOf(amountCents, amounts);
   const invalid = amounts.findIndex((a) => a === 'invalid' || a === 0);
-  const complete = rows.every((r) => r.accountId) && amounts.every((a) => typeof a === 'number' && a !== 0);
+  const filled = rows.every((r) => r.accountId) && amounts.every((a) => typeof a === 'number' && a !== 0);
+  /** The first line that still asks for a VAT code (B298). */
+  const withoutChoice = rows.findIndex((r) => r.vat.vatCodeId === null);
+  const complete = filled && withoutChoice < 0;
 
   function status(): string {
     if (rest === null) return 'Deze bedragen zijn te groot.';
     if (invalid >= 0) return `Regel ${invalid + 1}: ${amounts[invalid] === 0 ? 'vul een ander bedrag dan nul in' : 'dit is geen bedrag'}.`;
     if (rest < 0) return `Te veel verdeeld: ${formatEuro(-rest)}.`;
-    return `Nog te verdelen: ${formatEuro(rest)}.${rest === 0 && !complete ? ' Kies bij elke regel een rekening en vul een bedrag in.' : ''}`;
+    return `Nog te verdelen: ${formatEuro(rest)}.${rest !== 0 || complete ? '' : filled ? ` Kies een btw-code bij regel ${withoutChoice + 1}.` : ' Kies bij elke regel een rekening en vul een bedrag in.'}`;
   }
 
   function add() {
     const key = nextKey.current++;
-    setRows((all) => [...all, { key, accountId: '', vatCodeId: '', amount: '' }]);
+    setRows((all) => [...all, { key, accountId: '', vat: WITHOUT_VAT, amount: '' }]);
     setAdded(key);
   }
 
   function submit() {
     if (!complete || rest !== 0) return;
-    onBook(rows.map((r, n) => ({ ledgerAccountId: r.accountId, vatCodeId: r.vatCodeId || null, amountCents: amounts[n] as Cents })));
+    onBook(rows.map((r, n) => ({ ledgerAccountId: r.accountId, vatCodeId: r.vat.vatCodeId || null, amountCents: amounts[n] as Cents })));
   }
 
   return (
@@ -128,11 +133,15 @@ export function SplitForm({ amountCents, accounts, vatCodes, withVat, defaultVat
                     options={accountOptions}
                     value={r.accountId}
                     autoFocus={r.key === added || (r.key === 0 && !first.accountId)}
-                    onChange={(accountId) => change(r.key, { accountId, vatCodeId: defaultVat ? fits(accountId, accountById.get(accountId)?.defaultVatCodeId ?? null) : '' })}
+                    onChange={(accountId) => {
+                      if (accountId === r.accountId) return;
+                      const brought = defaultVat ? (accountById.get(accountId)?.defaultVatCodeId ?? null) : null;
+                      change(r.key, { accountId, vat: directVatOfAccount(r.vat, brought, vatCodes, directionOf(accountId)) });
+                    }}
                     onCommit={() => (withVat ? focus(id('vat')) : toAmount())}
                   />
                 </div>
-                {withVat && <Combobox id={id('vat')} label={`Btw-code regel ${n + 1}`} options={vatOptions(r.accountId)} value={r.vatCodeId} onChange={(vatCodeId) => change(r.key, { vatCodeId })} onCommit={toAmount} />}
+                {withVat && <Combobox id={id('vat')} label={`Btw-code regel ${n + 1}`} options={vatOptions(r.accountId)} value={r.vat.vatCodeId} note={r.vat.archived ? archivedDirectVatText(r.vat.archived) : undefined} onChange={(vatCodeId) => change(r.key, { vat: { vatCodeId, archived: null } })} onCommit={toAmount} />}
                 <Field label={`Bedrag regel ${n + 1}`} htmlFor={id('amount')}>
                   {/* No inputMode: the number pad of a phone has no minus. */}
                   <Input id={id('amount')} className="text-right tabular-nums" autoComplete="off" autoFocus={r.key === 0 && !!first.accountId} placeholder="0,00" aria-invalid={amounts[n] === 'invalid' || undefined} value={r.amount} onChange={(e) => change(r.key, { amount: e.target.value })} />

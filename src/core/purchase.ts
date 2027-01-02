@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { type Cents, assertCents, divRoundHalfAwayFromZero, formatEuro, sumCents } from './money';
 import { type PurchaseLine, StatedVatError, statedVatPerCode } from './postings';
 import { isIsoDate } from './sales-invoice';
-import { type VatCodeDef, documentVatTotals, vatOnBase } from './vat';
+import { type VatCodeDef, HIGH_RATE_BPS, LOW_RATE_BPS, documentVatTotals, vatOnBase } from './vat';
 import { EU_COUNTRIES, countryForVat, isNorthernIrelandId, vatIdCountry } from './vat-id';
 import { type VatPeriod, codeWithoutVat } from './vat-period';
 
@@ -189,7 +189,7 @@ export type PurchaseLineDraft = PurchaseLine;
 
 export interface PurchaseWarning {
   code: 'simplified_invoice_over_limit' | 'totals_mismatch' | 'no_vat_return' | 'lines_without_vat'
-  | 'imported_date' | 'replaces_filed_document' | 'separate_vat_return' | 'prepayment_settled' | 'foreign_vat' | 'foreign_currency' | 'unknown_rate' | 'vat_not_found' | 'import_of_goods' | 'supplier_country_unknown' | 'supplier_country_assumed' | 'duplicate_invoice_number' | 'duplicate_date_amount' | 'payment_booked_directly';
+  | 'imported_date' | 'replaces_filed_document' | 'separate_vat_return' | 'prepayment_settled' | 'foreign_vat' | 'foreign_currency' | 'unknown_rate' | 'vat_not_found' | 'import_of_goods' | 'supplier_country_unknown' | 'supplier_country_assumed' | 'duplicate_invoice_number' | 'duplicate_date_amount' | 'payment_booked_directly' | 'archived_vat_code';
   message: string;
   /** The other document a duplicate warning is about. */
   purchaseDocumentId?: string;
@@ -248,8 +248,6 @@ function findCode(codes: ReadonlyMap<string, VatCodeDef>, preferred: string, mat
   return found.includes(preferred) ? preferred : (found.sort()[0] ?? null);
 }
 
-const HIGH_RATE_BPS = 2100;
-const LOW_RATE_BPS = 900;
 /** The day the VAT of a code counts on. IBEUD goes by its abbreviation, see purchaseVatDate. */
 const periodBasisOf = (d: VatCodeDef | undefined) => (d?.code === 'IBEUD' ? 'delivery_date' : (d?.periodBasis ?? 'invoice_date'));
 /** Whether the VAT of a code counts on the delivery date: of a service (B166), or the day of import (B286). */
@@ -316,9 +314,31 @@ export function reverseChargeCodeFor(countryCode: string | null, goods: boolean,
   return reverseChargeFor(codes, goods ? 'eu_goods' : 'eu_services');
 }
 
-/** The code for a line with `current` when the country of the supplier asks for `proposed`: the low rate of the line stays (B285). */
-export const atRateOf = (current: string, proposed: string, codes: ReadonlyMap<string, VatCodeDef>): string =>
-  codes.get(current)?.rateBps === LOW_RATE_BPS ? (lowRateCodeFor(proposed, codes)?.code ?? proposed) : proposed;
+/** The code for a line with `current` when the country of the supplier asks for `proposed`: the low rate of the line stays (B285). `offered`: the codes that can be chosen (B298). */
+export const atRateOf = (current: string, proposed: string, codes: ReadonlyMap<string, VatCodeDef>, offered = codes): string =>
+  choosableCode(codes.get(current)?.rateBps === LOW_RATE_BPS ? (lowRateCodeFor(proposed, codes)?.code ?? proposed) : proposed, codes, offered);
+
+/**
+ * The code to put on a proposal instead of an archived one (B298): one that can be chosen and does the same, so the
+ * direction, mechanism, rate, rubrics, VAT date and deduction are equal. A service from outside the EU and an import have
+ * all of that in common, and still are not the same (B286). Without one the code stays: archiving never changes the VAT
+ * treatment of a document (B239). `offered`: the codes that can be chosen.
+ */
+export function choosableCode(code: string, codes: ReadonlyMap<string, VatCodeDef>, offered: ReadonlyMap<string, VatCodeDef>): string {
+  const def = codes.get(code);
+  if (!def || offered.has(code)) return code;
+  const same = (c: VatCodeDef) =>
+    c.mechanism === def.mechanism && c.rateBps === def.rateBps && c.baseRubric === def.baseRubric && c.vatRubric === def.vatRubric && c.deductionRubric === def.deductionRubric &&
+    periodBasisOf(c) === periodBasisOf(def) && reverseChargeUse(c) === reverseChargeUse(def);
+  return findCode(offered, code, same) ?? code;
+}
+
+/** What a draft says about each archived code on its lines (B298). */
+export const archivedCodeWarnings = (vatCodes: readonly string[], offered: ReadonlyMap<string, VatCodeDef>): PurchaseWarning[] =>
+  [...new Set(vatCodes)].filter((code) => !offered.has(code)).map((code) => ({
+    code: 'archived_vat_code',
+    message: `Btw-code ${code} is gearchiveerd. Kies een andere btw-code, of maak het archiveren ongedaan bij Instellingen, Btw-codes.`,
+  }));
 
 /** Whether goods from a supplier in this country are an import (B286). Not when the country is not known. */
 export function isImportOfGoods(countryCode: string | null, goods: boolean): boolean {
@@ -483,7 +503,7 @@ export function proposePurchase(input: {
         break;
       }
       for (const l of e.vatLines) {
-        const code: string | null = l.rateBps === 0 ? noVat : findCode(codes, l.rateBps === 2100 ? 'I21' : 'I9', (c) => c.mechanism === 'charged' && c.rateBps === l.rateBps);
+        const code: string | null = l.rateBps === 0 ? noVat : findCode(codes, l.rateBps === HIGH_RATE_BPS ? 'I21' : 'I9', (c) => c.mechanism === 'charged' && c.rateBps === l.rateBps);
         if (!code) {
           warnings.push({ code: 'unknown_rate', message: `Het tarief ${l.rateBps / 100}% is geen Nederlands btw-tarief; het bedrag is zonder aftrek voorgesteld.` });
           lines.push(gross(l.baseCents, l.vatCents));
@@ -538,6 +558,8 @@ export function proposePurchase(input: {
       message: `Op het stuk is ${formatEuro(prepaid)} vooruitbetaling verrekend; die staat als aparte regel op de rekening voor vooruitbetalingen. Controleer of de vooruitbetaling daar staat.`,
     });
   }
+
+  lines = lines.map((l) => ({ ...l, vatCode: choosableCode(l.vatCode, codes, input.offered ?? codes) }));
 
   if (e.totalCents !== 0 && lines.every((l) => codes.has(l.vatCode))) {
     const expected = signed(e.amountDueCents ?? e.totalCents);

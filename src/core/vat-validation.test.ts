@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { STANDARD_VAT_CODES } from './seed-data';
-import { isRubricAllowed, validateVatCodeDef, vatCodeErrorText } from './vat-validation';
+import { isRubricAllowed, validateVatCodeDef, vatCodeErrorText, vatRubricWarning } from './vat-validation';
 
 type Def = Parameters<typeof validateVatCodeDef>[0];
 const d = (direction: Def['direction'], mechanism: Def['mechanism'], rateBps: number, baseRubric: Def['baseRubric'], vatRubric: Def['vatRubric'], deductionRubric: Def['deductionRubric']): Def => ({ direction, mechanism, rateBps, baseRubric, vatRubric, deductionRubric, requiresCustomerVatId: false, invoiceNote: null });
@@ -69,5 +69,34 @@ describe('isRubricAllowed', () => {
     ['V0', '1e', 'vat', false],
   ])('%s %s %s -> %s', (code, rubric, component, allowed) => {
     expect(isRubricAllowed(byCode.get(code)!, rubric as never, component)).toBe(allowed);
+  });
+});
+
+describe('the rate and the rubric of a sales code (B299)', () => {
+  const sale = (rateBps: number, rubric: Def['baseRubric']) => vatRubricWarning(d('sales', 'charged', rateBps, rubric, rubric, null));
+  const swapped = 'Rubriek 1a is voor het hoge tarief (21%) en rubriek 1b voor het lage tarief (9%). ';
+  const other = 'Een ander tarief dan 21% of 9% hoort in rubriek 1c van de aangifte. Die rubriek kent Daelder niet: de omzet komt in rubriek ';
+
+  it.each<[number, Def['baseRubric'], string | null]>([
+    [2100, '1a', null],
+    [900, '1b', null],
+    [2100, '1b', `${swapped}Deze code zet 21% in rubriek 1b.`],
+    [900, '1a', `${swapped}Deze code zet 9% in rubriek 1a.`],
+    [1350, '1a', `${other}1a.`],
+    [550, '1b', `${other}1b.`],
+    // No rate yet, or one that is refused.
+    [0, '1a', null],
+    [10001, '1a', null],
+  ])('at %i basis points in %s', (rateBps, rubric, text) => {
+    expect(sale(rateBps, rubric)).toBe(text);
+  });
+
+  it('says nothing about another rubric than 1a and 1b', () => {
+    for (const rubric of ['1c', '1d'] as const) for (const rate of [2100, 900, 1350]) expect(sale(rate, rubric), `${rate} ${rubric}`).toBeNull();
+  });
+
+  it('says nothing about a code that computes no VAT on a sale', () => {
+    for (const c of STANDARD_VAT_CODES) expect(vatRubricWarning(c), c.code).toBeNull();
+    expect(vatRubricWarning(d('purchase', 'charged', 1350, null, null, '5b'))).toBeNull();
   });
 });

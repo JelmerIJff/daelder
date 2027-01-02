@@ -8,6 +8,7 @@ import { bookBankTransaction, importBankFile, listBankTransactions } from '../..
 import { closeVatQuarter } from '../../src/services/closing';
 import { createContact } from '../../src/services/contacts';
 import { bookPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocument } from '../../src/services/purchases';
+import { updateVatCode } from '../../src/services/vat-codes';
 import { ingCsv } from '../helpers/bank';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
@@ -304,6 +305,22 @@ describe('from upload to booked journal entry through MCP', () => {
     expect(draft).toMatchObject({ lines: [{ vatCode: 'IGEEN' }], vatRateNote: null, warnings: [{ code: 'import_of_goods', message: expect.stringMatching(/vergunning artikel 23, kies dan de code IINV .*de dag van invoer.*factuur van de vervoerder/) }] });
     const { tools } = await client.listTools();
     expect(JSON.stringify(tools.find((t) => t.name === 'update_purchase_document_draft')!.inputSchema)).toMatch(/douanewaarde op de invoeraangifte.*de dag van invoer, de datum op het invoerdocument|de dag van invoer, de datum op het invoerdocument.*douanewaarde op de invoeraangifte/);
+    await client.close();
+  });
+
+  it('a proposal with an archived code keeps it and says so, until another is chosen (B298)', async () => {
+    const T = await createTenant('MCP Inkoop archief');
+    const client = await connect(T);
+    await client.listTools();
+    await updateVatCode(T.ctx, { id: await vatCodeId(T.administrationId, 'I21'), archived: true });
+    extractorAnswers(answer());
+    type Draft = { id: string; lines: { vatCode: string }[]; warnings: { code: string; message: string }[] };
+    const d = await call<Draft>(client, 'upload_purchase_document', { filename: 'x.pdf', content_base64: Buffer.from(pdfBytes()).toString('base64'), idempotency_key: 'arch-1' });
+    const warning = { code: 'archived_vat_code', message: 'Btw-code I21 is gearchiveerd. Kies een andere btw-code, of maak het archiveren ongedaan bij Instellingen, Btw-codes.' };
+    expect(d).toMatchObject({ lines: [{ vatCode: 'I21' }] });
+    expect(d.warnings).toContainEqual(warning);
+    const lines = [{ ledger_account_id: await accountId(T.administrationId, '4210'), vat_code_id: await vatCodeId(T.administrationId, 'IGEEN'), amount_cents: 12100 }];
+    expect((await call<Draft>(client, 'update_purchase_document_draft', { id: d.id, lines, idempotency_key: 'arch-2' })).warnings.map((w) => w.code)).not.toContain('archived_vat_code');
     await client.close();
   });
 

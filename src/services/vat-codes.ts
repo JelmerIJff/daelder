@@ -1,9 +1,9 @@
-import { and, asc, eq, gt, isNull } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { RUBRICS } from '@/core/vat';
 import { isStandardCodeWithoutVat } from '@/core/vat-period';
 import { type VatCodeError, validateVatCodeDef, vatCodeErrorText } from '@/core/vat-validation';
-import { vatCodes } from '@/db/schema/public';
+import { bookingRules, contacts, ledgerAccounts, products, purchaseDocumentLines, purchaseDocuments, salesInvoiceLines, salesInvoices, vatCodes } from '@/db/schema/public';
 import { type Ctx, ServiceError, notFound } from './context';
 import { type ListInput, type Page, listInput } from './pagination';
 import { mutate, parseInput, read } from './run';
@@ -68,6 +68,50 @@ export async function listVatCodes(ctx: Ctx, input: ListInput = {}): Promise<Pag
       .limit(q.limit + 1);
     const items = rows.slice(0, q.limit).map(toDto);
     return { items, nextCursor: rows.length > q.limit ? (items.at(-1)?.code ?? null) : null };
+  });
+}
+
+/** Where a VAT code can still be in use, and how often. */
+export const VAT_CODE_USES = ['products', 'contacts', 'ledgerAccounts', 'bookingRules', 'salesInvoiceDrafts', 'purchaseDocumentDrafts'] as const;
+export type VatCodeUses = Record<(typeof VAT_CODE_USES)[number], number>;
+
+/**
+ * Where each VAT code would still come from after it is archived (B298), by its id; a code that is used nowhere is left
+ * out. Products, contacts and ledger accounts count when they are not archived themselves, and booking rules also when
+ * they are switched off. A draft counts once, however many of its lines have the code.
+ */
+export async function getVatCodeUses(ctx: Ctx): Promise<Record<string, VatCodeUses>> {
+  return read(ctx, async (tx) => {
+    const own = ctx.administrationId;
+    const n = sql<number>`count(*)::int`;
+    const counted: Record<keyof VatCodeUses, { id: string | null; n: number }[]> = {
+      products: await tx.select({ id: products.vatCodeId, n }).from(products).where(and(eq(products.administrationId, own), isNull(products.archivedAt))).groupBy(products.vatCodeId),
+      contacts: [
+        ...(await tx.select({ id: contacts.defaultSalesVatCodeId, n }).from(contacts).where(and(eq(contacts.administrationId, own), isNull(contacts.archivedAt), isNotNull(contacts.defaultSalesVatCodeId))).groupBy(contacts.defaultSalesVatCodeId)),
+        ...(await tx.select({ id: contacts.defaultPurchaseVatCodeId, n }).from(contacts).where(and(eq(contacts.administrationId, own), isNull(contacts.archivedAt), isNotNull(contacts.defaultPurchaseVatCodeId))).groupBy(contacts.defaultPurchaseVatCodeId)),
+      ],
+      ledgerAccounts: await tx.select({ id: ledgerAccounts.defaultVatCodeId, n }).from(ledgerAccounts).where(and(eq(ledgerAccounts.administrationId, own), isNull(ledgerAccounts.archivedAt), isNotNull(ledgerAccounts.defaultVatCodeId))).groupBy(ledgerAccounts.defaultVatCodeId),
+      bookingRules: await tx.select({ id: bookingRules.vatCodeId, n }).from(bookingRules).where(and(eq(bookingRules.administrationId, own), isNotNull(bookingRules.vatCodeId))).groupBy(bookingRules.vatCodeId),
+      salesInvoiceDrafts: await tx
+        .select({ id: salesInvoiceLines.vatCodeId, n: sql<number>`count(distinct ${salesInvoices.id})::int` })
+        .from(salesInvoiceLines)
+        .innerJoin(salesInvoices, and(eq(salesInvoices.administrationId, salesInvoiceLines.administrationId), eq(salesInvoices.id, salesInvoiceLines.invoiceId)))
+        .where(and(eq(salesInvoiceLines.administrationId, own), eq(salesInvoices.status, 'draft')))
+        .groupBy(salesInvoiceLines.vatCodeId),
+      purchaseDocumentDrafts: await tx
+        .select({ id: purchaseDocumentLines.vatCodeId, n: sql<number>`count(distinct ${purchaseDocuments.id})::int` })
+        .from(purchaseDocumentLines)
+        .innerJoin(purchaseDocuments, and(eq(purchaseDocuments.administrationId, purchaseDocumentLines.administrationId), eq(purchaseDocuments.id, purchaseDocumentLines.purchaseDocumentId)))
+        .where(and(eq(purchaseDocumentLines.administrationId, own), eq(purchaseDocuments.status, 'draft')))
+        .groupBy(purchaseDocumentLines.vatCodeId),
+    };
+    const uses: Record<string, VatCodeUses> = {};
+    for (const use of VAT_CODE_USES) {
+      for (const { id, n: found } of counted[use]) {
+        if (id) (uses[id] ??= { products: 0, contacts: 0, ledgerAccounts: 0, bookingRules: 0, salesInvoiceDrafts: 0, purchaseDocumentDrafts: 0 })[use] += found;
+      }
+    }
+    return uses;
   });
 }
 

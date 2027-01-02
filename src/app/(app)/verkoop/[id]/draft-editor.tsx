@@ -29,6 +29,7 @@ import { addDays, formatQuantity, icpVatIdNotice, invoiceTotals, invoiceVatPerio
 import { importedDateText } from '@/core/split-quarter';
 import { vatCodeMap } from '@/core/vat';
 import { today } from '@/core/today';
+import { archivedProductCodeNotices, defaultSalesCode } from '@/core/vat-code-choice';
 import { termPassedText, vatCalendar } from '@/core/vat-correction';
 import { CREDIT_LINES_WITHOUT_VAT, type ClosedVatRange, belongsInVatReturn, creditWithoutVatText } from '@/core/vat-period';
 import type { ErrorDetail } from '@/lib/action';
@@ -86,7 +87,7 @@ function Filled({ text, typed, id }: { text: string; typed: string; id: string }
   return <p id={id} className="px-3 pb-2 text-xs wrap-anywhere whitespace-pre-line text-muted-foreground"><span className="sr-only">Op de factuur: </span>{text}</p>;
 }
 
-export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice, vatCodes, withVat, vatExemptFrom, closedVatRanges, imports, accounts, products, revenueWord, sellerDetails, missingIban, fixedPaymentLink }: { /** A credit note on an invoice with VAT. */ creditsVat: boolean; textSource: TextSource; /** To check the VAT id for the ICP return. */ buyer: { countryCode: string; vatId: string | null }; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; /** From this day on an invoice has no VAT (B270). */ vatExemptFrom: string | null; /** To say where the VAT of a late invoice goes. */ closedVatRanges: ClosedVatRange[]; /** To say that a date in or before one takes no invoice. */ imports: QuarterBooks['imports']; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban; /** From the settings; used when nothing is pasted here. */ fixedPaymentLink: string | null }) {
+export function DraftEditor({ creditsVat, textSource, buyer, contactVatCodeId, languages, invoice, vatCodes, withVat, vatExemptFrom, closedVatRanges, imports, accounts, products, revenueWord, sellerDetails, missingIban, fixedPaymentLink }: { /** A credit note on an invoice with VAT. */ creditsVat: boolean; textSource: TextSource; /** To check the VAT id for the ICP return. */ buyer: { countryCode: string; vatId: string | null }; /** The default VAT code of the contact. */ contactVatCodeId: string | null; /** To choose from; with one there is nothing to choose. */ languages: InvoiceLanguage[]; invoice: SalesInvoice; vatCodes: VatCode[]; withVat: boolean; /** From this day on an invoice has no VAT (B270). */ vatExemptFrom: string | null; /** To say where the VAT of a late invoice goes. */ closedVatRanges: ClosedVatRange[]; /** To say that a date in or before one takes no invoice. */ imports: QuarterBooks['imports']; accounts: LedgerAccount[]; products: Product[]; revenueWord: string; sellerDetails?: SellerDetailsProps; missingIban?: MissingIban; /** From the settings; used when nothing is pasted here. */ fixedPaymentLink: string | null }) {
   const router = useRouter();
   const may = useCan();
   const canEdit = may('sales_invoice.update_draft');
@@ -195,9 +196,15 @@ export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice,
     return invoiceVatPeriod(typedDraft(typed), vatTiming(typed) ?? { vatDate: invoiceDate, corrects: null }, setting) === 'none' ? vatExemptFrom : null;
   };
   const noVatSince = withoutVatFrom();
+  /** Whether the draft has VAT for a return with this code on line `i`. */
+  const takesVatOn = (i: number) => (c: { code: string }) => noVatSince === null || withoutVatFrom([...typedCodes().slice(0, i), { vatCode: c.code }, ...typedCodes().slice(i + 1)]) === null;
   /** The codes for line `i`. Without VAT on this date only those without VAT, and one that brings the VAT to an earlier day (B270). */
-  const codeOptions = (i: number, chosen: string | null) =>
-    lineCodeOptions(salesCodes, chosen, (c) => noVatSince === null || withoutVatFrom([...typedCodes().slice(0, i), { vatCode: c.code }, ...typedCodes().slice(i + 1)]) === null);
+  const codeOptions = (i: number, chosen: string | null) => lineCodeOptions(salesCodes, chosen, takesVatOn(i));
+  /** The code for line `i` when nothing else brings one (B297); empty when the line has to ask for it. */
+  const defaultCodeId = (i: number, revenueAccountId: string) =>
+    defaultSalesCode(salesCodes, { contact: contactVatCodeId, account: accounts.find((a) => a.id === revenueAccountId)?.defaultVatCodeId }, takesVatOn(i))?.id ?? '';
+  // A product whose code is archived brings another one, or none (B298). A credit note has the codes of its invoice.
+  const archivedCodes = withVat && invoice.kind === 'invoice' ? archivedProductCodeNotices(lines.map((l) => ({ product: products.find((p) => p.id === l.productId) ?? null, vatCodeId: l.vatCodeId })), vatCodes) : [];
   // Its amounts include the VAT of the invoice (B199); with a VAT code it cannot become final.
   const hasVatCode = lines.some((l) => { const code = codeById.get(l.vatCodeId); return code && belongsInVatReturn(code); });
   const creditsWithoutVat = creditsVat && noVatSince !== null && !hasVatCode;
@@ -218,13 +225,15 @@ export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice,
   function pickProduct(i: number, productId: string) {
     const p = products.find((x) => x.id === productId);
     if (!p) return setLine(i, { productId: '' });
-    setLine(i, { productId, description: p.description?.trim() || p.name, price: plainEuro(p.unitPriceCents), vatCodeId: p.vatCodeId, revenueAccountId: p.revenueAccountId });
+    const vatCodeId = codeById.get(p.vatCodeId)?.archived ? defaultCodeId(i, p.revenueAccountId) : p.vatCodeId;
+    setLine(i, { productId, description: p.description?.trim() || p.name, price: plainEuro(p.unitPriceCents), vatCodeId, revenueAccountId: p.revenueAccountId });
   }
 
   function addLine() {
     const last = lines.at(-1);
-    const active = codeOptions(lines.length, null);
-    setLines((p) => [...p, { productId: '', description: '', quantity: '1', price: '', vatCodeId: (active.find((c) => c.id === last?.vatCodeId) ?? active[0])?.id ?? last?.vatCodeId ?? '', revenueAccountId: last?.revenueAccountId ?? accounts[0]?.id ?? '' }]);
+    const revenueAccountId = last?.revenueAccountId ?? accounts[0]?.id ?? '';
+    const vatCodeId = codeOptions(lines.length, null).find((c) => c.id === last?.vatCodeId)?.id ?? defaultCodeId(lines.length, revenueAccountId);
+    setLines((p) => [...p, { productId: '', description: '', quantity: '1', price: '', vatCodeId, revenueAccountId }]);
   }
 
   function fail(r: { error: string; code?: string; details?: ErrorDetail[] }) {
@@ -399,6 +408,11 @@ export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice,
           </Totals>
         </LineSheetFooter>
         </LineSheet>
+        {archivedCodes.map((text) => (
+          <Alert key={text} data-testid="archived-product-code">
+            <AlertDescription className="wrap-anywhere hyphens-auto">{text}</AlertDescription>
+          </Alert>
+        ))}
         {canEdit && (
           <details className="text-sm text-muted-foreground">
             <summary className="w-fit cursor-pointer">Teksten die zichzelf invullen</summary>

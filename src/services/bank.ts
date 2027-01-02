@@ -34,6 +34,7 @@ import { formatEuro } from '@/core/money';
 import { formatDateNl } from '@/core/sales-invoice';
 import { shiftDate } from '@/core/vat-closing';
 import { type VatCodeDef, vatCodeMap } from '@/core/vat';
+import { archivedRuleCodeText } from '@/core/vat-code-choice';
 import { type VatPeriod, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
 import {
@@ -380,7 +381,7 @@ function ruleView(r: typeof bookingRules.$inferSelect, vatPeriod: VatPeriod): Bo
 async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder> {
   const rows = await tx.select().from(bookingRules).where(and(eq(bookingRules.administrationId, administrationId), eq(bookingRules.isActive, true)));
   const setting = await loadVatSetting(tx, administrationId);
-  const codes = new Map((await tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId))).map((c) => [c.id, toDef(c)]));
+  const codes = new Map((await tx.select().from(vatCodes).where(eq(vatCodes.administrationId, administrationId))).map((c) => [c.id, { ...toDef(c), archived: c.archivedAt !== null }]));
   const find = ruleFinder(
     rows.map((row) => {
       const rule = ruleView(row, setting.vatPeriod);
@@ -394,13 +395,16 @@ async function activeRules(tx: Tx, administrationId: string): Promise<RuleFinder
   };
 }
 
-type RuleFinder = (t: TxRow) => (BookingRuleDef & { vatCode: VatCodeDef | null }) | null;
+type RuleFinder = (t: TxRow) => (BookingRuleDef & { vatCode: (VatCodeDef & { archived: boolean }) | null }) | null;
 
-/** Only for a transaction that is to be processed. `refusal`: a rule from before its VAT code was refused still matches, and says why it cannot be booked (B245). */
+/**
+ * Only for a transaction that is to be processed. `refusal`: a rule from before its VAT code was refused (B245) or archived
+ * (B298) still matches, and says why it cannot be booked.
+ */
 function proposalFor(t: TxRow, ruleOf: RuleFinder) {
   const r = ruleOf(t);
   if (!r) return null;
-  const refusal = r.vatCode && directCodeRefusal(r.vatCode, directionOf(t.amountCents));
+  const refusal = r.vatCode && (directCodeRefusal(r.vatCode, directionOf(t.amountCents)) ?? (r.vatCode.archived ? archivedRuleCodeText(r.name, r.vatCode.code) : null));
   return { ruleId: r.id, ruleName: r.name, action: r.action, ledgerAccountId: r.ledgerAccountId, vatCodeId: r.vatCodeId, ...(r.partnerId ? { partnerId: r.partnerId } : {}), ...(refusal ? { refusal } : {}) };
 }
 
@@ -1324,12 +1328,14 @@ function directOn(books: Books, date: string, amountCents: number, on: { ledgerA
   if (!on.vatCodeId) return { accountId: account.id, vatCode: null };
   const code = books.codeById.get(on.vatCodeId);
   if (!code) throw notFound('Btw-code');
-  if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
+  if (code.archivedAt) throw new ServiceError('validation', archivedCodeText(code.code));
   checkCodeFitsOn(books.vatSetting, date, code);
   checkDirectCode(code, directionOf(amountCents));
   checkAccountVatCode(account, code);
   return { accountId: account.id, vatCode: code.code };
 }
+
+const archivedCodeText = (code: string) => `Btw-code ${code} is gearchiveerd. Kies een andere btw-code.`;
 
 /** A sales code belongs on a revenue account, a purchase code on an expense or asset account. */
 function checkAccountVatCode(account: AccountRow, code: typeof vatCodes.$inferSelect) {
@@ -1583,7 +1589,7 @@ async function confirmProposals(ctx: Ctx, input: { bankAccountId?: string; ids?:
     if (proposal) {
       const duplicate = hints.get(t.id)?.other;
       const [best] = duplicate ? [] : match(t, 1);
-      candidates.push({ t, proposal, skip: duplicate ? possibleDuplicateMessage(t, duplicate) : best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : null });
+      candidates.push({ t, proposal, skip: duplicate ? possibleDuplicateMessage(t, duplicate) : best ? openItemMessage(t, best.items.map((i) => byId.get(i.id)!)) : (proposal.refusal ?? null) });
     }
     await breathe();
   }
@@ -1635,10 +1641,11 @@ export type ConfirmProposalsResult = z.infer<typeof confirmProposalsResultSchema
 // ===== Booking rules =====
 
 /**
- * `given`: the VAT code in the input; without VAT returns the stored one is not looked at. `keeps`: the VAT code that a
- * rule already had and that is switched off with it, so that an old rule can always be switched off (B245).
+ * `given`: the VAT code in the input; without VAT returns the stored one is not looked at. `current`: the VAT code that the
+ * rule already has. An archived code stays there, whatever else changes (B298). A code that is refused in a direct booking
+ * only stays when the rule is switched off, so that an old rule can always be switched off (B245).
  */
-async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { direction: RuleDirection; ledgerAccountId: string | null; vatCodeId: string | null; partnerId?: string | null }, given: string | null | undefined, keeps: string | null = null) {
+async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { direction: RuleDirection; ledgerAccountId: string | null; vatCodeId: string | null; partnerId?: string | null; isActive: boolean }, given: string | null | undefined, current: string | null = null) {
   if (r.partnerId) await requirePartner(tx, ctx.administrationId, true, r.partnerId);
   const books = await loadBooks(tx, ctx.administrationId);
   const account = r.ledgerAccountId ? books.accountById.get(r.ledgerAccountId) : undefined;
@@ -1651,8 +1658,8 @@ async function checkRuleRefs(tx: Tx, ctx: Ctx, r: { direction: RuleDirection; le
     const code = books.codeById.get(r.vatCodeId);
     if (!code) throw notFound('Btw-code');
     checkCodeFits(books.vatPeriod, code);
-    if (code.archivedAt) throw new ServiceError('validation', 'Deze btw-code is gearchiveerd.');
-    if (code.id !== keeps) checkDirectCode(code, r.direction);
+    if (code.archivedAt && code.id !== current) throw new ServiceError('validation', archivedCodeText(code.code));
+    if (code.id !== current || r.isActive) checkDirectCode(code, r.direction);
     if (account) checkAccountVatCode(account, code);
   }
 }
@@ -1737,7 +1744,7 @@ export async function updateBookingRule(ctx: Ctx, input: z.input<typeof updateBo
     if (changes.action === 'private' && changes.ledgerAccountId === undefined) Object.assign(next, { ledgerAccountId: null, vatCodeId: null });
     if (changes.action === 'book' && changes.partnerId === undefined) next.partnerId = null;
     assertValidRule(next, await loadProfile(tx, ctx.administrationId));
-    await checkRuleRefs(tx, ctx, next, changes.vatCodeId, next.isActive ? null : current.vatCodeId);
+    await checkRuleRefs(tx, ctx, next, changes.vatCodeId, current.vatCodeId);
     const vatPeriod = await loadVatPeriod(tx, ctx.administrationId);
     if (vatPeriod === 'none' && next.ledgerAccountId !== null) next.vatCodeId = current.vatCodeId;
     const [row] = await tx

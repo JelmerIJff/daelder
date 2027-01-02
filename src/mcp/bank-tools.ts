@@ -201,7 +201,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     {
       title: 'Bankbestand importeren',
       description:
-        'Importeert een CAMT.053-afschrift (xml), een CSV-export van ING of bunq, of de zip met afschriften die een bank geeft (base64, tot 5 MB). Een zip hoef je niet uit te pakken. Dubbele transacties worden overgeslagen, ook uit een overlappend bestand of hetzelfde tijdvak in het andere formaat. Het IBAN moet een bestaande bankrekening zijn (toevoegen kan alleen in de app). Zitten er meer rekeningen in het bestand, roep de tool dan per rekening aan met bank_account_id. Saldoverschillen komen als warnings terug; in de CSV van bunq staat geen saldo. Er wordt niets geboekt.',
+        'Importeert een CAMT.053-afschrift (xml), een CSV-export van ING of bunq, of de zip met afschriften die een bank geeft (base64, tot 5 MB). Een zip hoef je niet uit te pakken. Dubbele transacties worden overgeslagen, ook uit een overlappend bestand of hetzelfde tijdvak in het andere formaat. Het IBAN moet een bestaande bankrekening zijn (toevoegen kan alleen in de app). Zitten er meer rekeningen in het bestand, roep de tool dan per rekening aan met bank_account_id. Saldoverschillen komen als warnings terug; in de CSV van bunq staat geen saldo. Had de gebruiker bevestigd dat er geen transacties meer waren (confirm_bank_up_to_date) en heeft het bestand er wel, dan vervalt die bevestiging en zegt een warning dat. Er wordt niets geboekt.',
       inputSchema: z
         .object({
           filename: z.string().min(1).max(255),
@@ -309,7 +309,7 @@ export function registerBankTools(server: McpServer, ctx: Ctx, profile: LegalFor
     direction: z.enum(['in', 'out', 'any']).describe('in: ontvangsten, out: betalingen.'),
     action: withPrivate ? z.enum(['book', 'private']) : z.enum(['book']),
     ledger_account_id: uuid.nullable().describe(withPrivate ? 'Verplicht bij book, leeg bij private.' : 'Verplicht.'),
-    vat_code_id: uuid.nullable().describe('Btw-code (list_vat_codes). Een verkoopcode die het btw-id van de klant vraagt wordt geweigerd: daar hoort een verkoopfactuur of creditfactuur bij.'),
+    vat_code_id: uuid.nullable().describe('Btw-code (list_vat_codes). Een verkoopcode die het btw-id van de klant vraagt wordt geweigerd: daar hoort een verkoopfactuur of creditfactuur bij. Een gearchiveerde code is niet te kiezen; een regel die hem al had mag hem houden, maar boekt er niet mee.'),
     is_active: z.boolean(),
   };
   const partnerField = hasPartners ? { partner_id: uuid.nullable().optional().describe('De vennoot (list_partners): verplicht bij private, leeg bij book.') } : {};

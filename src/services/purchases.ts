@@ -10,6 +10,7 @@ import {
   type PurchaseLineDraft,
   type PurchaseWarning,
   type Reading,
+  archivedCodeWarnings,
   atRateOf,
   isConvertedVat,
   isImportCode,
@@ -499,6 +500,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     if (stillProposed('4b')) warnings.push(...proposal.warnings.filter((w) => w.code === 'supplier_country_unknown'));
     if (stillProposed('2a')) warnings.push(...proposal.warnings.filter((w) => w.code === 'supplier_country_assumed'));
   }
+  if (d.status === 'draft') warnings.push(...archivedCodeWarnings(lineRows.map((l) => books.codeById.get(l.vatCodeId)!.code), books.offered));
   const lines = lineRows.map((l) => ({
     id: l.id,
     position: l.position,
@@ -1007,20 +1009,23 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         const chosen = await contactOf(contactId);
         const remembers = rememberedFor(chosen, books) ? chosen : before;
         const earlier = propose({ ...parsed, currency: d.currency }, before, books, d.invoiceDate);
+        // What was proposed before a code was archived is no change by hand either (B298).
+        const beforeArchiving = propose({ ...parsed, currency: d.currency }, before, { ...books, offered: books.defs }, d.invoiceDate);
         const now = propose({ ...parsed, currency }, chosen, books, invoiceDate, remembers);
         const again = proposalRows(now.lines, currency, fxRateE6, books);
-        if (sameLines(current, proposalRows(earlier.lines, d.currency, d.fxRateE6, books))) {
+        if ([earlier, beforeArchiving].some((p) => sameLines(current, proposalRows(p.lines, d.currency, d.fxRateE6, books)))) {
           if (!sameLines(current, again)) rows = again;
         } else if (!otherProposal && earlier.warnings.some((w) => w.code === 'supplier_country_unknown')) {
           // Lines that were changed stay, but the code that assumed another EU country follows the country of the supplier (B275).
           const reverseCharge = (p: typeof now) => p.lines.map((l) => l.vatCode).find((c) => books.defs.get(c)?.mechanism === 'reverse_charge');
           // Goods from outside the EU are an import, without reverse charge unless the supplier is remembered with a permit (B286).
           const imported = now.warnings.some((w) => w.code === 'import_of_goods');
-          const [assumed, known] = [reverseCharge(earlier), reverseCharge(now) ?? (imported ? codeWithoutVat(books.defs.values(), 'purchase')?.code : undefined)];
-          if (assumed && known && assumed !== known) {
+          const assumed = [earlier, beforeArchiving].flatMap((p) => reverseCharge(p) ?? []);
+          const known = reverseCharge(now) ?? (imported ? codeWithoutVat(books.defs.values(), 'purchase')?.code : undefined);
+          if (assumed.length > 0 && known && !assumed.includes(known)) {
             // The low rate that was chosen for it stays (B285).
-            const ofAssumed = [assumed, lowRateCodeFor(assumed, books.defs)?.code].filter((c) => c !== undefined);
-            const codes = new Map(ofAssumed.map((c) => [books.codeIdByCode.get(c)!, books.codeIdByCode.get(atRateOf(c, known, books.defs))!]));
+            const ofAssumed = assumed.flatMap((a) => [a, ...[lowRateCodeFor(a, books.defs, books.offered)?.code, lowRateCodeFor(a, books.defs)?.code].filter((c) => c !== undefined)]);
+            const codes = new Map(ofAssumed.map((c) => [books.codeIdByCode.get(c)!, books.codeIdByCode.get(atRateOf(c, known, books.defs, books.offered))!]));
             if (current.some((l) => codes.has(l.vatCodeId))) replacedCodes = codes;
           }
         }

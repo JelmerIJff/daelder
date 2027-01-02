@@ -37,7 +37,7 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
     listBankTransactions(ctx, { status: 'before_start', limit: 100 }),
     listBankAccounts(ctx),
     allLedgerAccounts(ctx),
-    allVatCodes(ctx),
+    allVatCodes(ctx, true),
     getLegalFormProfile(ctx),
     getVatSetting(ctx),
     listPartners(ctx),
@@ -68,7 +68,7 @@ export default async function VerwerkenPage({ searchParams }: { searchParams: Pr
       partners={partners.items.map((p) => ({ id: p.id, position: p.position, name: p.name }))}
       people={people}
       ledgerAccounts={direct.map((a) => ({ id: a.id, code: a.code, name: a.name, type: a.type, defaultVatCodeId: a.defaultVatCodeId }))}
-      vatCodes={vatCodes.filter((v) => !v.archived && !directCodeRefusal(v, 'any')).map((v) => ({ id: v.id, code: v.code, name: v.name, direction: v.direction, inReturn: belongsInVatReturn(v) }))}
+      vatCodes={vatCodes.filter((v) => !directCodeRefusal(v, 'any')).map((v) => ({ id: v.id, code: v.code, name: v.name, direction: v.direction, archived: v.archived, inReturn: belongsInVatReturn(v) }))}
       closedQuarters={correctable}
     />
   );

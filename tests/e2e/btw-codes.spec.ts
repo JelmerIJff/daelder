@@ -2,6 +2,7 @@ import { type Page, expect, test } from './test';
 import { expectNoSidewaysScroll, invite, invitedPerson, joinWithNewPasskey, newOwner, newPerson } from './access';
 import { bookInvoice, draftInvoice, prepareInvoicing } from './bookkeeping';
 import { ownerQuery } from './helpers';
+import { shot } from './mail/helpers';
 
 // Instellingen > Btw-codes: making, changing and archiving a VAT code, and what that does to an invoice (B239).
 
@@ -53,6 +54,8 @@ test('a VAT code is made, chosen on an invoice line, changed and archived', asyn
   await form.getByRole('button', { name: 'Btw-code toevoegen' }).click();
   await expect(form.getByTestId('form-error')).toContainText('Geen geldig tarief');
   await form.getByLabel('Tarief (%)').fill('9,5');
+  const warning = form.getByTestId('rubric-warning');
+  await expect(warning).toHaveText('Een ander tarief dan 21% of 9% hoort in rubriek 1c van de aangifte. Die rubriek kent Daelder niet: de omzet komt in rubriek 1b.');
   await form.getByRole('checkbox').uncheck();
   await form.getByRole('button', { name: 'Btw-code toevoegen' }).click();
   await expect(form.getByTestId('form-success')).toHaveText('Btw-code SPORT toegevoegd.');
@@ -96,13 +99,28 @@ test('a VAT code is made, chosen on an invoice line, changed and archived', asyn
   await openCodes(page);
   await page.getByRole('button', { name: 'SPORT wijzigen' }).click();
   await editForm(page, 'SPORT').getByLabel('Tekst op de factuur').fill('Sportbeoefening');
+  await expect(editForm(page, 'SPORT').getByTestId('rubric-warning')).toContainText('hoort in rubriek 1c');
+  await editForm(page, 'SPORT').getByLabel('Tarief (%)').fill('21');
+  await expect(editForm(page, 'SPORT').getByTestId('rubric-warning')).toHaveText('Rubriek 1a is voor het hoge tarief (21%) en rubriek 1b voor het lage tarief (9%). Deze code zet 21% in rubriek 1b.');
   await editForm(page, 'SPORT').getByLabel('Tarief (%)').fill('9');
+  await expect(editForm(page, 'SPORT').getByTestId('rubric-warning')).toHaveCount(0);
   await editForm(page, 'SPORT').getByRole('button', { name: 'Opslaan' }).click();
   await expect(row(page, 'SPORT')).toContainText('Op de factuur: Sportbeoefening');
   await expect(row(page, 'SPORT')).toContainText('9%');
 
   // Archived: gone from the list and from new lines, but the draft that has it keeps it, with its VAT.
+  // It first says where the code is still used (B298).
   await page.getByRole('button', { name: 'SPORT archiveren' }).click();
+  const confirm = page.getByTestId('confirm-archive');
+  await expect(confirm).toContainText('Btw-code SPORT is nog in gebruik bij 1 product, 1 contact en 1 conceptfactuur.');
+  await confirm.getByRole('button', { name: 'Annuleren' }).click();
+  await expect(row(page, 'SPORT')).not.toContainText('Gearchiveerd');
+  await page.getByRole('button', { name: 'SPORT archiveren' }).click();
+  await shot(page, 'btw-code-archiveren');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoSidewaysScroll(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await confirm.getByRole('button', { name: 'Toch archiveren' }).click();
   await expect(page.getByText('Btw-code SPORT is gearchiveerd.', { exact: false })).toBeVisible();
   await expect(row(page, 'SPORT')).toHaveCount(0);
   await page.goto(`/verkoop/${invoice}`);
@@ -127,6 +145,7 @@ test('a VAT code is made, chosen on an invoice line, changed and archived', asyn
   await openCodes(page);
   await page.getByRole('button', { name: 'Toon gearchiveerde codes' }).click();
   await expect(row(page, 'SPORT')).toContainText('Gearchiveerd', { timeout: 20_000 });
+  await expect(row(page, 'SPORT')).toContainText('Nog in gebruik bij 1 product, 1 contact en 1 conceptfactuur.');
   await page.getByRole('button', { name: 'SPORT herstellen' }).click();
   await expect(row(page, 'SPORT')).not.toContainText('Gearchiveerd');
   await page.setViewportSize({ width: 375, height: 812 });
@@ -206,4 +225,29 @@ test('a role that may not change VAT codes sees the list and no buttons', async 
   await expect(other.getByRole('button', { name: /wijzigen|archiveren|toevoegen/i })).toHaveCount(0);
   await expect(other.getByRole('button', { name: 'Toon gearchiveerde codes' })).toBeVisible();
   await other.context().close();
+});
+
+test('the form proposes the rubric of the rate, and warns about another one without refusing it (B299)', async ({ page }) => {
+  await newOwner(page);
+  await openCodes(page);
+  const form = page.getByTestId('new-vat-code');
+  const rate = form.getByLabel('Tarief (%)');
+  const rubric = form.getByLabel('Rubriek');
+  const warning = form.getByTestId('rubric-warning');
+  await rate.fill('9');
+  await expect(rubric).toHaveValue('1b');
+  await rate.fill('21');
+  await expect(rubric).toHaveValue('1a');
+  await expect(warning).toHaveCount(0);
+  await rubric.selectOption('1b');
+  await expect(warning).toHaveText('Rubriek 1a is voor het hoge tarief (21%) en rubriek 1b voor het lage tarief (9%). Deze code zet 21% in rubriek 1b.');
+  await shot(page, 'btw-code-rubriek');
+  await form.getByLabel('Code').fill('HOOG');
+  await form.getByLabel('Naam').fill('Hoog in 1b');
+  await form.getByRole('button', { name: 'Btw-code toevoegen' }).click();
+  await expect(form.getByTestId('form-success')).toHaveText('Btw-code HOOG toegevoegd.');
+  await expect(row(page, 'HOOG')).toContainText('1b');
+  // A code that is used nowhere is archived at once.
+  await page.getByRole('button', { name: 'HOOG archiveren' }).click();
+  await expect(page.getByText('Btw-code HOOG is gearchiveerd.', { exact: false })).toBeVisible();
 });

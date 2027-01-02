@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Textarea } from '@/components/ui/textarea';
 import { formatEuro } from '@/core/money';
+import { defaultSalesCode } from '@/core/vat-code-choice';
 import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
 import type { LedgerAccount } from '@/services/ledger-accounts';
 import type { Product } from '@/services/products';
@@ -28,7 +29,8 @@ export function ProductForm({ product, vatCodes, withVat, accounts, revenueWord,
     description: product?.description ?? '',
     unit: product?.unit ?? '',
     price: product ? plainEuro(product.unitPriceCents) : '',
-    vatCodeId: product?.vatCodeId ?? salesCodes[0]?.id ?? '',
+    // The same choice as on a sales line, without a contact or an account to ask (B297).
+    vatCodeId: product?.vatCodeId ?? defaultSalesCode(salesCodes, {}, () => true)?.id ?? '',
     revenueAccountId: product?.revenueAccountId ?? revenue[0]?.id ?? '',
   });
   const [archived, setArchived] = useState(product?.archived ?? false);
@@ -75,6 +77,7 @@ export function ProductForm({ product, vatCodes, withVat, accounts, revenueWord,
           {withVat && (
             <Field label="Btw-code" htmlFor="vatCodeId" className="flex-[1_1_14rem]">
               <NativeSelect id="vatCodeId" value={v.vatCodeId} onChange={set('vatCodeId')}>
+                {v.vatCodeId === '' && <option value="">Kies een btw-code</option>}
                 {salesCodes.map((c) => <option key={c.id} value={c.id}>{codeLabel(c)}</option>)}
               </NativeSelect>
             </Field>

@@ -1,4 +1,4 @@
-import { type Rubric, type VatCodeDef, type VatComponent, isReverseCharged, isReverseChargedSale } from './vat';
+import { type Rubric, type VatCodeDef, type VatComponent, HIGH_RATE_BPS, LOW_RATE_BPS, formatRate, isReverseCharged, isReverseChargedSale } from './vat';
 
 const SALES_BASE = new Set<Rubric>(['1a', '1b', '1c', '1d', '1e', '3a', '3b', '3c']);
 const SALES_VAT = new Set<Rubric>(['1a', '1b', '1c', '1d']);
@@ -47,6 +47,20 @@ export function validateVatCodeDef(def: Pick<VatCodeDef, 'direction' | 'rateBps'
     if (def.mechanism === 'none' && (def.baseRubric !== null || def.vatRubric !== null || def.deductionRubric !== null)) e.push('purchase_none_has_rubrics');
   }
   return e;
+}
+
+/**
+ * What to say about a sales code in rubric 1a or 1b whose rate does not belong there (B299), or null. 1a is for the high
+ * rate and 1b for the low one; any other rate belongs in 1c, which the app does not support (B1). A warning: the code can
+ * be saved.
+ */
+export function vatRubricWarning(def: Pick<VatCodeDef, 'direction' | 'mechanism' | 'rateBps' | 'baseRubric'>): string | null {
+  const { rateBps, baseRubric } = def;
+  if (def.direction !== 'sales' || def.mechanism !== 'charged' || (baseRubric !== '1a' && baseRubric !== '1b') || rateBps <= 0 || rateBps > 10000) return null;
+  const rubricOfRate = rateBps === HIGH_RATE_BPS ? '1a' : rateBps === LOW_RATE_BPS ? '1b' : '1c';
+  if (baseRubric === rubricOfRate) return null;
+  if (rubricOfRate === '1c') return `Een ander tarief dan 21% of 9% hoort in rubriek 1c van de aangifte. Die rubriek kent Daelder niet: de omzet komt in rubriek ${baseRubric}.`;
+  return `Rubriek 1a is voor het hoge tarief (21%) en rubriek 1b voor het lage tarief (9%). Deze code zet ${formatRate(rateBps)}% in rubriek ${baseRubric}.`;
 }
 
 const LEGAL_REASONS: Partial<Record<VatCodeError, string>> = {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { STANDARD_VAT_CODES } from '../../src/core/seed-data';
 import type { VatDirection, VatMechanism } from '../../src/core/vat';
 import { validateVatCodeDef } from '../../src/core/vat-validation';
-import { EMPTY_VAT_CODE, MECHANISMS, type NewVatCode, change, formatRate, lineCodeOptions, parseRateBps, rateText, rubricChoices, rubricsText, selectableCodes, toVatCodeInput } from '../../src/lib/vat-code-form';
+import { EMPTY_VAT_CODE, MECHANISMS, type NewVatCode, change, formatRate, lineCodeOptions, parseRateBps, rateText, rubricChoices, rubricsText, selectableCodes, toVatCodeInput, usesText } from '../../src/lib/vat-code-form';
 
 const filled = (patch: Partial<NewVatCode>): NewVatCode => ({ ...EMPTY_VAT_CODE, code: 'EIGEN', name: 'Eigen code', rate: '21', ...patch });
 
@@ -66,6 +66,24 @@ describe('the form for a new VAT code', () => {
     expect(toVatCodeInput(change(filled({ rate: 'x' }), { mechanism: 'none' })).rateBps).toBe(0);
   });
 
+  it('proposes the rubric of the rate (B299), and leaves another choice alone', () => {
+    const typed = (rate: string, from = EMPTY_VAT_CODE) => change(from, { rate });
+    expect(typed('21').rubric).toBe('1a');
+    expect(typed('9').rubric).toBe('1b');
+    expect(typed('9,0 %').rubric).toBe('1b');
+    expect(typed('21', typed('9')).rubric).toBe('1a');
+    // Neither: what was there stays.
+    expect(typed('5,5', typed('9')).rubric).toBe('1b');
+    expect(typed('x', typed('9')).rubric).toBe('1b');
+    const chosen = change(typed('21'), { rubric: '1b' });
+    expect(chosen.rubric).toBe('1b');
+    expect(change(chosen, { name: 'Anders' }).rubric).toBe('1b');
+    // The rate was typed before the code became one that computes VAT on a sale.
+    expect(change(change(EMPTY_VAT_CODE, { direction: 'purchase', rate: '9' }), { direction: 'sales' }).rubric).toBe('1b');
+    expect(change(change(EMPTY_VAT_CODE, { mechanism: 'none' }), { rate: '9' }).rubric).toBe('');
+    expect(change(change(change(EMPTY_VAT_CODE, { direction: 'purchase' }), { mechanism: 'reverse_charge' }), { rate: '9' }).rubric).toBe('2a');
+  });
+
   it('names the rubrics once', () => {
     const shown = Object.fromEntries(STANDARD_VAT_CODES.map((c) => [c.code, rubricsText(c)]));
     expect(shown).toMatchObject({ V21: '1a', VVRIJ: '-', I21: '5b', IEUD: '4b en 5b' });
@@ -96,4 +114,13 @@ describe('the VAT codes for a line of a draft (B270)', () => {
   it('keep a code that brings the VAT to an earlier day, such as a service from abroad', () => {
     expect(lineCodeOptions(codes, null, (c) => c.code === 'IEUD').map((o) => o.code).sort()).toEqual(['IEUD', 'IGEEN']);
   });
+});
+
+it('says where a code is still used (B298)', () => {
+  const none = { products: 0, contacts: 0, ledgerAccounts: 0, bookingRules: 0, salesInvoiceDrafts: 0, purchaseDocumentDrafts: 0 };
+  expect(usesText(undefined)).toBeNull();
+  expect(usesText(none)).toBeNull();
+  expect(usesText({ ...none, products: 1 })).toBe('1 product');
+  expect(usesText({ ...none, products: 2, bookingRules: 1 })).toBe('2 producten en 1 boekingsregel');
+  expect(usesText({ products: 1, contacts: 2, ledgerAccounts: 3, bookingRules: 4, salesInvoiceDrafts: 1, purchaseDocumentDrafts: 5 })).toBe('1 product, 2 contacten, 3 grootboekrekeningen, 4 boekingsregels, 1 conceptfactuur en 5 inkoopconcepten');
 });

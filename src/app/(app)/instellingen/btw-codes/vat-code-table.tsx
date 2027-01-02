@@ -3,14 +3,15 @@
 import { useState, useTransition } from 'react';
 import { useCan } from '@/components/access-provider';
 import { Field, FieldSheet, FormError, FormSuccess } from '@/components/form-bits';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button, ButtonGroup } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { isStandardCodeWithoutVat } from '@/core/vat-period';
 import type { ActionResult } from '@/lib/action';
-import { DIRECTION_LABELS, formatRate, mechanismText, missesReverseChargeText, rateText, rubricsText } from '@/lib/vat-code-form';
-import type { VatCode } from '@/services/vat-codes';
+import { DIRECTION_LABELS, formatRate, mechanismText, missesReverseChargeText, rateText, rubricWarning, rubricsText, usesText } from '@/lib/vat-code-form';
+import type { VatCode, VatCodeUses } from '@/services/vat-codes';
 import { type VatCodeChanges, changeVatCode } from './actions';
 
 const WIDE = '@max-3xl/main:hidden';
@@ -19,9 +20,11 @@ const WIDE = '@max-3xl/main:hidden';
 const summary = (c: VatCode) =>
   [DIRECTION_LABELS[c.direction], mechanismText(c).toLowerCase(), rateText(c) !== '-' && `tarief ${rateText(c)}`, rubricsText(c) !== '-' && `rubriek ${rubricsText(c)}`].filter(Boolean).join(', ');
 
-export function VatCodeTable({ codes }: { codes: VatCode[] }) {
+export function VatCodeTable({ codes, uses }: { codes: VatCode[]; /** Where each code is still used, by its id. */ uses: Record<string, VatCodeUses> }) {
   const canUpdate = useCan()('vat_code.update');
   const [editing, setEditing] = useState<string | null>(null);
+  /** The code that is still used and is asked about before it is archived (B298). */
+  const [asking, setAsking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -33,6 +36,7 @@ export function VatCodeTable({ codes }: { codes: VatCode[] }) {
       const r = await fn();
       if (r.ok) {
         setEditing(null);
+        setAsking(null);
         setSaved(message);
       } else setError(r.error);
     });
@@ -41,7 +45,13 @@ export function VatCodeTable({ codes }: { codes: VatCode[] }) {
   function edit(id: string | null) {
     setError(null);
     setSaved(null);
+    setAsking(null);
     setEditing(id);
+  }
+
+  function ask(id: string | null) {
+    edit(null);
+    setAsking(id);
   }
 
   function archive(c: VatCode) {
@@ -73,6 +83,21 @@ export function VatCodeTable({ codes }: { codes: VatCode[] }) {
                   <EditForm code={c} error={error} pending={pending} onCancel={() => edit(null)} onSave={(changes) => run(() => changeVatCode(c.id, changes), `Btw-code ${c.code} opgeslagen.`)} />
                 </TableCell>
               </TableRow>
+            ) : asking === c.id ? (
+              <TableRow key={c.id} data-testid="vat-code" className="@max-3xl/main:block">
+                <TableCell colSpan={7} className="whitespace-normal @max-3xl/main:block @max-3xl/main:px-0">
+                  <div role="group" aria-label={`Btw-code ${c.code} archiveren`} className="flex flex-col items-start gap-3 py-1" data-testid="confirm-archive">
+                    <p className="hyphens-auto wrap-anywhere">
+                      <span className="font-medium">Btw-code {c.code} is nog in gebruik bij {usesText(uses[c.id])}.</span> Op nieuwe regels komt hij na het archiveren niet meer.
+                      {uses[c.id]?.bookingRules ? ' Een boekingsregel met deze code boekt dan ook niet meer, tot je daar een andere btw-code kiest.' : ''}
+                    </p>
+                    <ButtonGroup>
+                      <Button type="button" variant="outline" disabled={pending} onClick={() => archive(c)}>Toch archiveren</Button>
+                      <Button type="button" variant="outline" autoFocus onClick={() => ask(null)}>Annuleren</Button>
+                    </ButtonGroup>
+                  </div>
+                </TableCell>
+              </TableRow>
             ) : (
               <TableRow key={c.id} data-testid="vat-code" className={`@max-3xl/main:flex @max-3xl/main:flex-wrap @max-3xl/main:py-1 ${c.archived ? 'text-muted-foreground' : ''}`}>
                 <TableCell className="font-medium @max-3xl/main:w-28">{c.code}</TableCell>
@@ -81,6 +106,7 @@ export function VatCodeTable({ codes }: { codes: VatCode[] }) {
                   <span className="block text-muted-foreground @3xl/main:hidden">
                     {summary(c)}
                   </span>
+                  {c.archived && usesText(uses[c.id]) && <span className="block hyphens-auto wrap-anywhere">Nog in gebruik bij {usesText(uses[c.id])}.</span>}
                   {c.invoiceNote && <span className="block text-muted-foreground">Op de factuur: {c.invoiceNote}</span>}
                   {missesReverseChargeText(c) && <span className="block text-destructive">De tekst &quot;btw verlegd&quot; ontbreekt. Een factuur met deze code kan pas definitief als die er staat.</span>}
                 </TableCell>
@@ -93,7 +119,7 @@ export function VatCodeTable({ codes }: { codes: VatCode[] }) {
                     <div className="flex items-center gap-1 @max-3xl/main:-ml-2.5 @3xl/main:justify-end">
                       <Button variant="ghost" size="sm" className="text-sm font-medium max-md:h-10" aria-label={`${c.code} wijzigen`} disabled={pending} onClick={() => edit(c.id)}>Wijzigen</Button>
                       {(c.archived || !isStandardCodeWithoutVat(c.code)) && (
-                        <Button variant="ghost" size="sm" className="text-sm font-medium max-md:h-10" aria-label={`${c.code} ${c.archived ? 'herstellen' : 'archiveren'}`} disabled={pending} onClick={() => archive(c)}>{c.archived ? 'Herstellen' : 'Archiveren'}</Button>
+                        <Button variant="ghost" size="sm" className="text-sm font-medium max-md:h-10" aria-label={`${c.code} ${c.archived ? 'herstellen' : 'archiveren'}`} disabled={pending} onClick={() => (!c.archived && usesText(uses[c.id]) ? ask(c.id) : archive(c))}>{c.archived ? 'Herstellen' : 'Archiveren'}</Button>
                       )}
                     </div>
                   </TableCell>
@@ -110,6 +136,7 @@ export function VatCodeTable({ codes }: { codes: VatCode[] }) {
 function EditForm({ code: c, error, pending, onSave, onCancel }: { code: VatCode; error: string | null; pending: boolean; onSave: (changes: VatCodeChanges) => void; onCancel: () => void }) {
   const before = { name: c.name, rate: formatRate(c.rateBps), invoiceNote: c.invoiceNote ?? '' };
   const [v, setV] = useState(before);
+  const warning = rubricWarning({ direction: c.direction, mechanism: c.mechanism, rubric: c.baseRubric ?? '', rate: v.rate });
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV((p) => ({ ...p, [k]: e.target.value }));
 
   function submit(e: React.FormEvent) {
@@ -133,6 +160,7 @@ function EditForm({ code: c, error, pending, onSave, onCancel }: { code: VatCode
           </Field>
         )}
       </FieldSheet>
+      {warning && <Alert data-testid="rubric-warning"><AlertDescription className="hyphens-auto wrap-anywhere">{warning}</AlertDescription></Alert>}
       <FormError error={error} />
       <ButtonGroup>
         <Button type="submit" variant="outline" disabled={pending}>Opslaan</Button>

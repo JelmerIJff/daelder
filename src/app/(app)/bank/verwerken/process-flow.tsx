@@ -24,6 +24,7 @@ import { formatEuro } from '@/core/money';
 import type { LegalFormWords } from '@/core/legal-form-profiles';
 import { formatDateNl } from '@/core/sales-invoice';
 import { quarterOf } from '@/core/vat-closing';
+import { type DirectVat, WITHOUT_VAT, archivedDirectVatText, directVatOfAccount, directVatOfRule } from '@/core/vat-code-choice';
 import type { BankBookingInput, BankTransaction, BankTransactionSummary, PickableItem } from '@/services/bank';
 import type { QuarterRef } from '@/services/vat-corrections';
 import { EntryDocuments } from '../../stukken/entry-documents';
@@ -45,7 +46,7 @@ export interface FlowProps {
   /** The transaction that a link opened this page for. */
   linked: { id: string; tab: Tab } | null;
   ledgerAccounts: SplitAccount[];
-  vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase'; /** It puts VAT or an amount in a return. */ inReturn: boolean }[];
+  vatCodes: { id: string; code: string; name: string; direction: 'sales' | 'purchase'; /** Not to choose: only to say that a rule or an account brings it. */ archived: boolean; /** It puts VAT or an amount in a return. */ inReturn: boolean }[];
   /** The quarters with a closed VAT return that can be corrected: a booking with VAT in one is a correction (B250). */
   closedQuarters: { from: string; to: string }[];
   words: LegalFormWords;
@@ -151,7 +152,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
   const [detailState, setDetail] = useState<BankTransaction | null>(null);
   const [uiState, setUiState] = useState<UiState>(blank(null));
   const [directAccount, setDirectAccount] = useState('');
-  const [directVat, setDirectVat] = useState('');
+  const [directVat, setDirectVat] = useState<DirectVat>(WITHOUT_VAT);
   /** Everything that is open, loaded when the user wants to choose from it. */
   const [openItems, setOpenItems] = useState<PickableItem[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -478,19 +479,32 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
 
   function openDirect() {
     setDirectAccount(proposal?.action === 'book' && proposal.ledgerAccountId ? proposal.ledgerAccountId : '');
-    setDirectVat(proposal?.action === 'book' && canBookProposal ? (proposal.vatCodeId ?? '') : '');
+    setDirectVat(proposal?.action === 'book' ? directVatOfRule(proposal.vatCodeId, vatCodes, vatDirection) : WITHOUT_VAT);
     patch({ directOpen: true, split: false, choosing: false, marking: false, correction: null, error: null });
   }
 
-  const vatOptions = useMemo(() => {
-    const direction = detail && detail.amountCents < 0 ? 'purchase' : 'sales';
-    return [{ value: '', label: 'Geen btw' }, ...vatCodes.filter((v) => v.direction === direction).map((v) => ({ value: v.id, label: `${v.code} - ${v.name}` }))];
-  }, [detail, vatCodes]);
+  /** Another account brings its default code; the same one again changes nothing. */
+  function chooseAccount(id: string) {
+    if (id === directAccount) return;
+    setDirectAccount(id);
+    const brought = withoutVatFrom ? null : (ledgerAccounts.find((a) => a.id === id)?.defaultVatCodeId ?? null);
+    setDirectVat((before) => directVatOfAccount(before, brought, vatCodes, vatDirection));
+  }
+
+  const vatDirection = detail && detail.amountCents < 0 ? 'purchase' : 'sales';
+  const vatOptions = useMemo(
+    () => [{ value: '', label: 'Geen btw' }, ...vatCodes.filter((v) => !v.archived && v.direction === vatDirection).map((v) => ({ value: v.id, label: `${v.code} - ${v.name}` }))],
+    [vatDirection, vatCodes],
+  );
   const accountOptions = useMemo(() => ledgerAccounts.map((a) => ({ value: a.id, label: `${a.code} - ${a.name}` })), [ledgerAccounts]);
 
-  function submitDirect(accountId: string, vatId: string) {
+  function submitDirect(accountId: string, vatId: string | null) {
     if (!accountId) {
       setError('Kies een grootboekrekening.');
+      return;
+    }
+    if (vatId === null) {
+      setError('Kies een btw-code, of kies Geen btw.');
       return;
     }
     setDirectOpen(false);
@@ -884,7 +898,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     vatCodes={vatCodes}
                     withVat={withVat}
                     defaultVat={!withoutVatFrom}
-                    first={{ accountId: directAccount, vatCodeId: directVat }}
+                    first={{ accountId: directAccount, vat: directVat }}
                     busy={busy}
                     onBook={(lines) => void book({ type: 'split', lines }, 'Verdeeld geboekt')}
                     onClose={() => {
@@ -901,7 +915,7 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                   data-testid="direct-form"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    submitDirect(directAccount, directVat);
+                    submitDirect(directAccount, withVat ? directVat.vatCodeId : '');
                   }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 @2xl/main:col-span-2">
@@ -926,14 +940,10 @@ export function ProcessFlow({ initial, linked, ledgerAccounts, vatCodes, words, 
                     options={accountOptions}
                     value={directAccount}
                     autoFocus
-                    onChange={(v) => {
-                      setDirectAccount(v);
-                      const def = ledgerAccounts.find((a) => a.id === v)?.defaultVatCodeId;
-                      setDirectVat(def && !withoutVatFrom && vatOptions.some((o) => o.value === def) ? def : '');
-                    }}
+                    onChange={chooseAccount}
                     onCommit={(v) => (withVat ? setTimeout(() => document.getElementById('direct-vat')?.focus(), 0) : submitDirect(v, ''))}
                   />
-                  {withVat && <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat} onChange={setDirectVat} onCommit={(v) => submitDirect(directAccount, v)} />}
+                  {withVat && <Combobox id="direct-vat" label="Btw-code" options={vatOptions} value={directVat.vatCodeId} note={directVat.archived ? archivedDirectVatText(directVat.archived) : undefined} onChange={(v) => setDirectVat({ vatCodeId: v, archived: null })} onCommit={(v) => submitDirect(directAccount, v)} />}
                 </form>
               )}
 

@@ -8,6 +8,7 @@ import { closeVatQuarter } from '../../src/services/closing';
 import { mailInvoice } from '../../src/services/invoice-mails';
 import { getIcpList } from '../../src/services/reports';
 import { finalizeSalesInvoice, getSalesInvoicePdf } from '../../src/services/sales-invoices';
+import { updateVatCode } from '../../src/services/vat-codes';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
 import { startAppServer } from '../helpers/http-server';
 import { mailToFolder } from '../helpers/mail';
@@ -282,6 +283,30 @@ describe('sales flow via MCP', () => {
     expect(seen.mails).toEqual([expect.objectContaining({ to: 'klant@example.test', subject: 'Je factuur', status: 'sent', problem: null })]);
     expect(JSON.stringify(seen)).not.toContain('Alleen voor de klant');
     expect((await client.listTools()).tools.map((t) => t.name).filter((n) => /mail/.test(n))).toEqual([]);
+    await client.close();
+  });
+
+  it('a line without a VAT code gets the default that can be chosen, and an archived code is refused (B297, B298)', async () => {
+    const T = await createTenant('MCP Standaardcode');
+    await completeSeller(T.ctx);
+    const client = await connect(T);
+    await client.listTools();
+    const [v21, v9, v0] = [await vatCodeId(T.administrationId, 'V21'), await vatCodeId(T.administrationId, 'V9'), await vatCodeId(T.administrationId, 'V0')];
+    const contact = await call<{ id: string }>(client, 'create_contact', { company_name: 'Klant BV', idempotency_key: 'def-1' });
+    const product = await call<{ id: string }>(client, 'create_product', { name: 'Workshop', unit_price_cents: 10000, vat_code_id: v9, revenue_account_id: await accountId(T.administrationId, '8000'), idempotency_key: 'def-2' });
+    const line = { description: 'Advies', unit_price_cents: 10000 };
+    type Draft = { id: string; lines: { vatCode: string }[]; notices: string[] };
+    const draft = (lines: Record<string, unknown>[], key: string) => call<Draft>(client, 'create_sales_invoice_draft', { contact_id: contact.id, invoice_date: '2026-06-15', lines, idempotency_key: key });
+    expect((await draft([line, { product_id: product.id }], 'def-3')).lines.map((l) => l.vatCode)).toEqual(['V21', 'V9']);
+    await call(client, 'update_contact', { id: contact.id, default_sales_vat_code_id: v0, idempotency_key: 'def-4' });
+    expect((await draft([line], 'def-5')).lines.map((l) => l.vatCode)).toEqual(['V0']);
+    await updateVatCode(T.ctx, { id: v9, archived: true });
+    const made = await draft([{ product_id: product.id }], 'def-6');
+    expect(made).toMatchObject({ lines: [{ vatCode: 'V0' }], notices: ['De btw-code V9 van Workshop is gearchiveerd. Op de regel staat nu V0.'] });
+    expect(await call(client, 'get_sales_invoice', { id: made.id })).toMatchObject({ notices: made.notices });
+    const refused = /validation.*btw-code V9 is gearchiveerd\. Kies een andere btw-code\./;
+    expect(await callError(client, 'create_sales_invoice_draft', { contact_id: contact.id, lines: [{ ...line, vat_code_id: v9 }], idempotency_key: 'def-7' })).toMatch(refused);
+    expect(await callError(client, 'update_sales_invoice_draft', { id: made.id, lines: [{ ...line, vat_code_id: v21 }, { ...line, vat_code_id: v9 }], idempotency_key: 'def-8' })).toMatch(refused);
     await client.close();
   });
 
