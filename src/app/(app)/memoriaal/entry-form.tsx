@@ -121,9 +121,9 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const [outdated, setOutdated] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<{ code: string; message: string }[]>([]);
-  // The page also has the warnings that still hold: the state is lost when a new entry gets its own page. The one about
-  // the date follows what is typed, at the date.
-  const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => w.code !== IMPORTED_DATE && w.code !== 'no_vat_return' && !warnings.some((x) => x.code === w.code))];
+  // The page also has the warnings that still hold: the state is lost when a new entry gets its own page. The ones about
+  // the date and the VAT id of a customer follow what is typed.
+  const shownWarnings = [...warnings, ...(entry?.warnings ?? []).filter((w) => w.code !== IMPORTED_DATE && w.code !== 'no_vat_return' && w.code !== 'icp_vat_id' && !warnings.some((x) => x.code === w.code))];
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reverseDate, setReverseDate] = useState(today());
   const [reversing, setReversing] = useState(false);
@@ -150,6 +150,14 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
   const codeAsksCustomer = (vatCodeId: string) => options.vatCodes.some((c) => c.id === vatCodeId && c.needsCustomer);
   /** Whether a line asks for the customer instead of a document. Such a code does not fit on these three accounts. */
   const asksCustomer = (l: LineState) => codeAsksCustomer(l.vatCodeId) && !['debtors', 'creditors', 'advances_payable'].includes(roleOf(l.accountId) ?? '');
+
+  /** What to check about the customers before they go on the ICP return; not for an entry without VAT. */
+  const icpNotices = posted || withoutVatFrom
+    ? []
+    : lines.flatMap((l, i) => {
+        const notice = asksCustomer(l) && options.vatCodes.some((c) => c.id === l.vatCodeId && c.onIcpReturn) && options.customers.find((c) => c.id === l.contactId)?.icpNotice;
+        return notice ? [`Regel ${i + 1}: ${notice}`] : [];
+      });
 
   // A chosen quarter stays visible, also when it was reopened since or the last line with VAT is gone.
   const quarters = corrects && !options.correctableQuarters.some((q) => vatQuarterLabel(q) === vatQuarterLabel(corrects)) ? [corrects, ...options.correctableQuarters] : options.correctableQuarters;
@@ -498,6 +506,11 @@ export function EntryForm({ entry, options }: { entry: ManualEntry | null; optio
         may('entry_document.attach') && <p className="text-sm text-muted-foreground">Een contract, brief of berekening voeg je toe zodra het concept is opgeslagen.</p>
       )}
 
+      {icpNotices.map((text) => (
+        <Alert key={text} data-testid="icp-vat-id-notice">
+          <AlertDescription className="wrap-anywhere hyphens-auto">{text}</AlertDescription>
+        </Alert>
+      ))}
       {shownWarnings.length > 0 && (
         <Alert data-testid="entry-warnings">
           <AlertDescription>

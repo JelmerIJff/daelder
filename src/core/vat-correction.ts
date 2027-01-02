@@ -1,8 +1,8 @@
 import { type Cents, formatEuro, sumCents } from './money';
 import { type IcpLine, type IcpList, type IcpRow, type Period, icpList } from './reports';
 import { formatDateNl } from './sales-invoice';
-import { RUBRICS, type Rubric } from './vat';
-import { quarterOf, shiftDate } from './vat-closing';
+import { RUBRICS, type Rubric, rubricBaseWord } from './vat';
+import { quarterOf, quarterRange, shiftDate } from './vat-closing';
 import { type ClosedVatRange, vatClosedOn } from './vat-period';
 import { type RubricLine, sumByRubric } from './vat-report';
 
@@ -32,6 +32,12 @@ export function correctableThrough(periodEnd: string): string {
 /** Whether the quarter ending on `periodEnd` can still be corrected on the day `today`. */
 export function isCorrectable(periodEnd: string, today: string): boolean {
   return today <= correctableThrough(periodEnd);
+}
+
+/** Why a quarter takes no corrections any more on the day `today`; null while it does (B250). */
+export function termPassedText({ year, quarter }: { year: number; quarter: number }, today: string): string | null {
+  const { end } = quarterRange(year, quarter);
+  return isCorrectable(end, today) ? null : `De btw van Q${quarter} ${year} is niet meer te corrigeren: dat kon tot en met ${formatDateNl(correctableThrough(end))}.`;
 }
 
 /** Until when corrections on a quarter are taken, and what to do after that day. */
@@ -148,6 +154,9 @@ export interface OpenCorrections extends CorrectionBalance, CorrectionTerm {
   supplementDueDate: string | null;
 }
 
+/** Whether open corrections still wait for something: not when there is nothing to declare and no return follows that they count as processed in (B253, B270). */
+export const correctionsWait = ({ verdict, joinsQuarter }: Pick<OpenCorrections, 'verdict' | 'joinsQuarter'>): boolean => verdict !== 'nothing_to_declare' || joinsQuarter !== null;
+
 /** Why corrections of up to EUR 1,000 take a supplement too: no return follows any more (B270). */
 export const supplementOnlyText = (count: number) =>
   `Je doet geen btw-aangifte meer, dus ${count === 1 ? 'deze correctie gaat' : 'deze correcties gaan'} met een suppletie, ook als het om EUR 1.000 of minder gaat.`;
@@ -172,16 +181,12 @@ export function openCorrectionsText(c: OpenCorrections): string {
   }${term}`;
 }
 
-/** The rubrics whose base is what was bought: reverse charge, and goods and services from abroad. */
-const PURCHASE_RUBRICS: readonly Rubric[] = ['2a', '4a', '4b'];
-
 /**
  * What a correction changes in one rubric, in Dutch. `joinedOn`, for a correction that goes along in the return of a
  * later quarter: the day it counts from. Rubric 3b is never in such a return, but on the ICP list of that day (B262).
  */
 export function rubricEffectText({ rubric, baseCents, vatCents }: { rubric: Rubric; baseCents: Cents; vatCents: Cents }, joinedOn?: string): string {
-  const base = PURCHASE_RUBRICS.includes(rubric) ? 'inkoop' : 'omzet';
-  const amounts = [baseCents !== 0 && `${base} ${formatEuro(baseCents)}`, vatCents !== 0 && `btw ${formatEuro(vatCents)}`].filter(Boolean).join(', ');
+  const amounts = [baseCents !== 0 && `${rubricBaseWord(rubric)} ${formatEuro(baseCents)}`, vatCents !== 0 && `btw ${formatEuro(vatCents)}`].filter(Boolean).join(', ');
   if (rubric !== '3b' || joinedOn === undefined) return `${rubric}: ${amounts}`;
   const { year, quarter } = quarterOf(joinedOn);
   return `${rubric}: ${amounts}, niet in deze aangifte maar op de ICP-lijst van Q${quarter} ${year}`;

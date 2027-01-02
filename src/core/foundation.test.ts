@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BankBookingError, buildBankBookingEntry } from './bank-booking';
 import { validateBookingRule } from './booking-rules';
-import { foundationAccountsDates } from './company-notices';
+import { annualDocumentsNotice, foundationAccountsDates } from './company-notices';
 import { chartOf, legalFormProfile, ownerBooking, planEquityAccounts, appropriatesResult } from './legal-form-profiles';
 import { SUPPORTED_LEGAL_FORMS } from './legal-forms';
 import { ManualEntryError, buildManualEntryLines } from './manual-entry';
@@ -138,5 +138,24 @@ describe('the auditfile of a stichting or vereniging', () => {
     expect(map({ id: '77', description: 'Contributies', kind: 'profit_loss', cents: -100 })).toMatchObject({ kind: 'new', type: 'revenue' });
     expect(map({ id: '77', description: 'Continuïteitsreserve', rgsCode: 'BEivOvrCor' })).toMatchObject({ kind: 'new', type: 'equity' });
     expect(map({ id: '77', description: 'Stichtingskapitaal', rgsCode: 'BEivSevSti' })).toMatchObject({ kind: 'new', type: 'equity' });
+  });
+});
+
+describe('annualDocumentsNotice', () => {
+  const REST = 'Je statuten kunnen anders bepalen. Drijft je organisatie een onderneming, dan kan vennootschapsbelasting spelen; Daelder rekent dat niet uit.';
+
+  it('names the term while it is ahead, up to and including the day itself', () => {
+    for (const date of ['2025-02-01', '2025-06-30']) {
+      expect(annualDocumentsNotice(2024, date)).toEqual({
+        code: 'annual_documents',
+        message: `Boekjaar 2024 is nog niet afgesloten. Het bestuur maakt uiterlijk 30 juni 2025 een balans en een staat van baten en lasten. Bij een vereniging legt het bestuur die ook voor aan de algemene vergadering, die de termijn kan verlengen. ${REST}`,
+      });
+    }
+  });
+
+  it('says what the term was once it is over', () => {
+    expect(annualDocumentsNotice(2024, '2025-07-01').message).toBe(
+      `Boekjaar 2024 is nog niet afgesloten. Het bestuur moest uiterlijk 30 juni 2025 een balans en een staat van baten en lasten maken. Bij een vereniging legt het bestuur die ook voor aan de algemene vergadering, die de termijn kon verlengen. ${REST} Daelder weet niet of die stukken er al zijn.`,
+    );
   });
 });

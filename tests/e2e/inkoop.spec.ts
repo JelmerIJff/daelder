@@ -174,6 +174,33 @@ test('an e-invoice fills the form without AI, with the pdf inside it or a link t
   await expect(page.getByText('Het xml-bestand is geen e-factuur (UBL)')).toBeVisible();
 });
 
+test('btw verlegd by a supplier without a country: the EU is assumed with a warning, and the country sets the code (B275)', async ({ page }) => {
+  const { administration, registrationPath } = createUserWithAdministration();
+  await addVirtualAuthenticator(page);
+  await registerAndSignIn(page, registrationPath, administration);
+  const xml = new TextDecoder().decode(ublInvoice('UBL-LAND', { supplier: 'Example Cloud' }))
+    .replace(/<cac:PostalAddress>.*?<\/cac:PostalAddress>/s, '').replace(/<cac:PartyTaxScheme>.*?<\/cac:PartyTaxScheme>/s, '')
+    .replaceAll('>21.00<', '>0.00<').replaceAll('>121.00<', '>100.00<').replace('<cbc:ID>S</cbc:ID><cbc:Percent>21<', '<cbc:ID>AE</cbc:ID><cbc:Percent>0<');
+  await page.goto('/inkoop');
+  await page.getByTestId('upload-input').setInputFiles({ name: 'land.xml', mimeType: 'text/xml', buffer: Buffer.from(xml) });
+  await expect(page).toHaveURL(ID_URL, { timeout: 30_000 });
+  await expect(page.getByTestId('warnings')).toContainText('Het land van de leverancier is niet bekend.');
+  const [code, country] = [page.getByLabel('Btw-code regel 1').locator('option:checked'), page.getByLabel('Land leverancier')];
+  await expect(code).toContainText('IEUD');
+  await expect(country).toHaveValue('');
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByLabel('Kostenrekening regel 1').selectOption({ label: '4220 Hosting en domeinen' });
+  await page.getByRole('button', { name: 'Boeken', exact: true }).click();
+  await expect(page.getByText('Vul het land van de leverancier in.')).toBeVisible({ timeout: 20_000 });
+  await country.fill('US');
+  await expect(code).toContainText('IBEUD');
+  await page.getByRole('button', { name: 'Boeken', exact: true }).click();
+  await expect(page.getByTestId('journal-entry')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Het land van de leverancier is niet bekend.')).toHaveCount(0);
+});
+
 test('several files at once: every file has a result, and a refused one does not stop the others', async ({ page }) => {
   const { administration, registrationPath } = createUserWithAdministration();
   await addVirtualAuthenticator(page);

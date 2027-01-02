@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { ManualEntryError, type ManualEntryErrorCode, buildManualEntryLines, isVatTransfer } from '@/core/manual-entry';
 import { type ClosedDates } from '@/core/reversal';
 import { IMPORTED_DATE } from '@/core/split-quarter';
-import { type VatCodeDef, needsCustomerVatId } from '@/core/vat';
+import { icpVatIdNotice } from '@/core/sales-invoice';
+import { type VatCodeDef, needsCustomerVatId, vatCodeMap } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
 import { belongsInVatReturn, bookedWithoutVatText, noVatAccountAfterText, vatPeriodOn } from '@/core/vat-period';
 import { insertJournalEntry } from '@/db/journal-store';
@@ -122,6 +123,9 @@ export type ManualEntry = z.infer<typeof manualEntrySchema>;
 
 type Row = typeof manualEntries.$inferSelect;
 
+/** The code of the warning about a customer whose VAT id is of another country; the form shows it with what is typed. */
+const ICP_VAT_ID = 'icp_vat_id';
+
 /** Every write of a draft sets updatedAt. */
 const versionOf = (row: Row) => row.updatedAt.toISOString();
 
@@ -185,10 +189,27 @@ export async function manualEntryView(tx: Tx, ctx: Ctx, row: Row, warnings: { co
     documents: await loadEntryDocuments(tx, ctx, { manualEntryId: row.id }),
     warnings: [
       ...(importedNotice ? [{ code: IMPORTED_DATE, message: importedNotice }] : []),
+      ...(row.status === 'draft' && !withoutVat ? await customerNotices(tx, ctx, ls) : []),
       ...(withoutVat ? [{ code: 'no_vat_return', message: bookedWithoutVatText(setting.vatExemptFrom!) }] : []),
       ...warnings,
     ],
   };
+}
+
+/** Per line whose customer goes on the ICP return with the VAT id of another member state: check it before posting (B234, B263). */
+async function customerNotices(tx: Tx, ctx: Ctx, ls: readonly ManualEntryLine[]): Promise<{ code: string; message: string }[]> {
+  const ids = (pick: (l: ManualEntryLine) => string | null | undefined) => [...new Set(ls.flatMap((l) => (l.contactId && l.vatCodeId ? [pick(l)!] : [])))];
+  const contactIds = ids((l) => l.contactId);
+  if (contactIds.length === 0) return [];
+  const rows = await tx.select().from(vatCodes).where(and(eq(vatCodes.administrationId, ctx.administrationId), inArray(vatCodes.id, ids((l) => l.vatCodeId))));
+  const customers = await tx.select({ id: contacts.id, countryCode: contacts.countryCode, vatId: contacts.vatId }).from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), inArray(contacts.id, contactIds)));
+  const codes = vatCodeMap(rows.map(toDef));
+  return ls.flatMap((l, i) => {
+    const code = rows.find((c) => c.id === l.vatCodeId);
+    const buyer = customers.find((c) => c.id === l.contactId);
+    const notice = code && buyer && icpVatIdNotice({ kind: 'invoice', lines: [{ vatCode: code.code }], codes, buyer });
+    return notice ? [{ code: ICP_VAT_ID, message: `Regel ${i + 1}: ${notice}` }] : [];
+  });
 }
 
 async function load(tx: Tx, ctx: Ctx, id: string, forUpdate = false): Promise<Row> {

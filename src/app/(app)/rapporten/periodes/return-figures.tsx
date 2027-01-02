@@ -1,7 +1,7 @@
 import { Money } from '@/components/money';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatDateNl } from '@/core/sales-invoice';
-import { RUBRICS } from '@/core/vat';
+import { RUBRICS, rubricBaseWord } from '@/core/vat';
 import type { VatQuarter } from '@/services/closing';
 
 /** The return of a quarter as the screen shows it. */
@@ -37,7 +37,7 @@ export function ReturnFigures({ quarter, figures }: { quarter: number; figures: 
   );
 }
 
-const AMOUNTS = [['baseCents', 'omzet', 'base'], ['vatCents', 'btw', 'vat']] as const;
+const AMOUNTS = [['baseCents', 'base'], ['vatCents', 'vat']] as const;
 
 /** The parts of a return: what the quarter itself adds, the corrections on earlier quarters (B251) and the previous package (B268), and what goes on the form. */
 export function ReturnParts({ quarter, figures }: { quarter: number; figures: QuarterFigures }) {
@@ -47,10 +47,10 @@ export function ReturnParts({ quarter, figures }: { quarter: number; figures: Qu
   const cell = 'px-1.5 text-right';
   const withCorrections = RUBRICS.some((r) => AMOUNTS.some(([amount]) => parts[r].corrections[amount] !== 0));
   const rows = RUBRICS.flatMap((r) =>
-    AMOUNTS.filter(([amount]) => parts[r].quarter[amount] !== 0 || parts[r].corrections[amount] !== 0 || (prior && prior.rubrics[r][amount] !== 0)).map(([amount, word, id]) => (
+    AMOUNTS.filter(([amount]) => parts[r].quarter[amount] !== 0 || parts[r].corrections[amount] !== 0 || (prior && prior.rubrics[r][amount] !== 0)).map(([amount, id]) => (
       <TableRow key={`${r}-${id}`} data-testid={`part-${r}-${id}`}>
         <TableCell className="pl-0 whitespace-normal">
-          <span className="font-semibold">{r}</span> {word}
+          <span className="font-semibold">{r}</span> {id === 'base' ? rubricBaseWord(r) : 'btw'}
         </TableCell>
         <TableCell className={cell}><Money cents={parts[r].quarter[amount]} bare dashZero /></TableCell>
         {withCorrections && <TableCell className={cell}><Money cents={parts[r].corrections[amount]} bare dashZero /></TableCell>}

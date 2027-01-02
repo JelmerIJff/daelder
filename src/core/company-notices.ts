@@ -180,3 +180,21 @@ export function excessiveLoan(date: string, debtCents: Cents): ExcessiveLoan | n
 export function foundationAccountsDates(year: number): { prepareBy: string } {
   return { prepareBy: `${String(year + 1).padStart(4, '0')}-06-30` };
 }
+
+/** The notice about a year of a stichting or vereniging that is not closed, with the term for its annual documents (B91, B149). */
+export function annualDocumentsNotice(year: number, date: string): CompanyNotice {
+  const { prepareBy } = foundationAccountsDates(year);
+  const ahead = date <= prepareBy;
+  const documents = 'een balans en een staat van baten en lasten';
+  return {
+    code: 'annual_documents',
+    message: [
+      `Boekjaar ${year} is nog niet afgesloten.`,
+      ahead ? `Het bestuur maakt uiterlijk ${longDate(prepareBy)} ${documents}.` : `Het bestuur moest uiterlijk ${longDate(prepareBy)} ${documents} maken.`,
+      `Bij een vereniging legt het bestuur die ook voor aan de algemene vergadering, die de termijn ${ahead ? 'kan' : 'kon'} verlengen.`,
+      'Je statuten kunnen anders bepalen. Drijft je organisatie een onderneming, dan kan vennootschapsbelasting spelen; Daelder rekent dat niet uit.',
+      // Closing the year is all the app knows, so a term that is over does not mean it was missed.
+      ...(ahead ? [] : ['Daelder weet niet of die stukken er al zijn.']),
+    ].join(' '),
+  };
+}

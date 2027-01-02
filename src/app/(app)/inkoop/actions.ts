@@ -33,6 +33,8 @@ export interface PurchaseLineValues {
   amount: string;
   /** VAT as stated on the document in euro; empty computes it. */
   vat: string;
+  /** That VAT was converted from the document at the rate of the draft, so another rate clears it. */
+  vatConverted?: boolean;
   /** For how many lines of the supplier's document this line stands (B243). */
   documentLineCount: string;
 }
@@ -127,10 +129,11 @@ function toUpdate(id: string, v: PurchaseDraftValues, withVat: boolean) {
     };
   });
   const s = v.newSupplier;
+  if (s && s.countryCode.trim() === '') throw new ServiceError('validation', 'Vul het land van de leverancier in. Daar hangt de btw-code van af.');
   return {
     id,
     ...(s
-      ? { newSupplier: { companyName: s.companyName, vatId: s.vatId, kvkNumber: s.kvkNumber, countryCode: s.countryCode.toUpperCase() || 'NL' } }
+      ? { newSupplier: { companyName: s.companyName, vatId: s.vatId, kvkNumber: s.kvkNumber, countryCode: s.countryCode.toUpperCase() } }
       : { contactId: v.contactId || null }),
     invoiceNumber: v.invoiceNumber,
     invoiceDate: v.invoiceDate === '' ? null : v.invoiceDate,
@@ -154,7 +157,7 @@ export async function saveDraft(id: string, v: PurchaseDraftValues): Promise<Sav
 }
 
 /**
- * Links an existing supplier to the draft. When the supplier has a remembered category, the server
+ * Links an existing supplier to the draft. With its remembered category and its country the server
  * proposes the lines again; those come back so the form can show them (null: lines unchanged).
  */
 export async function chooseSupplier(id: string, contactId: string): Promise<ActionResult<{ lines: PurchaseLineValues[] | null }>> {
@@ -180,6 +183,7 @@ async function proposeAgain(ctx: Ctx, id: string, change: { contactId: string | 
         vatCodeId: l.vatCodeId,
         amount: plain(after.currency === 'EUR' ? l.amountCents : (l.foreignAmountCents ?? l.amountCents)),
         vat: plain(l.vatCents),
+        vatConverted: l.vatConverted,
         documentLineCount: String(l.documentLineCount),
       })),
     };

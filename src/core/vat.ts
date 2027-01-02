@@ -2,6 +2,10 @@ import { type Cents, assertCents, divRoundHalfAwayFromZero } from './money';
 
 export const RUBRICS = ['1a', '1b', '1c', '1d', '1e', '2a', '3a', '3b', '3c', '4a', '4b', '5b'] as const;
 export type Rubric = (typeof RUBRICS)[number];
+
+/** What the base of a rubric is, in Dutch: what was bought for reverse charge and purchases from abroad, and otherwise what was sold. */
+export const rubricBaseWord = (rubric: Rubric): 'inkoop' | 'omzet' => (rubric === '2a' || rubric === '4a' || rubric === '4b' ? 'inkoop' : 'omzet');
+
 export type VatMechanism = 'charged' | 'reverse_charge' | 'none';
 export type VatDirection = 'sales' | 'purchase';
 export type VatComponent = 'base' | 'vat';

@@ -3,11 +3,11 @@ import { formatEuro, parseEuro } from '@/core/money';
 import { type PriorRubrics, priorHasBase, priorHasVat, priorRubricsSchema } from '@/core/prior-figures';
 import { RUBRIC_LABELS } from '@/core/reports';
 import { formatDateNl } from '@/core/sales-invoice';
-import { RUBRICS, type Rubric } from '@/core/vat';
+import { RUBRICS, type Rubric, rubricBaseWord } from '@/core/vat';
 
 const AMOUNTS = [
-  { amount: 'baseCents', word: 'omzet', has: priorHasBase },
-  { amount: 'vatCents', word: 'btw', has: priorHasVat },
+  { amount: 'baseCents', word: rubricBaseWord, has: priorHasBase },
+  { amount: 'vatCents', word: () => 'btw', has: priorHasVat },
 ] as const;
 
 type Cell = `${Rubric}-${(typeof AMOUNTS)[number]['amount']}`;
@@ -42,7 +42,7 @@ export function PriorFields({ quarter, through, values, onChange }: { quarter: n
       </p>
       <div className="grid grid-cols-[minmax(0,1fr)_6.5rem_6.5rem] items-center gap-x-2 border-t border-rule">
         <span className="py-1.5 font-semibold">Rubriek</span>
-        <span className="py-1.5 text-right font-semibold">Omzet</span>
+        <span className="py-1.5 text-right font-semibold">Grondslag</span>
         <span className="py-1.5 text-right font-semibold">Btw</span>
         {RUBRICS.map((r) => (
           <div key={r} className="col-span-3 grid grid-cols-subgrid items-center border-t py-1.5">
@@ -58,7 +58,7 @@ export function PriorFields({ quarter, through, values, onChange }: { quarter: n
                   key={cell}
                   value={text}
                   onChange={(e) => onChange({ ...values, [cell]: e.target.value })}
-                  aria-label={`Rubriek ${r}, ${word}`}
+                  aria-label={`Rubriek ${r}, ${word(r)}`}
                   aria-invalid={toCents(text) === null || undefined}
                   inputMode="text"
                   className="min-w-0 px-2 text-right tabular-nums"

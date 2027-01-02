@@ -10,6 +10,7 @@ import {
   type PurchaseLineDraft,
   type PurchaseWarning,
   type Reading,
+  isConvertedVat,
   matchSupplier,
   parseExtraction,
   parseReading,
@@ -73,6 +74,8 @@ export const purchaseLineSchema = z.object({
   amountCents: z.number().int().nullable(),
   /** VAT as stated on the document (euro); null means computed. */
   vatCents: z.number().int().nullable(),
+  /** The VAT was converted from the document at the rate of the draft; another rate clears it. */
+  vatConverted: z.boolean().describe('Het btw-bedrag is omgerekend van het bedrag op het stuk, met de koers van het concept. Met een andere koers vervalt het en wordt de btw berekend. Altijd false bij een stuk in euro.'),
   foreignAmountCents: z.number().int().nullable(),
   documentLineCount: z.number().int().describe('Voor hoeveel regels van het stuk van de leverancier deze regel staat. Het btw-bedrag mag per regel van het stuk ruim een halve cent afwijken van de berekende btw, en minstens 1 cent.'),
 });
@@ -274,10 +277,13 @@ function rememberedFor(contact: typeof contacts.$inferSelect | undefined, books:
   };
 }
 
-/** `invoiceDate` is the date of the draft: from the day without returns the VAT goes into the costs (B270). */
-function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books, invoiceDate: string | null) {
+/**
+ * `invoiceDate` is the date of the draft: from the day without returns the VAT goes into the costs (B270). `remembers` is
+ * the contact whose category is used, when that is not `contact` itself.
+ */
+function propose(extraction: ParsedExtraction, contact: typeof contacts.$inferSelect | undefined, books: Books, invoiceDate: string | null, remembers = contact) {
   if (!books.fallbackExpense || !books.prepayment) throw new ServiceError('validation', 'Er is geen kostenrekening of rekening voor vooruitbetalingen in het grootboekschema.');
-  return proposePurchase({ extraction, remembered: rememberedFor(contact, books), codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: vatPeriodOn(books.vatSetting, invoiceDate) });
+  return proposePurchase({ extraction, remembered: rememberedFor(remembers, books), contactCountryCode: contact?.countryCode, codes: books.defs, accounts: { fallbackExpense: books.fallbackExpense, prepayment: books.prepayment }, vatPeriod: vatPeriodOn(books.vatSetting, invoiceDate) });
 }
 
 /** Creditors balance per document, as owed to the supplier (positive). */
@@ -471,6 +477,13 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
   if (proposal) {
     const fromProposal = proposal.warnings.filter((w) => ['prepayment_settled', 'foreign_vat', 'unknown_rate', 'vat_not_found', 'import_of_goods'].includes(w.code));
     warnings.push(...fromProposal);
+    // Only while the proposed code is still there: another code answers it, and so does a contact in another country (B275).
+    const stillProposed = (rubric: string) => d.status === 'draft' && lineRows.some((l) => {
+      const code = books.codeById.get(l.vatCodeId);
+      return code?.mechanism === 'reverse_charge' && code.baseRubric === rubric;
+    });
+    if (stillProposed('4b')) warnings.push(...proposal.warnings.filter((w) => w.code === 'supplier_country_unknown'));
+    if (stillProposed('2a')) warnings.push(...proposal.warnings.filter((w) => w.code === 'supplier_country_assumed'));
   }
   const lines = lineRows.map((l) => ({
     id: l.id,
@@ -481,6 +494,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     vatCode: books.codeById.get(l.vatCodeId)?.code ?? '?',
     amountCents: l.amountCents,
     vatCents: l.vatCents,
+    vatConverted: d.currency !== 'EUR' && parsed !== null && isConvertedVat(l.vatCents, parsed.vatLines, d.fxRateE6),
     foreignAmountCents: l.foreignAmountCents,
     documentLineCount: l.documentLineCount,
   }));
@@ -488,7 +502,7 @@ async function loadView(tx: Tx, ctx: Ctx, id: string): Promise<PurchaseDocument>
     try {
       purchaseTotals(coreLines(lineRows, books), books.defs);
     } catch (e) {
-      if (e instanceof StatedVatError) warnings.push({ code: 'totals_mismatch', message: statedVatText(e) });
+      if (e instanceof StatedVatError) warnings.push({ code: 'totals_mismatch', message: statedVatText(e, { converted: d.currency !== 'EUR' }) });
     }
   }
   if (parsed && parsed.totalCents !== null && d.currency === 'EUR' && parsed.currency === 'EUR' && d.totalCents !== null) {
@@ -564,8 +578,8 @@ async function lockDraft(tx: Tx, ctx: Ctx, id: string): Promise<DocRow> {
   return d;
 }
 
-function mapCoreError(e: unknown): never {
-  if (e instanceof StatedVatError) throw new ServiceError('validation', statedVatText(e), e.message);
+function mapCoreError(e: unknown, currency: string): never {
+  if (e instanceof StatedVatError) throw new ServiceError('validation', statedVatText(e, { converted: currency !== 'EUR' }), e.message);
   if (e instanceof UnbalancedEntryError) throw new ServiceError('validation', 'Het inkoopstuk heeft geen bedragen om te boeken.', e.errors);
   throw e;
 }
@@ -925,6 +939,11 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
 
     const invoiceDate = data.invoiceDate === undefined ? d.invoiceDate : data.invoiceDate;
     const vatPeriod = vatPeriodOn(books.vatSetting, invoiceDate);
+    const ext = d.extractionId ? (await tx.select().from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId))))[0] : undefined;
+    const parsed = ext?.status === 'succeeded' ? parsedResult(ext.result) : null;
+    // VAT converted at the old rate does not fit the new one. What was typed in euro stays.
+    const otherRate = currency !== 'EUR' && fxRateE6 !== d.fxRateE6;
+    const vatAtRate = (vatCents: number | null) => (otherRate && parsed && isConvertedVat(vatCents, parsed.vatLines, d.fxRateE6) ? null : vatCents);
     let rows: LineRow[] | null = null;
     if (data.lines) {
       rows = data.lines.map((l, i) => {
@@ -949,7 +968,7 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
           vatCodeId: code.id,
           foreignAmountCents: l.foreignAmountCents,
           amountCents: fxRateE6 ? toEuroCents(l.foreignAmountCents, fxRateE6) : (l.amountCents ?? null),
-          vatCents: l.vatCents ?? null,
+          vatCents: vatAtRate(l.vatCents ?? null),
           documentLineCount: l.documentLineCount,
         };
       });
@@ -960,31 +979,35 @@ export async function updatePurchaseDocumentDraft(ctx: Ctx, input: z.input<typeo
         .where(and(eq(purchaseDocumentLines.administrationId, ctx.administrationId), eq(purchaseDocumentLines.purchaseDocumentId, d.id)))
         .orderBy(asc(purchaseDocumentLines.position));
       const contactChanged = contactId !== d.contactId && contactId !== null;
-      const ext = d.extractionId ? (await tx.select().from(extractions).where(and(eq(extractions.administrationId, ctx.administrationId), eq(extractions.id, d.extractionId))))[0] : undefined;
-      const parsed = ext?.status === 'succeeded' ? parsedResult(ext.result) : null;
+      let replacedCode: { from: string; to: string } | null = null;
       // From the day without returns the proposal is the whole amount without VAT (B270).
       const otherProposal = vatPeriod !== vatPeriodOn(books.vatSetting, d.invoiceDate);
       if ((contactChanged || otherProposal) && parsed) {
-        // A newly chosen supplier brings its remembered category, and another date can change whether there is VAT: propose the
-        // lines again, unless they were changed by hand.
+        // A newly chosen supplier brings its remembered category and its country (B275), and another date can change whether there
+        // is VAT: propose the lines again, unless they were changed by hand.
         const contactOf = async (id: string | null) => (id ? (await tx.select().from(contacts).where(and(eq(contacts.administrationId, ctx.administrationId), eq(contacts.id, id))))[0] : undefined);
         const before = await contactOf(d.contactId);
         const chosen = await contactOf(contactId);
-        const brings = rememberedFor(chosen, books) !== null;
-        if (brings || otherProposal) {
-          const contact = brings ? chosen : before;
-          const proposed = proposalRows(propose({ ...parsed, currency: d.currency }, before, books, d.invoiceDate).lines, d.currency, d.fxRateE6, books);
-          if (sameLines(current, proposed)) rows = proposalRows(propose({ ...parsed, currency }, contact, books, invoiceDate).lines, currency, fxRateE6, books);
+        const remembers = rememberedFor(chosen, books) ? chosen : before;
+        const earlier = propose({ ...parsed, currency: d.currency }, before, books, d.invoiceDate);
+        const now = propose({ ...parsed, currency }, chosen, books, invoiceDate, remembers);
+        const again = proposalRows(now.lines, currency, fxRateE6, books);
+        if (sameLines(current, proposalRows(earlier.lines, d.currency, d.fxRateE6, books))) {
+          if (!sameLines(current, again)) rows = again;
+        } else if (!otherProposal && earlier.warnings.some((w) => w.code === 'supplier_country_unknown')) {
+          // Lines that were changed stay, but the code that assumed another EU country follows the country of the supplier (B275).
+          const [assumed, known] = [earlier, now].map((p) => p.lines.map((l) => books.codeIdByCode.get(l.vatCode)!).find((id) => books.codeById.get(id)?.mechanism === 'reverse_charge'));
+          if (assumed && known && assumed !== known && current.some((l) => l.vatCodeId === assumed)) replacedCode = { from: assumed, to: known };
         }
       }
-      if (!rows && (data.currency !== undefined || data.fxRateE6 !== undefined)) {
+      if (!rows && (replacedCode || data.currency !== undefined || data.fxRateE6 !== undefined)) {
         rows = current.map((l) => ({
           description: l.description,
           ledgerAccountId: l.ledgerAccountId,
-          vatCodeId: l.vatCodeId,
+          vatCodeId: l.vatCodeId === replacedCode?.from ? replacedCode.to : l.vatCodeId,
           foreignAmountCents: currency === 'EUR' ? null : (l.foreignAmountCents ?? l.amountCents),
           amountCents: currency === 'EUR' ? (l.amountCents ?? l.foreignAmountCents) : fxRateE6 ? toEuroCents(l.foreignAmountCents ?? l.amountCents ?? 0, fxRateE6) : null,
-          vatCents: l.vatCents,
+          vatCents: vatAtRate(l.vatCents),
           documentLineCount: l.documentLineCount,
         }));
       }
@@ -1039,7 +1062,7 @@ export async function bookPurchaseDocument(ctx: Ctx, input: { id: string; confir
       built = buildBooking(d, rows, books);
     } catch (e) {
       if (e instanceof Error && /afwijkende leverdatum/.test(e.message)) throw new ServiceError('validation', e.message);
-      mapCoreError(e);
+      mapCoreError(e, d.currency);
     }
     if (!built) throw new Error('A draft with everything filled in has a booking');
     const { lines, totals, entryLines, vatDate } = built;

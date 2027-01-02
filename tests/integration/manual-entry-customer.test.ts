@@ -12,6 +12,8 @@ import { bookPurchaseDocument, updatePurchaseDocumentDraft, uploadPurchaseDocume
 import { getIcpList, getVatReport } from '../../src/services/reports';
 import { accountId, asOwner, createTenant, ownerUrl, vatCodeId } from '../helpers/db';
 import { createFoundation } from '../helpers/foundation';
+import { importAuditfile } from '../helpers/ledger-import';
+import { type MiniTx, miniXaf } from '../helpers/mini-xaf';
 import { answer, extractorAnswers, pdfBytes } from '../helpers/purchases';
 import { completeSeller, dutchCustomer, finalInvoice, germanCustomer } from '../helpers/sales';
 import { attempt } from '../helpers/vat-corrections';
@@ -83,6 +85,20 @@ describe('posting', () => {
     expect(await kept(t, posted.journalEntryId)).toEqual([null, 'DE123456789']);
     expect(await icp(t)).toEqual([['DE123456789', 'Kunde GmbH', 50000]]);
     expect((await getVatReport(t.ctx, Q2)).notices.map((n) => n.code)).toEqual([]);
+  });
+
+  it('a draft says so when the VAT id on the ICP return is of another country than the customer (B234, B263)', async () => {
+    const t = await createTenant('Memoriaal ander land');
+    const german = await germanCustomer(t.ctx);
+    const warnings = async (id: string) => (await getManualEntry(t.ctx, id)).warnings;
+    const d = await draft(t, service(50000, german.id));
+    expect(await warnings(d.id)).toEqual([]);
+    await updateContact(t.ctx, { id: german.id, vatId: 'FR12345678901' });
+    expect(await warnings(d.id)).toEqual([{ code: 'icp_vat_id', message: 'Regel 2: Het btw-id van de klant begint met FR, maar de klant zit in Duitsland. In de ICP-opgave komt het btw-id FR12345678901. Controleer of dat klopt.' }]);
+    // It is a question, not a refusal; once posted there is nothing left to choose.
+    const posted = await postManualEntry(t.ctx, { id: d.id });
+    expect(await kept(t, posted.journalEntryId)).toEqual([null, 'FR12345678901']);
+    expect(await warnings(d.id)).toEqual([]);
   });
 
   it('asks it for domestic reverse charge too, and refuses a customer on any other line', async () => {
@@ -188,6 +204,29 @@ describe('an entry from before the VAT id was kept', () => {
     const hanna = (await createContact(ctx, { companyName: 'Hanna', countryCode: 'DE', vatId: 'DE123456789', isCustomer: false })).id;
     await postedBefore(f, [{ account: '1650', cents: 4000, contactId: hanna }, { account: '8210', cents: -4000, code: 'VEUD' }]);
     expect(await icp(f)).toEqual([[null, null, 4000]]);
+  });
+});
+
+describe('an entry of an auditfile', () => {
+  const Q = { year: 2025, quarter: 2 };
+  const imported = async (name: string, lines: MiniTx['lines']) => {
+    const t = await createTenant(name);
+    await importAuditfile(t.ctx, miniXaf({ opening: [['0500', 0]], vat: true, txs: [{ date: '2025-05-10', lines }] }), `${name}.xaf`);
+    return t;
+  };
+
+  it('takes the contact of the only other line that has one, for a file that keeps it on the bank line', async () => {
+    const t = await imported('ICP bankregel', [['0500', 30000, 'A'], ['8000', -30000, undefined, 'BTW2']]);
+    expect(await icp(t, Q)).toEqual([[null, 'Klant A', 30000]]);
+    expect(await icp(await imported('ICP twee regels', [['0500', 20000, 'A'], ['4000', 10000, 'A'], ['8000', -30000, undefined, 'BTW2']]), Q)).toEqual([[null, null, 30000]]);
+    // Who is on creditors is a supplier.
+    expect(await icp(await imported('ICP crediteur', [['1600', 30000, 'A'], ['8000', -30000, undefined, 'BTW2']]), Q)).toEqual([[null, null, 30000]]);
+  });
+
+  it('does not do so for an entry made in the app', async () => {
+    const t = await createTenant('ICP eigen boeking');
+    await postedBefore(t, [{ account: '0510', cents: 5000, contactId: (await french(t)).id }, { account: '8000', cents: -5000, code: 'VEUD' }]);
+    expect(await icp(t)).toEqual([[null, null, 5000]]);
   });
 });
 

@@ -17,7 +17,7 @@ type Supplement = VatQuarter['supplements'][number];
 /** What happens to the corrections that are open on a quarter (B251, B252). */
 function OpenStatus({ open, supplement }: { open: NonNullable<VatQuarter['openCorrections']>; supplement: VatQuarter['supplement'] }) {
   const joins = open.joinsQuarter ? vatQuarterLabel(open.joinsQuarter) : 'het volgende kwartaal';
-  if (open.verdict === 'nothing_to_declare') return <p>Er verandert geen bedrag in een aangifte. {open.joinsQuarter ? `Ze tellen als verwerkt zodra je ${joins} afsluit.` : 'Je hoeft er niets voor aan te geven.'}</p>;
+  if (open.verdict === 'nothing_to_declare') return <p>Er verandert geen bedrag in een aangifte. Ze tellen als verwerkt zodra je {joins} afsluit.</p>;
   // No return follows (B270). The eight weeks are for more than EUR 1,000.
   if (open.verdict === 'supplement' && open.supplementDueDate === null) {
     return (

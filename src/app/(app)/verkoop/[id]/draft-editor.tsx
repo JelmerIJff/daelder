@@ -28,10 +28,11 @@ import { type QuarterBooks, importedDate } from '@/core/quarter-state';
 import { addDays, formatQuantity, icpVatIdNotice, invoiceTotals, invoiceVatPeriod, invoiceVatTiming, isIsoDate, lineTotalCents, parseQuantityMilli, signedAmount, vatTimingText, vatWithoutReturn } from '@/core/sales-invoice';
 import { importedDateText } from '@/core/split-quarter';
 import { vatCodeMap } from '@/core/vat';
-import { vatCalendar } from '@/core/vat-correction';
+import { today } from '@/core/today';
+import { termPassedText, vatCalendar } from '@/core/vat-correction';
 import { CREDIT_LINES_WITHOUT_VAT, type ClosedVatRange, belongsInVatReturn, creditWithoutVatText } from '@/core/vat-period';
 import type { ErrorDetail } from '@/lib/action';
-import { codeLabel, selectableCodes } from '@/lib/vat-code-form';
+import { lineCodeOptions } from '@/lib/vat-code-form';
 import type { LedgerAccount } from '@/services/ledger-accounts';
 import type { Product } from '@/services/products';
 import type { SalesInvoice } from '@/services/sales-invoices';
@@ -177,31 +178,34 @@ export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice,
   // With such a date it cannot become final (B267).
   const importedOn = isIsoDate(invoiceDate) ? importedDate(invoiceDate, imports) : null;
   const typedCodes = () => lines.map((l) => ({ vatCode: codeById.get(l.vatCodeId)?.code ?? '' }));
-  const typedDraft = () => ({ kind: invoice.kind, invoiceDate, deliveryDate: deliveryDate || null, lines: typedCodes(), codes: defs });
+  const typedDraft = (typed = typedCodes()) => ({ kind: invoice.kind, invoiceDate, deliveryDate: deliveryDate || null, lines: typed, codes: defs });
   // Where the VAT goes with the dates and codes as they are typed now (B232).
-  const vatTiming = () => {
+  const vatTiming = (typed = typedCodes()) => {
     if (!withVat || !isIsoDate(invoiceDate) || importedOn) return null;
     try {
-      return invoiceVatTiming(typedDraft(), vatCalendar(closedVatRanges, vatExemptFrom));
+      return invoiceVatTiming(typedDraft(typed), vatCalendar(closedVatRanges, vatExemptFrom));
     } catch {
       // Codes that cannot be on one invoice, or half a date: making it final says so.
       return null;
     }
   };
   const setting = { vatPeriod: 'quarter', vatExemptFrom } as const;
-  const withoutVatFrom = () => {
+  const withoutVatFrom = (typed = typedCodes()) => {
     if (!vatExemptFrom || !isIsoDate(invoiceDate) || importedOn) return null;
-    return invoiceVatPeriod(typedDraft(), vatTiming() ?? { vatDate: invoiceDate, corrects: null }, setting) === 'none' ? vatExemptFrom : null;
+    return invoiceVatPeriod(typedDraft(typed), vatTiming(typed) ?? { vatDate: invoiceDate, corrects: null }, setting) === 'none' ? vatExemptFrom : null;
   };
   const noVatSince = withoutVatFrom();
+  /** The codes for line `i`. Without VAT on this date only those without VAT, and one that brings the VAT to an earlier day (B270). */
+  const codeOptions = (i: number, chosen: string | null) =>
+    lineCodeOptions(salesCodes, chosen, (c) => noVatSince === null || withoutVatFrom([...typedCodes().slice(0, i), { vatCode: c.code }, ...typedCodes().slice(i + 1)]) === null);
   // Its amounts include the VAT of the invoice (B199); with a VAT code it cannot become final.
   const hasVatCode = lines.some((l) => { const code = codeById.get(l.vatCodeId); return code && belongsInVatReturn(code); });
   const creditsWithoutVat = creditsVat && noVatSince !== null && !hasVatCode;
   // Made from that day on and now dated before it: its lines still have no VAT, while returns are filed on this date.
   const linesWithoutVat = creditsVat && !!vatExemptFrom && isIsoDate(invoiceDate) && !importedOn && noVatSince === null && !hasVatCode;
-  // Why it cannot become final with these dates and codes (B270).
+  // Why it cannot become final with these dates and codes: no return takes the VAT (B270), or its quarter takes no correction any more (B250).
   const typedTiming = vatTiming();
-  const refusal = typedTiming && vatWithoutReturn(typedDraft(), typedTiming, setting);
+  const refusal = typedTiming && (vatWithoutReturn(typedDraft(), typedTiming, setting) ?? (typedTiming.corrects && termPassedText(typedTiming.corrects, today())));
   // What to know before it is final. Via MCP a draft carries the same texts.
   const notices = () => {
     const timing = vatTiming();
@@ -219,7 +223,7 @@ export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice,
 
   function addLine() {
     const last = lines.at(-1);
-    const active = selectableCodes(salesCodes, null);
+    const active = codeOptions(lines.length, null);
     setLines((p) => [...p, { productId: '', description: '', quantity: '1', price: '', vatCodeId: (active.find((c) => c.id === last?.vatCodeId) ?? active[0])?.id ?? last?.vatCodeId ?? '', revenueAccountId: last?.revenueAccountId ?? accounts[0]?.id ?? '' }]);
   }
 
@@ -276,7 +280,7 @@ export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice,
 
   const kind = invoice.kind;
   // The confirmation box says so, and its button confirms it (B250).
-  const corrects = confirming === 'finalize' && vatTiming()?.corrects;
+  const corrects = confirming === 'finalize' && !refusal && typedTiming?.corrects;
   const amountOf = (cents: number) => <Money cents={signedAmount(kind, cents)} bare />;
 
   // autoComplete off: otherwise the browser puts the old field values back when an outdated screen is reloaded.
@@ -312,7 +316,7 @@ export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice,
         </Alert>
       )}
       {noVatSince && <WithoutVatNotice from={noVatSince} text={creditsWithoutVat ? creditWithoutVatText(noVatSince) : undefined} />}
-      {refusal && vatExemptFrom && <WithoutVatNotice from={vatExemptFrom} text={refusal} />}
+      {refusal && <WithoutVatNotice text={refusal} />}
       {linesWithoutVat && vatExemptFrom && <WithoutVatNotice from={vatExemptFrom} text={CREDIT_LINES_WITHOUT_VAT} />}
 
       <section className="flex flex-col gap-3">
@@ -363,7 +367,7 @@ export function DraftEditor({ creditsVat, textSource, buyer, languages, invoice,
                       <Label htmlFor={`line-${i}-vat`} className={lineLabel}>Btw-code<span className="sr-only"> regel {n}</span></Label>
                       <NativeSelect id={`line-${i}-vat`} className={control} value={l.vatCodeId} onChange={(e) => setLine(i, { vatCodeId: e.target.value })}>
                         {!salesCodes.some((c) => c.id === l.vatCodeId) && <option value={l.vatCodeId}>{codeById.get(l.vatCodeId)?.code ?? 'Kies een btw-code'}</option>}
-                        {selectableCodes(salesCodes, l.vatCodeId).map((c) => <option key={c.id} value={c.id}>{codeLabel(c)}</option>)}
+                        {codeOptions(i, l.vatCodeId).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
                       </NativeSelect>
                     </TableCell>
                   )}

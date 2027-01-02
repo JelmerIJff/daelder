@@ -128,6 +128,10 @@ test('a purchase after the day takes its VAT into the costs, and each form says 
   await expect(page.getByTestId('total-total')).toHaveText('EUR 121,00');
   await expect(page.getByTestId('total-vat')).toHaveText('EUR 0,00');
   await shot(page, 'geen-aangifte-inkoop');
+  // Only the codes without VAT can be chosen for this date.
+  const purchaseCodes = page.getByLabel('Btw-code regel 1').locator('option');
+  await expect(purchaseCodes.filter({ hasText: 'IGEEN' })).toHaveCount(1);
+  await expect(purchaseCodes.filter({ hasText: 'I21' })).toHaveCount(0);
   // The notice follows the date as it is typed, and so do the lines of the proposal.
   await page.getByLabel('Factuurdatum').fill('2025-12-31');
   await expect(notice(page)).toHaveCount(0);
@@ -143,9 +147,17 @@ test('a purchase after the day takes its VAT into the costs, and each form says 
 
   // A sales invoice: a VAT code is refused, with the reason.
   await prepareInvoicing(page);
-  await draftInvoice(page, '2026-03-10');
+  // Made with a date of before the day, and then moved over it: the line keeps its code.
+  await draftInvoice(page, '2025-12-31');
+  await expect(notice(page)).toHaveCount(0);
+  await page.getByLabel('Factuurdatum').fill('2026-03-10');
   await expect(notice(page)).toHaveText(noticeText(from));
   await shot(page, 'geen-aangifte-verkoop');
+  // The code the line has stays, marked; the others with VAT are not offered.
+  const salesCodes = page.getByLabel('Btw-code regel 1').locator('option');
+  await expect(salesCodes.filter({ hasText: 'V21' })).toContainText('(niet op deze datum)');
+  await expect(salesCodes.filter({ hasText: 'VGEEN' })).toHaveCount(1);
+  await expect(salesCodes.filter({ hasText: 'V9' })).toHaveCount(0);
   // For a supply of before the day the draft says why it cannot become final.
   await page.getByLabel('Leverdatum').fill('2025-12-20');
   await expect(notice(page)).toContainText(`De leverdatum ligt voor ${nl(from)}`);

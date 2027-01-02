@@ -2,7 +2,8 @@ import '../helpers/storage';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TOOL_MANIFEST } from '../../src/mcp/tool-manifest';
-import { createManualEntryDraft, getManualEntry, listManualEntries, postManualEntry } from '../../src/services/manual-entries';
+import { createContact } from '../../src/services/contacts';
+import { createManualEntryDraft, getManualEntry, listManualEntries, postManualEntry, reverseManualEntry } from '../../src/services/manual-entries';
 import { closeVatQuarter, setVatReturnFiledOn } from '../../src/services/closing';
 import { closeVatSupplement } from '../../src/services/vat-supplement';
 import { accountId, asOwner, createTenant, vatCodeId } from '../helpers/db';
@@ -169,6 +170,33 @@ describe('manual entry tools with the real MCP client', () => {
     expect((await client.listTools()).tools.find((t) => t.name === 'get_vat_quarter')!.description).toContain('termPassed true');
     const { vatReturnId } = await closeVatSupplement(C.ctx, q1);
     expect(await call(client, 'get_vat_quarter', q1)).toMatchObject({ supplement: null, supplements: [{ ...figures, vatReturnId, supplementNo: 1, filedOn: null, corrections: { entries: [{ manualEntryId: d.id }] } }] });
+    await client.close();
+  });
+
+  it('get_manual_entry says what reversing would do, and what was done', async () => {
+    const C = await createTenant('MCP Tegenboeken');
+    const q1 = { year: 2026, quarter: 1 };
+    const code = await vatCodeId(C.administrationId, 'V21');
+    const line = async (account: string, amountCents: number, vatCodeId?: string) => ({ ledgerAccountId: await accountId(C.administrationId, account), amountCents, vatCodeId });
+    const d = await createManualEntryDraft(C.ctx, { date: '2026-02-01', description: 'Contante verkoop', lines: [await line('1000', 12100), await line('8000', -10000, code), await line('1500', -2100, code)] });
+    const client = await connect(C);
+    const entry = () => call<{ reversal: { correctsQuarter: typeof q1 | null; notice: string | null } | null }>(client, 'get_manual_entry', { id: d.id });
+    expect((await entry()).reversal).toBeNull();
+    await postManualEntry(C.ctx, { id: d.id });
+    expect((await entry()).reversal).toMatchObject({ correctsQuarter: null });
+    await closeVatQuarter(C.ctx, { ...q1, filedOn: '2026-04-20' });
+    expect((await entry()).reversal).toMatchObject({ correctsQuarter: q1, notice: expect.any(String) });
+    await reverseManualEntry(C.ctx, { id: d.id, date: '2026-05-01', vatCorrection: true });
+    expect(await entry()).toMatchObject({ reversal: null, reversedOn: '2026-05-01', reversalEntryId: expect.any(String), reversalCorrectsQuarter: q1 });
+    await client.close();
+  });
+
+  it('gives the warning about a customer whose VAT id is of another country (B234, B263)', async () => {
+    const C = await createTenant('MCP Ander land');
+    const customer = await createContact(C.ctx, { companyName: 'Kunde GmbH', countryCode: 'DE', vatId: 'FR12345678901' });
+    const client = await connect(C);
+    const lines = [{ ledger_account_id: await accountId(C.administrationId, '0510'), amount_cents: 50000 }, { ledger_account_id: await accountId(C.administrationId, '8000'), amount_cents: -50000, vat_code_id: await vatCodeId(C.administrationId, 'VEUD'), contact_id: customer.id }];
+    expect(await call(client, 'create_manual_entry_draft', { date: '2026-05-01', description: 'Dienst', lines, idempotency_key: 'me-icp' })).toMatchObject({ warnings: [{ code: 'icp_vat_id', message: expect.stringContaining('begint met FR, maar de klant zit in Duitsland') }] });
     await client.close();
   });
 

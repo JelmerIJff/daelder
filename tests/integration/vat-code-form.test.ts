@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { STANDARD_VAT_CODES } from '../../src/core/seed-data';
 import type { VatDirection, VatMechanism } from '../../src/core/vat';
 import { validateVatCodeDef } from '../../src/core/vat-validation';
-import { EMPTY_VAT_CODE, MECHANISMS, type NewVatCode, change, formatRate, parseRateBps, rateText, rubricChoices, rubricsText, selectableCodes, toVatCodeInput } from '../../src/lib/vat-code-form';
+import { EMPTY_VAT_CODE, MECHANISMS, type NewVatCode, change, formatRate, lineCodeOptions, parseRateBps, rateText, rubricChoices, rubricsText, selectableCodes, toVatCodeInput } from '../../src/lib/vat-code-form';
 
 const filled = (patch: Partial<NewVatCode>): NewVatCode => ({ ...EMPTY_VAT_CODE, code: 'EIGEN', name: 'Eigen code', rate: '21', ...patch });
 
@@ -76,4 +76,24 @@ it('an archived code can only be chosen where it already is', () => {
   const codes = [{ id: 'a', archived: false }, { id: 'b', archived: true }, { id: 'c', archived: true }];
   expect(selectableCodes(codes, 'b').map((c) => c.id)).toEqual(['a', 'b']);
   expect(selectableCodes(codes, null).map((c) => c.id)).toEqual(['a']);
+});
+
+describe('the VAT codes for a line of a draft (B270)', () => {
+  const codes = STANDARD_VAT_CODES.filter((c) => c.direction === 'purchase').map((c) => ({ ...c, id: c.code, archived: c.code === 'I9' }));
+  const labels = (chosen: string | null, takesVat: (c: { code: string }) => boolean) => lineCodeOptions(codes, chosen, takesVat).map((o) => o.label);
+
+  it('are all active ones as long as the draft takes VAT', () => {
+    expect(lineCodeOptions(codes, null, () => true).map((o) => o.code)).toEqual(codes.filter((c) => !c.archived).map((c) => c.code));
+  });
+
+  it('are only the one without VAT after that, with the chosen one marked', () => {
+    expect(labels(null, () => false)).toEqual(['IGEEN - Inkoop zonder aftrekbare btw']);
+    expect(labels('IGEEN', () => false)).toEqual(['IGEEN - Inkoop zonder aftrekbare btw']);
+    expect(labels('I21', () => false)).toEqual([expect.stringMatching(/^I21 - .* \(niet op deze datum\)$/), 'IGEEN - Inkoop zonder aftrekbare btw']);
+    expect(labels('I9', () => false)[0]).toMatch(/\(gearchiveerd\) \(niet op deze datum\)$/);
+  });
+
+  it('keep a code that brings the VAT to an earlier day, such as a service from abroad', () => {
+    expect(lineCodeOptions(codes, null, (c) => c.code === 'IEUD').map((o) => o.code).sort()).toEqual(['IEUD', 'IGEEN']);
+  });
 });

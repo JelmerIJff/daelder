@@ -8,6 +8,7 @@ import { VatClosingError, buildVatClosing, buildYearClosing, quarterOf, quarterR
 import { DistributionError, MAX_PARTNERS, type PartnerAccountRef, type PartnerAmount, type PartnerBalance, buildPartnershipClosing } from '@/core/partners';
 import { formatDateNl } from '@/core/sales-invoice';
 import { today } from '@/core/today';
+import { correctionsWait } from '@/core/vat-correction';
 import { insertJournalEntry } from '@/db/journal-store';
 import { fiscalYearClosings, journalEntries, ownVatSettlements, periodLocks, profitDistributions, vatReturns } from '@/db/schema/public';
 import { type Tx } from '@/db/types';
@@ -128,7 +129,7 @@ export const vatQuarterSchema = z.object({
     .array(openCorrectionGroupSchema.extend({ choiceNeeded: z.boolean().describe('Bij het afsluiten kiest de gebruiker of deze correcties meegaan.') }))
     .describe('Alleen bij het eerste kwartaal zonder aangifte: de open correcties per eerder, afgesloten kwartaal. Ze gaan per kwartaal allemaal mee of geen: telt een correctie op een kwartaal pas na de laatste dag van dit kwartaal, dan wachten ze samen op de aangifte over dat latere kwartaal en staat dat kwartaal hier niet. Met choiceNeeded tellen ze niet mee in vatReturn zolang er niet is gekozen.'),
   includedCorrections: z.array(correctionGroupSchema).describe('Alleen bij een afgesloten kwartaal: de correcties op eerdere kwartalen die in deze aangifte zijn meegenomen.'),
-  openCorrections: openCorrectionGroupSchema.nullable().describe('Alleen bij een afgesloten kwartaal: de correcties op dit kwartaal die nog in geen aangifte of suppletie staan.'),
+  openCorrections: openCorrectionGroupSchema.nullable().describe('Alleen bij een afgesloten kwartaal: de correcties op dit kwartaal die nog in geen aangifte of suppletie staan. Null als die er niet zijn, of als er niets van aan te geven is en er geen aangifte meer volgt.'),
   supplement: openSupplementSchema.nullable().describe('Alleen bij een afgesloten kwartaal met openCorrections waarvan iets in een aangifte komt (verdict supplement of may_join): de cijfers voor het suppletieformulier als de suppletie nu wordt gemaakt, met al die correcties. Nog niet vastgelegd.'),
   supplements: z.array(vatSupplementSchema).describe('De suppleties over dit kwartaal die zijn afgesloten, oudste eerst.'),
   rubric3b: rubric3bSchema.nullable().describe('Alleen als een correctie rubriek 3b van dit kwartaal verandert: 3b zoals aangegeven en zoals het moet zijn, voor de brief aan het Central Liaison Office. Een 3b-bedrag komt nooit in een latere aangifte.'),
@@ -429,7 +430,7 @@ async function closedView(tx: Tx, ctx: Ctx, r: VatReturnRow): Promise<VatQuarter
     parts: parts ?? null,
     waitingCorrections: [],
     includedCorrections: await loadDeclaredCorrections(tx, ctx.administrationId, r.id),
-    openCorrections: open?.group ?? null,
+    openCorrections: open && correctionsWait(open.group) ? open.group : null,
     ...(await loadSupplementState(tx, ctx, r, open)),
   };
 }

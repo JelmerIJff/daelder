@@ -9,7 +9,7 @@ import { importedDateText } from '@/core/split-quarter';
 import { today } from '@/core/today';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
 import { type VatClosingLineInput, quarterOf, quarterRange } from '@/core/vat-closing';
-import { CORRECTION_LIMIT_CENTS, type CorrectionVerdict, correctableThrough, correctionTerm, correctionQuarter, correctionVatDate, correctionVerdict, isCorrectable, joiningQuarter, openCorrectionsText, supplementDueDate } from '@/core/vat-correction';
+import { CORRECTION_LIMIT_CENTS, type CorrectionVerdict, correctableThrough, correctionTerm, correctionQuarter, correctionVatDate, correctionVerdict, isCorrectable, joiningQuarter, openCorrectionsText, supplementDueDate, termPassedText } from '@/core/vat-correction';
 import { type RubricLine, sumByRubric } from '@/core/vat-report';
 import { type VatSetting, noReturnText, vatPeriodOn } from '@/core/vat-period';
 import { type JournalSourceType } from '@/db/journal-store';
@@ -75,9 +75,8 @@ async function hasReturn(tx: Tx, administrationId: string, quarter: Quarter): Pr
 }
 
 function assertInTime(quarter: Quarter): void {
-  if (!isCorrectable(quarter.end, today())) {
-    throw new ServiceError('validation', termPassedText(quarter));
-  }
+  const passed = termPassedText(quarter, today());
+  if (passed) throw new ServiceError('validation', passed);
 }
 
 /** Refuses a quarter that has no return closed in the app, or that ended too long ago (B250). */
@@ -263,9 +262,6 @@ export async function reversalTarget(tx: Tx, administrationId: string, entry: { 
   return { quarter, rubric3bPeriodStart: correction.rubric3bPeriodStart ?? quarter.start, open: correction.kind === null, hasReturn: await hasReturn(tx, administrationId, quarter) };
 }
 
-/** The refusal of a quarter that ended too long ago (B250). */
-const termPassedText = (quarter: Quarter) => `De btw van ${quarterLabel(quarter)} is niet meer te corrigeren: dat kon tot en met ${formatDateNl(correctableThrough(quarter.end))}.`;
-
 /**
  * Whether the reversal is refused because its quarter ended too long ago (B250). Together with a correction that is still
  * open nothing changes in a return, so that has no time limit.
@@ -274,7 +270,7 @@ export const reversalTermPassed = (target: ReversalTarget): boolean => target.ha
 
 /** Why such an entry cannot be reversed any more, and what is still possible: the same before and in the refusal. */
 export const reversalTermPassedText = (quarter: Quarter) =>
-  `${termPassedText(quarter)} De tegenboeking zou zo'n correctie zijn, dus tegenboeken kan niet meer. Klopt de boeking niet, herstel dan de kosten of de omzet met een memoriaalboeking zonder btw-code in een open periode. De btw blijft zoals ze is aangegeven.`;
+  `${termPassedText(quarter, today())} De tegenboeking zou zo'n correctie zijn, dus tegenboeken kan niet meer. Klopt de boeking niet, herstel dan de kosten of de omzet met een memoriaalboeking zonder btw-code in een open periode. De btw blijft zoals ze is aangegeven.`;
 
 /** Why the reversal of a correction has to wait. */
 export const reopenedQuarterText = (quarter: QuarterRef) => `Deze boeking is een correctie op ${quarterLabel(quarter)}, en dat kwartaal is heropend. Sluit het eerst weer af; daarna kun je tegenboeken.`;

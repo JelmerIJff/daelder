@@ -30,7 +30,7 @@ import { MAKE_PDFS_MS } from '@/core/missing-pdfs';
 import { printedPaymentLink } from '@/core/payment-link';
 import { type VatCodeDef, type VatTotal, saleHasRate, vatCodeMap } from '@/core/vat';
 import { quarterOf, quarterRange } from '@/core/vat-closing';
-import { vatCalendar } from '@/core/vat-correction';
+import { termPassedText, vatCalendar } from '@/core/vat-correction';
 import { CREDIT_LINES_WITHOUT_VAT, type VatPeriod, belongsInVatReturn, bookedWithoutVatText, creditWithoutVatText, vatPeriodOn } from '@/core/vat-period';
 import { today } from '@/core/today';
 import { insertJournalEntry, nextNumber } from '@/db/journal-store';
@@ -499,7 +499,7 @@ async function vatTimingView(
     const creditsVat = inv.creditedVatCents > 0 && !lines.some((l) => belongsInVatReturn(codes.get(l.vatCode)!));
     return { ...none, notices: creditsVat ? [creditWithoutVatText(from)] : final ? [] : [bookedWithoutVatText(from)] };
   }
-  const refusal = final ? null : vatWithoutReturn(input, timing, setting);
+  const refusal = final ? null : (vatWithoutReturn(input, timing, setting) ?? (timing.corrects && termPassedText(timing.corrects, today())));
   if (refusal) return { ...none, notices: [refusal, icpNotice].filter((n) => n !== null) };
   const returnFollows = vatPeriodOn(setting, timing.vatDate) === 'quarter';
   // A credit note made from the day without returns has lines without VAT, and keeps them when it gets an earlier date.

@@ -41,7 +41,7 @@ export function SupplementFigures({ quarter, figures: f, asOf }: { quarter: Quar
         <TableHeader>
           <TableRow>
             <TableHead>Rubriek</TableHead>
-            <TableHead className={cell}>Omzet</TableHead>
+            <TableHead className={cell}>Grondslag</TableHead>
             <TableHead className={cell}>Btw</TableHead>
           </TableRow>
         </TableHeader>

@@ -82,7 +82,7 @@ export async function FinalView({ ctx, invoice }: { ctx: Ctx; invoice: SalesInvo
               <TableRow key={l.id} data-testid="invoice-line">
                 <TableCell className="whitespace-normal">{l.description}</TableCell>
                 <TableCell className="text-end">{formatQuantity(l.quantityMilli)}</TableCell>
-                <TableCell className="text-right max-md:hidden"><Money cents={l.unitPriceCents} bare /></TableCell>
+                <TableCell className="text-right max-md:hidden">{amountOf(l.unitPriceCents)}</TableCell>
                 {withVat && <TableCell className="max-md:hidden">{l.vatCode}</TableCell>}
                 <TableCell className="text-right">{amountOf(l.lineTotalCents)}</TableCell>
               </TableRow>

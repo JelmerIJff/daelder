@@ -30,7 +30,7 @@ import {
   vatReturnDueDate,
   yearPeriod,
 } from '@/core/reports';
-import { type AnnualAccountsDates, type CompanyNotice, annualAccountsDates, annualAccountsNotice, excessiveLoan, foundationAccountsDates, longDate, unappropriatedYears } from '@/core/company-notices';
+import { type AnnualAccountsDates, type CompanyNotice, annualAccountsDates, annualAccountsNotice, annualDocumentsNotice, excessiveLoan, foundationAccountsDates, unappropriatedYears } from '@/core/company-notices';
 import { type ResultWords, appropriatesResult } from '@/core/legal-form-profiles';
 import { formatEuro } from '@/core/money';
 import { noReturnText, vatPeriodOn } from '@/core/vat-period';
@@ -39,7 +39,7 @@ import { type AccountType } from '@/core/seed-data';
 import { importedDaysText, priorLeftOutText, priorTotals } from '@/core/prior-figures';
 import { type OutsideReturn, outsideReturn } from '@/core/split-quarter';
 import { RUBRICS, type Rubric, type VatComponent } from '@/core/vat';
-import { type IcpReturnLine, icpReturn } from '@/core/vat-correction';
+import { type IcpReturnLine, correctionsWait, icpReturn } from '@/core/vat-correction';
 import { type RubricTotals } from '@/core/vat-report';
 import { today } from '@/core/today';
 import {
@@ -402,7 +402,8 @@ export const vatReportInput = periodInput
 /**
  * 3b lines with the customer. Of a sales invoice that is its snapshot, and of a manual entry the contact of the line with
  * the VAT id it was posted with. An entry without that VAT id has the contact of the line itself, or else of a debtors
- * line, with the VAT id of today; a supplier or a person who paid in advance is never the customer. For a correction with
+ * line, with the VAT id of today. In an auditfile the contact can be on the bank line: there it is the contact of the only other
+ * line that has one. A supplier or a person who paid in advance is never the customer. For a correction with
  * the quarter whose 3b it changes and the day it counts from, which decides on which list it is (B262).
  */
 async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promise<(IcpReturnLine & { imported: boolean })[]> {
@@ -418,12 +419,16 @@ async function loadIcpLines(tx: Tx, administrationId: string, p: Period): Promis
       left join lateral (select case when vc.entry_id is not null then app.vat_correction_counts_from(vc.administration_id, vc.entry_id) end as counts_from) cf on true
       left join sales_invoices s on s.administration_id = e.administration_id and s.id = e.sales_invoice_id
       left join lateral (
+        select count(*) as named from journal_lines o
+         where o.administration_id = l.administration_id and o.entry_id = l.entry_id and o.id <> l.id and o.contact_id is not null) others on true
+      left join lateral (
         select c.id, c.company_name, c.vat_id, c.country_code
           from journal_lines l2
           join contacts c on c.administration_id = l2.administration_id and c.id = l2.contact_id
           join ledger_accounts a on a.administration_id = l2.administration_id and a.id = l2.ledger_account_id
          where l2.administration_id = l.administration_id and l2.entry_id = l.entry_id
-           and (a.system_role = 'debtors' or (l2.id = l.id and a.system_role is distinct from 'creditors' and a.system_role is distinct from 'advances_payable'))
+           and (a.system_role = 'debtors'
+                or ((l2.id = l.id or (e.ledger_import_id is not null and others.named = 1)) and a.system_role is distinct from 'creditors' and a.system_role is distinct from 'advances_payable'))
          order by (l2.id = l.id) desc, l2.line_no
          limit 1) lc on true
      where l.administration_id = ${administrationId} and l.vat_rubric = '3b' and l.vat_component = 'base'
@@ -478,7 +483,7 @@ export async function getVatReport(ctx: Ctx, input: z.input<typeof vatReportInpu
     const withoutReturn = vatExemptFrom !== null && p.from >= vatExemptFrom;
     if (withoutReturn) notices.push({ code: 'no_vat_return', message: noReturnText(vatExemptFrom) });
     if (includesYearEnd(p) && !withoutReturn) {
-      notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app (O7). Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
+      notices.push({ code: 'year_end_corrections', message: 'Privégebruik (1d) en de jaarlijkse correcties zitten niet in de app. Controleer ze bij de aangifte over het laatste tijdvak van het jaar.' });
     }
     if (icp.missingVatIdCents !== 0 || icp.corrections.some((c) => !c.vatId)) {
       notices.push({ code: 'icp_missing_vat_id', message: 'Bij een deel van rubriek 3b is geen btw-id van de klant bekend. Vul het aan bij het contact voor de ICP-opgave. Staat het bedrag in een memoriaalboeking zonder klant, boek die dan tegen en opnieuw met de klant.' });
@@ -954,7 +959,7 @@ export const periodStatusSchema = z.object({
       bankBalances: z.array(periodBankBalanceSchema).describe('Per bankrekening het saldo in het grootboek en bij de bank op de laatste dag van het kwartaal. Een verschil houdt het afsluiten niet tegen. Leeg als het kwartaal niet voorbij is of voor de start van de boekhouding ligt.'),
       clearingBalances: z.array(clearingBalanceSchema).describe('Wat er op de laatste dag van het kwartaal nog op Kruisposten en Vraagposten staat. Leeg als dat niets is. Het kan kloppen en houdt het afsluiten niet tegen; message zegt wat je nakijkt.'),
       lateDraftSalesInvoices: lateDraftSalesInvoicesSchema.describe('Conceptfacturen met een factuurdatum na dit kwartaal waarvan de btw in dit kwartaal hoort, omdat de factuur te laat is of de btw op de leverdatum telt. Ze houden het afsluiten niet tegen. Geef advice door. Leeg als het kwartaal is afgesloten.'),
-      openCorrections: openCorrectionSummarySchema.nullable().describe('De correcties op dit afgesloten kwartaal die nog in geen aangifte of suppletie staan; null als die er niet zijn. get_vat_quarter toont de boekingen.'),
+      openCorrections: openCorrectionSummarySchema.nullable().describe('De correcties op dit afgesloten kwartaal die nog in geen aangifte of suppletie staan; null als die er niet zijn, of als er niets van aan te geven is en er geen aangifte meer volgt. get_vat_quarter toont de boekingen.'),
       supplementCount: z.number().int().describe('Aantal afgesloten suppleties over dit kwartaal, zonder heropende.'),
     }),
   ).describe('Leeg in een administratie zonder btw-aangifte.'),
@@ -1084,7 +1089,7 @@ export async function getPeriodStatus(ctx: Ctx, input: z.input<typeof periodStat
     const balancesOn = await loadPeriodBankBalances(tx, ctx);
     const clearingOn = await loadClearingBalances(tx, ctx);
     const lateDraftsOf = await loadLateDrafts(tx, ctx, quarterPeriod(year, 1).to);
-    const open = (await loadOpenCorrections(tx, ctx.administrationId)).map((c) => summarizeOpen(c.group));
+    const open = (await loadOpenCorrections(tx, ctx.administrationId)).map((c) => summarizeOpen(c.group)).filter(correctionsWait);
     const supplements = await loadSupplementLines(tx, ctx.administrationId, yearPeriod(year));
     const yearEnd = yearPeriod(year).to;
     return {
@@ -1263,7 +1268,7 @@ export async function getDashboardView(ctx: Ctx, input: z.input<typeof dashboard
 async function getCompanyNotices(ctx: Ctx, date: string): Promise<CompanyNotice[] | null> {
   return read(ctx, async (tx) => {
     const profile = await loadProfile(tx, ctx.administrationId);
-    if (profile.advancesAccount) return annualDocumentsNotice(tx, ctx, Number(date.slice(0, 4)) - 1);
+    if (profile.advancesAccount) return documentsNotices(tx, ctx, date);
     if (!appropriatesResult(profile)) return null;
     const books = await loadBooks(tx, ctx.administrationId);
     const lines = await loadLines(tx, ctx.administrationId, { dateTo: date });
@@ -1284,17 +1289,14 @@ async function getCompanyNotices(ctx: Ctx, date: string): Promise<CompanyNotice[
 }
 
 /** Closing the year stands for the documents being ready; about the oldest year with bookings that is still open. */
-async function annualDocumentsNotice(tx: Tx, ctx: Ctx, lastYear: number): Promise<{ code: string; message: string }[]> {
+async function documentsNotices(tx: Tx, ctx: Ctx, date: string): Promise<{ code: string; message: string }[]> {
+  const lastYear = Number(date.slice(0, 4)) - 1;
   const r = await tx.execute<{ year: number | null }>(sql`
     select min(extract(year from e.date))::int as year from journal_entries e
      where e.administration_id = ${ctx.administrationId} and e.date <= make_date(${lastYear}::int, 12, 31) and e.ledger_import_id is null
        and not exists (select 1 from fiscal_year_closings c where c.administration_id = e.administration_id and c.year = extract(year from e.date)::int and c.reopened_at is null)`);
   const year = r.rows[0]!.year;
-  if (year === null) return [];
-  return [{
-    code: 'annual_documents',
-    message: `Boekjaar ${year} is nog niet afgesloten. Het bestuur maakt uiterlijk ${longDate(foundationAccountsDates(year).prepareBy)} een balans en een staat van baten en lasten. Bij een vereniging legt het bestuur die ook voor aan de algemene vergadering, die de termijn kan verlengen. Je statuten kunnen anders bepalen. Drijft je organisatie een onderneming, dan kan vennootschapsbelasting spelen; Daelder rekent dat niet uit.`,
-  }];
+  return year === null ? [] : [annualDocumentsNotice(year, date)];
 }
 
 // ===== Year overview (for the PDF) =====

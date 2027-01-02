@@ -11,7 +11,7 @@ import { updateDatabase } from '../../src/db/update';
 import { LocalStorage } from '../../src/lib/storage';
 import { SoftBrowser } from '../helpers/authenticator';
 import { ensurePgTools, inDatabase } from '../helpers/pg-tools';
-import { IMPORTED, type ReleaseFixture, importedView, releaseView } from '../helpers/release-fixture';
+import { IMPORTED, type ReleaseFixture, importedView, releaseView, reworded } from '../helpers/release-fixture';
 import { TEST_DATABASE, testRoleUrls } from '../helpers/urls';
 
 // B93: after an update from any released version, also when versions are skipped, the figures, closed
@@ -20,7 +20,7 @@ import { TEST_DATABASE, testRoleUrls } from '../helpers/urls';
 
 const RELEASES = path.resolve(import.meta.dirname, '../fixtures/releases');
 const versions = (await readdir(RELEASES)).sort();
-const readFixture = async (version: string) => JSON.parse(await readFile(path.join(RELEASES, version, 'fixture.json'), 'utf8')) as ReleaseFixture;
+const readFixture = async (version: string) => JSON.parse(reworded(await readFile(path.join(RELEASES, version, 'fixture.json'), 'utf8'))) as ReleaseFixture;
 /** The versions whose installation also has an administration that started with an auditfile. */
 const withAuditfile = new Set<string>();
 for (const v of versions) if ((await readFixture(v)).imported) withAuditfile.add(v);

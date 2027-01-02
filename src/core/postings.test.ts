@@ -156,6 +156,11 @@ describe('purchase entries per VAT code, 100,00 excl. (PLAN.md paragraph 7)', ()
     expect(() => buildPurchaseEntry({ kind: 'invoice', lines, codes, accounts: purchaseAccounts })).toThrow(StatedVatError);
   });
 
+  it('names the code of which only some lines have their VAT', () => {
+    const lines = [{ accountId: 'KOST', amountCents: 1000, vatCents: 210, vatCode: 'I21' }, { accountId: 'KOST', amountCents: 1000, vatCode: 'I21' }];
+    expect(() => buildPurchaseEntry({ kind: 'invoice', lines, codes, accounts: purchaseAccounts })).toThrow(expect.objectContaining({ partOfCode: 'I21', difference: null }));
+  });
+
   it('a purchase credit note mirrors the invoice', () => {
     const lines = [{ accountId: 'KOST', amountCents: 8000, vatCode: 'IEUD' }];
     const inv = buildPurchaseEntry({ kind: 'invoice', lines, codes, accounts: purchaseAccounts });
